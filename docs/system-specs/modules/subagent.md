@@ -3667,7 +3667,17 @@ display context before it enters the broadcast digest text.
 prose line. A key is present only when its value is known: `credits` only when it
 is a finite number above zero (zero also means the provider does not report
 credits), `elapsed` only when it is a finite number of zero or more. A reader
-treats an absent key as "not reported", not as zero. Every wave-digest chunk
+treats an absent key as "not reported", not as zero. Beside them, flat, sit the
+run's summed dollar cost `costUsd` (`SubagentInfo.cost_usd`, unrounded, under the
+`credits` rule) and four token counts summed over the run's turns: `inputTokens`,
+`outputTokens`, `cachedReadTokens` and `cachedWriteTokens`, each an integer added
+only above zero. The accounting that sums credits and cost copies those sums to
+`SubagentInfo` (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_creation_tokens`) as each attempt settles; they live on the in-memory
+record only, like `cost_usd`. A harness that reports no tokens and bills in
+credits (kiro-cli) adds none of the five keys. They are on the single-completion
+meta only: the prose usage line, the wave digest and the card do not carry
+them. Every wave-digest chunk
 (`wave_chunk_meta`/`wave_final_meta`), mid-wave and final alike, carries `credits`
 under the same rule: the sum for the members that chunk delivers, so a reader adds
 up a wave's completion messages without counting a member twice. A digest chunk
