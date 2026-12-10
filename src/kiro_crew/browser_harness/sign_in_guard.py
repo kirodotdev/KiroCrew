@@ -170,7 +170,8 @@ _CHAIN_CAP = 16
 _OUTCOME_CAP = 8
 #: Page requests whose URL is kept (``SignInGuard._sent``), newest last.
 _SENT_CAP = 64
-#: The longest page-request URL kept there; a longer one keeps no start URL.
+#: The longest start URL (a page request's URL without its query) kept there; a
+#: longer one is kept as ``""``.
 _START_URL_CAP = 2048
 _MESSAGE_CAP = 200
 #: The longest landing URL a provider may name: the ``navigate`` op's own URL cap

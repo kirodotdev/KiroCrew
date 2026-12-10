@@ -1958,7 +1958,8 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   resolved `browser.credentials` settings changed, or the earliest `expires` the
   provider gave for a cookie the gateway set has passed. `BrowserCredentialTarget` is
   `{kind, headless, reason, start_url}` with `kind` always `kiro_chromium`, `reason`
-  `start|source_changed` and `start_url` empty. OPT-IN: `browser.credentials.enabled` (unset takes
+  `start|source_changed` and `start_url` empty (`start_url` is a v1 addition with an
+  empty default; no `CONTRACT_VERSION` bump). OPT-IN: `browser.credentials.enabled` (unset takes
   `default_settings()`, else off) and a cookie's domain must be in BOTH `domains()`
   and `browser.credentials.domains`. Cookies are CDP `Network.CookieParam` dicts,
   always set as session cookies (`expires` is never passed to Chromium: it drops an
