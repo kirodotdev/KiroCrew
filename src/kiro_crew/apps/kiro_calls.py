@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import logging
 import time
 from collections.abc import Callable
@@ -50,6 +49,16 @@ from typing import Any, Protocol
 
 import aiohttp
 
+from kiro_crew.apps.app_call_plumbing import (
+    MAX_IN_FLIGHT,
+    MAX_INPUT_DEPTH,
+    MAX_REQUEST_BYTES,
+    AppCallError,
+    check_json_object,
+    enter,
+    leave,
+    parse_json_object,
+)
 from kiro_crew.apps.kiro_operations import (
     app_kiro_operations,
     declared_kiro_operations,
@@ -82,16 +91,10 @@ _KIRO_IDP_HEADER = {
 #: The ``TokenType`` header a stored auth method declares.
 _KIRO_TOKEN_TYPE = {"external_idp": "EXTERNAL_IDP", "IdC": "SSO_OIDC"}
 
-#: Largest JSON input read from a caller.
-MAX_REQUEST_BYTES = 1024 * 1024
-#: Deepest nesting of a JSON input.
-MAX_INPUT_DEPTH = 32
 #: Largest upstream answer read.
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 #: Seconds one call may take, connect included.
 TIMEOUT_S = 30.0
-#: Calls of one app that may run at once.
-MAX_IN_FLIGHT = 8
 #: Longest upstream error message passed back to the app.
 MAX_ERROR_MESSAGE = 300
 SIGN_IN_HINT = "Sign in to Kiro in Settings."
@@ -101,25 +104,8 @@ _CBOR = "application/cbor"
 _CHUNK = 64 * 1024
 
 
-class KiroCallError(Exception):
-    """A call that did not succeed. ``code`` and ``status`` are the route's error body.
-
-    ``upstream`` carries the upstream's own status, error type and message when the
-    upstream answered an error. Nothing here holds a credential.
-    """
-
-    def __init__(
-        self, status: int, code: str, message: str, *, upstream: dict[str, Any] | None = None
-    ) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
-        self.upstream = upstream
-
-    def body(self) -> dict[str, Any]:
-        """``{"error": <message>, "code": <code>, "upstream": <upstream error or None>}``."""
-        return {"error": self.message, "code": self.code, "upstream": self.upstream}
+class KiroCallError(AppCallError):
+    """A Kiro call that did not succeed (``app_call_plumbing.AppCallError``)."""
 
 
 @dataclass(frozen=True)
@@ -226,44 +212,14 @@ KIRO_UPSTREAM: Upstream = KiroSignIn()
 # ---------------------------------------------------------------------------
 
 
-def _depth_ok(value: Any, depth: int = 0) -> bool:
-    if depth > MAX_INPUT_DEPTH:
-        return False
-    if isinstance(value, dict):
-        return all(_depth_ok(v, depth + 1) for v in value.values())
-    if isinstance(value, list):
-        return all(_depth_ok(v, depth + 1) for v in value)
-    return True
-
-
 def check_input(payload: Any) -> dict[str, Any]:
-    """*payload* when it is a JSON object within the size and depth bounds; else KiroCallError."""
-    if not isinstance(payload, dict):
-        raise KiroCallError(400, "invalid_json", "The input must be a JSON object.")
-    if not _depth_ok(payload):
-        raise KiroCallError(413, "body_too_large", "The input is nested too deep.")
-    try:
-        size = len(json.dumps(payload, allow_nan=False).encode("utf-8"))
-    except (TypeError, ValueError):
-        raise KiroCallError(400, "invalid_json", "The input must be plain JSON.") from None
-    if size > MAX_REQUEST_BYTES:
-        raise KiroCallError(413, "body_too_large", "The input is too large.")
-    return payload
+    """*payload* when it is a JSON object within the shared bounds; else KiroCallError."""
+    return check_json_object(payload, KiroCallError)
 
 
 def parse_json_body(raw: bytes) -> dict[str, Any]:
     """A request body as the operation's input: an empty body is ``{}``. Raises KiroCallError."""
-    if len(raw) > MAX_REQUEST_BYTES:
-        raise KiroCallError(413, "body_too_large", "The input is too large.")
-    if not raw:
-        return {}
-    try:
-        payload = json.loads(raw)
-    except RecursionError:
-        raise KiroCallError(413, "body_too_large", "The input is nested too deep.") from None
-    except ValueError:
-        raise KiroCallError(400, "invalid_json", "The input must be a JSON object.") from None
-    return check_input(payload)
+    return parse_json_object(raw, KiroCallError)
 
 
 def jsonable(value: Any) -> Any:
@@ -442,10 +398,9 @@ async def call_kiro_operation(
         raise KiroCallError(
             400, "invalid_json", "The input holds a value Kiro cannot take."
         ) from None
-    if _in_flight.get(app, 0) >= MAX_IN_FLIGHT:
+    if not enter(_in_flight, app):
         audit_kiro_call(app, operation, caller, "denied", "too many calls")
         raise KiroCallError(429, "too_many_calls", "Too many Kiro calls are running for this app.")
-    _in_flight[app] = _in_flight.get(app, 0) + 1
     started = time.monotonic()
     status: int | str = "-"
     try:
@@ -464,11 +419,7 @@ async def call_kiro_operation(
         audit_kiro_call(app, operation, caller, "error", exc.code)
         raise
     finally:
-        left = _in_flight.get(app, 1) - 1
-        if left > 0:
-            _in_flight[app] = left
-        else:
-            _in_flight.pop(app, None)
+        leave(_in_flight, app)
         logger.info(
             "kiro call: app=%s operation=%s status=%s ms=%d in=%d",
             app,

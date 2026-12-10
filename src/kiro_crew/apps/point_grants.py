@@ -390,6 +390,20 @@ def _workflows_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("workflows",), _workflows_grant_entries, explicit_only=True)
 
 
+def _connection_call_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``kiro_operations`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+        connection_call_grant_entries,
+    )
+
+    return connection_call_grant_entries(permissions)
+
+
+#: ``connection_call_grants.GRANT_FAMILY`` (``permissions.connectionCalls``), named here
+#: so registering it imports nothing.
+register_permission_grants(("connectionCalls",), _connection_call_grant_entries, explicit_only=True)
+
+
 def _frame_source_grant_entries(ui: Any) -> dict[str, list[str]]:
     # Deferred: ``frame_sources`` stays off the path an MCP server walks before its
     # tool list, which has a module budget (``test_mcp_listing_import_budget``).

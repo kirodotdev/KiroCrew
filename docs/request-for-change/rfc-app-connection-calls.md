@@ -1,12 +1,12 @@
 ---
 title: "Connection calls for apps: the gateway calls approved Connection tools with the Crew-held sign-in"
-status: draft
+status: in-progress
 author: schleidl
 created: 2026-11-25
-last-audited: 2026-11-25
-audited-at: 87a55854da
+last-audited: 2026-12-09
+audited-at: 7e073f594c
 doc-pr: 47197
-implementation-prs: []
+implementation-prs: [50110]
 tracking-issues: [26266]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,12 @@ superseded-by: []
 
 # RFC: Let Apps Use a Person's Connections
 
-> **Status:** `draft`. Nothing is built, and this document changes no code.
+> **Status:** `in-progress`. Accepted 2026-12-08 when maintainer buluoray approved and
+> merged [#47197](https://github.com/kirodotdev/KiroCrew/pull/47197), deciding open
+> question 1 there: standing approval is enough, with no "ask each time" mode. Phase 1 is
+> in [#50110](https://github.com/kirodotdev/KiroCrew/pull/50110), not yet on main; its contract
+> is [app-kit-platform §60](../system-specs/modules/app-kit-platform.md#60-an-app-calls-the-connection-tools-the-owner-approved-with-crews-sign-in-seam-level-72).
+> Phases 2 and 3 are not built.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).
 > It is the follow-up that section 9 of the accepted
 > [rfc-app-kiro-bff-calls.md](rfc-app-kiro-bff-calls.md) left to "its own RFC", and
@@ -36,7 +41,7 @@ The app never sees the token.
 
 - **Connection.** An external account linked in Settings › Connections. Behind
   each Connection is the vendor's MCP server, which offers named tools such as
-  `getJiraIssue` or `searchJiraIssuesUsingJql`.
+  `getJiraIssue` or `getAccessibleAtlassianResources`.
 - **Crew-held sign-in.** With the `crew_oauth` Feature Preview on, the Kiro Crew
   gateway runs the OAuth sign-in itself and keeps the token in its vault. Chat
   sessions on every harness already use it through the gateway.
@@ -65,7 +70,7 @@ The app never sees the token.
 ### How it works
 
 ```
-1. App author   declares in the manifest: "atlassian: getJiraIssue, searchJiraIssuesUsingJql"
+1. App author   declares in the manifest: "atlassian: getAccessibleAtlassianResources, getJiraIssue"
 2. Owner        sees the list on install and approves each tool on the app's page
 3. App          asks Crew: "call atlassian / getJiraIssue with these arguments"
 4. Crew         checks the approval, adds the sign-in, calls the vendor's MCP server
@@ -111,14 +116,14 @@ app's tool, and the app's handler makes the Connection call.
 | Crew makes the call; the app never gets the token | A readable token can leave the machine and be replayed against any tool or API. Kiro calls chose the same for the same reason. |
 | Approvals name MCP tools, not REST URLs | Crew's sign-in issues the token for the vendor's MCP server only (RFC 8707 `resource`). Atlassian's MCP scopes do not cover its REST API (#26266). |
 | Only the host owner approves | Crew holds one sign-in per provider today, so every call spends the owner's account. Teammates in a Shared Crew cannot approve. Per-person sign-ins come later. |
-| No per-call prompt | Same as Kiro calls: the owner's standing approval of a named tool is the consent. Whether write tools need an "ask each time" option is open question 1. |
+| No per-call prompt | Same as Kiro calls: the owner's standing approval of a named tool is the consent. Write tools included: decided on #47197 (open question 1). |
 | No new Feature Preview | The feature only works where `crew_oauth` already holds the sign-in; elsewhere every call answers "unavailable". |
 
 ## Risks
 
 - **Write tools act without asking.** An approved `createJiraIssue` changes the
-  person's data at the vendor with no prompt. The owner approves it by name, and
-  open question 1 asks whether that is enough.
+  person's data at the vendor with no prompt. The owner approves it by name; that
+  standing approval is the decided consent (open question 1).
 - **The app's own credential.** Whoever holds the app's token can call that app's
   approved tools, the same exposure Kiro calls have.
 - **Vendor content is untrusted.** A result is data from outside. An app that feeds
@@ -158,8 +163,10 @@ ships.
 
 ## Open questions
 
-1. **Write tools.** Is the owner's standing approval enough for a tool that changes
-   vendor data, or should the owner be able to mark a tool "ask each time"?
+1. **Write tools.** *Decided 2026-12-08 by buluoray on #47197:* standing approval is
+   enough. The owner approves a tool once when granting it to the app, and the app can
+   call it from then on; there is no "ask each time" mode. Unticking the tool stops the
+   next call.
 2. **Shared Crews, after per-person sign-ins.** A backend or hook call names no
    person. Refuse it, or extend the per-person consent rules to app backends?
 3. **Connection reuse.** Open a fresh MCP session per call (phase 1), or keep one
@@ -167,12 +174,45 @@ ships.
 4. **Account disclosure.** May the status call name the connected account?
 5. **Limits.** Are 8 Connections per app, 32 tools per Connection, 8 calls in flight
    and 60 seconds per call right?
+6. **Dispatcher tools.** Atlassian's `/v2/mcp` server exposes most Jira and Confluence
+   operations through four dispatchers (`executeRead`, `executeWrite`,
+   `executeDestructive`, found with `discover`), each taking the operation `name` as
+   an argument. Approving `executeWrite` therefore approves every write operation the
+   grant's scopes allow. Should an approval be able to name the operation as well
+   (`atlassian/executeWrite:createJiraIssue`), or is the dispatcher's read / write /
+   destructive split precise enough?
+
+## Verified live (phase 1)
+
+Recorded against a Jira Cloud site from an isolated gateway on this branch (KAS chat
+backend, `crew_oauth` on, Atlassian connected through Settings › Connections, a test
+app declaring `connectionCalls`):
+
+- `getAccessibleAtlassianResources` and `getJiraIssue` (`SFD-1`, `DEV-1`) answer 200
+  with the tool's result; a missing issue is a 200 with `isError: true`.
+- Each call opens its own session (`initialize`, `notifications/initialized`,
+  `tools/call`, `DELETE`); with the tool list cached, a call takes about 2 seconds.
+- Atlassian's `/v2/mcp` lists 16 tools (#42524): `getAccessibleAtlassianResources`,
+  `atlassianUserInfo`, `getConfluenceContent`, `getJiraIssue`,
+  `listJiraIssueComments`, `getLoomObjectsContent`, `getGraphContext`,
+  `getGraphObject`, `getCollaborators`, `getPeopleInfo`, `getWorkActivity`,
+  `getWorkPortfolio`, `discover`, `executeRead`, `executeWrite`,
+  `executeDestructive`. Names are camelCase. `searchJiraIssuesUsingJql` is not a tool
+  there: it is an operation reached through `executeRead` (open question 6), and a
+  declared tool the server does not list answers `connection_tool_missing`.
+- Every one of the 16 `inputSchema`s stays inside the JSON Schema subset
+  `validate_mcp_tool_arguments` enforces.
+- The default consent grants read-only product access without
+  `search:jira:agent-interface`, so `executeRead` of `searchJiraIssuesUsingJql`
+  answers 502 `connection_call_failed` with the vendor's 403 and its re-authorize hint
+  in `upstream`.
+- App disabled, tool not approved and tool not declared were refused with no vendor
+  call; an update adding tools held them back while the approved ones kept working.
+- The access and refresh tokens appear in none of the 12,194 files of the gateway's
+  data home after 15 calls, and each call wrote one `connection_call` SEL row.
 
 ## Unverified items
 
-- Latency and session needs of a gateway-made `initialize` + `tools/call` to
-  Atlassian with a Crew-held token (phase 1 records one live call).
-- Atlassian's exact tool names and their case (#42524).
 - #26266's claims that `getJiraIssue` covers every field the Jira panel shows and
   that Atlassian's MCP scopes exclude its REST API.
 
@@ -203,7 +243,7 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`. Verified at
 ```json
 "permissions": {
   "connectionCalls": {
-    "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"]
+    "atlassian": ["getAccessibleAtlassianResources", "getJiraIssue"]
   }
 }
 ```
@@ -253,8 +293,10 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
   2. exact membership of `f"{slug}/{tool}"` in `app_connection_calls(app)`;
   3. check the body (section E);
   4. `crew_oauth.custody_on(slug)` and `crew_oauth.holds_grant(slug)`;
-  5. the governance ceiling's `mcp` scope admits `@<slug>/<tool>`, evaluated as
-     `mcp_gateway/app_call.py` `_governance_denial` does;
+  5. the governance ceiling's `mcp` scope admits `@<slug>/<tool>` for the app
+     (`governance_permits(..., app=<app>, fail_closed=True)`: the boot ceiling and the
+     app's own profile bind first, failing closed, as `_governance_denial` in
+     `mcp_gateway/app_call.py` fails closed);
   6. open the MCP session, validate arguments, call, answer (section D).
 
 ### D. Sign-in, endpoint and MCP session
@@ -302,8 +344,9 @@ mounted on an app's agents, and their stdio `mcpServers` get no credential.
 
 ### H. Errors
 
-Body `{"error": {"code", "message"}}`, plus `upstream` for a vendor error. No status
-is 401, because an app client renews its app token on a 401.
+Body `{"error": "<message>", "code": "<code>", "upstream": null}`, the gateway's error
+contract (as Kiro calls answer); `upstream` is `{status, type, message}` for a vendor
+error. No status is 401, because an app client renews its app token on a 401.
 
 | Case | Status | `code` |
 |---|---|---|
@@ -321,11 +364,14 @@ is 401, because an app client renews its app token on a 401.
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
 | Timeout or network error | 504 / 502 | `connection_unreachable` |
 | Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
+| The answer could not be checked for credentials | 502 | `connection_result_withheld` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
 `connection_sign_in_required` carries the hint "Connect it in Settings ›
 Connections." `connection_call_failed` carries `upstream: {status, type, message}`,
-the message cut to 300 characters and passed through `security/text_redaction.py`.
+the message passed through the app credential pass (`apps/app_redaction.redacted_for_app`,
+after every token the call sent is replaced) and only then cut to 300 characters. Every
+string of a successful result passes the same pass.
 
 ### I. Logs and audit
 

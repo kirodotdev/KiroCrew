@@ -1601,6 +1601,13 @@ gets the Connection in its broker-only composition (a same-named server in pi's 
 its approval binds the server and tool Crew's gate extension names from
 its registration table (`AcpEvent.connection_mcp_identity`).
 
+An installed app spends the same Crew-held sign-in through a second caller of
+`crew_oauth.access_token`, `apps/connection_calls.py`: only for the exact tools its
+`permissions.connectionCalls` declares and the host owner approved, against the
+slug's registry `mcp_url`, with `custody_on` and `holds_grant` checked first and a
+`401` renewed once with `force=True`. The app gets the tool's result, never the token.
+Contract: [app-kit-platform §60](app-kit-platform.md#60-an-app-calls-the-connection-tools-the-owner-approved-with-crews-sign-in-seam-level-72).
+
 Its Connect (`crew_oauth.start_mint_row`) runs the consent link through the
 banner gate (`security.oauth_url_contains_credential`) before the row shows it,
 and fails the row `mint_url_rejected` when the gate refuses. The gate reads the

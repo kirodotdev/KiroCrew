@@ -572,8 +572,9 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
     (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
-    commands (``apps/github_cli_commands.py``) and ``workflows`` a list of the valid
-    workflow ids (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
+    commands (``apps/github_cli_commands.py``) ``workflows`` a list of the valid
+    workflow ids (``apps/app_workflows.py``) and ``connectionCalls`` the known Connections
+    and valid tool names (``apps/connection_call_grants.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
     string entries, the ones the scope check can match. A top-level ``agentTools``
     block is kept to each tool's name and description (:func:`_disclosed_agent_tools`).
@@ -629,6 +630,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     if recipes := browser_recipe_grant_entries(permissions)[BROWSER_RECIPES_KEY]:
         # Disclosed as the raw recipes, each one exactly as it will be approved.
         disclosed[BROWSER_RECIPES_KEY] = [json.loads(e) for e in recipes]
+    from kiro_crew.apps.connection_call_grants import GRANT_FAMILY as CONNECTION_CALLS_KEY
+    from kiro_crew.apps.connection_call_grants import disclosed_connection_calls
+
+    if calls := disclosed_connection_calls(permissions.get(CONNECTION_CALLS_KEY)):
+        disclosed[CONNECTION_CALLS_KEY] = calls
     api = permissions.get("api")
     if isinstance(api, list) and (paths := [p for p in api if isinstance(p, str) and p.strip()]):
         disclosed["api"] = paths

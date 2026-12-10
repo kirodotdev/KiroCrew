@@ -827,6 +827,11 @@ class Permissions:
     browserRecipes: list[Any] = field(default_factory=list)  # noqa: N815
     #: ``browserRecipes`` present but not a list. Not serialized.
     bad_browser_recipes: bool = False
+    #: Connection slug -> the exact MCP tool names the gateway may call for the app with
+    #: the Crew-held sign-in (``apps/connection_call_grants.py``). Staged like
+    #: ``kiroOperations``. ``bad_connection_calls``: present but not that shape.
+    connectionCalls: dict[str, list[str]] = field(default_factory=dict)  # noqa: N815
+    bad_connection_calls: bool = False
     #: The verbs (``"view"``, ``"read"``, ``"act"``) the app may use on the browser
     #: tabs of its own slots through ``ctx.browser`` (``apps/browser_sdk.py``). Empty =
     #: none, which is the default. Never approved by an install: the owner approves
@@ -949,6 +954,8 @@ class Permissions:
             d["kiroOperations"] = list(self.kiroOperations)
         if self.browserRecipes:
             d["browserRecipes"] = list(self.browserRecipes)
+        if self.connectionCalls:
+            d["connectionCalls"] = {k: list(v) for k, v in self.connectionCalls.items()}
         if self.browser:
             d["browser"] = list(self.browser)
         if self.webhookSource:
@@ -978,8 +985,8 @@ class Permissions:
         return d
 
     def list_errors(self) -> list[str]:
-        """Validation errors of the list-valued grants ``browserSites``, ``kiroOperations``
-        and ``browserRecipes`` (``permission_list_errors``)."""
+        """Validation errors of the list-valued grants ``browserSites``, ``kiroOperations``,
+        ``browserRecipes`` and ``connectionCalls`` (``permission_list_errors``)."""
         # Deferred: the validators stay off an MCP server's pre-list import budget.
         from kiro_crew.apps.permission_list_errors import list_grant_errors  # noqa: PLC0415
 
@@ -1006,6 +1013,7 @@ class Permissions:
         from kiro_crew.apps.app_workflows import declared_workflows
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
+        from kiro_crew.apps.connection_call_grants import well_formed
         from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
         raw_sites = data.get("browserSites", [])
@@ -1020,6 +1028,7 @@ class Permissions:
         reqs_ok = isinstance(raw_reqs, list) and all(isinstance(e, str) for e in raw_reqs)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
+        raw_calls = data.get("connectionCalls", {})
         return cls(
             api=_granted_list(data.get("api")),
             events=_granted_list(data.get("events")),
@@ -1047,6 +1056,8 @@ class Permissions:
             bad_kiro_operations=not ops_ok,
             browserRecipes=list(raw_recipes) if recipes_ok else [],  # noqa: N815
             bad_browser_recipes=not recipes_ok,
+            connectionCalls=dict(raw_calls) if well_formed(raw_calls) else {},  # noqa: N815
+            bad_connection_calls=not well_formed(raw_calls),
             browser=browser_verbs(data.get("browser")),
             webhookSource=data.get("webhookSource") is True,  # noqa: N815
             bots=_bot_scopes(data.get("bots")),

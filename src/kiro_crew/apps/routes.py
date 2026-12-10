@@ -173,6 +173,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
 )
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
+from kiro_crew.apps.routes_connections import register_connection_call_routes
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
 from kiro_crew.apps.routes_install import (
     apply_app_update,
@@ -310,6 +311,8 @@ def register_app_routes(app: web.Application) -> None:
     from kiro_crew.apps.own_artifacts_routes import register_own_artifact_routes
 
     register_own_artifact_routes(app)
+    # An app's calls to its approved Connection tools (`permissions.connectionCalls`).
+    register_connection_call_routes(app)
     # The owner's edits of the pages the app's own agent may browse.
     from kiro_crew.apps.browser_sites_routes import register_browser_sites_routes
 
@@ -347,6 +350,7 @@ def register_app_routes(app: web.Application) -> None:
 #   ``routes_listing`` -- The app list, one app, its manifest and config, the publish providers.
 #   ``routes_bot_grants`` -- The Bots the owner ticked for an app (``permissions.bots``).
 #   ``routes_kiro`` -- An app's calls to its approved Kiro operations (``permissions.kiroOperations``).
+#   ``routes_connections`` -- An app's calls to its approved Connection tools (``permissions.connectionCalls``).
 #   ``routes_install`` -- Installing from a local path, updating, and registering an external app.
 #   ``routes_market_install`` -- Installing an app from Kiro Space: prepare, then confirm.
 #   ``routes_market_registry`` -- Kiro Space stores as sources: add, sign in, list, one listing.
@@ -362,6 +366,7 @@ _OWNERS = (
     "kiro_crew.apps.routes_listing",
     "kiro_crew.apps.routes_bot_grants",
     "kiro_crew.apps.routes_kiro",
+    "kiro_crew.apps.routes_connections",
     "kiro_crew.apps.routes_install",
     "kiro_crew.apps.routes_market_install",
     "kiro_crew.apps.routes_market_registry",
@@ -379,15 +384,22 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.apps import connection_call_grants  # noqa: F401
     from kiro_crew.apps import permissions_waiting_note  # noqa: F401
+    from kiro_crew.apps.app_call_plumbing import error_response, read_body  # noqa: F401
     from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS  # noqa: F401
     from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots  # noqa: F401
     from kiro_crew.apps.bridges import (  # noqa: F401
         _prune_stale_app_resources,
         _registration_source,
     )
+    from kiro_crew.apps.connection_calls import (  # noqa: F401
+        ConnectionCallError,
+        audit_connection_call,
+        call_connection_tool,
+        parse_call_body,
+    )
     from kiro_crew.apps.kiro_calls import (  # noqa: F401
-        MAX_REQUEST_BYTES,
         KiroCallError,
         audit_kiro_call,
         call_kiro_operation,
@@ -429,6 +441,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _touch_served_blob,
     )
     from kiro_crew.apps.routes_bot_grants import _not_installed, _view  # noqa: F401
+    from kiro_crew.apps.routes_connections import (  # noqa: F401
+        connection_consent_refusal,
+        handle_connection_call,
+    )
     from kiro_crew.apps.routes_enable import (  # noqa: F401
         _APP_STATE_BOOT,
         _APP_STATE_SEQ_LOCK,
@@ -452,10 +468,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _update_from_registry,
     )
     from kiro_crew.apps.routes_kiro import (  # noqa: F401
-        _KIRO_READ_CHUNK,
         _is_host_owner,
-        _kiro_error,
-        _read_kiro_body,
         handle_kiro_call,
         kiro_caller,
         kiro_consent_refusal,

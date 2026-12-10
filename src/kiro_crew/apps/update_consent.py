@@ -23,6 +23,8 @@ from typing import Any, Iterator
 from kiro_crew.apps.browser_recipes import GRANT_FAMILY as RECIPE_FAMILY
 from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries
 from kiro_crew.apps.chat_launch import ChatLaunch, parse_chat_launch
+from kiro_crew.apps.connection_call_grants import GRANT_FAMILY as CONNECTION_CALLS
+from kiro_crew.apps.connection_call_grants import connection_call_grant_entries
 
 #: Error code an update refused for new consent answers with. The automatic
 #: updater keys its needs-consent note on it; the route returns it unchanged.
@@ -85,8 +87,9 @@ _BOOL_FIELDS = (
     "slack",
 )
 #: ``Permissions`` fields that grant nothing: ``bad_browser_sites``,
-#: ``bad_kiro_operations``, ``bad_browser_recipes`` and ``bad_aws_cli`` only record that
-#: ``browserSites``, ``kiroOperations``, ``browserRecipes`` or ``awsCli`` did not parse,
+#: ``bad_kiro_operations``, ``bad_browser_recipes``, ``bad_aws_cli`` and
+#: ``bad_connection_calls`` only record that ``browserSites``, ``kiroOperations``,
+#: ``browserRecipes``, ``awsCli`` or ``connectionCalls`` did not parse,
 #: and the manifest's validation refuses that.
 _NOT_PERMISSIONS = (
     "bad_browser_sites",
@@ -95,6 +98,7 @@ _NOT_PERMISSIONS = (
     "bad_aws_cli",
     "bad_host_data",
     "bad_harness_requirements",
+    "bad_connection_calls",
 )
 #: ``permissions.memory`` from narrowest to widest.
 _MEMORY_RANK = {"": 0, "app-scoped": 1, "shared": 2}
@@ -155,6 +159,11 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
     old_recipes = set() if old is None else set(browser_recipe_grant_entries(old)[RECIPE_FAMILY])
     if new_recipes - old_recipes:
         widened.append(RECIPE_FAMILY)
+    # ``connectionCalls`` is an object of tool lists; each ``<slug>/<tool>`` is one entry.
+    new_calls = set(connection_call_grant_entries(new)[CONNECTION_CALLS])
+    old_calls = set() if old is None else set(connection_call_grant_entries(old)[CONNECTION_CALLS])
+    if new_calls - old_calls:
+        widened.append(CONNECTION_CALLS)
     new_launch = _launch(_get(new, "chatLaunch"))
     if new_launch is not None and (
         old is None or not new_launch.within(_launch(_get(old, "chatLaunch")))

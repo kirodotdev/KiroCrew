@@ -460,6 +460,11 @@ hidden. A working directory anywhere else in the data home, one that holds ``..`
 ``data_dir`` through a link, or holds or sits in a hidden or read-only leaf, and a host
 that cannot carry the mask, refuse the spawn before anything starts. It adds no backend
 SDK name and no permission.
+
+Level 72 adds ``permissions.connectionCalls``:
+``POST /api/apps/<name>/connections/<slug>/call`` and ``ctx.connection_call`` call the
+Connection tools the owner approved for the app, with the sign-in Crew holds for that
+Connection, which never reaches the app.
 """
 
-APP_SDK_LEVEL = 71
+APP_SDK_LEVEL = 72

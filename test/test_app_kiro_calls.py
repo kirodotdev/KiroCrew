@@ -660,13 +660,15 @@ class _ChunkedContent:
 
 @pytest.mark.asyncio
 async def test_the_route_reads_a_body_that_arrives_in_pieces() -> None:
-    from kiro_crew.apps.routes_kiro import _read_kiro_body
+    from kiro_crew.apps.app_call_plumbing import read_body
 
     request = SimpleNamespace(content=_ChunkedContent([b'{"id":', b' "w-1"}']))
-    assert kiro_calls.parse_json_body(await _read_kiro_body(request)) == {"id": "w-1"}
+    assert kiro_calls.parse_json_body(await read_body(request, kiro_calls.KiroCallError)) == {
+        "id": "w-1"
+    }
     big = _ChunkedContent([b"x" * kiro_calls.MAX_REQUEST_BYTES, b"y"])
     with pytest.raises(kiro_calls.KiroCallError) as err:
-        await _read_kiro_body(SimpleNamespace(content=big))
+        await read_body(SimpleNamespace(content=big), kiro_calls.KiroCallError)
     assert err.value.code == "body_too_large"
 
 
@@ -699,6 +701,30 @@ async def test_the_in_flight_refusal_carries_retry_after(
     )
     assert resp.status == 429 and resp.headers["Retry-After"] == "1"
     assert (await resp.json())["code"] == "too_many_calls" and fake.seen == []
+
+
+@pytest.mark.parametrize("body", [b"null", b" null ", b"[]", b"3", b'"x"'])
+def test_a_body_that_is_not_an_object_is_refused_and_only_an_empty_one_is_empty(
+    body: bytes,
+) -> None:
+    assert kiro_calls.parse_json_body(b"") == {}
+    with pytest.raises(kiro_calls.KiroCallError) as err:
+        kiro_calls.parse_json_body(body)
+    assert (err.value.status, err.value.code) == (400, "invalid_json")
+
+
+@pytest.mark.asyncio
+async def test_the_route_refuses_a_null_body_before_sending(
+    gateway: tuple[TestClient, FakeBff],
+) -> None:
+    client, fake = gateway
+    resp = await client.post(
+        f"/api/apps/{APP}/kiro/GetWidget",
+        data=b"null",
+        headers={"X-Test-Caller": "app", "X-Test-App": APP},
+    )
+    assert resp.status == 400 and (await resp.json())["code"] == "invalid_json"
+    assert fake.seen == []
 
 
 def test_a_body_nested_past_the_parser_is_too_large_not_a_crash() -> None:
