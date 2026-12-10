@@ -30,7 +30,8 @@ _POLICY = "test-policy"
 
 
 @pytest.fixture
-def kas_selectable(monkeypatch):
+def kas_selectable(_floor_monkeypatch):
+    monkeypatch = _floor_monkeypatch
     monkeypatch.setattr(
         backends, "_baseline", {ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE}
     )
@@ -112,9 +113,9 @@ class TestARegisteredPolicy:
     """A build whose chats stay on Kiro CLI moves only its background turns."""
 
     @pytest.fixture(autouse=True)
-    def _chats_stay_on_kiro_cli(self, monkeypatch, kas_selectable):
-        _started(monkeypatch)
-        monkeypatch.setattr(backends, "KIRO_SELECTION_BACKEND", ACP_BACKEND_KIRO)
+    def _chats_stay_on_kiro_cli(self, _floor_monkeypatch, kas_selectable):
+        _started(_floor_monkeypatch)
+        _floor_monkeypatch.setattr(backends, "KIRO_SELECTION_BACKEND", ACP_BACKEND_KIRO)
 
     def test_the_seam_reaches_a_real_load(self, tmp_path):
         background_backend.register_background_backend_policy(_POLICY, _kas_for_kiro_cli)
@@ -154,12 +155,9 @@ class TestARegisteredPolicy:
         assert _manager(cfg)[0]._configured_bg_backend_raw() == ACP_BACKEND_KIRO
 
 
+@pytest.mark.usefixtures("kas_selectable")
 class TestAnUnusableAnswer:
     """The gate's answer wins: a policy can never start a harness it would refuse."""
-
-    @pytest.fixture(autouse=True)
-    def _setup(self, kas_selectable):
-        pass
 
     @pytest.mark.parametrize("answer", ["codex", "no-such-harness", 7])
     def test_an_answer_the_gate_would_refuse_keeps_chats(self, tmp_path, caplog, answer):
@@ -203,3 +201,57 @@ class TestAnUnusableAnswer:
     def test_a_policy_must_be_callable(self):
         with pytest.raises(TypeError):
             background_backend.register_background_backend_policy(_POLICY, "kas")  # type: ignore[arg-type]
+
+
+def _recycling_manager() -> tuple[SessionManager, list[dict]]:
+    """A manager whose providers report a full context, so every recycle replaces one."""
+    calls: list[dict] = []
+    cfg = KiroCrewConfig()
+    cfg.agent.acp_backend = ACP_BACKEND_KIRO
+
+    def factory(*args: object, **kwargs: object) -> AsyncMock:
+        calls.append(dict(kwargs))
+        m = AsyncMock()
+        m.start = AsyncMock()
+        m.shutdown = AsyncMock()
+        m.is_process_alive = lambda: True
+        m.context_usage_pct = lambda: 99.0
+        m.context_usage_unknown = lambda: False
+        m.context_window_tokens = lambda: 0
+        m.has_active_turn = lambda: False
+        m.runtime_info = lambda: (None, None)
+        m.sandbox_mode = cfg.agent.sandbox
+        m.client._pid = None
+        return m
+
+    return SessionManager(cfg, provider_factory=factory), calls
+
+
+@pytest.mark.usefixtures("kas_selectable")
+class TestTheBackendLastsTheSession:
+    """A recycle keeps the backend the background entry was created on."""
+
+    @pytest.mark.asyncio
+    async def test_the_bg_entry_records_and_recycles_on_the_policy_backend(self):
+        background_backend.register_background_backend_policy(_POLICY, _kas_for_kiro_cli)
+        mgr, calls = _recycling_manager()
+        await mgr._background_runtime._ensure_background_single(
+            start_priority=StartPriority.BACKGROUND
+        )
+        assert mgr._sessions["_bg"].backend_override == ACP_BACKEND_KAS
+        await mgr.recycle_background()
+        assert len(calls) == 2
+        assert calls[-1].get("backend_override") == ACP_BACKEND_KAS
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_without_a_policy_the_recycle_is_as_before(self):
+        mgr, calls = _recycling_manager()
+        await mgr._background_runtime._ensure_background_single(
+            start_priority=StartPriority.BACKGROUND
+        )
+        assert mgr._sessions["_bg"].backend_override is None
+        await mgr.recycle_background()
+        assert len(calls) == 2
+        assert "backend_override" not in calls[-1]
+        await mgr.close_all()

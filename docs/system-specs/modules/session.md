@@ -1125,11 +1125,16 @@ stale-backend retire read the background backend through
 a member consolidation key, the provider-backed `_bg` entry) gets it as
 `backend_override` (`_bg_backend_override()`, `None` when it equals the setting),
 which still crosses the one selection gate (harness parity H3). The zero-tool checks
-key on the backend the session actually got, so they are unchanged. Known limit: a factory-built background session keeps the `backend_override` it
-was created with for a successor the allocation builds from it (a sandbox-tier
-re-claim, a compaction restart, a rescued respawn), until the next
-`background_turn` creates the session afresh. The post-start zero-tool check runs
-on that successor as on any other. Dispatch is via
+key on the backend the session actually got, so they are unchanged. A background session keeps the backend it was created on for its whole life: the
+record holds that `backend_override` (`_ensure_background_single` records it for the
+`_bg` entry, `get_or_create` for the others), `recycle_background` builds its
+replacement with it, and every successor the allocation builds from the record (a
+sandbox-tier re-claim, a compaction restart, a rescued respawn, a reset) carries it
+through `allocation_identity`. Known limit: a claim does not compare a live
+session's backend with the override it asks for, so a policy whose answer changes
+moves a key only once that key's session is gone (closed, evicted, or the shared
+`_bg` runtime retired on a backend change). The post-start zero-tool check runs on
+every session as on any other. Dispatch is via
 `_bg_backend_supports_runtime()` — positive membership in
 `_bg_runtime_backends()` — the intersection of `ACP_BACKENDS_ACP_RUNTIME`,
 `ACP_BACKENDS_SESSION_EVICTION` and `selectable_backends()` — never an

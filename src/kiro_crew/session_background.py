@@ -83,6 +83,8 @@ class _BackgroundSessionEntry(Protocol):
     #: The task holding ``semaphore``, as ``_Session.turn_owner`` records it.
     turn_owner: Any
     prompt_count: int
+    #: The ``backend_override`` the entry was created with (``_Session.backend_override``).
+    backend_override: str | None
 
     def adopt_provider(self, provider: LLMProvider) -> None: ...
 
@@ -526,6 +528,9 @@ class BackgroundSessionRuntime:
                             first_turn=self._deps.first_turn_nothing_armed,
                             agent=background_agent,
                         )
+                        # Recorded as ``get_or_create`` records it, so a recycle and
+                        # every successor (``allocation_identity``) keep this backend.
+                        sess.backend_override = override
                         self._owner._sessions[background_key] = sess
                         self._owner._advance_session_generation(background_key)
                         try:
@@ -1353,10 +1358,20 @@ class BackgroundSessionRuntime:
             await self._owner._start_sem.acquire(StartPriority.BACKGROUND)
             try:
                 try:
-                    replacement = self._owner._provider_factory(
-                        background_key,
-                        agent=background_agent,
-                    )
+                    # The backend the entry was created with: a background backend
+                    # policy's answer must outlive the recycle, as it does a reset.
+                    override = getattr(session, "backend_override", None)
+                    if isinstance(override, str):
+                        replacement = self._owner._provider_factory(
+                            background_key,
+                            agent=background_agent,
+                            backend_override=override,
+                        )
+                    else:
+                        replacement = self._owner._provider_factory(
+                            background_key,
+                            agent=background_agent,
+                        )
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )
