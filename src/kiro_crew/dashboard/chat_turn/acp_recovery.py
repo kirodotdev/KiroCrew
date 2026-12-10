@@ -883,15 +883,13 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # No tokens streamed (guarded in _run_chat's elif), so no chunk message exists;
     # strip defensively before re-queue all the same.
     slot.purge_chunks()
-    if _should_suppress_requeue(slot):
-        # A Stop still resolving ends the episode, so its count goes too.
-        slot._turn_retries = {}
-    elif _stop_pressed(turn):
-        # Resolved Stop: skip the "retrying" card the post-backoff re-read
-        # would only withdraw (see _on_process_died). This ends the
-        # turn with no requeue, so it owes the same per-turn budget refresh
-        # as the post-backoff drop arm below: the attempt counted above
-        # would otherwise shorten the next turn's ladder.
+    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+        # A Stop still resolving, or one already resolved: skip the "retrying"
+        # card the post-backoff re-read would only withdraw (see
+        # _on_process_died). This ends the turn with no requeue, so it owes
+        # the same per-turn budget refresh as the post-backoff drop arm below:
+        # the attempts counted above would otherwise shorten the next turn's
+        # ladder and keep its fallback walk mid-chain.
         slot._transient_5xx_retries = 0
         slot._turn_retries = {}
         slot._infra_retries = 0
