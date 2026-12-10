@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import sandbox_startup_seals as seals
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -143,7 +144,7 @@ def test_site_dir_targets_list_existing_directories_in_both_spellings(monkeypatc
     real_dir = tmp_path / "real-site"
     real_dir.mkdir()
     link = tmp_path / "link-site"
-    link.symlink_to(real_dir, target_is_directory=True)
+    make_dir_link(link, real_dir)
     missing = tmp_path / "missing-site"
     monkeypatch.setattr(seals, "_gateway_site_dirs", lambda: [str(link), str(missing)])
     monkeypatch.setattr(seals, "_ensure_enabled_user_site", lambda: None)
@@ -235,7 +236,7 @@ def test_gateway_site_root_through_a_link_lists_both_spellings(monkeypatch, tmp_
     real_dir = tmp_path / "real-gateway-site"
     real_dir.mkdir()
     link = tmp_path / "gateway-site"
-    link.symlink_to(real_dir, target_is_directory=True)
+    make_dir_link(link, real_dir)
     _point_gateway_site_at(monkeypatch, link)
     assert seals._resolved_gateway_site_targets() == (str(link), os.path.realpath(real_dir))
 
