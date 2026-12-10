@@ -12,10 +12,12 @@ and its rules are :mod:`kiro_crew.apps.app_owned_skills`.
   skill on or off.
 * ``DELETE /api/apps/{name}/skills/{slug}`` removes it.
 
-One caller is admitted: an app token whose verified claim is exactly ``{name}``. Any
-other caller (a dashboard session, the internal secret, another app) gets 404, so the
-route names nothing to them; the owner manages these skills through the skills page
-and its pending queue. The app is then refused 403 ``skills_permission_required``
+One caller is admitted: an app token whose verified claim is exactly ``{name}``. A
+dashboard session, the internal secret, and another app's token that declared the path
+in ``permissions.api`` get 404, so the route names nothing to them; another app's token
+that did not declare it is refused 403 ``app_permission_not_declared`` by the scope gate
+before it gets here. The owner manages these skills through the skills page and its
+pending queue. The app is then refused 403 ``skills_permission_required``
 unless its live manifest declares the permission and the owner's enable stands.
 
 The path sits in the app's own namespace (``token_auth_app_scope._app_owns_path``), so

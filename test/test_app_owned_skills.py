@@ -487,6 +487,38 @@ async def test_every_caller_but_the_apps_own_token_gets_404(
     assert all(r["outcome"] == "denied" for r in rows.api)
 
 
+def test_another_apps_token_is_stopped_first_by_the_permissions_api_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another app's token never reaches the handler's 404 unless it declared the path.
+
+    The scope gate runs before any route: the app's own token passes through its own
+    ``/api/apps/<name>`` namespace, another app's is refused ``403
+    app_permission_not_declared``. One that declared the path passes the gate and gets
+    the handler's 404 (``test_every_caller_but_the_apps_own_token_gets_404``).
+    """
+    from kiro_crew.dashboard import app_scope_refusal, token_auth_app_scope
+
+    path = f"/api/apps/{APP}/skills"
+    monkeypatch.setattr(token_auth_app_scope, "_app_api_allowlist", lambda _name: ())
+    assert token_auth_app_scope.app_token_path_allowed(APP, path) is True
+    assert token_auth_app_scope.app_token_path_allowed(APP, f"{path}/weekly") is True
+    assert token_auth_app_scope.app_token_path_allowed(OTHER, path) is False
+    assert token_auth_app_scope.app_token_path_allowed(OTHER, f"{path}/weekly") is False
+    refusal = app_scope_refusal.scope_refusal(
+        OTHER,
+        OTHER,
+        path,
+        pending_approval=(),
+        declared=False,
+        enabled=True,
+        approval_delay_secs=0,
+    )
+    assert refusal.code == app_scope_refusal.NOT_DECLARED
+    monkeypatch.setattr(token_auth_app_scope, "_app_api_allowlist", lambda _name: (path,))
+    assert token_auth_app_scope.app_token_path_allowed(OTHER, path) is True
+
+
 @pytest.mark.asyncio
 async def test_an_app_without_the_grant_gets_403(client: TestClient) -> None:
     resp = await client.get(f"/api/apps/{OTHER}/skills", headers=_as(OTHER))

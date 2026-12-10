@@ -2179,8 +2179,11 @@ owner dismissed the last candidate; cleared by the app's next write) or `live`;
 `hash` is the sha256 of the head body (the candidate when one waits, else the live
 body) and is the `base_hash` the next `PUT` must send; `liveHash` is the approved
 body's, or `null`. One caller is admitted: an app token whose verified claim
-(`artifacts_parts.route_plumbing.creating_app`) is exactly `{name}`. Every other caller,
-the owner's dashboard and the internal secret included, gets `404`. The app is then
+(`artifacts_parts.route_plumbing.creating_app`) is exactly `{name}`. The owner's
+dashboard and the internal secret get `404`. Another app's token is first refused
+`403 app_permission_not_declared` by the `permissions.api` scope gate
+(`token_auth_app_scope`), which runs before any route; one that declared the path gets the
+handler's `404`. The app is then
 refused `403 skills_permission_required` without the grant. Refusals carry
 `{code, error}`: `invalid_slug`, `invalid_json`, `content_required`,
 `content_not_encodable`, `base_hash_required`, `enabled_required` (400);

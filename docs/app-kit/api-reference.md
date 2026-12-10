@@ -3469,8 +3469,10 @@ your own tree instead.
 Level 93. Skills your app writes for the person, such as a procedure they set up in your
 UI, that their agents then follow. Declare [`permissions.skills`](manifest-reference.md)
 as `"own"`; the trust prompt shows it. Call the routes with your app token (the one your
-backend and pages already hold) and your own app name; any other caller gets `404`, and
-without the declaration and the owner's enable you get `403`
+backend and pages already hold) and your own app name. Another app's token is refused
+`403 app_permission_not_declared` by the [`permissions.api`](manifest-reference.md) check
+unless it declared the path, and gets `404` even then; the owner's dashboard gets `404`.
+Without the declaration and the owner's enable you get `403`
 `skills_permission_required`.
 
 | Method | Path | Body |
