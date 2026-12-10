@@ -234,7 +234,9 @@ def _run_git(
     the one whose error the caller reads. A scan that fails reads as exit 128 with
     the scan's one-line error as stderr; ``scan_git_stderr`` asks instead for the
     scan git's own stderr when that git refused the listing, which is how a caller
-    that classifies git's reason gets git's whole line rather than a clipped one.
+    that classifies git's reason gets git's whole line rather than a clipped one. A
+    scan the sandbox launcher refused raises :exc:`SandboxUnavailable`, as the real
+    call's own launcher refusal does.
 
     Routed through the ``sandboxed_spawn_argv`` chokepoint, matching
     ``git_coord.py``'s treatment of agent-influenced git: the repository is
@@ -269,6 +271,11 @@ def _run_git(
             cwd, spawn_argv=sandboxed_spawn_argv, mode=_SANDBOX_MODE, env=env
         )
     except ConfigHookScanError as exc:
+        # The scan is the first sandboxed spawn, so a launcher that cannot confine git stops
+        # it before the real call: that is answered as the real call's own refusal is, below.
+        launcher_failure = _launcher_failure_line(exc.git_stderr or "")
+        if launcher_failure:
+            raise SandboxUnavailable(launcher_failure) from exc
         own = exc.git_stderr if scan_git_stderr else None
         return subprocess.CompletedProcess(["git", *args], 128, "", own or f"fatal: {exc}")
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in (scan path)
