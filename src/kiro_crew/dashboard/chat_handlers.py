@@ -363,6 +363,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _pin_row_field,
     _push_live_effort,
     _restart_for_approve_for_me,
+    _workflow_launch_field,
     _write_session_switch,
     api_chat_slot_approve_for_me,
     api_chat_slot_auto_mode,
