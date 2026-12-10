@@ -121,6 +121,7 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.kas_workflows.chat import is_chat_session_key as kas_is_chat_session_key
+from kiro_crew.kas_workflows.chat import note_workflow_chat as note_kas_workflow_chat
 from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
 from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
@@ -530,6 +531,8 @@ async def load_session(
     parking: dict[str, Any] | None = None
     # The native memory policy the load actually asks KAS for; "" states none.
     sent_kas_memory_mode = ""
+    # Whether this load asks KAS for the workflow surface (KAS only).
+    kas_workflows_on = False
     if self._acp_backend == ACP_BACKEND_KAS:
         kas_extras = await self._kas_custom_agents(
             active_agent,
@@ -768,6 +771,8 @@ async def load_session(
         if "modes" not in resp and self.acp_backend not in ACP_BACKENDS_LOAD_WITHOUT_MODES:
             raise AcpRuntimeError(f"{restore_method} did not resume session {resume_sid}: {resp}")
         loaded_session_id = resume_sid
+        if kas_workflows_on:
+            note_kas_workflow_chat(session_key, resume_sid)
     except AcpFrameTooLarge as exc:
         exc.session_start_failed = True
         raise

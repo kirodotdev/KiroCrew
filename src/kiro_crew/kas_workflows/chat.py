@@ -120,11 +120,11 @@ def _chat_id(session_key: str) -> str:
 async def wants_workflows(session_key: str) -> bool:
     """Whether a KAS session owned by *session_key* starts with workflows on.
 
-    Also records the answer for :func:`has_kas_workflows`, so Crew's own
-    workflow tool knows which chats' models hold KAS's instead. Async because
-    the config fallback reads disk: the caller is on the event loop, inside a
-    session start. A session that starts while the gateway installs the router's
-    turn starter waits for that install first (:func:`note_dashboard_wiring`).
+    A chat it answers no for is forgotten by :func:`has_kas_workflows`; a yes is
+    recorded by the start once KAS accepted the session (:func:`note_workflow_chat`).
+    Async because the config fallback reads disk: the caller is on the event loop,
+    inside a session start. A session that starts while the gateway installs the
+    router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
     """
     if not is_chat_session_key(session_key):
         return False
@@ -132,29 +132,51 @@ async def wants_workflows(session_key: str) -> bool:
     if wiring is not None and not wiring.done():
         await asyncio.wait({wiring})
     enabled = await asyncio.to_thread(chat_workflows_enabled)
-    chat_id = _chat_id(session_key)
-    if enabled:
-        _ENABLED_CHATS.pop(chat_id, None)
-        _ENABLED_CHATS[chat_id] = None
-        while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
-            _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
-    else:
-        _ENABLED_CHATS.pop(chat_id, None)
+    if not enabled:
+        _ENABLED_CHATS.pop(_chat_id(session_key), None)
     return enabled
 
 
-def has_kas_workflows(session_key: str) -> bool:
-    """Whether *session_key*'s current KAS session was started with workflows on.
+def note_workflow_chat(session_key: str, session_id: str) -> None:
+    """Record that *session_key*'s chat now runs on KAS session *session_id*, with workflows on.
 
-    In memory, by design: a gateway restart starts every chat's session again,
-    and that start records the answer anew.
+    Called by a session start or load once KAS accepted a frame that turned them on.
     """
-    return bool(session_key) and _chat_id(session_key) in _ENABLED_CHATS
+    chat_id = _chat_id(session_key)
+    _ENABLED_CHATS.pop(chat_id, None)
+    _ENABLED_CHATS[chat_id] = _session_key_of(session_id)
+    while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
+        _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
 
 
-#: Insertion-ordered set (dict keys) of chats whose session has the surface on.
-_ENABLED_CHATS: dict[str, None] = {}
+def has_kas_workflows(session_key: str, provider: Any) -> bool:
+    """Whether *provider*, *session_key*'s live session, has KAS's workflow tools.
+
+    True only while it runs on a harness that brings the engine (``session_binding``)
+    as the very session the chat was last started or loaded on with workflows on, so a
+    chat moved to another harness or onto another session answers no. In memory, by
+    design: a gateway restart starts every chat's session again, and that start
+    records the answer anew.
+    """
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    binding = session_binding(provider)
+    if binding is None or not session_key:
+        return False
+    return _ENABLED_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
+
+
+#: Chats whose session was started or loaded with the surface on (insertion-ordered,
+#: bounded), each with the digest of that KAS session's id.
+_ENABLED_CHATS: dict[str, str] = {}
 _MAX_ENABLED_CHATS = 1024
+
+
+def _session_key_of(session_id: str) -> str:
+    """A fixed-size key for *session_id*: the engine's id is kept by its digest, never whole."""
+    import hashlib
+
+    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()
 
 
 #: KAS's chat-pool workflow tools. A custom agent's ``tools`` allowlist filters
@@ -341,6 +363,7 @@ __all__ = [
     "dashboard_wired",
     "has_kas_workflows",
     "note_dashboard_wiring",
+    "note_workflow_chat",
     "is_chat_session_key",
     "runs_since",
     "wants_workflows",

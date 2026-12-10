@@ -707,7 +707,7 @@ async def api_workflow_author(request: web.Request) -> web.Response:
     intent = intent.strip()
     if not intent:
         return web.json_response({"error": "intent is required"}, status=400)
-    redirect = _kas_chat_redirect(request)
+    redirect = await _kas_chat_redirect(request)
     if redirect is not None:
         return redirect
     author = request.headers.get("X-Session-Key", "")
@@ -855,7 +855,7 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     source = body.get("source", "")
     if not isinstance(source, str) or not source.strip():
         return web.json_response({"error": "source is required"}, status=400)
-    redirect = _kas_chat_redirect(request)
+    redirect = await _kas_chat_redirect(request)
     if redirect is not None:
         return redirect
     # ``_opt_int``, not a bare int check: JSON ``true``/``false`` arrive as a
@@ -911,18 +911,31 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     return web.json_response(_redact_obj(out), status=status)
 
 
-def _kas_chat_redirect(request: web.Request) -> web.Response | None:
+async def _kas_chat_redirect(request: web.Request) -> web.Response | None:
     """Refuse a NEW Crew script from a chat whose model holds KAS's run_workflow.
 
     Two engines offered to one model is the confusion ``agent.kas_workflows``
-    exists to end: in such a chat a new workflow is a KAS run. Only authoring is
-    refused -- a saved Crew workflow (``/definitions/{ref}/run``) still runs. The
-    header only ever narrows what its caller may do, so a forged one refuses
-    nobody but the forger.
+    exists to end: in such a chat a new workflow is a KAS run. The model holds it
+    while the chat's live session is the KAS session started or loaded with the
+    workflow tools (``has_kas_workflows``) and the switch is still on; otherwise the
+    new workflow is Crew's own, as on main. Only authoring is refused -- a saved
+    Crew workflow (``/definitions/{ref}/run``) still runs. The header only ever
+    narrows what its caller may do, so a forged one refuses nobody but the forger.
     """
-    from kiro_crew.kas_workflows.chat import AUTHOR_REDIRECT, has_kas_workflows
+    from kiro_crew.kas_workflows.chat import (
+        AUTHOR_REDIRECT,
+        chat_workflows_enabled,
+        has_kas_workflows,
+    )
 
-    if not has_kas_workflows(request.headers.get("X-Session-Key", "")):
+    session_key = request.headers.get("X-Session-Key", "")
+    state = request.app.get("state")
+    sessions = getattr(state, "sessions", None)
+    provider = sessions.get_provider(session_key) if session_key and sessions is not None else None
+    if not has_kas_workflows(session_key, provider):
+        return None
+    # The switch's fallback reads config.json: off the loop.
+    if not await asyncio.to_thread(chat_workflows_enabled):
         return None
     return web.json_response(
         {"error": AUTHOR_REDIRECT, "code": "kas_workflows_in_chat"}, status=409
@@ -965,7 +978,7 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     intent = intent.strip()
     if not intent:
         return web.json_response({"error": "intent is required"}, status=400)
-    redirect = _kas_chat_redirect(request)
+    redirect = await _kas_chat_redirect(request)
     if redirect is not None:
         return redirect
     # ``_opt_int``, not a bare int check: JSON ``true``/``false`` arrive as a

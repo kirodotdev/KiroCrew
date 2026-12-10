@@ -916,6 +916,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         "activity_event", {"slot": slot.key, "kind": "status", "text": "Creating session…"}
     )
     _person_turn = _is_person_turn(turn)
+    # Not at module top, so the server import loads no router module (the opt-in
+    # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a worker
+    # thread after the bind (``workflow_startup._install_kas_workflow_hooks``); a turn
+    # that runs first, or a process with no gateway, imports it here.
+    from kiro_crew.kas_workflows.router import KasWorkflowRouter
+    from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
+
     # The live session settled before the claim: model picks, owed resets, the Kiro
     # account check, the context cap and the hook projection checks.
     default_model = (
@@ -928,6 +935,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             crew_alias=crew_alias,
             agent_model=agent_model,
             is_slash=is_slash,
+            observes_a_run=not is_slash and is_kas_observe_turn(message),
             is_person=_person_turn,
             require_binding=functools.partial(_require_current_binding, turn),
         )
@@ -1309,13 +1317,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
-    # Not at module top, so the server import loads no router module (the opt-in
-    # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a worker
-    # thread after the bind (``workflow_startup._install_kas_workflow_hooks``); a turn
-    # that runs first, or a process with no gateway, imports it here.
-    from kiro_crew.kas_workflows.router import KasWorkflowRouter
-    from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
-
     # A KAS workflow reconnect message (kiro_crew.kas_workflows.router) is the
     # other post-claim turn that dispatches no prompt: it reattaches the chat's
     # runs on the claimed session itself, so it is answered only here.

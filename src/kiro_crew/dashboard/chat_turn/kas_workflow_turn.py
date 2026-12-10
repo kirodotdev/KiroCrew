@@ -1,11 +1,19 @@
-"""A dashboard turn's Kiro Workflows phase once it holds its session (``_turn_kas_workflows``)."""
+"""A dashboard turn's Kiro Workflows steps: the phase once it holds its session
+(``_turn_kas_workflows``), and the check before its claim on a session that has
+workflow tools a start would leave off (``_kas_workflows_outlive_the_switch``)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
+    from kiro_crew.dashboard.chat_runner import (
+        DashboardState,
+        KiroCrewConfig,
+        kas_workflows_enabled,
+        logger,
+    )
     from kiro_crew.dashboard.chat_turn.kas_step_mode import (
         _kas_step_identity_reader,
         _kas_step_mode_reader,
@@ -101,3 +109,20 @@ async def _turn_kas_workflows(
         except Exception:  # noqa: BLE001 -- never costs the turn
             logger.debug("KAS workflow reattach not scheduled", exc_info=True)
     return None
+
+
+async def _kas_workflows_outlive_the_switch(state: DashboardState, session_key: str) -> bool:
+    """Whether *session_key*'s live session has Kiro Agent's workflow tools a start would not get.
+
+    True when that session is the Kiro Agent session the chat was started or loaded on
+    with them (``has_kas_workflows``) and a session start now leaves them off
+    (``chat_workflows_enabled``). Kiro Agent reads the setting only when a session
+    starts or loads, so such a session keeps ``run_workflow`` until it is reset. The
+    switch is read only for such a session, so a chat on another harness awaits nothing.
+    """
+    from kiro_crew.kas_workflows.chat import chat_workflows_enabled, has_kas_workflows
+
+    if not has_kas_workflows(session_key, state.sessions.get_provider(session_key)):
+        return False
+    # The switch's fallback reads config.json: off the loop.
+    return not await asyncio.to_thread(chat_workflows_enabled)

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from kas_workflow_helpers import ChatProvider, FakeRuntime
 
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.runtime import AcpRuntime
@@ -89,13 +90,15 @@ async def test_an_opted_in_chat_resumes_with_workflows_on_beside_its_agents(monk
     assert params["_meta"]["kiro"]["customAgents"] == [
         {"id": "kirocrew", "prompt": "p", "tools": list(chat.WORKFLOW_CHAT_TOOLS)}
     ]
-    assert chat.has_kas_workflows("chat-abc")
-    assert chat.has_kas_workflows("dashboard:chat-abc")
+    # The chat is recorded as running on that very session with the tools.
+    assert chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+    assert chat.has_kas_workflows("dashboard:chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+    assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-2"))
 
 
 @pytest.mark.asyncio
 async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypatch):
-    chat._ENABLED_CHATS["chat-abc"] = None
+    chat.note_workflow_chat("chat-abc", "sid-1")
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
@@ -105,7 +108,7 @@ async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypa
     # still names no workflow tools.
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
     assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
-    assert not chat.has_kas_workflows("chat-abc")
+    assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
 
 
 def test_workflow_tools_join_only_the_active_agents_list_without_mutating_it():
@@ -136,7 +139,7 @@ async def test_only_a_dashboard_chat_gets_the_surface(monkeypatch, session_key):
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key=session_key)
     assert _workflows_meta(sent[0][1]) is None
-    assert not chat.has_kas_workflows(session_key)
+    assert not chat.has_kas_workflows(session_key, ChatProvider(FakeRuntime(), "sid-1"))
 
 
 @pytest.mark.asyncio
@@ -180,33 +183,53 @@ def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():
     }
 
 
-def test_enabled_chats_stay_bounded(monkeypatch):
+@pytest.mark.asyncio
+async def test_enabled_chats_stay_bounded(monkeypatch):
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
+    rt, _sent = _kas_runtime(monkeypatch)
     for n in range(3):
-        asyncio.run(chat.wants_workflows(f"chat-{n}"))
+        await rt.load_session(
+            "", f"sid-{n}", cwd="/work", agent="kirocrew", session_key=f"chat-{n}"
+        )
     assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
 
 
 # ── Crew's own workflow tool in such a chat ──
 
 
-def _request(session_key: str):
+class _Sessions:
+    def __init__(self, providers: dict):
+        self.providers = providers
+
+    def get_provider(self, key):
+        return self.providers.get(key)
+
+
+def _request(session_key: str, sessions: _Sessions):
+    from aiohttp import web
+
+    app = web.Application()
+    app["state"] = MagicMock(sessions=sessions)
     headers = {"X-Session-Key": session_key} if session_key else {}
-    return make_mocked_request("POST", "/api/workflows/run_intent", headers=headers)
+    return make_mocked_request("POST", "/api/workflows/run_intent", headers=headers, app=app)
 
 
-def test_crew_authoring_is_redirected_only_in_a_chat_with_the_surface():
+@pytest.mark.asyncio
+async def test_crew_authoring_is_redirected_only_in_a_chat_with_the_surface(monkeypatch):
     from kiro_crew.dashboard.handlers.workflows import _kas_chat_redirect
 
-    chat._ENABLED_CHATS["chat-abc"] = None
-    refused = _kas_chat_redirect(_request("chat-abc"))
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    chat.note_workflow_chat("dashboard:chat-abc", "sid-1")
+    live = ChatProvider(FakeRuntime(), "sid-1")
+    sessions = _Sessions({"chat-abc": live, "dashboard:chat-abc": live})
+    refused = await _kas_chat_redirect(_request("chat-abc", sessions))
     assert refused is not None and refused.status == 409
     assert b"run_workflow" in refused.body and b"kas_workflows_in_chat" in refused.body
     # The MCP stub names the chat with the dashboard: prefix; same chat.
-    assert _kas_chat_redirect(_request("dashboard:chat-abc")) is not None
-    assert _kas_chat_redirect(_request("chat-other")) is None
-    assert _kas_chat_redirect(_request("")) is None
+    assert await _kas_chat_redirect(_request("dashboard:chat-abc", sessions)) is not None
+    assert await _kas_chat_redirect(_request("chat-other", sessions)) is None
+    assert await _kas_chat_redirect(_request("", sessions)) is None
 
 
 # ── The config that turns it on ──

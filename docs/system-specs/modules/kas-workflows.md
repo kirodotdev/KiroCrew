@@ -149,6 +149,14 @@ nobody watches.
   and keeps it on a load that states none, so a load that said nothing would bring a
   session started with workflows on back with them on, after a gateway restart too.
   Kiro Crew keeps no record of its own. Other sessions carry no workflow key.
+- KAS reads the setting only when a session starts or loads, so a live session keeps
+  the surface after the switch goes off. The chat's next turn resets it before its
+  claim (row 4 of "On the live session before the claim", below), and the turn runs
+  on a session started without the surface. The turn that was running when the
+  switch went off keeps the surface to its end. A run's own end turn is not reset,
+  since it reads the summary KAS posted on that session; the reset lands on the turn
+  after it. A run still working on the reset session loses the KAS process that
+  drives it and is held as interrupted, with its reads and Stop open.
 - On every other harness the session request is the one it would be without
   workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
 
@@ -459,6 +467,16 @@ with no options is answered with free text. Either way a question waits for a pe
 in every approval mode: picking an answer is not an allow. A question nobody answers
 is answered as `answered` with text saying so, since KAS reads any other reply as
 "move on".
+
+A question offering an answer the display redaction would change (a credential it
+masks or a flagged URL, `security.refuses`) is not put to a person, as the chat's own
+question path does not put it (`dashboard/chat_turn/elicitation_prompt.py`): what the
+person picked would not be what goes back as their answer. It is read on each
+option's title and sub-option titles on `_kiro/userInput` and each option's name on
+the bridge (`asks.offers_a_tainted_answer`), answered "no answer" in its own shape
+with one `tainted_value` row, and neither held nor announced. The question's text and
+the descriptions are shown redacted. On the bridge an option whose label repeats an
+earlier one is dropped, so each label the person can pick names one option.
 
 ### Reads and controls
 
@@ -860,7 +878,11 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
 - The rewind, edit-resend and regenerate routes refuse with the rewind guard's 409
   (below) before they change anything, and Kiro Crew's own workflow authoring routes
   refuse a chat whose model holds KAS's `run_workflow` (409 `kas_workflows_in_chat`,
-  `chat.AUTHOR_REDIRECT`).
+  `chat.AUTHOR_REDIRECT`). The model holds it while the switch is on and the chat's
+  live session is the Kiro Agent session that was last started or loaded with the
+  workflow tools (`chat.has_kas_workflows`, recorded by that start as the session id's
+  digest, `chat.note_workflow_chat`). With the switch off, on another harness or on
+  another session, those routes start Kiro Crew's own workflow, as main does.
 
 ### A launch and the background start
 
@@ -903,7 +925,7 @@ same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
 | 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat. While a turn holds the chat, read by `_live_session_stale` for row 3 |
 | 2 | Commits a pending session-control model pick and saves it (`apply_pending_model_pick`, `save_slot_off_loop`), setting the session reset when the model changed | The same function on an idle chat. While a turn holds the chat, a pending pick is an owed teardown (`_owed_teardown_stops_session`) |
 | 3 | Sets the session reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat. While a turn holds the chat, the same check (`_live_session_off_chat`) read by `_live_session_stale`, which changes nothing; a session it finds is the no-session refusal |
-| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`) | As row 3 |
+| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`), and for the Kiro Agent session the chat was started or loaded on with the workflow tools once the switch is off (`_kas_workflows_outlive_the_switch`), except on a run's end turn | As row 3 for the harness and the agent. The workflow tools check runs only in the settle of an idle chat, where the switch is on, since the gate refuses a launch with it off |
 | 5 | Lands a model pick deferred from a running turn, live or by setting the session reset (`apply_deferred_model_switch`) | The same function on an idle chat. While a turn holds the chat, the deferred pick lands at that turn's end, so it is an owed teardown and the launch gets the no-session refusal |
 | 6 | Consumes the owed reset (`_consume_pending_reset`) | The same function on an idle chat. While a turn holds the chat it is not consumed, and an owed one is the refusal of `_owed_teardown_stops_launch` |
 | 7 | Runs the Kiro account check (`_retire_sessions_on_identity_change`) | The same function on an idle chat, and the check by itself while a turn holds the chat |

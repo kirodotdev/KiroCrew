@@ -2,7 +2,8 @@
 
 :func:`_settle_live_session` holds those steps in the turn's order: a model pick the
 chat owes is committed, a session started on another model than the one the chat
-inherits, on another harness or on another agent gets the session reset, a model
+inherits, on another harness or on another agent, or a Kiro Agent session with workflow
+tools a start would leave off, gets the session reset, a model
 pick deferred from a running turn lands, the owed reset is consumed, a session on a
 previous Kiro account is retired, the chat of a goal agent or dispatched worker over
 its context mark is trimmed, a session whose agent batch auto-approves what a
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.account_identity import _retire_sessions_on_identity_change
     from kiro_crew.dashboard.chat_turn.context_cap import _cap_conductor_context
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _kas_workflows_outlive_the_switch
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _inherited_default_model,
         _live_session_off_slot_agent,
@@ -65,6 +67,7 @@ async def _settle_live_session(
     crew_alias: str,
     agent_model: str,
     is_slash: bool,
+    observes_a_run: bool,
     is_person: bool,
     require_binding: Callable[[], None],
 ) -> _LiveSessionSettle:
@@ -73,10 +76,11 @@ async def _settle_live_session(
     The caller holds ``slot_switch_session_lock(session_key)``. *kiro_agent*,
     *crew_alias* and *agent_model* are the resolved bindings' agent, canonical crew
     identity and default model, *cfg* the loaded config (None when unreadable),
-    *is_slash* whether the message is a slash command and *is_person* whether a person
-    sent it here (``_is_person_turn``). *require_binding* raises when the chat's
-    bindings changed during the awaits; it runs after the Kiro account check, before
-    the context cap.
+    *is_slash* whether the message is a slash command, *observes_a_run* whether it is a
+    run's end turn, which reads what Kiro Agent posted on the live session, and
+    *is_person* whether a person sent it here (``_is_person_turn``). *require_binding*
+    raises when the chat's bindings changed during the awaits; it runs after the Kiro
+    account check, before the context cap.
     """
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
@@ -144,6 +148,12 @@ async def _settle_live_session(
     if _live_session_off_chat(
         state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
     ):
+        arm_model_switch_reset(state, slot)
+    # So does a Kiro Agent session started or loaded with the workflow tools once the
+    # switch is off, so the chat's model loses run_workflow from this turn on. A run's
+    # end turn is left alone: it reads the summary Kiro Agent posted on this session,
+    # and the reset lands on the turn after it.
+    if not observes_a_run and await _kas_workflows_outlive_the_switch(state, session_key):
         arm_model_switch_reset(state, slot)
     # A model pick the picker took while a turn ran on this session, not yet
     # landed: normally the end of that turn lands it (``_end_turn_tail``), and

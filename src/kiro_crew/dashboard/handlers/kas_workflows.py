@@ -942,6 +942,7 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
             crew_alias=resolved.crew_alias,
             agent_model=resolved.agent_model,
             is_slash=False,
+            observes_a_run=False,
             # The dashboard owner's own act, as the route's claim marks it.
             is_person=True,
             require_binding=require_binding,

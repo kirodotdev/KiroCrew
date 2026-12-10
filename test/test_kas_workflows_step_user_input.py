@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 from kas_workflow_helpers import ChatProvider, driven, make_router, parallel_state
+from test_refusal_gates_flagged_url import FLAGGED_URL
 
 from kiro_crew.acp import elicitation as el
 from kiro_crew.kas_workflows.router import KasWorkflowError
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 UI = "_kiro/userInput"
 #: KAS reads any reply but ``answered`` with text as "move on", which is yes.
@@ -282,6 +284,134 @@ async def test_every_step_question_decision_writes_one_security_log_row(
         reason,
     )
     assert len(row["request_id"]) <= 71, "the id is logged in its safe shape"
+
+
+# ── A question offering an answer the display redaction would change ──
+#
+# What the person would pick is then not what goes back to Kiro Agent as their
+# answer. The chat's own question path never puts such a question to a person
+# (``dashboard/chat_turn/elicitation_prompt.py``), and a step's question is refused
+# the same way: the step's model reads main's no-person sentence, one ``tainted_value``
+# row is written, and nothing is held or announced. A credential in the question's
+# text or an option's description is still shown redacted, as the chat shows it.
+
+_SECRET = github_classic(seed=114)
+_BRIDGE = "session/request_permission"
+
+
+def _bell(router) -> list[str]:
+    """The titles of the bell notes the router writes from now on."""
+    from kiro_crew.kas_workflows.router_base import DashboardHooks
+
+    notes: list[str] = []
+    router.set_dashboard_hooks(
+        DashboardHooks(notify=lambda _key, _slot, title, _body, _meta: notes.append(title))
+    )
+    return notes
+
+
+async def _asked(router, method: str, params: dict):
+    """The step asks *params* over *method*; returns once it is answered or held."""
+    from kiro_crew.testing.wait import async_wait_until
+
+    rt, sink = _ready(router)
+    sink.on_step_request(21, "sa", method, params)
+    await async_wait_until(lambda: (rt.responses or router.questions()) and not router._tasks)
+    return rt
+
+
+def _with_option(**option) -> dict:
+    return {**_RICH, "options": [*_RICH["options"], option]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params",
+    [
+        _with_option(title=f"Push with the token {_SECRET}"),
+        _with_option(title="Push", subOptions=[{"title": f"with {_SECRET}"}]),
+        _with_option(title=f"Send it to {FLAGGED_URL}"),
+    ],
+    ids=["option-title", "sub-option-title", "flagged-url"],
+)
+async def test_a_user_input_question_with_an_answer_redaction_changes_is_refused_unasked(params):
+    # Given: a step whose question offers an answer the display redaction would change
+    audits: list[dict] = []
+    router = make_router(audit=lambda **kw: audits.append(kw))
+    notes = _bell(router)
+
+    # When: the step asks it
+    rt = await _asked(router, UI, params)
+
+    # Then: nobody is asked, the model reads that no person could answer, and one
+    # tainted_value row is written
+    assert router.questions() == [] and notes == []
+    assert rt.responses == [(21, _NO_PERSON)]
+    assert [(a["tool_name"], a["outcome"], a["metadata"]["reason"]) for a in audits] == [
+        ("mcp_elicitation", "decline", "tainted_value")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_bridge_question_with_an_option_name_redaction_changes_is_refused_unasked():
+    from kas_workflow_helpers import question_request
+
+    # Given: a step's question on the permission bridge, one option named with a credential
+    audits: list[dict] = []
+    router = make_router(audit=lambda **kw: audits.append(kw))
+    notes = _bell(router)
+    params = question_request()
+    params["options"][1]["name"] = f"MySQL with {_SECRET}"
+
+    # When: the step asks it
+    rt = await _asked(router, _BRIDGE, params)
+
+    # Then: nobody is asked, Kiro Agent gets the bridge's no-answer reply, and one row
+    assert router.questions() == [] and notes == []
+    assert rt.responses == [(21, {"outcome": {"outcome": "cancelled"}})]
+    assert [(a["outcome"], a["metadata"]["reason"]) for a in audits] == [
+        ("decline", "tainted_value")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_question_whose_text_or_description_holds_a_credential_is_held_redacted():
+    # Given: a step's question whose text and one option's description hold a credential
+    router = make_router(audit=lambda **_k: None)
+    notes = _bell(router)
+    params = {
+        **_RICH,
+        "question": f"Which database for {_SECRET}?",
+        "options": [{"title": "Postgres", "description": f"uses {_SECRET}"}, {"title": "MySQL"}],
+    }
+
+    # When: the step asks it
+    rt = await _asked(router, UI, params)
+
+    # Then: it is held and announced, with the credential shown redacted
+    (held,) = router.questions()
+    assert rt.responses == [] and len(notes) == 1
+    assert _SECRET not in str(held)
+    assert [o["label"] for o in held["questions"][0]["options"]] == ["Postgres", "MySQL"]
+
+
+@pytest.mark.asyncio
+async def test_a_bridge_question_shows_a_repeated_answer_once_and_sends_the_first():
+    from kas_workflow_helpers import question_request
+
+    # Given: a step's bridge question whose two options carry the same name
+    router = make_router(audit=lambda **_k: None)
+    params = question_request()
+    params["options"][1]["name"] = "Postgres"
+    rt = await _asked(router, _BRIDGE, params)
+
+    # When: the person picks that answer
+    (held,) = router.questions()
+    await router.answer_question(held["key"], {"tc-9": ["Postgres"]})
+
+    # Then: the answer was shown once, and the option it names went back
+    assert [o["label"] for o in held["questions"][0]["options"]] == ["Postgres"]
+    assert rt.responses == [(21, {"outcome": {"outcome": "selected", "optionId": "pg"}})]
 
 
 @pytest.mark.asyncio

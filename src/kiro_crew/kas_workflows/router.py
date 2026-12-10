@@ -1093,7 +1093,9 @@ class KasWorkflowRouter:
         A question that cannot wait (a full queue, no answer to offer) is
         answered "no answer" in its request's own shape (``cancelled`` on the
         legacy bridge; on ``_kiro/userInput`` an ``answered`` whose text says no
-        person saw it): never a pick made on the person's behalf.
+        person saw it): never a pick made on the person's behalf. So is one
+        offering an answer the display redaction would change, as the chat's own
+        question path declines it.
         """
         runtime, request_id = claim.runtime, claim.request_id
         session_id, method = claim.session_id, claim.method
@@ -1101,6 +1103,10 @@ class KasWorkflowRouter:
             return  # its step was stopped or its turn ended meanwhile: answered cancelled
         if len(self._pending) + len(self._questions) >= self._max_pending:
             await self._audit_question(claim, "decline", "too many asks waiting", owner)
+            await self._send(claim, asks.dismiss_result_for(method))
+            return
+        if asks.offers_a_tainted_answer(params, method):
+            await self._audit_question(claim, "decline", "tainted_value", owner)
             await self._send(claim, asks.dismiss_result_for(method))
             return
         build = (
