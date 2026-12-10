@@ -2269,7 +2269,11 @@ WeCom keeps that posture even though it CAN now push proactively: a held message
 would still have to be answered against a request that was already answered, so a
 `/queue` directive there is refused with a resend prompt rather than silently
 steered — merging text the user asked to keep separate is the one outcome worse
-than refusing.
+than refusing. WeCom also never steers into a compaction, whose prompt answers
+nothing a steer could join: `_handle_compact` and `_maybe_notice`'s hard-threshold
+compaction keep the key in `_compacting` until they end, and `compaction_in_flight`
+reports Crew's automatic compaction; while either holds the key, a message gets the
+resend reply.
 
 ### `steer` (the default): fold into the running turn
 
