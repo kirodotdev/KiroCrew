@@ -316,15 +316,14 @@ def test_a_sent_video_is_a_video_and_a_file():
     assert (body["counts"]["videos"], body["counts"]["files"]) == (1, 1)
 
 
-_SHOTS = "/home/u/.kiro/crew/sessions/dashboard_member-x.attachments"
-
-
-def test_a_picture_video_or_attachment_is_found_by_alt_text_and_name_never_its_folder():
+def test_a_picture_video_or_attachment_is_found_by_alt_text_and_name_never_its_folder(tmp_path):
+    # An absolute path on this platform, so the row has a local picture on Windows too.
+    shot = tmp_path / "sessions" / "dashboard_member-x.attachments" / "1f49-composer-dark.webp"
     log = _PagedRows(
         [
             _row(
                 0,
-                f"Composer, dark\n\n![输入框深色]({_SHOTS}/1f49-composer-dark.webp)",
+                f"Composer, dark\n\n![输入框深色]({md_image_dest(shot)})",
                 role="assistant",
             ),
             _row(1, "[attached_file 1] /home/u/uploads/clip.webm"),
@@ -474,11 +473,12 @@ def test_a_linked_file_with_parentheses_or_spaces_in_its_path_counts_as_a_file()
     assert pdfs[0]["file_count"] == 2
 
 
-def test_a_linked_local_file_counts_as_a_file_and_by_its_type():
+def test_a_linked_local_file_counts_as_a_file_and_by_its_type(tmp_path):
+    # The picture is a path this platform calls absolute, so it counts on Windows too.
     text = (
         "see [demo](/home/u/demo.webm), [spec](~/docs/spec.pdf), [page](C:\\out\\page.html), "
         "[route](/api/outbox/x.txt), [shot](/home/u/shot.png), [settings](/settings/security) "
-        "and ![pic](/home/u/pic.png)"
+        f"and ![pic]({md_image_dest(tmp_path / 'pic.png')})"
     )
     log = _PagedRows([_row(0, text, role="assistant"), _row(1, "plain words")])
 
