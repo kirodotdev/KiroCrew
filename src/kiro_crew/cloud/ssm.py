@@ -553,14 +553,18 @@ def session_manager_plugin_install_command() -> str:
         # Homebrew's cask is the public homebrew/cask one and installs AWS's own
         # package, so prefer it when brew is actually present — it is shorter and
         # keeps the plugin upgradable. Otherwise fall back to AWS's pkg directly,
-        # which needs no package manager at all.
+        # which needs no package manager at all. That pkg installs under
+        # /usr/local/sessionmanagerplugin and puts nothing on PATH, so the line
+        # links it into /usr/local/bin as the install plan below does.
         if shutil.which("brew"):
             return "brew install --cask session-manager-plugin"
         return _verified_install_one_liner(
             "mac_arm64" if arch == "arm64" else "mac",
             "session-manager-plugin.pkg",
             "shasum -a 256 -c",
-            'sudo installer -pkg "$p" -target /',
+            'sudo installer -pkg "$p" -target / && sudo mkdir -p /usr/local/bin && '
+            "sudo ln -sf /usr/local/sessionmanagerplugin/bin/session-manager-plugin"
+            " /usr/local/bin/session-manager-plugin",
         )
 
     if system == "Linux":

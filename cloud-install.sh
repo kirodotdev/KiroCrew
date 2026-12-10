@@ -172,7 +172,14 @@ else
             aarch64|arm64) mac_url="$ssm_base/mac_arm64/session-manager-plugin.pkg"; sha="$SSM_SHA256_MAC_ARM64";;
             *)             mac_url="$ssm_base/mac/session-manager-plugin.pkg"; sha="$SSM_SHA256_MAC";;
         esac
-        if fetch_verified "$mac_url" "$tmp/ssm.pkg" "$sha"; then sudo installer -pkg "$tmp/ssm.pkg" -target / 2>/dev/null || true; fi
+        # The pkg installs under /usr/local/sessionmanagerplugin and puts nothing
+        # on PATH, so link the binary into /usr/local/bin as AWS's guide says.
+        if fetch_verified "$mac_url" "$tmp/ssm.pkg" "$sha"; then
+            sudo installer -pkg "$tmp/ssm.pkg" -target / 2>/dev/null \
+                && sudo mkdir -p /usr/local/bin \
+                && sudo ln -sf /usr/local/sessionmanagerplugin/bin/session-manager-plugin /usr/local/bin/session-manager-plugin \
+                || true
+        fi
         if has session-manager-plugin; then ok "session-manager-plugin installed"; else warn "SSM plugin install failed (needed to connect)"; fi
     elif has dnf || has rpm; then
         case "$ARCH" in aarch64|arm64) url="$ssm_base/linux_arm64/session-manager-plugin.rpm"; sha="$SSM_SHA256_LINUX_ARM64_RPM";; *) url="$ssm_base/linux_64bit/session-manager-plugin.rpm"; sha="$SSM_SHA256_LINUX_64BIT_RPM";; esac
