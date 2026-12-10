@@ -50,6 +50,7 @@ from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.dashboard.transcript_snapshot import SNAPSHOT_ATTEMPTS
 from kiro_crew.history import SEARCH_MIN_CHARS
 from kiro_crew.history_projection import TranscriptRevisionChanged
+from kiro_crew.hooks import safe_read_prefix
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
@@ -116,8 +117,16 @@ ANIMATION_READ_BYTES = 64 * 1024
 #: GIF application extensions that mark a looping animation.
 _LOOP_APPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
 #: A markdown link to an absolute local file (``[name](/abs/x.webm)``), which the
-#: chat draws as a link that opens the file. ``(?<!!)`` leaves pictures out.
-_LOCAL_LINK_RE = re.compile(r"(?<!!)\[[^\[\]\n]*\]\(<?((?:/(?!/)|~/|[A-Za-z]:[\\/])[^\s<>()]+)>?\)")
+#: chat draws as a link that opens the file. ``(?<!!)`` leaves pictures out. The
+#: destination is angle-wrapped (``</a b.pdf>``, spaces allowed) or bare with one
+#: level of balanced parentheses (``/notes(1).pdf``); each alternative starts on
+#: its own character, so the scan stays linear.
+_LOCAL_DEST_START = r"(?:/(?!/)|~/|[A-Za-z]:[\\/])"
+_LOCAL_LINK_RE = re.compile(
+    r"(?<!!)\[[^\[\]\n]*\]\("
+    rf"(?:<({_LOCAL_DEST_START}[^<>\n]*)>"
+    rf"|({_LOCAL_DEST_START}(?:[^\s<>()]|\([^\s<>()]*\))+))\)"
+)
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]|`]+")
 #: The label and the URL both stop at ``[``, the one character a match starts
 #: at, so a run of ``[`` or of ``[a](https://`` is scanned once, not once per ``[``.
@@ -296,7 +305,7 @@ def row_linked_files(prose: str) -> list[str]:
         return []
     linked: list[str] = []
     for match in _LOCAL_LINK_RE.finditer(prose):
-        dest = match.group(1)
+        dest = match.group(1) or match.group(2)
         if dest.startswith("/api/") or not _ext(dest) or _IMAGE_EXT_RE.search(dest):
             continue
         if dest not in linked:
@@ -364,20 +373,24 @@ def _moves_at(path: str, mtime_ns: int, size: int) -> bool:
     picture replaced later keeps its old tab until the cache is rebuilt; store the
     file's size and time with the row if that shows up.
     """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    # The read goes through the sensitive-path gate, so a picture that links to a
+    # credential file is never read; a refused or failed read is a still picture.
     try:
-        fd = os.open(path, flags)
-    except (OSError, ValueError):
+        head = safe_read_prefix(path, ANIMATION_READ_BYTES, refuse=_not_a_regular_file)
+    except ValueError:
         return False
+    return head is not None and _picture_moves(head)
+
+
+def _not_a_regular_file(opened: str) -> bool:
+    """Whether the opened picture at *opened* is no regular file.
+
+    Only a regular file is read: a FIFO or device at a picture's path never blocks the scan.
+    """
     try:
-        # Only a regular file is read: a FIFO or device at a picture's path never blocks the scan.
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return False
-        return _picture_moves(os.read(fd, ANIMATION_READ_BYTES))
+        return not stat.S_ISREG(os.stat(opened).st_mode)
     except (OSError, ValueError):
-        return False
-    finally:
-        os.close(fd)
+        return True
 
 
 def is_moving_picture(path: str) -> bool:
@@ -622,7 +635,8 @@ def _read_row(
         )
     # A moving picture plays in the chat, so a person looks for it under Videos;
     # it stays a picture too. Only the row's own first few pictures are read.
-    moving = [p for p in row.images[:MAX_NAMES] if p not in row.videos and is_moving_picture(p)]
+    animatable = [p for p in row.images if _ext(p) in _ANIMATABLE_EXTS and p not in row.videos]
+    moving = [p for p in animatable[:MAX_NAMES] if is_moving_picture(p)]
     row.videos.extend(moving)
     row.kinds = {
         k

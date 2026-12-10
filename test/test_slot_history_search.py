@@ -409,14 +409,13 @@ def test_the_animation_read_stops_at_its_byte_cap(tmp_path, monkeypatch):
     big = tmp_path / "big.gif"
     head = _gif(1)[:-1]
     big.write_bytes(head + b"\x21\xfe" + (b"\xff" + bytes(255)) * 2 + b"\x00" + _gif(1)[13:])
-    shs._moves_at.cache_clear()
     assert shs.is_moving_picture(big.as_posix()) is True
 
+    # The answer is cached by the file's identity, not by the cap.
     shs._moves_at.cache_clear()
     monkeypatch.setattr(shs, "ANIMATION_READ_BYTES", len(head) + 10)
 
     assert shs.is_moving_picture(big.as_posix()) is False
-    shs._moves_at.cache_clear()
 
 
 def test_a_looping_gif_moves_even_when_its_first_frame_passes_the_cap(tmp_path, monkeypatch):
@@ -424,10 +423,55 @@ def test_a_looping_gif_moves_even_when_its_first_frame_passes_the_cap(tmp_path, 
     loop_ext = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
     looping.write_bytes(_gif(1)[:13] + loop_ext + _gif(1)[13:])
     monkeypatch.setattr(shs, "ANIMATION_READ_BYTES", 13 + len(loop_ext))
-    shs._moves_at.cache_clear()
 
     assert shs.is_moving_picture(looping.as_posix()) is True
-    shs._moves_at.cache_clear()
+
+
+def test_a_picture_linked_to_a_credential_file_is_never_read(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".aws").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    secret = home / ".aws" / "credentials"
+    secret.write_bytes(_gif(2))
+    plain = tmp_path / "plain.gif"
+    plain.write_bytes(_gif(2))
+    clip = tmp_path / "clip.gif"
+    try:
+        clip.symlink_to(secret)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+    assert shs.is_moving_picture(plain.as_posix()) is True
+
+    def no_read(head):
+        raise AssertionError("a refused picture was read")
+
+    monkeypatch.setattr(shs, "_picture_moves", no_read)
+
+    assert shs.is_moving_picture(clip.as_posix()) is False
+
+
+def test_a_moving_picture_after_four_stills_is_still_a_video(tmp_path):
+    clip = tmp_path / "clip.gif"
+    clip.write_bytes(_gif(2))
+    stills = " ".join(f"![s{i}]({(tmp_path / f's{i}.png').as_posix()})" for i in range(4))
+    log = _PagedRows([_row(0, f"{stills} ![clip]({clip.as_posix()})", role="assistant")])
+
+    videos = _search(log, kind="videos")["hits"]
+
+    assert [h["index"] for h in videos] == [0]
+    assert videos[0]["video_names"] == ["clip.gif"]
+
+
+def test_a_linked_file_with_parentheses_or_spaces_in_its_path_counts_as_a_file():
+    text = "read [notes](/work/notes(1).pdf) and [meeting](</work/meeting notes.pdf>)"
+    log = _PagedRows([_row(0, text, role="assistant")])
+
+    pdfs = _search(log, kind="pdfs")["hits"]
+
+    assert [h["index"] for h in pdfs] == [0]
+    assert pdfs[0]["pdf_names"] == ["notes(1).pdf", "meeting notes.pdf"]
+    assert pdfs[0]["file_count"] == 2
 
 
 def test_a_linked_local_file_counts_as_a_file_and_by_its_type():
