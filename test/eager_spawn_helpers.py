@@ -43,9 +43,9 @@ def _pin_prewarm_allowance(_floor_monkeypatch):
     )
     # The ceiling a bare ``_cap_armed_prefetches`` reads follows the machine's
     # size; pin a large machine so it is the fixed ceiling on any runner.
-    from kiro_crew import embeddings_settings
+    from kiro_crew import embeddings as embeddings_mod
 
-    _floor_monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
+    _floor_monkeypatch.setattr(embeddings_mod, "small_memory_host", lambda: False)
 
 
 def _mock_state(slot: _ChatSlot) -> DashboardState:

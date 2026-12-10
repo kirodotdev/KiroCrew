@@ -18,7 +18,7 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
     _pin_prewarm_allowance,
 )
 
-from kiro_crew import embeddings_settings
+from kiro_crew import embeddings as embeddings_mod
 from kiro_crew import resource_status as rs
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
@@ -33,7 +33,8 @@ def _thresholds() -> SimpleNamespace:
 
 
 def _machine(monkeypatch: pytest.MonkeyPatch, small: bool) -> None:
-    monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: small)
+    # Through the embeddings facade, which routes the patch to every holder.
+    monkeypatch.setattr(embeddings_mod, "small_memory_host", lambda: small)
 
 
 @pytest.mark.parametrize("small,ceiling", [(True, 1), (False, 3)])

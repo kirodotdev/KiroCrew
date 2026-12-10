@@ -479,13 +479,13 @@ def ample_host_free_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     Opt in per module with
     ``pytestmark = pytest.mark.usefixtures("ample_host_free_memory")``.
     """
-    import kiro_crew.embeddings_settings as embeddings_settings
+    import kiro_crew.embeddings as embeddings_mod
     import kiro_crew.resource_status as resource_status
 
     monkeypatch.setattr(resource_status, "_read_available_gb", lambda: _HEALTHY_AVAILABLE_GB)
     # The ample allowance is the machine's ceiling (one pre-warm at 16 GiB or
     # less), so a large machine is pinned too.
-    monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
+    monkeypatch.setattr(embeddings_mod, "small_memory_host", lambda: False)
 
 
 @pytest.fixture
