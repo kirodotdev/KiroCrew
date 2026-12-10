@@ -493,10 +493,10 @@ async def test_an_hourly_slot_that_reaches_the_check_late_is_the_same_wait(
     # At least the timer's poll and the job's own jitter band.
     assert slack >= gateway_module._TIMER_POLL_SECS + gateway_module.jitter_bound(job) > 0
 
-    # Every slot as late as its jitter, the timer and the gates allow: one wait.
-    await _hold_slots(gw, clock, [job], _HOUR_SECS + slack, 3)
+    # Every slot late by just under what its jitter, the timer and the gates allow: one wait.
+    await _hold_slots(gw, clock, [job], _HOUR_SECS + slack - 1, 3)
     assert _told(gw) == 1
-    # Later than that is a new wait, told again.
+    # Late by the whole slack or more is a new wait, told again.
     clock.advance(1)
     await _fire(gw, job)
     assert _told(gw) == 2

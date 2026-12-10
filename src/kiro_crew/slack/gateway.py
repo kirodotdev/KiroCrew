@@ -560,7 +560,6 @@ from kiro_crew.slack.gateway_runtime.cron_failure import (
     _log_held_alert,
     _no_sound_bell,
     _scrubbed,
-    _sign_in_wait_continues,
     _sign_in_wait_slack,
     _threshold_reached_note,
 )

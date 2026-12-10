@@ -122,17 +122,23 @@ def _no_sound_bell(state: Any, title: str, body: str, meta: dict[str, Any]) -> N
     state.notification_bus.push(payload)
 
 
-def _failure_alert_is_duplicate(self: GatewayOrchestrator, job: CronJob, failure_hash: str) -> bool:
+def _failure_alert_is_duplicate(
+    self: GatewayOrchestrator, job: CronJob, failure_hash: str, *, slack: float = 0.0
+) -> bool:
     """Whether this failure repeats the last one inside the reminder window.
 
     A job that fails identically every minute alerts once per
     ``_FAILURE_REMINDER_SECS`` rather than once per fire. Both surfaces read
     the SAME ``last_failure_hash`` / ``last_failure_at`` pair; a job is
     exactly one kind, so the two writers never interleave on one job.
+
+    *slack* widens the window by how late a run can reach this check after
+    its slot: a run held for the host sign-in passes
+    :func:`_sign_in_wait_slack`, so an hourly job stays in one wait.
     """
     return (
         failure_hash == job.last_failure_hash
-        and time.time() - job.last_failure_at < _FAILURE_REMINDER_SECS
+        and time.time() - job.last_failure_at < _FAILURE_REMINDER_SECS + slack
     )
 
 
@@ -150,22 +156,6 @@ def _sign_in_wait_slack(job: CronJob) -> float:
     """
     gate = cron_gate_budget(effective_wake_budget(job))
     return _TIMER_POLL_SECS + jitter_bound(job) + 2 * gate
-
-
-def _sign_in_wait_continues(job: CronJob, failure_hash: str) -> bool:
-    """Whether a held run of *job* is the same wait as the last one it was told of.
-
-    A wait is held runs of one job no more than ``_FAILURE_REMINDER_SECS``
-    apart on their schedule. Measured at the check, that is up to
-    ``_sign_in_wait_slack`` more, so an hourly job is held inside one wait
-    instead of falling just outside the window at every slot.
-    """
-    window = _FAILURE_REMINDER_SECS + _sign_in_wait_slack(job)
-    return (
-        failure_hash == job.last_failure_hash
-        and job.last_failure_at > 0
-        and time.time() - job.last_failure_at <= window
-    )
 
 
 def _scrubbed(text: str, cap: int | None = None) -> str:
@@ -349,7 +339,7 @@ async def _alert_cron_failure(
     *awaiting_sign_in* is a run that was not started because the host's sign-in
     expired (the reason says how to sign in again). Nothing of the job runs
     until the person acts, so this is not run noise: it is sent whatever
-    ``silent`` and the threshold say. A repeat no more than the reminder window
+    ``silent`` and the threshold say. A repeat less than the reminder window
     after the last one, plus how late a slot can reach the check
     (:func:`_sign_in_wait_slack`, so an hourly job stays in one wait), is the
     same wait: it tells nothing, not even a bell row, and moves the window on,
@@ -411,11 +401,8 @@ async def _alert_cron_failure(
                 )
             _log_held_alert(job)
             return False
-        if (
-            _sign_in_wait_continues(job, fh)
-            if awaiting_sign_in
-            else self._failure_alert_is_duplicate(job, fh)
-        ):
+        slack = _sign_in_wait_slack(job) if awaiting_sign_in else 0.0
+        if self._failure_alert_is_duplicate(job, fh, slack=slack):
             if awaiting_sign_in:
                 # Still the same wait, and told: the window runs from this run on.
                 job.last_failure_at = time.time()
