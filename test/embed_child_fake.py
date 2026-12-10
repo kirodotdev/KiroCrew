@@ -107,7 +107,7 @@ class MappedLlama(FakeLlama):
         super().__init__(**kwargs)
         self.model_path = str(kwargs["model_path"])
         with open(self.model_path, "rb") as f:
-            self._map = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
+            self._map = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         type(self).instances.append(self)
 
     def create_embedding(self, texts: list[str]) -> dict:
