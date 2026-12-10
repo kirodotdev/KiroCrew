@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from kiro_crew import gateway_service_facts
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.gateway_cutover import host_tools, leases
 from kiro_crew.gateway_cutover import plan as _plan
@@ -574,8 +575,6 @@ async def _make_live_inner(
     # staged either way, and when we cannot bounce the gateway ourselves we hand
     # the operator the one command that finishes it. Refusing here instead would
     # make the whole feature unreachable on the most common Linux install.
-    from kiro_crew import gateway_service_facts
-
     # Strictly systemd > launchd > foreground, the foreground restart only as the
     # LAST RESORT (``gateway_service_facts.restart_check``). Probed ONCE per request,
     # so the plan and the act cannot disagree; the pointer read reports the same check.
