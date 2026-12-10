@@ -41,7 +41,7 @@ describe('KasStepsTree', () => {
     ],
   }).nodes
 
-  it('draws one glyph per status and the agent per step', () => {
+  it('draws one glyph per status, and no step row names its agent', () => {
     renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
     const glyph = (label: string) => screen.getByText(label).closest('[data-testid="kas-tree-step"]')!.querySelector('[data-glyph]')!.getAttribute('data-glyph')
     expect(glyph('Plan')).toBe('completed')
@@ -50,13 +50,14 @@ describe('KasStepsTree', () => {
     expect(glyph('Gone')).toBe('skipped')
     expect(glyph('Bad')).toBe('failed')
     expect(glyph('Halt')).toBe('stopped')
-    expect(screen.getAllByTestId('kas-step-meta').map(t => t.textContent)).toEqual(['planner', 'reviewer', 'fixer'])
+    const tree = screen.getByTestId('kas-steps-tree')
+    for (const agent of ['planner', 'reviewer', 'fixer']) expect(tree).not.toHaveTextContent(agent)
     // The loop row shows its passes against the budget, not "Iteration n/m".
     expect(screen.getByTestId('kas-step-group')).toHaveTextContent('1/3')
     expect(within(screen.getByTestId('kas-step-group')).getByTestId('kas-loop-passes')).toBeInTheDocument()
   })
 
-  it("puts the agent in its own column, model · effort in grey beside it, and only the duration at the right", () => {
+  it("puts model · effort in grey in its own column, no agent, and only the duration at the right", () => {
     // Given: a step that names its agent, model and effort, and that took a minute
     const withModel = nodes.map(n =>
       n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high', startedAt: '2026-10-16T10:00:00Z', endedAt: '2026-10-16T10:01:00Z' } : n,
@@ -67,8 +68,8 @@ describe('KasStepsTree', () => {
     expect(screen.getByTestId('kas-steps-tree').className).toMatch(/\bgrid\b/)
     const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
     expect(plan.className).toMatch(/grid-cols-subgrid/)
-    // and the agent is accented, the model grey and always shown, the duration in a column of its own
-    expect(within(plan).getByTestId('kas-step-agent').className).toMatch(/\btext-accent\b/)
+    // and the agent is not drawn, the model grey and always shown, the duration in a column of its own
+    expect(plan).not.toHaveTextContent('planner')
     const model = within(plan).getByTestId('kas-step-model')
     expect(model).toHaveTextContent('claude-sonnet · high')
     expect(model.className).not.toMatch(/\bhidden\b/)
@@ -76,14 +77,16 @@ describe('KasStepsTree', () => {
     expect(within(plan).getByTestId('kas-step-meta')).not.toContainElement(within(plan).getByTestId('kas-step-duration'))
   })
 
-  it("leaves room after a step's italic agent name for the lean of its last letter", () => {
-    // Given: a step that names its agent
+  it("names a step's row by its status and its name, not its agent, for a screen reader", () => {
+    // Given: a finished Plan step run by the planner agent, on a model
+    const withModel = nodes.map(n => (n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high' } : n))
     // When: the tree draws it
-    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
-    // Then: the agent's cell, which cuts what overflows it, ends in a gutter past the italic text
+    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} />)
+    // Then: the row's button is named by its status, its name and its model, and not by its agent
     const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
-    const agent = within(plan).getByTestId('kas-step-agent')
-    expect(agent.className.split(' ')).toEqual(expect.arrayContaining(['italic', 'truncate', 'pr-0.5']))
+    expect(plan.tagName).toBe('BUTTON')
+    expect(plan).toHaveAccessibleName(/Completed\s*Plan\s*claude-sonnet · high/)
+    expect(plan).not.toHaveAccessibleName(/planner/)
   })
 
   it("draws every status glyph in the first column, whatever the row's depth", () => {

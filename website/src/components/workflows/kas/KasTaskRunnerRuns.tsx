@@ -103,7 +103,7 @@ const CARD_MENU_ONLY: readonly KasRunControlId[] = ['stop']
  * run's controls with Open run last, at most two places, the rest, Stop
  * always among them, under a More menu. A click on the line selects the card:
  * the accent outline, the chat that launched it and when it started, then its
- * steps tree once the run's tree is read (each step with its agent and
+ * steps tree once the run's tree is read (each step with its model and
  * duration; a row opens the run's chat on that step); a second click folds it.
  */
 export function KasTaskRunnerRunCard({

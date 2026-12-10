@@ -2,8 +2,8 @@
  * The steps tree of a KAS run (or of a proposed plan), drawn in aligned
  * columns: each row's status glyph in the first column, so every glyph sits on
  * one vertical line, then the step's name after its tree lines (`kasTreeRows`),
- * then what the row is (the agent in the accent colour with `model · effort` in
- * grey after it, a watch, a loop's passes, a parallel, a branch, an included
+ * then what the row is (a step's `model · effort` in grey, its agent left to
+ * the step's chat, a watch, a loop's passes, a parallel, a branch, an included
  * workflow) in a column of its own, and the row's duration at the right. A
  * loop or a parallel has no fold of its own; an included workflow is one row
  * that opens to its steps. A watch that runs, and a group that only watches
@@ -131,7 +131,7 @@ function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
             data-testid="kas-queued-step"
           >
             <KasStepGlyph status="pending" />
-            {/* `pr-0.5`: room for the italic lean, as on a step's agent. */}
+            {/* `pr-0.5`: room for the italic lean of the last letter, which `truncate` would clip. */}
             <span className="truncate min-w-0 pr-0.5">{node.label || node.id}</span>
             <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border not-italic">
               {i18nT('apps.workflows.kas.queued_badge')}
@@ -224,7 +224,7 @@ function NameCell({ lanes, children }: { lanes: readonly KasTreeLane[]; children
   )
 }
 
-/** The third column: what the row is, in grey unless it names an agent. */
+/** The third column: what the row is, in grey. */
 function InfoCell({ children }: { children?: ReactNode }) {
   return <span className="flex items-center gap-1.5 min-w-0 pr-3 text-[11.5px] text-muted">{children}</span>
 }
@@ -239,25 +239,17 @@ function DurationCell({ node }: { node: KasRunNode }) {
   )
 }
 
-/** A step's agent (accent) and `model · effort` (grey). An `auto` model names
- *  no model, so it is left out as the step chat leaves it. */
+/** A step's `model · effort` (grey). An `auto` model names no model, so it is
+ *  left out as the step chat leaves it. The step's agent is not on its row: a
+ *  reader takes it for the step's name, and the step's chat names it. */
 function StepMeta({ node }: { node: KasRunNode }) {
   const model = [node.model && node.model !== 'auto' ? node.model : null, node.effort].filter(Boolean).join(' · ')
-  if (!node.agent && !model) return null
+  if (!model) return null
   return (
     <span className="flex items-center gap-1.5 min-w-0" data-testid="kas-step-meta">
-      {node.agent ? (
-        // `pr-0.5` with `truncate`: an italic glyph leans past its own advance
-        // width, and `overflow: hidden` clips that lean off the last letter.
-        <span className="min-w-0 truncate pr-0.5 italic font-medium text-accent" data-testid="kas-step-agent">
-          {node.agent}
-        </span>
-      ) : null}
-      {model ? (
-        <span className="min-w-0 truncate tabular-nums" data-testid="kas-step-model">
-          {model}
-        </span>
-      ) : null}
+      <span className="min-w-0 truncate tabular-nums" data-testid="kas-step-model">
+        {model}
+      </span>
     </span>
   )
 }

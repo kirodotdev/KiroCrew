@@ -46,7 +46,7 @@ describe('runsOfChat', () => {
 })
 
 describe('KasChatRuns — list', () => {
-  it('expands a live run to its steps with agent and model · effort, and opens a step chat', async () => {
+  it('expands a live run to its steps with model · effort and no agent, and opens a step chat', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     const node = {
       id: 'investigate', type: 'step', agent: 'wf-planner', label: 'investigate', maxIterations: null,
@@ -61,8 +61,8 @@ describe('KasChatRuns — list', () => {
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
     const toggle = await screen.findByTestId('kas-panel-row-toggle', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('wf-planner')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('claude-opus-5 · high')
+    expect(screen.getByTestId('kas-tree-step')).not.toHaveTextContent('wf-planner')
     fireEvent.click(toggle)
     expect(screen.queryByTestId('kas-tree-step')).toBeNull()
     fireEvent.click(toggle)
