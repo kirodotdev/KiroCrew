@@ -28,7 +28,7 @@ def test_the_200_lesson_store_report_is_pinned() -> None:
         rules_user=(67, 67),
         rules_inferred=(19, 24),
         findings=(3, 109),
-        startup_chars=38392,
+        startup_chars=38535,
         questions=5,
         reached={path: 5 for path in bench.PATHS},
     )
@@ -39,6 +39,31 @@ def test_the_same_seed_gives_the_same_report() -> None:
     first, again = bench.run_lesson_budget(200, seed=0), bench.run_lesson_budget(200, seed=0)
     assert again == first
     assert bench.format_lesson_budget_report([again]) == bench.format_lesson_budget_report([first])
+
+
+def test_a_tag_is_never_a_word_of_another_lesson() -> None:
+    lessons = _bench().synthetic_lessons(2000, 0)
+    tags = {les.tag for les in lessons}
+    for les in lessons:
+        text = f"{les.rule} {les.negative} {les.question}".translate(str.maketrans(",.?", "   "))
+        assert tags.intersection(text.split()) == {les.tag}
+
+
+def test_the_topic_index_read_stays_out_of_the_recall_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import memory_lesson_topic_index, recall_pool
+
+    bench, unobserved = _bench(), memory_lesson_topic_index.render
+    offloads: list[bool] = []
+
+    def _offload(store, kind, args):
+        offloads.append(memory_lesson_topic_index.render is unobserved)
+        return None
+
+    monkeypatch.setattr(recall_pool, "pool_enabled", lambda: True)
+    monkeypatch.setattr(recall_pool, "offload", _offload)
+    assert bench.run_lesson_budget(200, seed=0).reached["topic_index"] == 5
+    assert offloads and all(offloads)
+    assert recall_pool.pool_enabled() is True
 
 
 def _parser() -> argparse.ArgumentParser:
