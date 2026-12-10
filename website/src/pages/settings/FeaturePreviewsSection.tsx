@@ -611,7 +611,7 @@ export function FeaturePreviewsSection() {
             label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')}
             description={
               kasWorkflows.loaded && !kasWorkflows.kasBackend
-                ? `${i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc_summary')} ${i18nT('pages.developer.featurePreviewsTab.kas_workflows_off_backend')}`
+                ? i18nT('pages.developer.featurePreviewsTab.kas_workflows_off_backend')
                 : i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc_summary')
             }
             hint={i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')}

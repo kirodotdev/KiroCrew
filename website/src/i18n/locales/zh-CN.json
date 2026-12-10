@@ -13044,7 +13044,7 @@
         "kas_workflows": "配置了 Kiro Agent Server 时使用 Kiro Workflows",
         "kas_workflows_desc": "在 Kiro Agent 运行的所有位置启用 Kiro Workflows：工作流标签页、Task Runner、从对话启动工作流，以及在启动时恢复中断的运行。保存在此网关，而非按设备保存；每个对话在下次会话启动时生效。",
         "kas_workflows_desc_summary": "在仪表板聊天中运行 Kiro Agent 自带的工作流。",
-        "kas_workflows_off_backend": "在智能体后端变为 Kiro Agent 之前不会生效。",
+        "kas_workflows_off_backend": "在仪表板聊天中运行 Kiro Agent 自带的工作流。在智能体后端变为 Kiro Agent 之前不会生效。",
         "kas_workflows_failed": "无法保存此设置。",
         "kas_dock_mode": "一个对话中的多个工作流",
         "kas_dock_mode_desc": "对话在回复框上方显示多个工作流的方式：卡片堆叠，或一张列出全部工作流的卡片。保存在此设备上。",

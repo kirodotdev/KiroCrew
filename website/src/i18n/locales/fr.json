@@ -13722,7 +13722,7 @@
         "kas_workflows": "Utiliser Kiro Workflows quand Kiro Agent Server est configuré",
         "kas_workflows_desc": "Active Kiro Workflows partout où Kiro Agent s'exécute — l'onglet Workflows, le Task Runner, les workflows lancés depuis un chat et la reprise des exécutions interrompues au démarrage. Enregistré sur cette passerelle et non par appareil. Chaque chat l'applique au démarrage de sa prochaine session.",
         "kas_workflows_desc_summary": "Exécute les workflows propres à Kiro Agent dans les chats du tableau de bord.",
-        "kas_workflows_off_backend": "Sans effet tant que le backend d'agents n'est pas Kiro Agent.",
+        "kas_workflows_off_backend": "Exécute les workflows propres à Kiro Agent dans les chats du tableau de bord. Sans effet tant que le backend d'agents n'est pas Kiro Agent.",
         "kas_workflows_failed": "Impossible d'enregistrer ce réglage.",
         "kas_dock_mode": "Plusieurs workflows dans un chat",
         "kas_dock_mode_desc": "Comment un chat affiche plusieurs workflows au-dessus de la zone de réponse : une pile de cartes, ou une seule carte qui les liste tous. Enregistré sur cet appareil.",
