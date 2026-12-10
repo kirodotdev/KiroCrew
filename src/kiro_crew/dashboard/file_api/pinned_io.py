@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         config_dir,
         is_sensitive_path,
         logger,
+        multilinked_credential_leaf_identities,
         open_access_control_source,
         pinned_fs,
         pinned_parent_replace_supported,
@@ -325,13 +326,23 @@ def _open_checked_file(
     try:
         # fstat is authoritative for THIS fd; a file that grows afterwards
         # only extends past the size announced here, never past the cap.
-        size = os.fstat(fobj.fileno()).st_size
+        info = os.fstat(fobj.fileno())
     except OSError:
         with contextlib.suppress(Exception):
             fobj.close()
         if log_open_failure:
             logger.exception("%s fstat failed for %s", tool_name, path)
         return _OpenDenied("read_failed", path)
+    size = info.st_size
+    # A hard link gives a credential leaf an ordinary name the path check cannot see,
+    # so the opened file's identity is compared with the leaves themselves.
+    if (
+        _stat_mod.S_ISREG(info.st_mode)
+        and info.st_nlink > 1
+        and (info.st_dev, info.st_ino) in multilinked_credential_leaf_identities()
+    ):
+        fobj.close()
+        return _OpenDenied("sensitive_path", path)
     if fstat_cap is not None and size > fstat_cap:
         fobj.close()
         return _OpenDenied("file_too_large", path)

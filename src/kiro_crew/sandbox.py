@@ -285,6 +285,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,
         masked_credential_leaf_aliases,
+        multilinked_credential_leaf_identities,
     )
     from kiro_crew.sandbox_argv import (  # noqa: F401
         _DSH_GATE_ARTIFACT_PREFIX,

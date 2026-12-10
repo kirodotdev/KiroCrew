@@ -1280,6 +1280,15 @@ symlink or a copy, never a hard link. Only a REGULAR FILE can carry a second har
 `link(2)` refuses a directory — so every directory leaf is outside this decision by shape
 rather than by judgement.
 
+The gateway's own readers sit outside every mask, so the dashboard file API carries the
+same rule on the descriptor it opened. `_open_checked_file`, the open prefix every
+dashboard file endpoint shares, compares the opened file's `(st_dev, st_ino)` with
+`sandbox.multilinked_credential_leaf_identities()` (the same leaves over the same homes)
+and refuses a match as a sensitive path. Only a regular file with `st_nlink > 1` is
+compared, so an ordinary hard-linked project file is still served and a healthy host
+pays nothing past the `fstat` the prefix already took. Pinned by
+`test/test_dashboard_file_read_hardlinked_credential.py`.
+
 Nothing here is silent, and that is part of the decision rather than an accident: a
 tolerated leaf is VISITED and logged, because excluding it from the walk would reproduce on
 the credential leaf exactly the silence the pass exists to end. The warnings are emitted by
