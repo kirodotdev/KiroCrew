@@ -3282,6 +3282,43 @@ Hides credential paths from kiro-cli subprocess tree using platform-native isola
   - **The tunnel sidecar's `tunnel-sidecar-*.sock`** under every spelling of the data home's `run/` dir. No socket seal is needed: `run/` is a runtime parent whose writes and hardlinks are already denied.
   - **Not denied: the gateway's own API socket** (`dashboard_socket_path`). The in-sandbox MCP servers reach the gateway through it, and a Seatbelt deny surfaces as `EPERM`, which `loopback_urlopen` does not fall back from (only `FileNotFoundError` / `ConnectionRefusedError` do), so denying it would break every Kiro Crew tool call. Stdio and anonymous `socketpair` transports have no path and are not matched. The namespace backend carries no socket rule.
 
+#### The app SDK's whole-data-home mask: `hide_data_home`
+
+The backend SDK's `hide_data_home` (App Kit seam level 71,
+[app-kit-platform](app-kit-platform.md) §40) asks the chokepoint for a narrower
+sandbox, never a wider one. `apps/backend_sdk/data_home_mask.py` adds every resolved root
+the data home is reached at to the caller's masks (after everything
+`hide_data_home_secrets` hides), and re-opens exactly two things inside them, both with
+the existing narrowing primitives and never `extra_visible_dirs`:
+
+- **The four ceilings** (`READABLE_CEILING_LEAVES`), because a hidden ceiling resolves
+  to the permissive default. Linux restores each file as a 0444 copy in the root's
+  stand-in (`extra_expose_files`) and binds `profiles` read-only
+  (`extra_readonly_windows`); Seatbelt carves the files and `profiles` out of the root's
+  read deny and keeps its write and hardlink denies. The real files are never writable
+  to the child on either; on Linux a child can change its own copy in the discarded
+  stand-in, and the copies are taken at the start, so a long-lived child reads a ceiling
+  changed after it started only once it is started again. The Gateway's own gate reads
+  the live files.
+- **The child's working directory**, when it resolves strictly inside the calling app's
+  own `data_dir`, as one read-write window: Linux binds it from a descriptor pinned
+  component by component with `O_NOFOLLOW` below the root and compared with the
+  identity the SDK resolved (`extra_private_dir_ids`, `sandbox: BLOCKED` on a mismatch),
+  and Seatbelt carves the same subtree out of the root's read and write denies after
+  `sandbox_exec_argv` re-reads that identity. Its ancestors and siblings stay masked, a
+  window that holds or sits in any hidden, read-only or visible data-home leaf or an
+  entry of `security.sensitive_home_dirs()` is refused before planning, and nothing but
+  the working directory can name a window.
+
+Writes outside the window never reach the real data home: Linux sends them to the
+root's discarded stand-in, Seatbelt denies them. A root the namespace plan would fold
+onto a link (`fold_crew_home_alias`) is refused, because the launcher opens a mask root
+with `O_NOFOLLOW` before it pins the windows below it. Windows has no backend, so
+`credential_mask_applies` is `False` and the spawn is refused with
+`SandboxUnavailableError`. Every refusal starts nothing; no failure falls back to an
+unmasked child. The four keystone leaves stay read-only and the
+`test_sandbox_governance_mask.py` pin is unchanged: the SDK only adds masks.
+
 #### Sandbox Modes
 
 | Mode | Config value | Hides | Accessible | Env scrub |
