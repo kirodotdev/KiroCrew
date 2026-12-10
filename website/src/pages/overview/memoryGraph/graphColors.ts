@@ -59,7 +59,8 @@ export function readGraphColors(): GraphColors {
   return {
     dark: luminance(backgroundRgb) < 0.5,
     unclustered: muted, cluster: muted, background, ring: v('--accent') || '#f97316', label,
-    backgroundRgb, labelRgb: cssRgb(label, [0.9, 0.91, 0.92]),
+    // With no text colour read, the lit lines go toward the muted grey instead.
+    backgroundRgb, labelRgb: cssRgb(label, muted),
   }
 }
 
