@@ -14,8 +14,8 @@ thread, both on the building thread, so a pool always has a worker, and a start 
 host refuses raises to the builder as the stdlib's first ``submit`` raised it to its
 caller. The grower starts the rest, so a slow start delays only work still waiting
 for a new worker, while the running workers keep taking work. It backs the loop's
-default executor, the off-loop spawn pool and every thread pool
-``kiro_crew.executors`` builds.
+default executor, the off-loop spawn pool, every thread pool ``kiro_crew.executors``
+builds and each pool an app builds through the backend SDK's ``blocking_pool``.
 
 It subclasses ``ThreadPoolExecutor`` because ``loop.set_default_executor`` accepts
 nothing else, and keeps the parent's ``_work_queue`` so readers of its depth

@@ -416,6 +416,14 @@ exactly the sessions whose transcript the same call archived and whose header th
 own export lets travel, each read no-follow and within a per-picture and a per-archive
 bound. A call that asks without the grant is refused with a denial row and writes nothing;
 without it the pictures are left out and counted. It adds no backend SDK name.
+
+Level 68 adds one backend SDK name, not gated: ``blocking_pool(max_workers,
+thread_name_prefix)``, a new thread pool of the caller's own of the class behind the
+gateway's shared pools, ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues and
+never waits on the stdlib's process-wide shutdown lock or a thread start, so an app that
+hands blocking calls to it from the gateway's event loop cannot stall the loop on a slow
+worker start. Each call builds a new pool, never one of the gateway's shared pools, and
+the caller shuts it down. It runs only the caller's own callables.
 """
 
-APP_SDK_LEVEL = 67
+APP_SDK_LEVEL = 68
