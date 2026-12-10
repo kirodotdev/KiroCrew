@@ -80,7 +80,9 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_parts.kirocrew_launcher import (
     _KIROCREW_BIN,
+    _OO_MCP_SUBCOMMANDS,
     _bin_is_usable,
+    _console_script_python,
     _interpreter_runnable,
     _kirocrew_bin_subpath,
     _kirocrew_mcp_invocation,
@@ -91,6 +93,7 @@ from kiro_crew.agent_parts.kirocrew_launcher import (
     _stale_mcp_purge_marker,
     _through_stable_link,
     ensure_kirocrew_on_path,
+    refresh_opt2_pycache,
     refresh_own_kirocrew_link,
     run_first_run_setup,
 )

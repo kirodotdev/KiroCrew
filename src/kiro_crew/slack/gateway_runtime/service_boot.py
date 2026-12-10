@@ -202,6 +202,12 @@ async def _init_services(self: GatewayOrchestrator) -> None:
         # schedule together), so this caller cannot get half the pair.
         path = await asyncio.to_thread(rebuild_agent_config, refresh_forks="defer")
         logger.info("Agent config installed: %s", path)
+        # The chat servers' -OO launch decision those specs were written with, in
+        # this process's env, so the gatewayd it spawns later checks spawns against
+        # the same argv (``opt2_pycache.adopt_launch_decision``).
+        from kiro_crew import opt2_pycache
+
+        await asyncio.to_thread(opt2_pycache.hand_launch_decision, os.environ)
 
         # Deliver shim + one-time stale-MCP purge automatically — the
         # desktop app launches the gateway but never runs `kirocrew setup`.
@@ -1350,6 +1356,22 @@ async def run(self: GatewayOrchestrator) -> None:
         )
         self._background_tasks.add(_skill_read_task)
         _skill_read_task.add_done_callback(self._background_tasks.discard)
+
+        # The ``-OO`` chat servers' opt-2 bytecode (``opt2_pycache``). Past
+        # KIROCREW_READY (no-new-work-on-gateway-boot-path), off-loop, never raises.
+        # The compile's process group is killed on the exit and restart paths.
+        from kiro_crew import opt2_pycache
+        from kiro_crew.agent import refresh_opt2_pycache  # circular import
+        from kiro_crew.pre_exec_stops import register_pre_exec_stop
+
+        async def _stop_opt2_fill() -> None:
+            opt2_pycache.stop_fill()
+
+        _unregister_opt2 = register_pre_exec_stop("opt2-pycache-fill", _stop_opt2_fill)
+        _opt2_task = asyncio.create_task(asyncio.to_thread(refresh_opt2_pycache))
+        self._background_tasks.add(_opt2_task)
+        _opt2_task.add_done_callback(self._background_tasks.discard)
+        _opt2_task.add_done_callback(lambda _task: _unregister_opt2())
 
     # The run directories a PREDECESSOR gateway of this data home left behind
     # (session_work_dir). Ordered after ``cleanup_orphaned_sessions`` above,

@@ -512,6 +512,7 @@ from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
     _no_background_launcher_check,
+    _undecided_opt2_launch,
 )
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
