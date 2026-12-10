@@ -18,6 +18,8 @@ import { i18nT } from '../../i18n/t'
 export interface PromptInstructionsEditorProps {
   label: string
   hint?: string
+  /** One visible line under the label, for a rule the reader needs while writing. */
+  description?: string
   /** The saved instructions; `''` means the built-in ones. */
   value: string
   /** The built-in instructions. */
@@ -45,7 +47,7 @@ function storedValue(text: string, defaultText: string): string {
 }
 
 export function PromptInstructionsEditor({
-  label, hint, value, defaultText, buildPreview, onSave, maxLength, disabled, busy, configKey,
+  label, hint, description, value, defaultText, buildPreview, onSave, maxLength, disabled, busy, configKey,
 }: PromptInstructionsEditorProps) {
   const controlId = useId()
   const shown = value || defaultText
@@ -81,7 +83,7 @@ export function PromptInstructionsEditor({
   }, () => {})
 
   return (
-    <SettingsField label={label} hint={hint} configKey={configKey} controlId={controlId}>
+    <SettingsField label={label} hint={hint} description={description} configKey={configKey} controlId={controlId}>
       <textarea
         id={controlId}
         value={draft}

@@ -1646,6 +1646,7 @@
       "label": "Title Instructions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.title_instructions",
+      "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
       "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
       "configKey": "dashboard.title_instructions",
       "guidable": true
