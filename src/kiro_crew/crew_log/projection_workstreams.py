@@ -717,6 +717,10 @@ def _workstreams_step(state: dict[str, Any], entry: Entry) -> None:
         return
     if entry.type == WORK_ENTRY_TYPE:
         _workstreams_advanced(state, entry)
+        if entry.data.get("mirror") is True:
+            # This session's own copy of a report it filed as a worker on its parent's
+            # board; that board's log holds the record, so it mints no board here.
+            return
         _workstreams_work(state, entry)
         return
     if entry.type == WORK_CHARGE_ENTRY_TYPE:
