@@ -21,6 +21,7 @@ Stdlib-only apart from the sibling ``link`` helper; the seeding hook is injected
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Generic, Hashable, Optional, TypeVar
 
@@ -59,6 +60,13 @@ async def reserve_new_generation(
 #: Conversation-identity key type. Channels key by whatever identifies a peer
 #: (Telegram ``user_id`` int, WeCom ``userid`` str).
 K = TypeVar("K", bound=Hashable)
+
+#: Most conversations one :class:`ConversationState` keeps in memory. A channel
+#: whose policy admits any sender lets each new sender id add an entry, so the
+#: least recently used one is dropped past this many (about 1 MB at ~225 bytes
+#: each). A dropped peer that writes again is seeded from ``seed_fn``, as after
+#: a gateway restart.
+CONVERSATION_STATE_MAX_ENTRIES = 4096
 
 
 @dataclass
@@ -103,11 +111,16 @@ class ConversationState(Generic[K]):
     (``/new``, an idle or daily rotation, a ``reseed``) drops the pin BEFORE it
     applies, so the new conversation reads the value again and its counter is
     seeded from that bucket.
+
+    At most :data:`CONVERSATION_STATE_MAX_ENTRIES` conversations are kept. A new
+    key past that drops the least recently accessed one and its pin, passing
+    over a conversation with a turn in flight or a compact answer pending while
+    any other entry can go.
     """
 
     seed_fn: Optional[Callable[[K], int]] = None
     bucket_fn: Optional[Callable[[K], Hashable]] = None
-    _state: dict[K, _ConvEntry] = field(default_factory=dict)
+    _state: OrderedDict[K, _ConvEntry] = field(default_factory=OrderedDict)
     _pins: dict[K, Any] = field(default_factory=dict)
 
     def pinned(self, key: K, read: Callable[[], Any]) -> Any:
@@ -128,11 +141,40 @@ class ConversationState(Generic[K]):
             if self.seed_fn is not None:
                 entry.gen = max(0, self.seed_fn(key))
             self._state[key] = entry
-        elif entry.bucket != bucket:
+            self._evict_over_cap()
+            return entry
+        self._state.move_to_end(key)
+        if entry.bucket != bucket:
             entry.bucket = bucket
             entry.gen = max(0, self.seed_fn(key)) if self.seed_fn is not None else 0
             entry.awaiting_compact = False
         return entry
+
+    def _evict_over_cap(self) -> None:
+        """Drop least recently used entries, and their pins, down to the cap.
+
+        The first choice is the oldest entry with no turn in flight (a message
+        after its last recorded turn end) and no compact answer pending, so a
+        running turn keeps the pin its session key was built from. Failing that,
+        the oldest entry not awaiting a compact answer, then the oldest of all.
+        The newest entry, the one just added, is never a candidate.
+        """
+        while len(self._state) > CONVERSATION_STATE_MAX_ENTRIES:
+            newest = next(reversed(self._state))
+            victim: Optional[K] = None
+            not_awaiting: Optional[K] = None
+            for k, e in self._state.items():
+                if k == newest or e.awaiting_compact:
+                    continue
+                if not_awaiting is None:
+                    not_awaiting = k
+                if e.last_active <= e.turn_ended:
+                    victim = k
+                    break
+            if victim is None:
+                victim = not_awaiting if not_awaiting is not None else next(iter(self._state))
+            del self._state[victim]
+            self._pins.pop(victim, None)
 
     def bump_gen(self, key: K) -> int:
         """Advance to a fresh generation (``/new``) and return the new value."""

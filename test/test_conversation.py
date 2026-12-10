@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew.messaging import conversation
 from kiro_crew.messaging.conversation import ConversationState, reserve_new_generation
 from kiro_crew.session_map import SessionMap
 
@@ -160,6 +161,91 @@ class TestRestartRegression:
         )
         assert conv.current_gen("U") == 2  # resume the latest, not stale gen0
         assert conv.bump_gen("U") == 3  # /new → fresh, no collision with gen1/gen2
+
+
+class TestEntryCap:
+    """The map keeps at most ``CONVERSATION_STATE_MAX_ENTRIES`` conversations."""
+
+    CAP = 8
+
+    @pytest.fixture(autouse=True)
+    def _small_cap(self, monkeypatch):
+        # raising=False so the cases fail on an assertion, not at setup, without the cap.
+        monkeypatch.setattr(conversation, "CONVERSATION_STATE_MAX_ENTRIES", self.CAP, raising=False)
+
+    def test_distinct_keys_past_the_cap_stay_bounded(self):
+        c: ConversationState[str] = ConversationState(seed_fn=lambda k: 0)
+        for i in range(self.CAP + 100):
+            c.maybe_rotate(f"u{i}", 1000.0 + i, idle_minutes=60)
+        assert len(c._state) == self.CAP
+        assert list(c._state) == [f"u{i}" for i in range(100, self.CAP + 100)]
+
+    def test_access_keeps_a_key_recent(self):
+        c: ConversationState[str] = ConversationState()
+        for i in range(self.CAP):
+            c.current_gen(f"u{i}")
+        c.current_gen("u0")
+        c.current_gen("new")
+        assert "u0" in c._state
+        assert "u1" not in c._state
+
+    def test_evicted_key_is_seeded_again_when_it_returns(self):
+        saved = {"a": 4}
+        seeded: list[str] = []
+
+        def seed(k: str) -> int:
+            seeded.append(k)
+            return saved.get(k, 0)
+
+        c: ConversationState[str] = ConversationState(seed_fn=seed)
+        assert c.current_gen("a") == 4
+        for i in range(self.CAP):
+            c.current_gen(f"u{i}")
+        assert "a" not in c._state
+        saved["a"] = 6
+        assert c.current_gen("a") == 6
+        assert seeded.count("a") == 2
+        assert "a" in c._state
+
+    def test_awaiting_compact_entry_is_passed_over(self):
+        c: ConversationState[str] = ConversationState()
+        c.set_awaiting("waiting")
+        for i in range(self.CAP):
+            c.current_gen(f"u{i}")
+        assert "waiting" in c._state
+        assert c.is_awaiting("waiting") is True
+        assert "u0" not in c._state
+
+    def test_a_turn_in_flight_keeps_its_entry_and_pin(self):
+        c: ConversationState[str] = ConversationState()
+        c.pinned("busy", lambda: "agent-a")
+        c.maybe_rotate("busy", 1000.0)
+        c.maybe_rotate("done", 1001.0)
+        c.record_turn_end("done", 1002.0)
+        for i in range(self.CAP - 1):
+            c.current_gen(f"u{i}")
+        assert "busy" in c._state
+        assert c._pins == {"busy": "agent-a"}
+        assert "done" not in c._state
+
+    def test_all_awaiting_still_holds_the_cap(self):
+        c: ConversationState[str] = ConversationState()
+        for i in range(self.CAP + 3):
+            c.set_awaiting(f"u{i}")
+        assert len(c._state) == self.CAP
+        assert "u0" not in c._state
+
+    def test_eviction_drops_only_the_evicted_pin(self):
+        c: ConversationState[str] = ConversationState()
+        c.pinned("old", lambda: "agent-old")
+        c.current_gen("old")
+        c.pinned("kept", lambda: "agent-kept")
+        c.current_gen("kept")
+        for i in range(self.CAP - 1):
+            c.current_gen(f"u{i}")
+        assert "old" not in c._state
+        assert "old" not in c._pins
+        assert c._pins == {"kept": "agent-kept"}
 
 
 class _ReservationSessions:
