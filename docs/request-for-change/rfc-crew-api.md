@@ -43,7 +43,10 @@ Kiro Crew needs a stable, versioned HTTP API that clients other than the built-i
   [Authentication](#1-authentication)).
 - How the gateway decides when to rate limit, throttle or pause an app. The API only defines the
   error codes it returns.
-- Freezing the dashboard's own `/api/*` routes. They stay Internal.
+- Freezing the dashboard's own `/api/*` routes. They stay Internal. An installed App's use of
+  them moves to this contract as [Installed Apps](#10-installed-apps) says (amendment,
+  2026-12-10; accepted by a maintainer on 2026-12-10, as recorded in
+  [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485)).
 
 ## Design
 
@@ -873,6 +876,129 @@ cannot confirm.
 **`/v1/chat/completions` is frozen** as an Owner transition route for the user's own clients and
 local apps. It stays as it is and gets no new features. A delegated credential calling it gets 403
 `use_responses_api`.
+
+### 10. Installed Apps
+
+**Installed Apps** (amendment, 2026-12-10; accepted by a maintainer on 2026-12-10, as recorded
+in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485), except the 12-month period in
+10.4, which stays proposed). Nothing in this section is built, and none of the scopes,
+entitlements and operations it names is in [The Public endpoints](#31-the-public-endpoints),
+[Scopes and entitlements](#32-scopes-and-entitlements) or the OpenAPI drafts.
+
+There is one contract for every program that is not the gateway itself: the Crew API. An App
+installed in a Kiro Crew is a client of this contract, like a program outside the gateway. App
+Kit, the toolkit Apps are built with, is a layer on top of the contract: its `ctx` services and
+its SDK hooks call Crew API operations. App Kit also keeps what is not a call to the gateway:
+code that runs inside the gateway, and the way an App's pages appear in the dashboard.
+
+#### 10.1 What an installed App uses today
+
+Today an installed App reaches the gateway through App Kit alone. It calls `/api/*` routes with
+an app token, or calls `ctx` services from code that runs in the gateway. Those routes are
+Internal (see [Three tiers](#2-three-tiers)), so nothing in this contract covers them. An app
+token is refused on every `/v1` route except the frozen `/v1/chat/completions`, where it reaches
+only the App's own chats. An App that runs unattended work, such as one that turns new issues
+into pull requests on a team's shared Kiro Crew, depends on these App Kit surfaces:
+
+| App Kit surface | What the App does with it |
+|---|---|
+| Chat slots (`permissions.chatSlots`, `ctx.chat_slots`) | Opens work chats the owner can see in the dashboard, sends to them, stops, archives and reads them, files them in folders and tags them |
+| Unattended turns (`permissions.workerAutoApprove`, `permissions.unattended`) | Runs the tool calls of its own chats and tasks with nobody watching: on its own worker chats under a grant of at most 24 hours, and in its own tasks only for tools on the task's list. The owner approves the permission at install, and it never goes above the approval-mode policy |
+| GitHub CLI (`permissions.githubCli`, `ctx.github_cli`) | Has the gateway run `gh` commands from a fixed catalog with the person's `gh` login; the App never receives the token |
+| Slack (`permissions.slack`, `ctx.slack`) | Posts and edits its own messages in the channels the owner set up, and links a thread to one of its chats |
+| The gateway's HTTP application (`ctx.http_app`, given to an App with a `routes` hook) | Serves its own routes and background work from inside the gateway |
+| Storage, configuration and pages | Keeps its own data, reads the settings the owner gave it, and shows its own pages |
+
+Until each surface has a Crew API operation, the App Kit surface is what such an App relies on.
+It is kept working as it is, and is changed only as App Kit's own seam level says (see 10.4).
+
+#### 10.2 The installed-App credential
+
+1. When the owner turns an installed App on, the gateway creates a grant for it. The grant's
+   kind is `installed`. The gateway sets the kind; no request can choose it.
+2. The App's consent is its install: the scopes and entitlements of the grant are the ones its
+   manifest declares and the owner approved at install, or later on the App's page. A
+   permission an update adds is not in the grant until the owner approves it.
+3. The gateway hands the grant's access token to the App's backend, to its pages and to its
+   `ctx`. The token is never written where the App's agents can read it.
+4. Turning the App off pauses the grant. Removing the App revokes it. The owner sees, pauses and
+   revokes it on the same Owner routes as any other grant.
+5. The token is judged like any delegated credential: tier, binding, entitlement, then scope
+   (see [Three tiers](#2-three-tiers)). It reaches only what its own grant created.
+6. **Installed-only entitlements** (amendment, 2026-12-10; accepted by a maintainer on
+   2026-12-10, as recorded in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485)). Some scopes are issued only to a grant
+   of kind `installed`. Each scope that only a grant of kind `installed` may hold needs an
+   entitlement that is issued only to such a grant: `turns.unattended` for unattended turns and
+   `github.run` for `github:run`. A grant of any other kind that asks for one is refused it at
+   consent. A request that needs one and lacks it is answered 403 `entitlement_required`, with
+   the entitlement named in the body, as for any entitlement (see
+   [Scopes and entitlements](#32-scopes-and-entitlements)).
+
+#### 10.3 First operations
+
+The first operations an installed App needs, in this order:
+
+1. **Visible work chats.** `POST /v1/conversations` takes an optional `crew.chat` object
+   (`title`, `folder`, `tags`). The conversation stays a record of its turns and has no
+   dashboard chat id. The owner's dashboard already shows the session a grant's turn runs on
+   (accepted amendment (4), 2026-12-03, on `POST /v1/responses` in `crew-public.yaml`: "The
+   owner's dashboard still shows the session and can stop it."). `crew.chat` only lists that
+   session in the owner's sidebar, under its title, folder and tags; the dashboard reads it
+   through its own Internal routes. Turns, cancel and delete work on the conversation as on any
+   other. The sentence "A conversation is a record of its turns and is not a dashboard chat" in
+   this RFC's Status stays true.
+
+   This amendment changes one clause of an earlier accepted sentence. Amendment (2),
+   2026-11-26, on `POST /v1/conversations` in `crew-public.yaml` reads: "A conversation is a
+   record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard
+   chat has no conv_ id." With this amendment, "it is not shown in the dashboard" reads "it is
+   not listed in the dashboard's sidebar unless it was created with `crew.chat`". The rest of
+   that sentence stays.
+2. **Unattended turns.** The entitlement `turns.unattended`, issued only to a grant of kind
+   `installed`, holds a list of tools the owner approved. A turn of that grant runs a tool call
+   on the list without asking; any other call waits for the owner as before. The approval-mode
+   policy and the owner's security policy still apply, and an App still never answers an
+   approval.
+
+   **The exception to "every tool call waits"** (amendment, 2026-12-10; accepted by a maintainer
+   on 2026-12-10, as recorded in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485)). Two earlier texts say a grant's
+   turn never runs a tool call unasked, and both keep holding
+   for every grant that is not of kind `installed`. Amendment (2), 2026-12-03, on
+   `POST /v1/responses` in `crew-public.yaml` reads: "Every tool call in it waits for the
+   owner's answer". This RFC's Status says of a turn a local app credential runs: "that turn
+   takes none of the gateway's auto-approvals". With this amendment, a turn of a grant of kind
+   `installed` that holds `turns.unattended` is the one exception, and only for a call on that
+   grant's list. The OpenAPI text changes in the change that builds `turns.unattended`.
+3. **GitHub commands.** `POST /v1/crew/github/commands/{command_id}` runs one command from the
+   gateway's fixed catalog that the grant holds, with the scope `github:run`, issued only to a
+   grant of kind `installed`. The answer carries the exit code and the redacted output, never a
+   token.
+
+Schedules, workflows and helper Bots in [The Public endpoints](#31-the-public-endpoints) serve a
+grant of kind `installed` when they are built. Slack messages, the App's configuration and
+inbound events follow as their own operations.
+
+#### 10.4 Moving App Kit onto the contract
+
+Every step of this section ships behind one Feature Preview that is off by default. While it is
+off, an installed App works exactly as before: the gateway creates no grant for it, and its
+`ctx` services and the `/api/*` routes it calls run their existing code. The Feature Preview is
+removed only after installed Apps have been shown to keep working with it on.
+
+1. A `ctx` service whose capability has a Crew API operation calls that operation's code inside
+   the gateway. Its name and its arguments do not change.
+2. When an `/api/*` route an App uses has a Crew API operation, the route keeps answering an
+   app token, with a `Deprecation` header that names the operation, for at least 12 months
+   (proposal, not final). Its one basis is the 12 months a preview operation gets in
+   [Versioning](#9-versioning-and-compatibility): an App's author follows in two or three
+   releases.
+3. Each step raises App Kit's seam level, so an App can tell what its host offers.
+4. Staying in App Kit, on purpose: code that runs inside the gateway (an App's hooks), the way
+   an App's pages appear in the dashboard, an App's own storage, and the helper functions of
+   its backend. None of them is a call to the gateway.
+5. Never in the Crew API: answering an approval in a chat of the owner. App Kit's
+   `permissions.sessionApproval` stays an App Kit permission the owner grants at install, and
+   no Crew API scope carries it.
 
 ## Security considerations
 
