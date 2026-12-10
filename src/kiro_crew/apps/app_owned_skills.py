@@ -1,0 +1,929 @@
+"""Skills an app writes for the person (``permissions.skills: "own"``), held for the owner.
+
+An app that declares ``permissions.skills`` as ``"own"``, with the owner's enable
+standing, may create, update, turn off and delete skills in one namespace of its own,
+``<skills>/<app>/user/<slug>``. Nothing it writes reaches an agent until the owner
+approves it: a create or a changed body is staged as a candidate, listed in the
+owner's pending-skill queue (``/api/skills/-/pending``) beside the auto-skill
+candidates, and only an approval makes it live. Until then an update leaves the
+approved body live. Turning a skill off needs no approval, because it
+only removes context.
+
+Layout, all under ``<skills>/<app>/user/``:
+
+* ``<slug>/SKILL.md``: the approved body, live and in the catalog.
+* ``.disabled/<slug>.md``: the approved body while the app has turned it off. A
+  dot directory, so discovery never walks it.
+* ``.pending/<slug>.md`` and ``.pending/<slug>.json``: the candidate nobody has
+  approved yet and its record (``kind``, ``created_at``).
+* ``.dismissed/<slug>.json``: the hash of the candidate the owner dismissed, so the
+  app can show that it was dismissed. Cleared by the app's next write.
+
+The packaged ``<skills>/<app>/<skill>`` links ``bridges_skills`` makes are never
+touched, and a packaged skill named ``user`` is refused at validation for an app that
+declares this permission. A namespace whose ``<app>`` or ``user`` entry is a link, or
+not a directory, is refused whole (``namespace_unavailable``): the skills root is
+writable from inside the sandbox, and a write must not follow a planted link.
+
+The text an app may write is a ``SKILL.md`` and nothing else: frontmatter carrying
+``name`` (equal to the slug), ``description`` and optionally ``triggers``, and a body.
+No scripts, no other files, no other frontmatter key (``always`` would put the skill
+in every turn's context). Text a credential redaction would change is refused, so the
+bytes the owner reviews, the bytes promoted and the hash the app holds are the same.
+
+Every function here is blocking. The caller holds the dashboard's skill write lock
+(``prompts_skill_edits._SKILL_WRITE_LOCK``) across a read-compare-write, the same lock
+every other ``SKILL.md`` writer takes. Rules: app-kit-platform.md section 5.3.
+"""
+
+from __future__ import annotations
+
+import difflib
+import errno
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew import platform_compat
+
+if TYPE_CHECKING:
+    from kiro_crew.skills import SkillsLoader
+
+logger = logging.getLogger(__name__)
+
+#: The manifest key under ``permissions`` that declares this capability.
+PERMISSION = "skills"
+#: The one value of ``permissions.skills`` that grants anything.
+OWN = "own"
+
+#: The directory under ``<skills>/<app>/`` that holds the app's own skills.
+USER_DIR = "user"
+_PENDING_DIR = ".pending"
+_DISABLED_DIR = ".disabled"
+_DISMISSED_DIR = ".dismissed"
+
+#: A slug: lowercase letters, digits and inner hyphens, at most 64 characters.
+SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
+
+#: The folder under the skills root an uninstall moves an app's own skills into. A dot
+#: folder, so skill discovery never walks it.
+BACKUPS_DIR_NAME = ".app-skill-backups"
+
+#: The most skills one app may hold, live, turned off and pending together.
+MAX_SKILLS_PER_APP = 100
+#: The largest ``SKILL.md`` an app may write, in UTF-8 bytes: the cap of an Agent SOP.
+MAX_CONTENT_BYTES = 100_000
+#: The frontmatter keys an app's skill may carry.
+ALLOWED_FRONTMATTER_KEYS = frozenset({"name", "description", "triggers"})
+#: The largest record file read back (a ``.json`` beside a candidate).
+_MAX_RECORD_BYTES = 4096
+
+#: A candidate's id in the owner's pending queue. ``~`` is in no auto-skill slug and no
+#: app name, so the two queues cannot name one candidate.
+PENDING_ID_PREFIX = "app~"
+_PENDING_ID_SEP = "~"
+
+#: ``refused`` when the live manifest does not declare ``permissions.skills: "own"``.
+NOT_DECLARED = "not_declared"
+#: ``refused`` when the owner's enable marker is absent, or the grant cannot be read.
+NOT_ENABLED = "not_enabled"
+
+#: The statuses an app sees for one of its skills.
+STATUS_PENDING = "pending"
+STATUS_LIVE = "live"
+STATUS_DISMISSED = "dismissed"
+
+
+class AppSkillError(Exception):
+    """A refused app-skill request: a machine-readable ``code`` and an HTTP ``status``."""
+
+    def __init__(self, code: str, status: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+        self.message = message
+
+
+def grant_refusal(app_name: str) -> str:
+    """Why *app_name* may not manage skills now, or ``""``. Blocking; fails closed.
+
+    The live manifest first, then the owner's sealed enable marker, the order and
+    source ``mcp_inventory_sdk.grant_refusal`` reads. Install and update approval
+    hold a newly declared ``skills`` back until the owner agrees, like every other
+    permission listed in ``update_consent``.
+    """
+    try:
+        from kiro_crew.apps import host_exec_grants
+        from kiro_crew.apps.manager import get_app_manifest
+
+        manifest = get_app_manifest(app_name)
+        if manifest is None or getattr(manifest.permissions, PERMISSION, "") != OWN:
+            return NOT_DECLARED
+        return "" if host_exec_grants.host_exec_granted(app_name) else NOT_ENABLED
+    except Exception:  # noqa: BLE001 - an unreadable grant is no grant
+        logger.warning("app %s: the app-skills grant could not be read", app_name)
+        return NOT_ENABLED
+
+
+def content_hash(content: str) -> str:
+    """The sha256 hex digest of *content* as UTF-8: the ``hash`` and ``base_hash`` an app sees."""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def pending_id(app_name: str, slug: str) -> str:
+    """The id the owner's pending queue names *app_name*'s candidate *slug* by."""
+    return f"{PENDING_ID_PREFIX}{app_name}{_PENDING_ID_SEP}{slug}"
+
+
+def parse_pending_id(value: str) -> tuple[str, str] | None:
+    """``(app, slug)`` for a pending-queue id :func:`pending_id` made, else ``None``."""
+    if not value.startswith(PENDING_ID_PREFIX):
+        return None
+    app_name, sep, slug = value[len(PENDING_ID_PREFIX) :].partition(_PENDING_ID_SEP)
+    if not sep or not _app_name_ok(app_name) or not SLUG_RE.fullmatch(slug):
+        return None
+    return app_name, slug
+
+
+def is_pending_id(value: str) -> bool:
+    """Whether *value* has the shape of an app candidate's id (well-formed or not)."""
+    return value.startswith(PENDING_ID_PREFIX)
+
+
+def _app_name_ok(name: str) -> bool:
+    from kiro_crew.apps.execution import APP_NAME_RE
+
+    return bool(APP_NAME_RE.fullmatch(name))
+
+
+def _now_iso() -> str:
+    return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def validate_content(slug: str, content: Any) -> str:
+    """The ``SKILL.md`` text *content*, checked for *slug*, or raise :class:`AppSkillError`."""
+    from kiro_crew.skills import SkillsLoader
+
+    if not isinstance(content, str) or not content.strip():
+        raise AppSkillError("content_required", 400, "content must be a non-empty string")
+    try:
+        size = len(content.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise AppSkillError(
+            "content_not_encodable", 400, "content is not valid UTF-8 text"
+        ) from None
+    if size > MAX_CONTENT_BYTES:
+        raise AppSkillError(
+            "content_too_large", 413, f"content is larger than {MAX_CONTENT_BYTES} bytes"
+        )
+    if not content.lstrip("﻿").startswith("---"):
+        raise AppSkillError(
+            "frontmatter_required",
+            422,
+            "content must start with frontmatter carrying name and description",
+        )
+    meta = SkillsLoader._parse_frontmatter_text(content)
+    if meta.get("_html:body"):
+        # The loader skips a SKILL.md whose body is a saved web page.
+        raise AppSkillError(
+            "content_not_markdown", 422, "the skill body must be Markdown, not HTML"
+        )
+    extra = sorted(k for k in meta if k not in ALLOWED_FRONTMATTER_KEYS)
+    if extra:
+        raise AppSkillError(
+            "unsupported_frontmatter_key",
+            422,
+            "frontmatter may carry only name, description and triggers; found " + ", ".join(extra),
+        )
+    if meta.get("name", "").strip() != slug:
+        raise AppSkillError(
+            "skill_name_mismatch", 422, "frontmatter name must equal the skill's slug"
+        )
+    if not meta.get("description", "").strip():
+        raise AppSkillError("description_required", 422, "frontmatter must carry a description")
+    if SkillsLoader._redact_text(content) != content:
+        raise AppSkillError(
+            "skill_content_has_credentials",
+            422,
+            "content holds a credential; remove it, since skill text enters agent context",
+        )
+    return content
+
+
+def validate_slug(slug: Any) -> str:
+    """*slug* when it is one, or raise :class:`AppSkillError`."""
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+        raise AppSkillError(
+            "invalid_slug",
+            400,
+            "slug must be 1-64 lowercase letters, digits and inner hyphens",
+        )
+    return slug
+
+
+# -- no-follow file primitives ---------------------------------------------------
+
+
+def _is_real_dir(path: Path) -> bool:
+    """Whether *path* is a directory that is not a link or junction (no follow)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and not platform_compat.is_link_or_junction(path)
+
+
+def _refuse_unless_dir_or_absent(path: Path) -> None:
+    """Raise ``namespace_unavailable`` when *path* exists and is not a real directory."""
+    if not os.path.lexists(path):
+        return
+    if not _is_real_dir(path):
+        raise AppSkillError(
+            "namespace_unavailable",
+            409,
+            "the app's skill folder is not a plain directory; it was left untouched",
+        )
+
+
+def _read_file(path: Path, cap: int) -> str | None:
+    """*path*'s text when it is a regular file of at most *cap* bytes, else ``None``.
+
+    Opened without following a link and without blocking, and read only once
+    ``fstat`` says it is a regular file, so a FIFO or link planted at the name is
+    "absent", never followed or waited on.
+    """
+    from kiro_crew.bounded_read import bounded_read
+
+    if platform_compat.is_link_or_junction(path):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = bounded_read(handle, cap + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > cap:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _read_record(path: Path) -> dict[str, Any]:
+    text = _read_file(path, _MAX_RECORD_BYTES)
+    if text is None:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _make_dir(directory: Path) -> None:
+    """Create *directory* if absent; refuse it when it is a link or not a directory."""
+    _refuse_unless_dir_or_absent(directory)
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    _refuse_unless_dir_or_absent(directory)
+
+
+def _write_file(directory: Path, name: str, text: str) -> None:
+    """Atomically write *text* to ``directory/name``, creating *directory* if absent.
+
+    The directory is screened by ``lstat`` and, where the platform can pin, the
+    write is staged and published through a descriptor of it, so a link planted at
+    the folder or the file name is not written through. The ancestors are screened,
+    not pinned against a swap racing the write; a process able to win that race can
+    already write the skills root itself. Elsewhere the by-name atomic replace is
+    the floor, which replaces a link at the leaf rather than writing through it.
+    """
+    from kiro_crew import pinned_fs
+    from kiro_crew.atomic_write import atomic_write, pinned_parent_replace_supported
+
+    _make_dir(directory)
+    target = directory / name
+    if pinned_fs.supports_pinned_walk() and pinned_parent_replace_supported():
+        try:
+            dir_fd = pinned_fs.open_dir_pinned(directory, what="app skill folder")
+        except pinned_fs.PinnedPathRefusal:
+            raise AppSkillError(
+                "namespace_unavailable", 409, "the app's skill folder is not a plain directory"
+            ) from None
+        try:
+            atomic_write(target, text, newline="", parent_dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+        return
+    atomic_write(target, text, newline="")
+
+
+def _remove_file(path: Path) -> bool:
+    """Unlink *path* (a link is removed, never followed). True when something was removed."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return False
+        raise
+    return True
+
+
+def _list_names(directory: Path) -> list[str]:
+    """The entry names of a real *directory*, or none."""
+    if not _is_real_dir(directory):
+        return []
+    try:
+        return sorted(os.listdir(directory))
+    except OSError:
+        return []
+
+
+# -- the store -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Live:
+    content: str
+    enabled: bool
+
+
+class AppSkillStore:
+    """One app's own skills under the skills root *loader* reads.
+
+    Live bodies are created, replaced and removed through the loader's own
+    ``create_skill`` / ``update_skill`` / ``delete_skill``, which pin their parent
+    chain; the state files beside them go through the no-follow primitives above.
+    """
+
+    def __init__(self, loader: SkillsLoader, app_name: str) -> None:
+        if not _app_name_ok(app_name):
+            raise AppSkillError("invalid_app", 400, "not an app name")
+        self.loader = loader
+        self.app = app_name
+        self.root: Path = loader._dir
+        self.app_dir = self.root / app_name
+        self.ns = self.app_dir / USER_DIR
+
+    # ---- paths and reads
+
+    def live_name(self, slug: str) -> str:
+        """The catalog key of *slug*'s live skill."""
+        return f"{self.app}/{USER_DIR}/{slug}"
+
+    def check_namespace(self) -> None:
+        """Refuse a namespace whose ``<app>`` or ``user`` entry is a link or not a directory."""
+        _refuse_unless_dir_or_absent(self.app_dir)
+        _refuse_unless_dir_or_absent(self.ns)
+
+    def _write(self, sub: str, name: str, text: str) -> None:
+        """Write a state file under ``user/<sub>/``, creating the namespace screened."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        _make_dir(self.app_dir)
+        _make_dir(self.ns)
+        _write_file(self.ns / sub, name, text)
+
+    def _live(self, slug: str) -> _Live | None:
+        skill_dir = self.ns / slug
+        if _is_real_dir(skill_dir):
+            text = _read_file(skill_dir / "SKILL.md", MAX_CONTENT_BYTES)
+            if text is not None:
+                return _Live(text, True)
+        text = _read_file(self.ns / _DISABLED_DIR / f"{slug}.md", MAX_CONTENT_BYTES)
+        if text is not None:
+            return _Live(text, False)
+        return None
+
+    def _pending(self, slug: str) -> tuple[str, dict[str, Any]] | None:
+        text = _read_file(self.ns / _PENDING_DIR / f"{slug}.md", MAX_CONTENT_BYTES)
+        if text is None:
+            return None
+        return text, _read_record(self.ns / _PENDING_DIR / f"{slug}.json")
+
+    def _dismissed(self, slug: str) -> dict[str, Any] | None:
+        path = self.ns / _DISMISSED_DIR / f"{slug}.json"
+        if not os.path.lexists(path):
+            return None
+        return _read_record(path)
+
+    def slugs(self) -> list[str]:
+        """Every slug with a live, turned-off, pending or dismissed entry."""
+        found: set[str] = set()
+        for name in _list_names(self.ns):
+            if SLUG_RE.fullmatch(name) and _is_real_dir(self.ns / name):
+                found.add(name)
+        for sub, suffix in (
+            (_DISABLED_DIR, ".md"),
+            (_PENDING_DIR, ".md"),
+            (_DISMISSED_DIR, ".json"),
+        ):
+            for name in _list_names(self.ns / sub):
+                stem = name[: -len(suffix)] if name.endswith(suffix) else ""
+                if stem and SLUG_RE.fullmatch(stem):
+                    found.add(stem)
+        return sorted(found)
+
+    def _held_count(self) -> int:
+        """Skills that count toward the cap: those with a live or pending body."""
+        return sum(
+            1 for slug in self.slugs() if self._live(slug) is not None or self._pending(slug)
+        )
+
+    def entry(self, slug: str) -> dict[str, Any] | None:
+        """What the app sees for *slug*, or ``None`` when nothing holds it."""
+        live = self._live(slug)
+        pending = self._pending(slug)
+        dismissed = self._dismissed(slug)
+        if live is None and pending is None and dismissed is None:
+            return None
+        head = pending[0] if pending is not None else (live.content if live else None)
+        meta: dict[str, str] = {}
+        if head is not None:
+            from kiro_crew.skills import SkillsLoader
+
+            meta = SkillsLoader._parse_frontmatter_text(head)
+        if pending is not None:
+            status = STATUS_PENDING
+        elif dismissed is not None:
+            status = STATUS_DISMISSED
+        else:
+            status = STATUS_LIVE
+        updated = (pending[1].get("created_at") if pending else None) or (
+            dismissed.get("dismissed_at") if dismissed else None
+        )
+        return {
+            "slug": slug,
+            "name": self.live_name(slug),
+            "description": meta.get("description", ""),
+            "triggers": meta.get("triggers", ""),
+            "status": status,
+            "live": live is not None,
+            "enabled": bool(live.enabled) if live is not None else True,
+            "hash": content_hash(head) if head is not None else None,
+            "liveHash": content_hash(live.content) if live is not None else None,
+            "updatedAt": updated if isinstance(updated, str) else None,
+        }
+
+    def list(self) -> list[dict[str, Any]]:
+        """Every one of the app's skills, as :meth:`entry` describes it."""
+        self.check_namespace()
+        return [e for slug in self.slugs() if (e := self.entry(slug)) is not None]
+
+    # ---- the app's writes
+
+    def _stage(self, slug: str, content: str, *, kind: str) -> None:
+        record = {"app": self.app, "slug": slug, "kind": kind, "created_at": _now_iso()}
+        # The body first: a record without a body is no candidate, and a body without
+        # its record still lists (as ``new``) and is reviewable.
+        self._write(_PENDING_DIR, f"{slug}.md", content)
+        self._write(_PENDING_DIR, f"{slug}.json", json.dumps(record))
+        _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+        from kiro_crew.skills_auto_model import _emit_pending_staged
+
+        name = self.live_name(slug)
+        meta = self.loader._parse_frontmatter_text(content)
+        _emit_pending_staged(
+            {
+                "slug": pending_id(self.app, slug),
+                "name": name,
+                "app": self.app,
+                "kind": kind,
+                "target": name if kind == "update" else "",
+                "description": self.loader._redact_text(str(meta.get("description") or "")),
+                "triggers": self.loader._redact_text(str(meta.get("triggers") or "")),
+            }
+        )
+
+    def _drop_pending(self, slug: str) -> bool:
+        removed = _remove_file(self.ns / _PENDING_DIR / f"{slug}.md")
+        _remove_file(self.ns / _PENDING_DIR / f"{slug}.json")
+        return removed
+
+    def create(self, slug: str, content: str) -> dict[str, Any]:
+        """Stage a new skill for the owner's approval."""
+        validate_slug(slug)
+        validate_content(slug, content)
+        self.check_namespace()
+        if self._live(slug) is not None or self._pending(slug) is not None:
+            raise AppSkillError(
+                "app_skill_exists", 409, "a skill with this slug exists; update it instead"
+            )
+        if self._held_count() >= MAX_SKILLS_PER_APP:
+            raise AppSkillError(
+                "app_skill_limit", 429, f"an app may hold at most {MAX_SKILLS_PER_APP} skills"
+            )
+        self._stage(slug, content, kind="new")
+        return self.entry(slug) or {}
+
+    def update(self, slug: str, content: str, base_hash: Any) -> dict[str, Any]:
+        """Stage a changed body; the approved body stays live until the owner approves."""
+        validate_slug(slug)
+        validate_content(slug, content)
+        if not isinstance(base_hash, str) or not base_hash:
+            raise AppSkillError("base_hash_required", 400, "base_hash is required")
+        self.check_namespace()
+        live = self._live(slug)
+        pending = self._pending(slug)
+        head = pending[0] if pending is not None else (live.content if live else None)
+        if head is None:
+            raise AppSkillError("app_skill_not_found", 404, "no skill of this app has that slug")
+        if content_hash(head) != base_hash:
+            raise AppSkillError(
+                "hash_mismatch", 409, "the skill changed since base_hash was read; read it again"
+            )
+        if live is not None and content == live.content:
+            # Back to the approved body: nothing to review.
+            if self._drop_pending(slug):
+                self._emit_consumed(slug)
+            _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+        elif pending is None or content != pending[0]:
+            self._stage(slug, content, kind="update" if live is not None else "new")
+        return self.entry(slug) or {}
+
+    def set_enabled(self, slug: str, enabled: Any) -> dict[str, Any]:
+        """Turn an approved skill on or off. No approval: the body was approved."""
+        validate_slug(slug)
+        if not isinstance(enabled, bool):
+            raise AppSkillError("enabled_required", 400, "enabled must be true or false")
+        self.check_namespace()
+        live = self._live(slug)
+        if live is None:
+            raise AppSkillError(
+                "app_skill_not_live", 409, "only an approved skill can be turned on or off"
+            )
+        if live.enabled != enabled:
+            name = self.live_name(slug)
+            disabled = self.ns / _DISABLED_DIR
+            if enabled:
+                if not self.loader.create_skill(name, live.content):
+                    raise AppSkillError(
+                        "namespace_unavailable", 409, "the skill could not be turned on"
+                    )
+                _remove_file(disabled / f"{slug}.md")
+            else:
+                self._write(_DISABLED_DIR, f"{slug}.md", live.content)
+                if not self.loader.delete_skill(name):
+                    _remove_file(disabled / f"{slug}.md")
+                    raise AppSkillError(
+                        "namespace_unavailable", 409, "the skill could not be turned off"
+                    )
+            invalidate_catalogs(self.root)
+        return self.entry(slug) or {}
+
+    def delete(self, slug: str) -> bool:
+        """Remove every trace of *slug*: live, turned off, pending and dismissed."""
+        validate_slug(slug)
+        self.check_namespace()
+        removed = False
+        live = self._live(slug)
+        if live is not None and live.enabled:
+            from kiro_crew.skills import SkillHasNestedSkills
+
+            try:
+                removed = bool(self.loader.delete_skill(self.live_name(slug)))
+            except SkillHasNestedSkills:
+                # The owner put skills of their own inside this one's folder; a
+                # delete removes exactly what it names, so nothing is touched.
+                raise AppSkillError(
+                    "app_skill_has_nested",
+                    409,
+                    "the owner keeps other skills inside this skill's folder",
+                ) from None
+        removed = _remove_file(self.ns / _DISABLED_DIR / f"{slug}.md") or removed
+        if self._drop_pending(slug):
+            removed = True
+            self._emit_consumed(slug)
+        removed = _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json") or removed
+        if live is not None:
+            invalidate_catalogs(self.root)
+        return removed
+
+    def _emit_consumed(self, slug: str) -> None:
+        from kiro_crew.skills_auto_model import _emit_pending_consumed
+
+        _emit_pending_consumed({"slug": pending_id(self.app, slug), "app": self.app})
+
+    # ---- the owner's review
+
+    def pending_row(self, slug: str) -> dict[str, Any] | None:
+        """The owner's pending-queue row for *slug*'s candidate, redacted."""
+        pending = self._pending(slug)
+        if pending is None:
+            return None
+        text, record = pending
+        meta = self.loader._parse_frontmatter_text(text)
+        live = self._live(slug)
+        kind = "update" if live is not None else "new"
+        return {
+            "slug": pending_id(self.app, slug),
+            "name": self.live_name(slug),
+            "description": self.loader._redact_text(meta.get("description", "")),
+            "triggers": self.loader._redact_text(meta.get("triggers", "")),
+            "has_scripts": False,
+            "created_at": (
+                record.get("created_at", "") if isinstance(record.get("created_at"), str) else ""
+            ),
+            "source": "app",
+            "app": self.app,
+            "kind": kind,
+            "target": self.live_name(slug) if kind == "update" else None,
+            "base_version": None,
+            "script_validation": {"ok": True, "report": {}},
+        }
+
+    def pending_detail(self, slug: str) -> dict[str, Any] | None:
+        """The candidate as the owner reviews it: the body and, for an update, the diff."""
+        row = self.pending_row(slug)
+        pending = self._pending(slug)
+        if row is None or pending is None:
+            return None
+        text = pending[0]
+        shown = self.loader._redact_text(text)
+        detail: dict[str, Any] = {
+            **row,
+            "content": shown,
+            "scripts": [],
+            "meta": {"kind": row["kind"], "target": row["target"], "app": self.app},
+            "content_sha256": content_hash(text),
+        }
+        if row["kind"] == "update":
+            live = self._live(slug)
+            live_body = self.loader._redact_text(live.content) if live is not None else ""
+            diff = "".join(
+                difflib.unified_diff(
+                    live_body.splitlines(keepends=True),
+                    shown.splitlines(keepends=True),
+                    fromfile=f"{row['name']} (live)",
+                    tofile=f"{row['name']} (proposed)",
+                )
+            )
+            detail["update_preview"] = {
+                "live_body": live_body,
+                "proposed_body": shown,
+                "diff": diff,
+                "from_version": None,
+                "to_version": None,
+                "stale_base": False,
+            }
+        return detail
+
+    def approve(self, slug: str, seen_sha256: str) -> str:
+        """Promote the candidate the owner read; raises ``PendingApprovalRefused``."""
+        from kiro_crew.skills import PendingApprovalRefused
+
+        try:
+            self.check_namespace()
+        except AppSkillError:
+            raise PendingApprovalRefused("invalid_layout") from None
+        pending = self._pending(slug)
+        if pending is None:
+            raise PendingApprovalRefused("not_found")
+        text = pending[0]
+        if content_hash(text) != seen_sha256:
+            raise PendingApprovalRefused("content_changed")
+        if self.loader._redact_text(text) != text:
+            # Written into the folder by something other than the app's route (which
+            # refuses such text): the owner reviewed a redacted view, so the raw
+            # bytes are not what they approved.
+            raise PendingApprovalRefused("redaction_failed")
+        try:
+            # The same contract the app's route enforces, for a candidate that reached
+            # the folder another way.
+            validate_content(slug, text)
+        except AppSkillError:
+            raise PendingApprovalRefused("invalid_candidate") from None
+        name = self.live_name(slug)
+        live = self._live(slug)
+        try:
+            if live is None:
+                if not self.loader.create_skill(name, text):
+                    raise PendingApprovalRefused("promotion_failed")
+            elif live.enabled:
+                if not self.loader.update_skill(name, text):
+                    raise PendingApprovalRefused("promotion_failed")
+            else:
+                self._write(_DISABLED_DIR, f"{slug}.md", text)
+        except (OSError, AppSkillError):
+            raise PendingApprovalRefused("promotion_failed") from None
+        self._drop_pending(slug)
+        _remove_file(self.ns / _DISMISSED_DIR / f"{slug}.json")
+        invalidate_catalogs(self.root)
+        self._emit_consumed(slug)
+        return name
+
+    def dismiss(self, slug: str, seen_sha256: str | None) -> bool:
+        """Drop the candidate, keeping the approved body; raises ``PendingDismissRefused``."""
+        from kiro_crew.skills import PendingDismissRefused
+
+        pending = self._pending(slug)
+        if pending is None:
+            return False
+        digest = content_hash(pending[0])
+        if seen_sha256 is not None and digest != seen_sha256:
+            raise PendingDismissRefused("content_changed")
+        try:
+            self._write(
+                _DISMISSED_DIR,
+                f"{slug}.json",
+                json.dumps({"hash": digest, "dismissed_at": _now_iso()}),
+            )
+        except AppSkillError:
+            raise PendingDismissRefused("invalid_layout") from None
+        self._drop_pending(slug)
+        self._emit_consumed(slug)
+        return True
+
+
+def invalidate_catalogs(skills_root: Path) -> None:
+    """Drop every open loader's catalog of *skills_root*, so a change shows at once."""
+    from kiro_crew import skill_live_loaders
+
+    try:
+        skill_live_loaders.invalidate_loaders_of(skills_root)
+    except Exception:  # noqa: BLE001 - the write stands; the catalog TTL converges
+        logger.debug("app skill catalog invalidation failed", exc_info=True)
+
+
+def _is_installed(app_name: str) -> bool:
+    """Whether *app_name* has an install record. A candidate folder for a name with
+    none is no app's: the label "from app X" must name an app the owner installed."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+    try:
+        return (app_dir(app_name) / INSTALLED_META_FILENAME).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def apps_with_pending(loader: SkillsLoader) -> list[str]:
+    """Installed apps that have a candidate folder under *loader*'s skills root."""
+    out: list[str] = []
+    for name in _list_names(loader._dir):
+        if not _app_name_ok(name):
+            continue
+        if not _is_real_dir(loader._dir / name / USER_DIR / _PENDING_DIR):
+            continue
+        if _is_installed(name):
+            out.append(name)
+    return out
+
+
+def _owner_store(loader: SkillsLoader, value: str) -> tuple[AppSkillStore, str] | None:
+    """The store and slug a pending-queue id names, when it names an installed app's."""
+    parsed = parse_pending_id(value)
+    if parsed is None or not _is_installed(parsed[0]):
+        return None
+    return AppSkillStore(loader, parsed[0]), parsed[1]
+
+
+def owner_pending_detail(loader: SkillsLoader, value: str) -> dict[str, Any] | None:
+    """The candidate a pending-queue id names, for the owner's review, or ``None``."""
+    found = _owner_store(loader, value)
+    if found is None:
+        return None
+    store, slug = found
+    try:
+        store.check_namespace()
+    except AppSkillError:
+        return None
+    return store.pending_detail(slug)
+
+
+def owner_approve(loader: SkillsLoader, value: str, seen_sha256: str) -> str:
+    """Promote the candidate a pending-queue id names; raises ``PendingApprovalRefused``.
+
+    The caller holds the skill write lock.
+    """
+    from kiro_crew.skills import PendingApprovalRefused
+
+    found = _owner_store(loader, value)
+    if found is None:
+        raise PendingApprovalRefused("not_found")
+    store, slug = found
+    return store.approve(slug, seen_sha256)
+
+
+def owner_dismiss(loader: SkillsLoader, value: str, seen_sha256: str | None) -> bool:
+    """Dismiss the candidate a pending-queue id names; raises ``PendingDismissRefused``.
+
+    The caller holds the skill write lock.
+    """
+    found = _owner_store(loader, value)
+    if found is None:
+        return False
+    store, slug = found
+    return store.dismiss(slug, seen_sha256)
+
+
+def list_all_pending(loader: SkillsLoader) -> list[dict[str, Any]]:
+    """Every installed app's candidates, as owner pending-queue rows."""
+    rows: list[dict[str, Any]] = []
+    for name in apps_with_pending(loader):
+        store = AppSkillStore(loader, name)
+        try:
+            store.check_namespace()
+        except AppSkillError:
+            continue
+        for entry in _list_names(store.ns / _PENDING_DIR):
+            stem = entry[:-3] if entry.endswith(".md") else ""
+            if stem and SLUG_RE.fullmatch(stem) and (row := store.pending_row(stem)):
+                rows.append(row)
+    return rows
+
+
+def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> Path | None:
+    """Move *app_name*'s own skills out of the catalog into *backups_root*, on uninstall.
+
+    These are the person's own words, so they are kept: the whole ``user`` folder is
+    moved to ``<backups_root>/<app>-<UTC stamp>/``. Returns where it went, or ``None``
+    when there was nothing to move. A ``user`` entry that is a link is unlinked, never
+    followed. A ``user`` folder the store never wrote (no state folder in it: every
+    app write stages a candidate first) is a skill of the person's that only shares
+    the path, and stays. Raises ``OSError`` when the move fails.
+    """
+    if not _app_name_ok(app_name):
+        return None
+    ns = skills_root / app_name / USER_DIR
+    if not os.path.lexists(ns):
+        return None
+    if platform_compat.is_link_or_junction(ns):
+        platform_compat.unlink_link_or_junction(ns)
+        return None
+    if not _is_real_dir(ns):
+        return None
+    if not any(_is_real_dir(ns / sub) for sub in (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR)):
+        return None
+    stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backups_root.mkdir(parents=True, exist_ok=True)
+    if not _is_real_dir(backups_root):
+        raise OSError(errno.ENOTDIR, "the skill backup folder is not a plain directory")
+    dest = backups_root / f"{app_name}-{stamp}"
+    suffix = 1
+    while os.path.lexists(dest):
+        suffix += 1
+        dest = backups_root / f"{app_name}-{stamp}-{suffix}"
+    shutil.move(str(ns), str(dest))
+    # Uninstall deregistration keeps a ``<app>`` folder that still held ``user/``;
+    # drop it now when nothing else is in it.
+    try:
+        os.rmdir(skills_root / app_name)
+    except OSError:
+        pass
+    invalidate_catalogs(skills_root)
+    return dest
+
+
+__all__ = [
+    "ALLOWED_FRONTMATTER_KEYS",
+    "BACKUPS_DIR_NAME",
+    "MAX_CONTENT_BYTES",
+    "MAX_SKILLS_PER_APP",
+    "NOT_DECLARED",
+    "NOT_ENABLED",
+    "OWN",
+    "PENDING_ID_PREFIX",
+    "PERMISSION",
+    "SLUG_RE",
+    "STATUS_DISMISSED",
+    "STATUS_LIVE",
+    "STATUS_PENDING",
+    "USER_DIR",
+    "AppSkillError",
+    "AppSkillStore",
+    "apps_with_pending",
+    "backup_and_remove",
+    "content_hash",
+    "grant_refusal",
+    "invalidate_catalogs",
+    "is_pending_id",
+    "list_all_pending",
+    "owner_approve",
+    "owner_dismiss",
+    "owner_pending_detail",
+    "parse_pending_id",
+    "pending_id",
+    "validate_content",
+    "validate_slug",
+]

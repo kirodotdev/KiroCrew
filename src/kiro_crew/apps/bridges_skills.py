@@ -19,6 +19,7 @@ import threading
 from pathlib import Path
 
 from kiro_crew import platform_compat, skill_live_loaders
+from kiro_crew.apps import app_owned_skills
 from kiro_crew.apps.bridges_sources import (
     _namespace,
     _registration_denied,
@@ -130,6 +131,16 @@ def _register_skills(
             if platform_compat.is_link_or_junction(link_path):
                 # Symlink OR Windows junction — remove the link, not its target.
                 platform_compat.unlink_link_or_junction(link_path)
+            elif skill_name == app_owned_skills.USER_DIR:
+                # The skills this app wrote for the person (``permissions.skills``):
+                # a packaged skill of that name never replaces them.
+                logger.warning(
+                    "App %s: skipping packaged skill %r, which would replace the "
+                    "skills the app wrote for the person",
+                    app_name,
+                    skill_name,
+                )
+                continue
             else:
                 shutil.rmtree(link_path)
 

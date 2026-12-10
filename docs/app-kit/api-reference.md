@@ -3464,6 +3464,48 @@ data-home path. Reading it creates nothing. On a host without it
 (`getattr(ctx, "skills_dir", None)` is `None`), point the agent at the `skills/` folder in
 your own tree instead.
 
+### Skills of your own (`/api/apps/{name}/skills`)
+
+Level 93. Skills your app writes for the person, such as a procedure they set up in your
+UI, that their agents then follow. Declare [`permissions.skills`](manifest-reference.md)
+as `"own"`; the trust prompt shows it. Call the routes with your app token (the one your
+backend and pages already hold) and your own app name; any other caller gets `404`, and
+without the declaration and the owner's enable you get `403`
+`skills_permission_required`.
+
+| Method | Path | Body |
+|---|---|---|
+| `GET` | `/api/apps/{name}/skills` | |
+| `POST` | `/api/apps/{name}/skills` | `{"slug": "weekly-review", "content": "<SKILL.md>"}` |
+| `PUT` | `/api/apps/{name}/skills/{slug}` | `{"content": "<SKILL.md>", "base_hash": "<hash>"}` |
+| `POST` | `/api/apps/{name}/skills/{slug}/enabled` | `{"enabled": false}` |
+| `DELETE` | `/api/apps/{name}/skills/{slug}` | |
+
+`content` is the whole `SKILL.md`: frontmatter with `name` equal to the slug,
+`description`, and optionally `triggers`, then the body; at most 100,000 bytes, no other
+frontmatter key, a Markdown body (not HTML), no scripts, and no credential (refused,
+since skill text reaches an agent). A slug is 1 to 64 lowercase letters, digits and inner hyphens. You may hold 100
+skills.
+
+Each answer is the skill as you see it:
+
+```json
+{"slug": "weekly-review", "name": "<app>/user/weekly-review", "description": "…",
+ "triggers": "", "status": "pending", "live": true, "enabled": true,
+ "hash": "<sha256 of the head body>", "liveHash": "<sha256 of the approved body>",
+ "updatedAt": "2026-12-09T18:00:00+00:00"}
+```
+
+A create or a changed body is `pending` until the owner approves it in the Skills tab;
+until then the approved body (if any) stays what agents read. `live` turns `true` once a
+body was approved; `dismissed` means the owner dismissed your last change, and the live
+body is unchanged. Send the `hash` you last read as `base_hash`; a `409` `hash_mismatch`
+means it changed since, so read it again. A `DELETE` answers `409` `app_skill_has_nested` when the person keeps skills of
+their own inside that skill's folder; nothing is removed. Turning a skill off or on needs no approval.
+Your agent's `skill://` mapping of `skills/<app>/*/SKILL.md` covers these skills, and they
+are withheld while your app is disabled. Uninstalling your app moves them to a backup
+the person keeps.
+
 ### Shared embedder (`ctx.embed`)
 
 The model the host's own memory embeds with, and the bounded pool its embedding work
@@ -4528,6 +4570,8 @@ and level 91 adds [`ctx.crew_api_token()`](#crew-api-token-ctxcrew_api_token) an
 and level 92 adds the backend SDK's `check_mcp_tool_arguments`, the Gateway's own check of
 an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the row
 for a call to your app's own MCP server;
+and level 93 adds [skills of your own](#skills-of-your-own-apiappsnameskills), held for
+the owner's approval;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

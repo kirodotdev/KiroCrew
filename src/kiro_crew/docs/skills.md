@@ -130,6 +130,10 @@ Create `~/.kiro/crew/skills/my-skill/SKILL.md` with frontmatter and content.
 
 The audit only reports. It never stages, approves, dismisses or edits a skill, so acting on a result stays with the existing **Approve** and **Dismiss** buttons and the skill editor. The comparison is deterministic and local: it caps untrusted descriptions and triggers before comparing, reports how many skills and relationships it left out, and uses description and trigger word overlap without an LLM call. An update candidate is not reported against the skill it updates, and skills of a disabled app are left out, as on the Skills page.
 
+## Skills an App Writes for You
+
+An app you installed may write skills of its own for you, if it asked for that at install (the trust prompt says "This app can also write skills for you"). They live in `~/.kiro/crew/skills/<app>/user/`. Each new or changed one appears in the Skills tab's pending review marked **From <app>**, and no agent reads it until you approve it; until then an earlier approved version stays in use. Dismissing keeps what you approved before. The app can turn one of its skills off or delete it without asking, and it can never touch another app's skills or your own. While the app is disabled its skills are not loaded. Uninstalling it moves them to `~/.kiro/crew/skills/.app-skill-backups/<app>-<time>/`, so nothing you approved is lost.
+
 ## Built-in Skills
 
 Kiro Crew ships with built-in skills that are synced from the packaged skills directory on startup. These cover common workflows like URL shortening, code search, and writing assistance.

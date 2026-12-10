@@ -216,6 +216,38 @@ def _rmtree_app_dir(dest: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _back_up_own_skills(name: str) -> None:
+    """Move the skills the app wrote for the person out of the catalog, into a backup.
+
+    ``<skills>/<app>/user/`` (``apps/app_owned_skills.py``) is the person's text, so an
+    uninstall keeps it under ``<skills>/.app-skill-backups/`` rather than deleting it;
+    the dot folder is never walked by skill discovery. Best-effort after the commit:
+    the app is gone either way, and a failure is logged.
+    """
+    from kiro_crew.apps import app_owned_skills
+    from kiro_crew.apps.bridges_sources import _skills_dir
+
+    try:
+        root = _skills_dir()
+        moved = app_owned_skills.backup_and_remove(
+            root, name, root / app_owned_skills.BACKUPS_DIR_NAME
+        )
+    except OSError:
+        logger.warning("could not back up the skills app %s wrote", name, exc_info=True)
+        return
+    if moved is not None:
+        logger.info("Backed up the skills app %s wrote to %s", name, moved)
+        sel().log_tool_invocation(
+            session_key="",
+            agent="kirocrew",
+            source="app_bridge",
+            tool_name="backup_app_owned_skills",
+            tool_kind="permission_change",
+            outcome="completed",
+            resources=f"app={name}",
+        )
+
+
 @holds_app_record_locks
 def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = False) -> AppResult:
     """Uninstall an app while preserving its ``data/`` directory by default.
@@ -573,6 +605,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                     exc,
                 )
         quarantined = []
+        _back_up_own_skills(name)
     except OSError as exc:
         if _deps_lock is not None:
             try:

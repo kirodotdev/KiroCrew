@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -96,6 +96,21 @@ describe('SkillsTab pending updates', () => {
     ).toBeTruthy()
     // An update changes a skill that already exists, so it is not marked New.
     expect(screen.queryByText('New')).toBeNull()
+  })
+
+  it('names the app that wrote an app candidate, and nothing for an auto-skill', async () => {
+    mockApi.skillsPending.mockResolvedValue({
+      pending: [
+        { ...NEW_ROW, slug: 'app~quartizo~weekly', name: 'quartizo/user/weekly', source: 'app', app: 'quartizo' },
+      ],
+    })
+    renderWithQuery()
+    expect(await screen.findByText('From quartizo')).toBeTruthy()
+    cleanup()
+    mockApi.skillsPending.mockResolvedValue({ pending: [NEW_ROW] })
+    renderWithQuery()
+    expect(await screen.findByText('New')).toBeTruthy()
+    expect(screen.queryByText(/^From /)).toBeNull()
   })
 
   it('shows a related live skill and offers no way to change it', async () => {

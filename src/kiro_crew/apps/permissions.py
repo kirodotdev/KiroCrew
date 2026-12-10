@@ -476,6 +476,9 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             f"  Webhooks:  accepts requests from outside services, which can start work"
             f" (security-policy name {manifest.name!r})"
         )
+    if perms.skills == "own":
+        lines.append("  Skills:    may write skills of its own for you; each new or changed one")
+        lines.append("             waits for your approval before an agent reads it")
     if perms.mcpInventory:
         lines.append("  MCP:       sees the names of your MCP servers and their tools, never their")
         lines.append("             commands or settings, and may start one you turned on to")

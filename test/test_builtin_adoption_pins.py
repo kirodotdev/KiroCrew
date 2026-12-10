@@ -715,6 +715,8 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"unattended": 1}}, {}, {}),
         ({"permissions": {"slack": True}}, {}, {"app.json permissions.slack": 50}),
         ({"permissions": {"slack": "true"}}, {}, {}),
+        ({"permissions": {"skills": "own"}}, {}, {"app.json permissions.skills": 93}),
+        ({"permissions": {"skills": True}}, {}, {}),
         ({}, {"backend/_host.py": "def f(ctx):\n    return ctx.slack\n"}, {"ctx.slack": 50}),
         ({"permissions": {"pods": True}}, {}, {"app.json permissions.pods": 79}),
         ({"permissions": {"pods": "true"}}, {}, {}),

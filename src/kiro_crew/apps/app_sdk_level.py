@@ -657,6 +657,13 @@ reach: the check only refuses, the row is one the app's server can already write
 through ``serve_mcp_tools``, a critical row follows ``record_or_raise``'s rule, every
 field it takes is redacted by the log's writer, and it takes no caller, agent, source,
 session key, resources or metadata.
+
+Level 93 adds ``permissions.skills: "own"`` and the app-token routes under
+``/api/apps/{name}/skills`` (``apps/app_owned_skills_routes.py``): an app creates,
+updates (compare-and-swap on ``base_hash``), turns off and deletes text-only skills in
+its own namespace ``<skills>/<app>/user/<slug>``. A new or changed body is held in the
+owner's pending-skill queue and reaches no agent until the owner approves it. Shown at
+install and held on an update that adds it.
 """
 
-APP_SDK_LEVEL = 92
+APP_SDK_LEVEL = 93

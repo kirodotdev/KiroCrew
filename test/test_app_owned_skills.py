@@ -1,0 +1,868 @@
+"""Skills an app writes for the person (``permissions.skills: "own"``).
+
+Pinned here: an app's own token with the grant creates, updates (compare-and-swap on
+``base_hash``), turns off and deletes text-only skills under ``<skills>/<app>/user/``;
+a new or changed body is held in the owner's pending queue and enters no catalog until
+the owner approves it, while the approved body stays live; a dismissal
+keeps the live body and shows the app ``dismissed``. Every other caller gets 404, an
+app without the grant 403 ``skills_permission_required``. An app never reaches another
+app's namespace, a link planted in the namespace is refused, and an uninstall backs the
+folder up. The manifest permission parses only ``"own"``, is held on an update that
+adds it, and is named at install.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew.apps import app_owned_skills as store_mod
+from kiro_crew.apps import app_owned_skills_routes as routes_mod
+from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS, AppManifest
+from kiro_crew.apps.manifest_sections import Permissions
+from kiro_crew.dashboard.handlers import prompts as H
+from kiro_crew.skills import PendingApprovalRefused, SkillsLoader
+
+APP = "quartizo"
+OTHER = "other-app"
+
+
+def _body(slug: str, text: str = "Do the weekly review.", **extra: str) -> str:
+    lines = [f"name: {slug}", "description: a weekly review"]
+    lines += [f"{k}: {v}" for k, v in extra.items()]
+    return "---\n" + "\n".join(lines) + "\n---\n" + text + "\n"
+
+
+@pytest.fixture()
+def loader(tmp_path: Path) -> SkillsLoader:
+    return SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+
+
+@pytest.fixture(autouse=True)
+def installed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    apps = {APP, OTHER}
+    monkeypatch.setattr(store_mod, "_is_installed", lambda name: name in apps)
+    return apps
+
+
+def _catalog(loader: SkillsLoader) -> dict[str, str]:
+    store_mod.invalidate_catalogs(loader._dir)
+    return {s["key"]: Path(s["path"]).read_text("utf-8") for s in loader.list_skills()}
+
+
+def _approve(loader: SkillsLoader, app: str, slug: str) -> str:
+    store = store_mod.AppSkillStore(loader, app)
+    detail = store.pending_detail(slug)
+    assert detail is not None
+    return store.approve(slug, detail["content_sha256"])
+
+
+# --- the content an app may write ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "code"),
+    [
+        ("", "content_required"),
+        (123, "content_required"),
+        ("just a body\n", "frontmatter_required"),
+        ("---\nname: weekly\n---\nbody\n", "description_required"),
+        ("---\nname: other\ndescription: d\n---\nbody\n", "skill_name_mismatch"),
+        (
+            "---\nname: weekly\ndescription: d\nalways: true\n---\nb\n",
+            "unsupported_frontmatter_key",
+        ),
+        ("x" * (store_mod.MAX_CONTENT_BYTES + 1), "content_too_large"),
+    ],
+    ids=["empty", "not-text", "no-frontmatter", "no-description", "name", "always", "size"],
+)
+def test_content_outside_the_contract_is_refused(content: Any, code: str) -> None:
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.validate_content("weekly", content)
+    assert err.value.code == code
+
+
+def test_content_holding_a_credential_is_refused() -> None:
+    from kiro_crew.testing.synthetic_credentials import github_classic  # noqa: PLC0415
+
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.validate_content("weekly", _body("weekly", f"token {github_classic()}"))
+    assert err.value.code == "skill_content_has_credentials"
+
+
+@pytest.mark.parametrize("slug", ["", "A", "-x", "x-", "a/b", "..", "a" * 65, "a_b", "user~x"])
+def test_a_slug_outside_the_pattern_is_refused(slug: str) -> None:
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.validate_slug(slug)
+    assert err.value.code == "invalid_slug"
+
+
+def test_pending_ids_round_trip_and_reject_junk() -> None:
+    pid = store_mod.pending_id(APP, "weekly")
+    assert store_mod.is_pending_id(pid)
+    assert store_mod.parse_pending_id(pid) == (APP, "weekly")
+    for junk in ("app~", "app~quartizo", "app~Bad~x", "app~quartizo~../x", "weekly"):
+        assert store_mod.parse_pending_id(junk) is None
+
+
+# --- the store: nothing reaches the catalog before approval -------------------------
+
+
+def test_a_create_is_pending_and_outside_the_catalog_until_approved(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    entry = store.create("weekly", _body("weekly"))
+    assert entry["status"] == store_mod.STATUS_PENDING
+    assert entry["live"] is False and entry["liveHash"] is None
+    assert entry["hash"] == store_mod.content_hash(_body("weekly"))
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+    assert _approve(loader, APP, "weekly") == f"{APP}/user/weekly"
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+    entry = store.entry("weekly")
+    assert entry is not None and entry["status"] == store_mod.STATUS_LIVE
+    assert entry["liveHash"] == entry["hash"]
+
+
+def test_an_update_leaves_the_approved_body_live_until_approved(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    first = store_mod.content_hash(_body("weekly"))
+
+    entry = store.update("weekly", _body("weekly", "Changed."), first)
+    assert entry["status"] == store_mod.STATUS_PENDING
+    assert entry["liveHash"] == first
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+
+    detail = store.pending_detail("weekly")
+    assert detail is not None and detail["kind"] == "update"
+    assert "+Changed." in detail["update_preview"]["diff"]
+    _approve(loader, APP, "weekly")
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly", "Changed.")
+
+
+def test_an_update_on_a_stale_base_is_refused(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.update("weekly", _body("weekly", "x"), "0" * 64)
+    assert (err.value.code, err.value.status) == ("hash_mismatch", 409)
+    # The pending head is the base while it waits: an app may revise its candidate.
+    head = store_mod.content_hash(_body("weekly"))
+    assert store.update("weekly", _body("weekly", "y"), head)["hash"] == store_mod.content_hash(
+        _body("weekly", "y")
+    )
+
+
+def test_an_update_back_to_the_live_body_drops_the_candidate(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    live = store_mod.content_hash(_body("weekly"))
+    store.update("weekly", _body("weekly", "x"), live)
+    entry = store.update("weekly", _body("weekly"), store_mod.content_hash(_body("weekly", "x")))
+    assert entry["status"] == store_mod.STATUS_LIVE
+    assert store.pending_row("weekly") is None
+
+
+def test_a_dismissal_keeps_the_live_body_and_tells_the_app(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
+    assert store.dismiss("weekly", store_mod.content_hash(_body("weekly", "x"))) is True
+    entry = store.entry("weekly")
+    assert entry is not None and entry["status"] == store_mod.STATUS_DISMISSED
+    assert entry["hash"] == entry["liveHash"]
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+    # The app's next write clears the mark.
+    store.update("weekly", _body("weekly", "z"), entry["liveHash"])
+    assert store.entry("weekly")["status"] == store_mod.STATUS_PENDING  # type: ignore[index]
+
+
+def test_a_dismissed_create_leaves_nothing_live(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    store.dismiss("weekly", None)
+    entry = store.entry("weekly")
+    assert entry is not None and entry["status"] == "dismissed" and entry["live"] is False
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_an_approval_of_bytes_nobody_read_is_refused(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    with pytest.raises(PendingApprovalRefused) as err:
+        store.approve("weekly", "0" * 64)
+    assert err.value.reason == "content_changed"
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_turning_off_removes_context_and_needs_no_approval(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    entry = store.set_enabled("weekly", False)
+    assert entry["enabled"] is False and entry["status"] == "live"
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+    assert store.set_enabled("weekly", True)["enabled"] is True
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+
+
+def test_only_an_approved_skill_can_be_turned_on_or_off(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.set_enabled("weekly", False)
+    assert err.value.code == "app_skill_not_live"
+
+
+def test_an_approved_update_to_a_turned_off_skill_stays_off(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.set_enabled("weekly", False)
+    store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
+    _approve(loader, APP, "weekly")
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+    store.set_enabled("weekly", True)
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly", "x")
+
+
+def test_a_delete_removes_every_trace(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
+    assert store.delete("weekly") is True
+    assert store.entry("weekly") is None
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+    assert store.delete("weekly") is False
+
+
+def test_the_per_app_cap_answers_429(loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_mod, "MAX_SKILLS_PER_APP", 2)
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("one", _body("one"))
+    store.create("two", _body("two"))
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.create("three", _body("three"))
+    assert (err.value.code, err.value.status) == ("app_skill_limit", 429)
+    # Another app's cap is its own.
+    store_mod.AppSkillStore(loader, OTHER).create("three", _body("three"))
+
+
+def test_a_second_create_of_one_slug_is_refused(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.create("weekly", _body("weekly"))
+    assert err.value.code == "app_skill_exists"
+
+
+def test_one_apps_skills_are_not_another_apps(loader: SkillsLoader) -> None:
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    other = store_mod.AppSkillStore(loader, OTHER)
+    assert other.list() == []
+    with pytest.raises(store_mod.AppSkillError):
+        other.update("weekly", _body("weekly"), store_mod.content_hash(_body("weekly")))
+    assert other.delete("weekly") is False
+    assert store_mod.AppSkillStore(loader, APP).entry("weekly") is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink is the planted link")
+@pytest.mark.parametrize("which", ["app", "user", "pending"])
+def test_a_link_planted_in_the_namespace_is_refused(
+    loader: SkillsLoader, tmp_path: Path, which: str
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    root = loader._dir
+    root.mkdir(parents=True, exist_ok=True)
+    if which == "app":
+        (root / APP).symlink_to(elsewhere, target_is_directory=True)
+    elif which == "user":
+        (root / APP).mkdir()
+        (root / APP / "user").symlink_to(elsewhere, target_is_directory=True)
+    else:
+        (root / APP / "user").mkdir(parents=True)
+        (root / APP / "user" / ".pending").symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    assert err.value.code == "namespace_unavailable"
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_the_app_agents_skill_glob_matches_its_own_skills(loader: SkillsLoader) -> None:
+    from kiro_crew.skill_runtime.catalog import _matches_any
+
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    path = str(loader._dir / APP / "user" / "weekly" / "SKILL.md")
+    assert _matches_any(path, [str(loader._dir / APP / "*" / "SKILL.md")])
+    assert _matches_any(path, [str(loader._dir / APP / "user" / "*" / "SKILL.md")])
+    assert not _matches_any(path, [str(loader._dir / OTHER / "*" / "SKILL.md")])
+
+
+def test_an_uninstall_backs_the_folder_up_and_out_of_the_catalog(loader: SkillsLoader) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    backups = loader._dir / store_mod.BACKUPS_DIR_NAME
+    dest = store_mod.backup_and_remove(loader._dir, APP, backups)
+    assert dest is not None and (dest / "weekly" / "SKILL.md").read_text("utf-8") == _body("weekly")
+    assert not (loader._dir / APP).exists()
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+    assert store_mod.backup_and_remove(loader._dir, APP, backups) is None
+
+
+# --- the grant -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("declared", "enabled", "expected"),
+    [
+        ("own", True, ""),
+        ("own", False, store_mod.NOT_ENABLED),
+        ("", True, store_mod.NOT_DECLARED),
+    ],
+)
+def test_the_grant_needs_the_declaration_and_the_owners_enable(
+    monkeypatch: pytest.MonkeyPatch, declared: str, enabled: bool, expected: str
+) -> None:
+    from kiro_crew.apps import host_exec_grants, manager
+
+    manifest = SimpleNamespace(permissions=Permissions(skills=declared))
+    monkeypatch.setattr(manager, "get_app_manifest", lambda name: manifest)
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: enabled)
+    assert store_mod.grant_refusal(APP) == expected
+
+
+def test_an_unreadable_grant_is_no_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.apps import manager
+
+    def boom(name: str) -> None:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(manager, "get_app_manifest", boom)
+    assert store_mod.grant_refusal(APP) == store_mod.NOT_ENABLED
+
+
+# --- the routes ------------------------------------------------------------------
+
+
+class _Sel:
+    def __init__(self) -> None:
+        self.api: list[dict[str, Any]] = []
+
+    def log_api_access(self, **kwargs: Any) -> None:
+        self.api.append(kwargs)
+
+    def log_tool_invocation(self, **kwargs: Any) -> None:
+        pass
+
+
+@web.middleware
+async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
+    kind = request.headers.get("X-Test-Caller", "")
+    if kind == "app":
+        request["app"] = request.headers["X-Test-App"]
+        request["auth_token"] = "signed-app-token"
+    elif kind == "internal":
+        request["internal_auth"] = True
+        request["app"] = request.headers["X-Test-App"]
+        request["auth_token"] = "signed-app-token"
+    elif kind == "owner":
+        request["app"] = ""
+        request["user"] = "U_OWNER"
+        request["auth_token"] = "signed-dashboard-token"
+    return await handler(request)
+
+
+@pytest.fixture()
+def granted(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    on = {APP}
+    monkeypatch.setattr(
+        store_mod, "grant_refusal", lambda name: "" if name in on else store_mod.NOT_DECLARED
+    )
+    return on
+
+
+@pytest.fixture()
+def rows(monkeypatch: pytest.MonkeyPatch) -> _Sel:
+    sink = _Sel()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
+    return sink
+
+
+@pytest_asyncio.fixture
+async def client(loader: SkillsLoader, granted: set[str], rows: _Sel) -> AsyncIterator[TestClient]:
+    app = web.Application(middlewares=[_identity])
+    app["state"] = SimpleNamespace(context_builder=SimpleNamespace(skills=loader))
+    routes_mod.register_app_owned_skill_routes(app)
+    test_client = TestClient(TestServer(app))
+    await test_client.start_server()
+    try:
+        yield test_client
+    finally:
+        await test_client.close()
+
+
+def _as(app: str, kind: str = "app") -> dict[str, str]:
+    return {"X-Test-Caller": kind, "X-Test-App": app}
+
+
+@pytest.mark.asyncio
+async def test_the_app_drives_its_skills_through_the_routes(
+    client: TestClient, loader: SkillsLoader, rows: _Sel
+) -> None:
+    base = f"/api/apps/{APP}/skills"
+    resp = await client.post(
+        base, json={"slug": "weekly", "content": _body("weekly")}, headers=_as(APP)
+    )
+    assert resp.status == 201, await resp.text()
+    created = await resp.json()
+    assert created["status"] == "pending"
+
+    resp = await client.get(base, headers=_as(APP))
+    assert [s["slug"] for s in (await resp.json())["skills"]] == ["weekly"]
+
+    _approve(loader, APP, "weekly")
+    resp = await client.put(
+        f"{base}/weekly",
+        json={"content": _body("weekly", "x"), "base_hash": "0" * 64},
+        headers=_as(APP),
+    )
+    assert resp.status == 409 and (await resp.json())["code"] == "hash_mismatch"
+    resp = await client.put(
+        f"{base}/weekly",
+        json={"content": _body("weekly", "x"), "base_hash": created["hash"]},
+        headers=_as(APP),
+    )
+    assert resp.status == 200 and (await resp.json())["status"] == "pending"
+
+    resp = await client.post(f"{base}/weekly/enabled", json={"enabled": False}, headers=_as(APP))
+    assert resp.status == 200 and (await resp.json())["enabled"] is False
+
+    resp = await client.delete(f"{base}/weekly", headers=_as(APP))
+    assert resp.status == 200
+    resp = await client.delete(f"{base}/weekly", headers=_as(APP))
+    assert resp.status == 404 and (await resp.json())["code"] == "app_skill_not_found"
+
+    operations = [(r["operation"], r["outcome"]) for r in rows.api]
+    assert ("apps.skills.create", "allowed") in operations
+    assert ("apps.skills.update", "denied") in operations
+    assert ("apps.skills.delete", "allowed") in operations
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        _as("", "owner"),
+        _as(APP, "internal"),
+        _as(OTHER),
+    ],
+)
+async def test_every_caller_but_the_apps_own_token_gets_404(
+    client: TestClient, headers: dict[str, str], rows: _Sel
+) -> None:
+    resp = await client.get(f"/api/apps/{APP}/skills", headers=headers)
+    assert resp.status == 404
+    resp = await client.post(
+        f"/api/apps/{APP}/skills", json={"slug": "w", "content": _body("w")}, headers=headers
+    )
+    assert resp.status == 404
+    assert all(r["outcome"] == "denied" for r in rows.api)
+
+
+@pytest.mark.asyncio
+async def test_an_app_without_the_grant_gets_403(client: TestClient) -> None:
+    resp = await client.get(f"/api/apps/{OTHER}/skills", headers=_as(OTHER))
+    assert resp.status == 403
+    assert (await resp.json())["code"] == "skills_permission_required"
+
+
+@pytest.mark.asyncio
+async def test_a_bad_body_is_refused_with_its_code(client: TestClient) -> None:
+    base = f"/api/apps/{APP}/skills"
+    resp = await client.post(base, data=b"not json", headers=_as(APP))
+    assert resp.status == 400 and (await resp.json())["code"] == "invalid_json"
+    resp = await client.post(base, json={"slug": "Bad", "content": "x"}, headers=_as(APP))
+    assert resp.status == 400 and (await resp.json())["code"] == "invalid_slug"
+    resp = await client.post(f"{base}/weekly/enabled", json={"enabled": "no"}, headers=_as(APP))
+    assert resp.status == 400 and (await resp.json())["code"] == "enabled_required"
+
+
+def test_skills_is_a_core_segment_of_the_apps_namespace() -> None:
+    assert "skills" in CORE_APP_ROUTE_SEGMENTS
+
+
+# --- the owner's pending queue -----------------------------------------------------
+
+
+class _Req:
+    def __init__(
+        self, loader: SkillsLoader, *, match: dict[str, str] | None = None, body: Any = None
+    ):
+        self.app = {"state": SimpleNamespace(context_builder=SimpleNamespace(skills=loader))}
+        self.match_info = match or {}
+        self._body = {} if body is None else body
+        self.query: dict[str, str] = {}
+
+    async def json(self) -> Any:
+        return self._body
+
+
+@pytest.fixture()
+def owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(H, "is_owner_dashboard_request", lambda _request: True, raising=False)
+
+
+def _payload(resp: web.Response) -> Any:
+    assert resp.body is not None
+    return json.loads(resp.body.decode())  # type: ignore[union-attr]
+
+
+@pytest.mark.asyncio
+async def test_the_queue_lists_an_apps_candidate_with_its_app(
+    loader: SkillsLoader, owner: None
+) -> None:
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    rows = _payload(await H.api_skills_pending(_Req(loader)))["pending"]
+    row = next(r for r in rows if r["slug"] == store_mod.pending_id(APP, "weekly"))
+    assert row["source"] == "app" and row["app"] == APP and row["kind"] == "new"
+
+
+@pytest.mark.asyncio
+async def test_the_queue_skips_a_folder_of_an_app_not_installed(
+    loader: SkillsLoader, installed: set[str], owner: None
+) -> None:
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    installed.discard(APP)
+    assert _payload(await H.api_skills_pending(_Req(loader)))["pending"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_owner_approves_an_apps_candidate_from_the_queue(
+    loader: SkillsLoader, owner: None
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "x"), store_mod.content_hash(_body("weekly")))
+    pid = store_mod.pending_id(APP, "weekly")
+
+    detail = _payload(await H.api_skill_pending_detail(_Req(loader, match={"slug": pid})))
+    assert detail["kind"] == "update" and detail["app"] == APP
+    assert detail["diff"] and detail["stale_base"] is False
+    assert detail["live_body"] == _body("weekly")
+
+    resp = await H.api_skill_pending_approve(
+        _Req(loader, match={"slug": pid}, body={"content_sha256": detail["content_sha256"]})
+    )
+    assert resp.status == 200, resp.body
+    assert _payload(resp)["approved"] == f"{APP}/user/weekly"
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly", "x")
+
+
+@pytest.mark.asyncio
+async def test_a_stale_approval_from_the_queue_is_409(loader: SkillsLoader, owner: None) -> None:
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    pid = store_mod.pending_id(APP, "weekly")
+    resp = await H.api_skill_pending_approve(
+        _Req(loader, match={"slug": pid}, body={"content_sha256": "0" * 64})
+    )
+    assert resp.status == 409 and _payload(resp)["code"] == "pending_skill_changed"
+    resp = await H.api_skill_pending_approve(
+        _Req(
+            loader, match={"slug": store_mod.pending_id(APP, "nope")}, body={"content_sha256": "a"}
+        )
+    )
+    assert resp.status == 404
+
+
+@pytest.mark.asyncio
+async def test_the_owner_dismisses_from_the_queue(loader: SkillsLoader, owner: None) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("one", _body("one"))
+    store.create("two", _body("two"))
+    store.create("three", _body("three"))
+    resp = await H.api_skill_pending_dismiss(
+        _Req(loader, match={"slug": store_mod.pending_id(APP, "one")})
+    )
+    assert resp.status == 200
+    resp = await H.api_skills_pending_dismiss_all(
+        _Req(loader, body={"slugs": [store_mod.pending_id(APP, "two")]})
+    )
+    assert _payload(resp)["dismissed_count"] == 1
+    statuses = {e["slug"]: e["status"] for e in store.list()}
+    assert statuses == {"one": "dismissed", "two": "dismissed", "three": "pending"}
+
+
+@pytest.mark.asyncio
+async def test_a_non_owner_cannot_approve_an_apps_candidate(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(H, "is_owner_dashboard_request", lambda _request: False, raising=False)
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    detail = store_mod.AppSkillStore(loader, APP).pending_detail("weekly")
+    assert detail is not None
+    resp = await H.api_skill_pending_approve(
+        _Req(
+            loader,
+            match={"slug": store_mod.pending_id(APP, "weekly")},
+            body={"content_sha256": detail["content_sha256"]},
+        )
+    )
+    assert resp.status == 403
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+# --- the manifest permission --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "bad"),
+    [
+        ("own", "own", False),
+        (None, "", False),
+        ("", "", False),
+        ("all", "", True),
+        (True, "", True),
+    ],
+)
+def test_only_own_grants(raw: Any, value: str, bad: bool) -> None:
+    data = {} if raw is None else {"skills": raw}
+    perms = Permissions.from_dict(data)
+    assert (perms.skills, perms.bad_skills) == (value, bad)
+    assert perms.to_dict().get("skills") == (value or None)
+    assert any("permissions.skills" in e for e in perms.list_errors()) is bad
+
+
+def _manifest(**permissions: Any) -> AppManifest:
+    return AppManifest.from_dict(
+        {
+            "name": APP,
+            "version": "1.0.0",
+            "displayName": "Quartizo",
+            "description": "d",
+            "author": "a",
+            "license": "MIT",
+            "permissions": permissions,
+        }
+    )
+
+
+def test_an_update_that_adds_skills_waits_for_the_owner() -> None:
+    from kiro_crew.apps.update_consent import widened_permissions
+
+    assert "skills" in widened_permissions(Permissions(), Permissions(skills="own"))
+    assert "skills" not in widened_permissions(Permissions(skills="own"), Permissions(skills="own"))
+    assert "skills" in widened_permissions(None, Permissions(skills="own"))
+
+
+def test_the_install_summary_names_it() -> None:
+    from kiro_crew.apps.permissions import format_permissions_summary
+
+    assert "Skills:" in format_permissions_summary(_manifest(skills="own"))
+    assert "Skills:" not in format_permissions_summary(_manifest())
+
+
+def test_a_packaged_skill_named_user_is_refused_with_the_permission() -> None:
+    manifest = _manifest(skills="own")
+    manifest.skills = ["skills/user"]
+    assert any('named "user"' in e for e in manifest.validate())
+    manifest.permissions = Permissions()
+    assert not any('named "user"' in e for e in manifest.validate())
+
+
+# --- review follow-ups -------------------------------------------------------------
+
+
+def test_an_html_body_is_refused_as_not_markdown() -> None:
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store_mod.validate_content("weekly", _body("weekly", "<!doctype html><p>x</p>"))
+    assert err.value.code == "content_not_markdown"
+
+
+def test_an_approval_rechecks_the_content_contract(loader: SkillsLoader) -> None:
+    # A candidate planted in the folder by something other than the route.
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    planted = "---\nname: weekly\ndescription: d\nalways: true\n---\nb\n"
+    (store.ns / ".pending" / "weekly.md").write_text(planted, "utf-8")
+    with pytest.raises(PendingApprovalRefused) as err:
+        store.approve("weekly", store_mod.content_hash(planted))
+    assert err.value.reason == "invalid_candidate"
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_a_disabled_apps_skills_leave_the_catalog(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    assert f"{APP}/user/weekly" in _catalog(loader)
+    monkeypatch.setattr(loader, "_get_disabled_app_names", lambda: frozenset({APP}))
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_an_uninstall_leaves_a_user_folder_the_app_never_wrote(loader: SkillsLoader) -> None:
+    mine = loader._dir / APP / "user"
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text(_body("user"), "utf-8")
+    backups = loader._dir / store_mod.BACKUPS_DIR_NAME
+    assert store_mod.backup_and_remove(loader._dir, APP, backups) is None
+    assert (mine / "SKILL.md").is_file()
+
+
+def test_the_uninstall_hook_backs_up_from_the_data_homes_skills(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch, rows: _Sel
+) -> None:
+    from kiro_crew.apps import bridges_sources, manager_uninstall
+
+    monkeypatch.setattr(bridges_sources, "_skills_dir", lambda: loader._dir)
+    monkeypatch.setattr(manager_uninstall, "sel", lambda: rows)
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    manager_uninstall._back_up_own_skills(APP)
+    backups = list((loader._dir / store_mod.BACKUPS_DIR_NAME).iterdir())
+    assert len(backups) == 1 and (backups[0] / "weekly" / "SKILL.md").is_file()
+    assert not (loader._dir / APP).exists()
+
+
+def test_a_packaged_user_skill_never_replaces_the_apps_written_skills(
+    loader: SkillsLoader, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: _Sel
+) -> None:
+    # An update that drops the permission and ships ``skills/user`` (a narrowing,
+    # so no consent) must not wipe what the owner approved.
+    from kiro_crew.apps import bridges_skills
+
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    app_root = tmp_path / "apps" / APP
+    (app_root / "skills" / "user").mkdir(parents=True)
+    (app_root / "skills" / "user" / "SKILL.md").write_text(_body("user"), "utf-8")
+    monkeypatch.setattr(bridges_skills, "_skills_dir", lambda: loader._dir)
+    monkeypatch.setattr(bridges_skills, "_write_app_skill_links", lambda: None)
+    monkeypatch.setattr(bridges_skills, "sel", lambda: rows)
+    manifest = SimpleNamespace(skills=["skills/user"])
+    assert bridges_skills._register_skills(APP, manifest, app_root) == []  # type: ignore[arg-type]
+    assert (loader._dir / APP / "user" / "weekly" / "SKILL.md").read_text("utf-8") == _body(
+        "weekly"
+    )
+
+
+def test_the_staged_notice_names_the_app_and_the_kind(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import skills_auto_model
+    from kiro_crew.dashboard.server_runtime.skill_learning import _pending_skill_notification
+
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(skills_auto_model, "_emit_pending_staged", seen.append)
+    store = store_mod.AppSkillStore(loader, APP)
+    created = store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.update("weekly", _body("weekly", "changed"), created["hash"])
+    assert [(s["kind"], s["app"]) for s in seen] == [("new", APP), ("update", APP)]
+    assert seen[1]["target"] == f"{APP}/user/weekly"
+    assert seen[1]["description"] == "a weekly review"
+
+    title, body, _url, _actions = _pending_skill_notification(seen[1])
+    assert title == "Skill update awaiting review"
+    assert f"Written by the app {APP}." in body and "Generated from a session" not in body
+    _title, own, _url, _actions = _pending_skill_notification({"slug": "s", "name": "s"})
+    assert "Generated from a session" in own
+
+
+class _Trickle:
+    """A request body that hands out what is "buffered": at most 1,000 bytes a read."""
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+
+    async def read(self, n: int = -1) -> bytes:
+        size = 1000 if n < 0 else min(n, 1000)
+        chunk, self.raw = self.raw[:size], self.raw[size:]
+        return chunk
+
+
+@pytest.mark.asyncio
+async def test_a_body_arriving_in_pieces_is_read_whole() -> None:
+    # ``StreamReader.read(n)`` returns what is buffered, not n bytes.
+    content = _body("weekly", "x" * (store_mod.MAX_CONTENT_BYTES - 200))
+    raw = json.dumps({"slug": "weekly", "content": content}).encode()
+    request = SimpleNamespace(content_length=None, content=_Trickle(raw))
+    assert (await routes_mod._read_json(request))["content"] == content  # type: ignore[arg-type]
+    request = SimpleNamespace(
+        content_length=None, content=_Trickle(b" " * (routes_mod._MAX_BODY_BYTES + 1))
+    )
+    with pytest.raises(store_mod.AppSkillError) as err:
+        await routes_mod._read_json(request)  # type: ignore[arg-type]
+    assert err.value.code == "content_too_large"
+
+
+@pytest.mark.asyncio
+async def test_an_escaped_in_cap_body_is_not_refused_at_the_body_cap(client: TestClient) -> None:
+    text = "\U0001f600" * ((store_mod.MAX_CONTENT_BYTES - 200) // 4)
+    resp = await client.post(
+        f"/api/apps/{APP}/skills",
+        data=json.dumps({"slug": "weekly", "content": _body("weekly", text)}),
+        headers={**_as(APP), "Content-Type": "application/json"},
+    )
+    assert resp.status == 201, await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_a_create_row_names_its_slug(client: TestClient, rows: _Sel) -> None:
+    resp = await client.post(
+        f"/api/apps/{APP}/skills",
+        json={"slug": "weekly", "content": _body("weekly")},
+        headers=_as(APP),
+    )
+    assert resp.status == 201
+    assert [r["resources"] for r in rows.api if r["operation"] == "apps.skills.create"] == [
+        "slug=weekly"
+    ]
+
+
+def test_an_approval_after_the_app_deleted_the_candidate_is_not_found(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    detail = store.pending_detail("weekly")  # the owner has it open
+    assert detail is not None
+    assert store.delete("weekly") is True
+    with pytest.raises(PendingApprovalRefused) as err:
+        store.approve("weekly", detail["content_sha256"])
+    assert err.value.reason == "not_found"
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_over_the_owners_nested_skills_is_409_and_touches_nothing(
+    client: TestClient, loader: SkillsLoader
+) -> None:
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    nested = loader._dir / APP / "user" / "weekly" / "mine"
+    nested.mkdir()
+    (nested / "SKILL.md").write_text(_body("mine"), "utf-8")
+    resp = await client.delete(f"/api/apps/{APP}/skills/weekly", headers=_as(APP))
+    assert resp.status == 409 and (await resp.json())["code"] == "app_skill_has_nested"
+    assert (nested / "SKILL.md").is_file()
+    assert (loader._dir / APP / "user" / "weekly" / "SKILL.md").is_file()
