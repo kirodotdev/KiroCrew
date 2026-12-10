@@ -272,6 +272,17 @@ describe('Artifact viewer: Upload to the default store', () => {
     expect(await findMoreItem('Upload a private copy to My Drive')).toBeInTheDocument()
   })
 
+  it('reports a never-read list once, where the sync banner already says so for a published artifact', async () => {
+    const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
+    m.getArtifactPublishProviders.mockRejectedValue(new Error('gateway unreachable'))
+    renderWithProviders(
+      <Routes><Route path="/artifacts/:slug" element={<ArtifactDetailPage />} /></Routes>,
+      { route: '/artifacts/launch-notes' },
+    )
+    expect(await screen.findByText('Sync status unavailable', {}, LIBRARY_MS)).toBeInTheDocument()
+    expect(screen.queryByTestId('upload-targets-error')).toBeNull()
+  })
+
   it('refreshes the viewer\'s sync status after a new version, so it stops offering the older remote', async () => {
     const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
     m.overwriteRemote.mockResolvedValue(mk({ publication: mkPub() }))

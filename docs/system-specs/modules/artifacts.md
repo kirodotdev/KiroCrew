@@ -1146,7 +1146,7 @@ also answers `default_provider`: the `name` of the listed row that the neutral
 `null` when there is no default or its row is not listed. The core build registers
 no default (`platform/defaults.py` registers only the personal drive under its own
 key), so there the whole one-click path is off: the library shows no upload control,
-no upload menu item and no upload notice. An edition turns it on by registering a
+no upload menu item and, once a read has answered, no upload notice. An edition turns it on by registering a
 default. When that row declares
 `public_reachable: false`, supports private copies and can hold the artifact's kind,
 every library row, card and table row, and the detail page's More menu, offer
@@ -1160,9 +1160,12 @@ copy exists the entry's one upload control opens a menu with a new version and a
 table rows, phone gallery cards) a "More actions" menu takes the pop-out and the
 upload items, and the library grid card's existing menu takes them, so no entry
 gains a control. A 200 answer whose publication carries `last_error` is a failed
-upload, shown through `ErrorNotice`; a provider list that could not be read, after an
-earlier read named a default, shows one `ErrorNotice` with Retry (`UploadTargetsError`)
-instead of the offer vanishing. An artifact
+upload, shown through `ErrorNotice`; a provider list that could not be read shows one `ErrorNotice` with Retry
+(`UploadTargetsError`) instead of the offer vanishing, after an earlier read named a
+default and also before any read succeeded, since the client cannot yet know there is
+no default; a read that answered no default keeps it quiet, and on a published or
+forked artifact the viewer leaves an unread list to its sync banner, which already
+reports the same failure. An artifact
 published to another destination, or whose publication expired, is not offered the
 upload: switching destination needs an unpublish, and an expired one needs an expiry
 choice, both of which the Publish panel owns. A destination whose links are public

@@ -495,7 +495,7 @@ export function ArtifactDetailPageHeader({
           )}
           {/* No hand-off: editor buffer editedContent may be dirty */}
           <UploadToDriveError u={drive} askAgent={false} />
-          <UploadTargetsError kinds={[artifact.kind]} askAgent={false} />
+          <UploadTargetsError kinds={[artifact.kind]} askAgent={false} unreadReportedElsewhere={!!(artifact.publication || artifact.fork_metadata)} />
 
           {/* At most two actions sit in the row: Save + Cancel while editing,
               otherwise Revert (historical version) or Edit, plus the

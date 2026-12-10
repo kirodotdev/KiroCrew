@@ -241,8 +241,15 @@ export function PopoutAndUploadMenu({ a, u }: { a: Artifact; u: UploadToDrive })
 }
 
 /** One notice for the provider lists the upload offer reads, when any of them
- *  failed: otherwise the offer would vanish with no word and no way back. */
-export function UploadTargetsError({ kinds, askAgent }: { kinds: string[]; askAgent: boolean }) {
+ *  failed: otherwise the offer would vanish with no word and no way back.
+ *  `unreadReportedElsewhere`: the page already reports a list that was never
+ *  read (the viewer's sync banner, on a published or forked artifact), so this
+ *  one keeps to a list that had named a default. */
+export function UploadTargetsError({ kinds, askAgent, unreadReportedElsewhere = false }: {
+  kinds: string[]
+  askAgent: boolean
+  unreadReportedElsewhere?: boolean
+}) {
   const results = useQueries({
     queries: kinds.map((kind) => ({
       queryKey: ['publish-providers', kind],
@@ -255,7 +262,7 @@ export function UploadTargetsError({ kinds, askAgent }: { kinds: string[]; askAg
   // failed list is reported unless a read already answered that there is no
   // default (a failed refetch keeps that answer). A list never read is unknown,
   // and says so rather than dropping the upload with no word.
-  const unknownOrOffered = failed.some((r) => !r.data || !!r.data.default_provider)
+  const unknownOrOffered = failed.some((r) => (!r.data && !unreadReportedElsewhere) || !!r.data?.default_provider)
   if (!unknownOrOffered) return null
   return (
     <div className="mb-4">
