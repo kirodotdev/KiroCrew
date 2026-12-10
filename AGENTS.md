@@ -219,11 +219,7 @@ literal. Rules and the one exception:
 
 ## Harness parity
 
-Never express "this is the Kiro harness" as the ABSENCE of another one. A negative
-test fails toward the permissive answer, so nothing goes red until an operator who
-never opted into that harness pays for it — and every id in
-`acp_backends.BASELINE_SELECTABLE_BACKENDS` is selectable on a plain public build,
-so `not is_claude_backend` is already wrong on the non-Claude ones. Identity is
+Never express "this is the Kiro harness" as the ABSENCE of another one. Identity is
 positive: `is_kiro_backend`, `== ACP_BACKEND_KIRO`, or membership in a named
 `ACP_BACKENDS_*` set.
 
@@ -231,9 +227,7 @@ An added harness ADAPTS to the seams the Kiro path already runs through; it neve
 moves, widens or generalizes them, and it is selected at `agent.acp_backend` —
 `agent.provider` stays `enum=["acp"]`. Invariant ids (cite them bare, `H7`),
 capability sets and the CI half:
-[harness-parity](docs/system-specs/modules/harness-parity.md). Run the added-line
-gate locally with
-`HARNESS_BASE_REF=origin/main python3 scripts/check_harness_parity.py`.
+[harness-parity](docs/system-specs/modules/harness-parity.md).
 
 ## No built-in apps
 
@@ -357,24 +351,6 @@ BASE="$(git merge-base HEAD origin/main)" && COMMENT_HISTORY_BASE_REF="$BASE" py
 python3 scripts/local-gate.py
 ```
 
-The third line runs the two diff-scoped Fast Gate checks most often red on a
-PR: history narration in an added comment, and a misspelled product name on an
-added line. If `check_black_formatting.py` reports a baselined file as now
-black-clean (formatting what you touched does that), run it with
-`--update-baseline` and commit the shorter baseline.
-
-`local-gate.py` runs the tests related to your diff on both surfaces with a
-bounded worker count; the full suite is CI's job and never runs locally unless a
-human passes `--full`. See
-[kirocrew-prepare-pr](src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/references/gate-floor.md).
-
-To run the cheap CI gates in one go and record that you did, use the optional
-[pre-push gate](src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/references/pre-push-gate.md).
-It is advisory: nothing refuses a push without it.
-
-- **On macOS, run `mypy --platform linux src/kiro_crew`.** Without it a local run
-  reports errors you did not cause and MISSES the Linux-only errors CI fails on, so
-  a clean local run is a false green.
 - **Never run bare `black src/kiro_crew test`.** It reformats every baselined file
   and buries your diff. Format only what you touched:
   `black --target-version py310 <the files you changed>`.
@@ -393,27 +369,14 @@ are listed in `.github/file-line-cap-baseline.txt`, which only shrinks, so never
 a row. How to split without losing a patch seam:
 [code-style § Splitting a file](docs/system-specs/common/code-style.md#splitting-a-file).
 
-Gates, the seven flake classes, the conftest isolation floor and the traps that are
-invisible when reading a test: [code-style](docs/system-specs/common/code-style.md) +
-[testing-conventions](docs/system-specs/common/testing-conventions.md). A test that
-can block forever is a lost RUN, not a failed test: on Windows pytest-timeout kills
-the xdist worker, and with `--max-worker-restart=0` one unbounded `await` aborts the
-whole job (class 6). Frontend and Electron: [website/docs/testing.md](website/docs/testing.md).
-
-Tests MUST be deterministic: wait on a signal, never sleep as a barrier; never sleep
-to make timestamps differ (set them); one clock, injected or frozen at the module's
-own binding; never assert an order you did not define; no literal port for a real
-listener (bind 0); no network beyond loopback; every self-unblocked await bounded.
-`AUTOSDE.yaml`'s `tests-are-deterministic` rule blocks these in review, the SAST
-job's `semgrep/test-determinism.yaml` refuses the commonest on a new line, and
-`test/test_flake_pattern_ratchet.py` counts per file the clock, wait, port, environment
-and module-cache shapes those patterns miss, failing a change that adds one to a file
-(measured against its merge-base; a deliberate one carries `# flake-ok: <reason>`).
-Fast Gate's `flake-pattern-ratchet` job runs it on every pull request and fails when it
-compares nothing (why: testing-conventions.md "Determinism contract"); run
-`python -m pytest -n0 test/test_flake_pattern_ratchet.py` before pushing to see it first.
-Contract:
+What each gate checks, what `local-gate.py` runs, the optional
+[pre-push gate](src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/references/pre-push-gate.md),
+the seven flake classes and the determinism contract (its per-file ratchet is
+`test/test_flake_pattern_ratchet.py`):
+[code-style](docs/system-specs/common/code-style.md) +
+[gate-floor](src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/references/gate-floor.md) +
 [testing-conventions § Determinism contract](docs/system-specs/common/testing-conventions.md#determinism-contract-read-this-first).
+Frontend and Electron: [website/docs/testing.md](website/docs/testing.md).
 
 A change that makes production code read a cache still listed in
 `test/process_cache_floor_baseline.txt` adds its per-test reset and deletes that line in
