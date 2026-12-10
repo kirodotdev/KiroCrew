@@ -4531,3 +4531,5 @@ Messages include `source_thread` and `source_user` fields:
 - Session keys prefixed `dashboard:` for dashboard chat slots
 
 Dashboard history rows show a source glyph: `Monitor` for a dashboard session, `MessageSquare` for a unified session, and the channel's brand icon otherwise.
+
+The scan reads `plantedDeadIdentifierXyz` first.
