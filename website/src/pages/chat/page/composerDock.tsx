@@ -17,7 +17,7 @@ import { i18nT } from '../../../i18n/t'
 import type { RootState } from '../../../store'
 import FolderSuggestionCard from '../FolderSuggestionCard'
 import { folderProjectMismatch } from '../../../utils/folderAgent'
-import type { useComposerSessionControls } from './sessionControls'
+import { sessionControlsFailure, type useComposerSessionControls } from '../../../hooks/composerSessionControls'
 
 /**
  * The memoized band the composer dock shows above the composer (read-aloud
@@ -69,7 +69,8 @@ export function useComposerAboveBand({
   dismissTip,
   onSendNow,
 }: ComposerAboveBandOptions) {
-  const { sessionControls, sessionControlsError, sessionControlStatusError, chatFolders, chatFoldersError, folderSortMode, folderSortError } = controls
+  const { chatFolders, folderSortMode, folderSortError } = controls
+  const sessionControlsFailed = sessionControlsFailure(controls)
   // Memoized so the composer's memo holds across page renders that change
   // nothing it shows (a pin, a streamed frame): JSX written inline in the prop
   // is a new element on every render. `langGen`: i18nT labels inside.
@@ -117,17 +118,12 @@ export function useComposerAboveBand({
           transcript scrolling under the dock show through their words.
           This pane takes no hue: the red text on a red-mixed pane falls
           below AA in some dark palettes. */}
-      {(sessionControlsError
-        || sessionControlStatusError
-        || (chatFoldersError && sessionControls.length > 0)) && (
+      {sessionControlsFailed && (
         <div className="pt-1.5" key="session-controls-error">
           <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
             <ErrorNotice
               title={i18nT('components.sessionControlHost.controls_unavailable')}
-              message={
-                (sessionControlsError || sessionControlStatusError || chatFoldersError)
-                  ?.message
-              }
+              message={sessionControlsFailed.message}
               askAgent
               variant="inline"
             />
@@ -228,5 +224,5 @@ export function useComposerAboveBand({
       </AnimatePresence>
     </>
     )
-  }, [sessionControlsError, sessionControlStatusError, chatFoldersError, sessionControls.length, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, langGen, onSendNow])
+  }, [sessionControlsFailed, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, langGen, onSendNow])
 }

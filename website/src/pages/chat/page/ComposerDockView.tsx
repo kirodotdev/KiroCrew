@@ -47,7 +47,7 @@ import type { useActiveSlotState } from './activeSlotState'
 import type { useModelPickerModels } from './sessionPicks'
 import { REFUSED_PRESS_TITLE_KEYS, type useRefusedPress } from './turnActions'
 import type { useComposerSend } from './composerSend'
-import { sessionControlContext, type useSessionControlChips } from './sessionControls'
+import { sessionControlClickHandler, sessionControlContext, type useSessionControlChips } from '../../../hooks/composerSessionControls'
 import { enclosingRepoRootOf, type useComposerChips } from './composerChips'
 import type { useSessionAutomation } from './sessionAutomation'
 import { SELECTION_INERT_ATTR } from '../useSelectionInertOverlays'
@@ -59,7 +59,7 @@ import ModelEffortDropdown from '../../../components/ModelEffortDropdown'
 import ChatInput from '../../../components/ChatInput'
 import { useStableCallbackProps } from '../useStableCallbackProps'
 import type { ComposerTypingLock } from '../shared-crew/useComposerTypingLock'
-import SessionControlHost from '../../../components/SessionControlHost'
+import { OpenSessionControlHost } from '../../../components/OpenSessionControlHost'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Glass } from '../../../components/Glass'
 import { GUIDE_KEEP_CLEAR } from '../../../guide/trustRoot'
@@ -824,22 +824,9 @@ export default function ComposerDockView({
               }}
               sessionControls={composerSessionControls}
               composerActions={composerActions}
-              onSessionControlClick={(key, rect, trigger) => {
-                anchorSessionControl(rect, trigger)
-                // Two independent setState calls, not one updater with a side
-                // effect: React may run an updater twice (StrictMode does in
-                // dev), which would bump the refresh token twice per toggle and
-                // fire a redundant status poll.
-                if (openSessionControl?.key === key) {
-                  setOpenSessionControl(null)
-                  refreshSessionControlStatuses()
-                } else {
-                  // Capture the slot the control is opened in: the host render
-                  // is gated on it still matching activeSlot, so a chat switch
-                  // can never mount the control against the next session.
-                  setOpenSessionControl({ key, slot: activeSlot })
-                }
-              }}
+              onSessionControlClick={sessionControlClickHandler({
+                activeSlot, openSessionControl, setOpenSessionControl, anchorSessionControl, refreshSessionControlStatuses,
+              })}
               contextPct={contextPct ?? 0}
               contextUnknown={contextPct === undefined && contextTokens?.used == null}
               contextUsedTokens={contextTokens?.used}
@@ -1034,46 +1021,25 @@ export default function ComposerDockView({
                 ? <ProjectAwsProfileSection project={_slotProject} errorHandoff onHandoff={() => setProjectPickerOpen(false)} />
                 : undefined}
             />
-            {/* App-contributed session control popover — triggered from input bar.
-                Only the open one is mounted, so an app's control costs nothing
-                while closed. Render is gated on the slot the control was opened
-                in: on a chat switch the committed render where activeSlot has
-                already moved would otherwise mount a fresh control (the host
-                keys on session) bound to the NEW chat, and a control that
-                writes per-session state on mount would write to the wrong
-                chat. The clearing effect above runs too late to prevent that
-                render — this gate is the correctness guard. */}
-            {(() => {
-              const sc =
-                openSessionControl && openSessionControl.slot === activeSlot
-                  ? sessionControls.find(c => c.key === openSessionControl.key)
-                  : null
-              if (!sc) return null
-              return (
-                <SessionControlHost
-                  /* Keyed on the control, and load-bearing: the host's error
-                     boundary holds `state.error`, and nothing clears it on a
-                     prop change. Unkeyed, React reuses the one instance across
-                     controls, so opening B after A crashed would show B the
-                     stale error and never mount it. The key makes switching
-                     controls a remount, which is the only thing that resets the
-                     boundary. Do not remove it. */
-                  key={sc.key}
-                  control={sc}
-                  anchorRect={sessionControlRect}
-                  onClose={() => {
-                    setOpenSessionControl(null)
-                    refreshSessionControlStatuses()
-                  }}
-                  session={sessionControlContext({
-                    sessionKey: sessionControlKey,
-                    currentSlot,
-                    folderName: activeFolderName,
-                    agents: installedAgents,
-                  })}
-                />
-              )
-            })()}
+            {/* App-contributed session control popover — triggered from input
+                bar, gated on the slot it was opened in (see
+                `openedSessionControl`). */}
+            <OpenSessionControlHost
+              sessionControls={sessionControls}
+              openSessionControl={openSessionControl}
+              activeSlot={activeSlot}
+              anchorRect={sessionControlRect}
+              onClose={() => {
+                setOpenSessionControl(null)
+                refreshSessionControlStatuses()
+              }}
+              session={() => sessionControlContext({
+                sessionKey: sessionControlKey,
+                currentSlot,
+                folderName: activeFolderName,
+                agents: installedAgents,
+              })}
+            />
             </div>
     </>
   )

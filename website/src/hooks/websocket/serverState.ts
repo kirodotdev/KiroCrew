@@ -746,10 +746,10 @@ export function handleSourceStatus(dispatch: AppDispatch, queryClient: QueryClie
 /** A finished turn re-asks the session's app-contributed control statuses.
  *  The agent most often changes what a chip reports during a turn, and the
  *  probes otherwise re-ask only when a control's popover closes (#10909).
- *  Only probes of THIS session match. The composer shows the active chat
- *  only, so the ACTIVE slot refetches its mounted probes now; a background
- *  slot's are just marked stale, to be re-asked when the user switches to it
- *  (the same split `refreshPullRequestsAfterTurn` below makes). */
+ *  Only probes of THIS session match. A slot on screen (the active chat, or
+ *  a Bot thread the Bots page shows) refetches its mounted probes now; a
+ *  background slot's are just marked stale, to be re-asked when the user
+ *  switches to it (the same split `refreshPullRequestsAfterTurn` below makes). */
 export function refreshSessionControlStatusesAfterTurn(queryClient: QueryClient, slot: string, isActive: boolean): void {
   const sessionKey = dashboardSessionKey(slot)
   if (!sessionKey) return

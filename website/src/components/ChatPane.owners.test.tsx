@@ -45,6 +45,7 @@ describe('ChatPane module boundary', () => {
       'ChatPaneCrewModeChip.tsx',
       'ChatPanePickerMenus.tsx',
       'ChatPaneProps.ts',
+      'ChatPaneSessionControls.tsx',
       'ChatPaneTranscript.tsx',
       'useChatPaneContinue.ts',
       'useChatPaneDraft.ts',
