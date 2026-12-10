@@ -41,7 +41,7 @@ describe('ApprovalModePicker: Approve for me', () => {
     expect(texts.some(t => t.includes('Approve for me'))).toBe(false)
   })
 
-  it('says KAS approves shell commands and file edits that skip the safety checks', () => {
+  it('says Kiro Agent approves shell commands and file edits that skip the safety checks', () => {
     renderPicker('normal', false)
     fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
     const texts = screen.getAllByRole('menuitem').map(i => i.textContent || '')
@@ -49,7 +49,7 @@ describe('ApprovalModePicker: Approve for me', () => {
     expect(row).toBeDefined()
     // Placed past Reads and before Trust, by how much it lets through.
     expect(texts.indexOf(row as string)).toBe(2)
-    expect(row).toContain('KAS approves routine actions for you in this chat')
+    expect(row).toContain('Kiro Agent approves routine actions for you in this chat')
     expect(row).toContain('shell commands and file edits')
     expect(row).toContain("asks you when it isn't sure")
   })
@@ -67,13 +67,13 @@ describe('ApprovalModePicker: Approve for me', () => {
     expect(toggle.getAttribute('aria-controls')).toBe(list.id)
     expect(toggle.getAttribute('aria-describedby')).toBe(list.id)
     const text = list.textContent || ''
-    expect(text).toContain('Kiro Crew first checks each action KAS wants to approve for you: risky commands, sensitive files, your approval rules and hooks')
+    expect(text).toContain('Kiro Crew first checks each action Kiro Agent wants to approve for you: risky commands, sensitive files, your approval rules and hooks')
     expect(text).toContain('always-allow rules or a preset allow still run without Kiro Crew asking')
     expect(text).toContain('you get the usual approval card')
-    expect(text).toContain('Blocked by KAS')
+    expect(text).toContain('Blocked by Kiro Agent')
     expect(text).toContain('a channel, a schedule or anyone but you')
     expect(text).toContain('recorded in the security log')
-    expect(text).not.toMatch(/every action|KAS's reason/)
+    expect(text).not.toMatch(/every action|KAS/)
     expect(text).not.toMatch(/PreToolUse|governance/)
     // The menu stays open, so the rows are still there to pick.
     expect(screen.getAllByRole('menuitem').some(i => (i.textContent || '').startsWith('Approve for me'))).toBe(true)
