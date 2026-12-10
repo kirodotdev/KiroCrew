@@ -1126,7 +1126,12 @@ channel-first ladder above and keep Slack as the fallback:
   runtime after a process death or a lost session; an error frame or an error its
   raise site ruled not transient is no process death, whatever its text says) and `_cron_turn_backs_off` (a
   transient error before the prompt, within the run's `_CRON_TRANSIENT_RETRIES`).
-  A single-agent run re-enters the whole callback; a sequence re-runs only the
+  A single-agent run re-enters the whole callback; its `_cron_turn_reloads` re-run
+  holds the key in a replay gap (`SessionManager.open_replay_gap`) from before its
+  release until the re-run is done, so a sub-agent completion waiting on the key
+  is injected into the re-run's session instead of starting a bare one, and the
+  cron route waits out an open gap before it reads the parent as gone
+  (`test/test_cron_retry_waiting_completion.py`). A sequence re-runs only the
   step that failed, since the steps before it may have used tools, and its
   backoff releases the step's session without a reset, as the single-agent
   transient arm does. A failed re-run is reported by the error that caused it and

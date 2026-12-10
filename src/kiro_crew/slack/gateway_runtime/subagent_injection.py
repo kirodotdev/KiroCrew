@@ -1388,7 +1388,13 @@ async def _finish_subagent_cron_or_notify(
         try:
             # A gone parent starts no session. Asked before the claim, and read off
             # the claim, which waits out the cron turn: a parent that ended meanwhile
-            # is a new session then.
+            # is a new session then. A key in a replay gap (the cron run's ACP retry,
+            # from before its reset until its re-run is done) is held by the gap's
+            # owner, so the gap is waited out first.
+            _gap = getattr(self.sessions, "await_replay_gap", None)
+            _gap_wait = _gap(parent_key) if not collected and callable(_gap) else None
+            if asyncio.iscoroutine(_gap_wait):
+                await _gap_wait
             parent_gone = not collected and not self.sessions.has_session(parent_key)
             if not collected and not parent_gone:
                 _memory_store = await session_store_for_turn(self.ctx_builder, parent_key)
