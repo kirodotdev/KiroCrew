@@ -677,10 +677,14 @@ def _work_fields(work: WorkBoardView | FoldUnreadable) -> _WorkFields:
     )
     open_total = len(open_items)
 
-    def of_open(status: str, phrase: str) -> Phrase:
+    def of_open(status: str, phrase: str, *, waiting: bool = False) -> Phrase:
         if not open_total:
             return Phrase(phrase + "_none", {})
-        count = sum(1 for item in open_items if item.get("status") == status)
+        count = sum(
+            1
+            for item in open_items
+            if item.get("status") == status and not (waiting and _answered(item))
+        )
         return Phrase(phrase, {"k": count, "open": open_total})
 
     return {
@@ -688,9 +692,25 @@ def _work_fields(work: WorkBoardView | FoldUnreadable) -> _WorkFields:
         "items_progress": of_open("progress", "items_progress"),
         "items_blocked": of_open("blocked", "items_blocked"),
         "items_done": Phrase("items_accepted", {"k": accepted, "total": total}),
-        "items_question": of_open("question", "items_question"),
+        "items_question": of_open("question", "items_question", waiting=True),
         "board_omitted": omitted,
     }
+
+
+def _answered(item: Mapping[str, Any]) -> bool:
+    """Whether the fold *item*'s last report has been answered, so the move is the worker's.
+
+    The Board's own rule (``work_ledger_board.item_answered``) over the fold's item and
+    its event tail: a ``decision`` or a person's ``steer`` after the newest report
+    answers it, and a tail without the report falls back to ``decided_at`` at or after
+    the report's clock. Imported here, not at module level, so reading this contract
+    does not load the dashboard's handlers.
+    """
+    from kiro_crew.dashboard.handlers.work_ledger_board import item_answered
+
+    events = item.get("events")
+    tail = [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+    return item_answered(item, tail)
 
 
 def _forgotten_count(block: object, key: str) -> int:
