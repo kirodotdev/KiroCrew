@@ -589,8 +589,8 @@ class TestBindingLostUnderTheConversation:
         real_route = dispatcher._session_resume.route
         real_send = client.send_message
 
-        async def _signal_when_c2_routes(channel_id: str):
-            decision = await real_route(channel_id)
+        async def _signal_when_c2_routes(channel_id: str, user_id: str):
+            decision = await real_route(channel_id, user_id)
             if channel_id == "c2":
                 c2_routed.set()
             return decision
@@ -770,8 +770,8 @@ class TestRoutingUnderConcurrentRebinding:
         def _forbidden(channel_id: str):
             raise AssertionError("the binding was re-resolved after the decision")
 
-        async def _route_then_seal(channel_id: str):
-            decision = await real_route(channel_id)
+        async def _route_then_seal(channel_id: str, user_id: str):
+            decision = await real_route(channel_id, user_id)
             resume.resolve_inbound = _forbidden  # type: ignore[method-assign]
             return decision
 

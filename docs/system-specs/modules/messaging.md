@@ -137,7 +137,7 @@ Channel-neutral inbound/outbound contract. A new channel = implement this interf
 - **Lifecycle (default no-op, override as needed)**: `connect()` (lazy-import client libs HERE), `maintain()` (poll/heartbeat), `disconnect()`.
 - **Inbound adapter (abstract)**: `receive(raw_envelope)` (ack → filter → authorize → normalize → dispatch) and `authorize(msg) -> bool`. `authorize` MUST be **deny-by-default** — an unconfigured transport authorizes nobody.
 - **Outbound authorization**: `may_send_to(conversation_id, thread_id=None, *, principal="") -> bool` re-decides recipient authorization for a **proactive** send. `authorize` gates a turn the user drove; this gates the messages nobody asked for (a cron result, a compaction notice, a subagent completion), which resolve their destination from a *persisted* `ChannelLink`. A link records a conversation but **does not re-check the roster that admitted it**, so without this a recipient removed from a channel's allow-list kept receiving proactive traffic after a restart: the roster changed and nothing re-read it. Only the transport can answer, because the roster holds principals while the link holds a conversation id and whether those are the same string is a per-platform fact. `principal` carries the peer's platform id when the session key names one, or — when the key names nobody — the peer the gateway admitted on the link (`ChannelLink.principal`), handed in only when the row's gateway-minted admission verifies (`ChannelLink.admission`, § Proactive sends) and the transport's own record of the conversation (`direct_peer_of`, below), if it has one, agrees; that is what lets a transport with an opaque conversation id (Discord, Webex) reach its roster at all. Empty means nothing names a single person the gateway or the transport can vouch for (a room route, a unified bucket bound in-channel, an unsigned or rewritten row), NOT that nobody is authorized. MUST stay **synchronous and in-memory**, because it runs on every proactive send: a network round trip there is unbounded work on the send path, and a check that can time out is a check that fails open under load. See § Proactive sends for where it is enforced and which channels answer how.
-- **Resume-target authorization**: `may_resume_from(conversation_id, thread_id=None) -> bool` applies target- and roster-specific ownership after `supports_session_resume` proves the transport has a correct inbound resolver. The default follows the capability. Telegram narrows it to exactly one configured operator's private DM, so a multi-user allow-list can still receive an outbound dashboard mirror without granting either user inbound control of that dashboard session. The dashboard asks this once after resolving the configured target and threads the answer unchanged through both its occupancy precheck and binding write. It is synchronous and in-memory for the same reason as `may_send_to`.
+- **Resume-target authorization**: `may_resume_from(conversation_id, thread_id=None) -> bool` applies target- and roster-specific ownership after `supports_session_resume` proves the transport has a correct inbound resolver. The default follows the capability. Telegram narrows it to exactly one configured operator's private DM, so a multi-user allow-list can still receive an outbound dashboard mirror without granting either user inbound control of that dashboard session. Discord narrows it to the owner's own DM (`discord.owner_id`, else the only allowed user id), placed by the client's DM pairing (`direct_peer_of`): a tie to an allowed thread or to another allowed user's DM stays outbound only. The dashboard asks this once after resolving the configured target and threads the answer unchanged through both its occupancy precheck and binding write. It is synchronous and in-memory for the same reason as `may_send_to`.
 - **Mirror picture send**: `outbound_image_limits(conversation_id, thread_id=None) -> ExtractLimits | None` and `send_outbound_image(conversation_id, file, *, thread_id=None) -> bool`, read only by the dashboard → channel reply mirror (`chat_turn.recipient._cross_surface_images`, see [session](session.md) § cross-surface Delivery). A channel answers its OWN renderer's budgets where its renderer would upload a picture to that conversation, and `None` where it would not; the send is the call its renderer makes, on bytes extraction already validated. Defaults `None` / `False`, so a channel that declares nothing has its pictures named rather than its paths printed. Async, because Webex asks the platform whether a room is 1:1.
 - **DM peer attestation**: `direct_peer_of(conversation_id) -> str` names the ONE human in a conversation when the transport can attest **from its own state** that it is a 1:1 direct conversation and whose — the DM it opened for that person (`resolve_conversation`) or one an authorized message arrived from — and answers `""` for a room, a thread, a group, an id this process never placed, or a transport that keeps no such record. Default `""`, which is the fail-closed answer: a transport that does not override it confirms nothing. Its reader is the per-send recipient leg of the cross-surface send ladder (`chat_turn/recipient._recipient_principal`, § Proactive sends), as defense in depth over the gateway-admitted record: a persisted mirror `ChannelLink` records a conversation id and, when its writer could name one, the peer it was admitted for (`ChannelLink.principal`) under a MAC only the gateway can mint (`ChannelLink.admission`), and the ladder hands `may_send_to` that peer only when the MAC verifies AND this hook, if it names anyone for the conversation, names the same person. The hook names the peer and decides nothing about authorization; the roster does. Its second reader is session control's owner-DM predicate (`session_control.owner_dm_refusal`, see [session-control](session-control.md)), which places a dashboard tab's mirror as the owner's own DM by comparing the answer against the roster's sole `user:` target itself, and refuses on `""` (`MIRROR_PEER_NOT_ON_RECORD`) where the recipient leg lets the verified record stand. Discord answers from the `create_dm_channel` / inbound-DM / button-press pairing its client records (`cached_dm_recipient`, the same record the mid-send re-check decides on, so a DM opened before a restart reads `""` until re-opened or written into — which the ladder treats as no contradiction of the admitted record, so the recipient leg admits the mirror across a restart; only the REST ladder's own mid-send re-check, which reads the pairing alone, can still refuse a send that WAITS before the pairing is re-learned). Telegram answers the `chat_id` itself for an allow-listed user, since a private `chat_id` IS the `user_id` — but only when that allow-listed id parses as an integer greater than zero: the roster is operator-edited text and a group or supergroup `chat_id` is negative, so a negative, zero or non-numeric entry pasted into the user allow-list reads `""` rather than turning a group into the owner's DM; its `may_send_to` decides a DM from the conversation id alone, so no attestation changes the recipient leg's answer there. Synchronous and in-memory like the two hooks above, because it runs inside gates that must not suspend.
 
@@ -515,11 +515,11 @@ enough, so the card body also carries `messaging.commands.YOLO_SCOPE_NOTE` — t
 sentence naming what the grant covers, shared with the reply `/yolo on` returns so a
 pre-press affordance and the confirmation cannot describe different scopes.
 
-**Only the owner answers an approval.** On Telegram, Teams and Webex an Approve,
-Trust or typed approve from an allow-listed sender who is not the channel's owner
-(`messaging.commands.is_channel_owner`) is read as a Deny, so a sender never
-approves their own tool call. Telegram also posts no approval prompt into a turn
-that sender started; with no decider the request is denied.
+**Only the owner answers an approval.** On Telegram, Teams, Webex and Discord an
+Approve, Trust or typed approve from an allow-listed sender who is not the channel's
+owner (`messaging.commands.is_channel_owner`) is read as a Deny, so a sender never
+approves their own tool call. Telegram and Discord also post no approval prompt into
+a turn that sender started; with no decider the request is denied.
 "Auto-approve" on a button inside one chat otherwise reads as scoped to that chat.
 Expiry, renewal, the duration and the SEL row all belong to the shared helper, which
 is the point — a channel-local store would have had to reimplement every one of them.
@@ -1954,6 +1954,10 @@ opening the dashboard:
   to the DM. Selection replaces that mirror transactionally so the first click is
   sufficient; a live inbound owner or a selected session active on another channel
   is never displaced. A failed claim restores the outbound mirror.
+- Telegram and Teams pass a live `still_owner` check to the shared controller:
+  an owner change during a history read prevents posting the picker or committing
+  the binding. Teams also rechecks before each replayed transcript message;
+  Telegram does not replay transcripts.
 - Session-scoped commands (`/stop`, `/compact`, `/model`, `/title`, `/spawn`,
   `/task`, and privacy modifiers) use the resolved dashboard key. `/link` also
   resolves first, but refuses while a resumed session owns the conversation and
@@ -1993,8 +1997,9 @@ opening the dashboard:
   binding on press. `/new`, `/unlink`, an agent switch, or any rebind invalidates the
   old picker before `session/set_model`; only a native picker stores the route-level
   preference used by later Telegram generations.
-- Listing and selection are limited to exactly one configured operator in a private
-  DM. Dashboard-created Telegram links apply the same rule through
+- Listing and selection are limited to the channel owner in a private DM:
+  `telegram.owner_user_id` while it is allow-listed, else the only allowed user id
+  (`messaging.commands.channel_owner`, the owner approvals use). Dashboard-created Telegram links apply the same rule through
   `may_resume_from`: with several allowed users they remain outbound-only. The
   dispatcher rechecks ownership on every inbound route and callback, so a binding
   written under an earlier single-owner configuration cannot survive a roster
@@ -4820,7 +4825,15 @@ An inbound resume binding lives on the bound session's `session_map.json` row. A
 
 **Store.** `$KIROCREW_HOME/trust/<channel>_resume_expectations.json` (`store_filename("discord")` here) holds channel-id → `{key, title, version, retired}` rows under agent-blocked `trust/`, with an owner-only directory and `restrict_to_owner` file write because modes do not protect files on Windows. `retired` defaults false when loading an older row. Every filesystem step, including `config_dir()`, runs in a worker; an `asyncio.Lock` serializes read-modify-write without spanning Discord I/O.
 
-**Refuse before route.** `DiscordSessionResume.route` returns one `RoutingDecision` containing either the session key or a refusal. Plain turns and session-targeting commands use that decision once; drained turns keep their enqueue-time native decision. `!new`/`!unlink` release every exact-channel binding, `!sessions`/`!help` remain reachable for recovery, and tool approval dispatches no turn while retaining its nonce-keyed visible failure path. Four states run: no owner/no record; no owner/retired record; one owner/no record (bootstrap); one matching owner/active record. Four refuse: active record without owner (lost link, retire after notice), any owner different from the active record or present beside a retired record (announce and adopt after delivery), multiple owners, or a resolution that keeps changing. The owner it refuses against is the third copy of `discord.allowed_user_ids`: `DiscordDispatcher.reconfigure` calls `DiscordSessionResume.reconfigure(self._allowed)` on every reload, re-deriving `owner_id` by the same one-identity rule as construction, so an operator who adds a second identity loses `!sessions` on that reload rather than at the next restart (the Telegram sibling does the same).
+**Refuse before route.** `DiscordSessionResume.route` returns one `RoutingDecision` containing either the session key or a refusal. Plain turns and session-targeting commands use that decision once; drained turns keep their enqueue-time native decision. `!new`/`!unlink` release every exact-channel binding, `!sessions`/`!help` remain reachable for recovery, and tool approval dispatches no turn while retaining its nonce-keyed visible failure path. Four states run: no owner/no record; no owner/retired record; one owner/no record (bootstrap); one matching owner/active record. Four refuse: active record without owner (lost link, retire after notice), any owner different from the active record or present beside a retired record (announce and adopt after delivery), multiple owners, or a resolution that keeps changing. The owner it refuses against is the third copy of `discord.allowed_user_ids`: `DiscordDispatcher.reconfigure` calls `DiscordSessionResume.reconfigure(self._allowed, owner_id)` on every reload, re-deriving `owner_id` from `discord.owner_id` and the roster, so an operator who adds a second identity without naming an owner loses `!sessions` on that reload rather than at the next restart (the Telegram sibling does the same). `route(channel_id, user_id)` runs a tied conversation for the owner alone: for anyone else, a live or ambiguous binding, or any decision that says something, becomes one generic refusal that names no session, and a settlement the binder owes stays owed for the owner. In an allowed thread a non-owner's mid-turn message is queued and runs as their own turn, never steered: the running turn may be the owner's, with the owner's grants.
+
+**Owner routing refusals are audited.** Discord, Teams and Telegram each emit
+one denied SEL API-access event for an owner-only route refusal, including both
+live or ambiguous bindings and non-empty decisions from the expectation store.
+The operation is `<channel>.session_resume_route` and the source is the channel.
+The caller is the sender's id (a string for Telegram), or Teams' first non-empty
+attested identity, falling back to `unknown`. No session key or title is logged;
+an owner route emits no denied event.
 
 **`!bot` is a picker over Bots' own threads.** `DiscordSessionResume.show_bot_picker` offers each LIVE member thread on the dashboard (`slot_ownership.is_member_thread`, labelled with the thread's title, which is the Bot's name), filtered by an optional name, through the same `SessionResumeController.show_picker` (its `choices` argument replaces the history search) and the same `choose` commit: owner-only, DM-only, one signed mirror row with `accepts_inbound`, the same replay. A name that matches exactly one Bot is committed at once as the owner's press on the picker it just posted. A dormant thread is not offered: the Bots page (`POST /api/members/{slug}/thread`) stays the only route that mints or reopens one, re-checking its binding, and a Bot's session-control and ledger calls resolve through that live slot. Once bound, a Discord message runs on the thread's own key, so its gates judge the thread as the owner-DM mirrored shape, and the dashboard-only tools (cards, guides, `kirocrew-mate`) still refuse it: the slot runs no dashboard turn (`no_dashboard_turn`). Pinned in `test/test_discord_bot_command.py` and `test/test_member_thread_owner_dm_link.py`.
 
@@ -5408,24 +5421,26 @@ same split Slack's owner-only `!yolo` already draws
 ([slack-gateway](slack-gateway.md), control messages): the process-global
 `safety_override` grant (`/yolo`, the same one the dashboard toggle and the CLI
 drive; Teams' Approve + auto-approve button arms it too), and the answer to an
-approval prompt. On Telegram, Teams and Webex the owner is the identity the
-channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
-`webex.owner_email`), else the single allow-listed identity, else nobody
-(`messaging.commands.is_channel_owner`). Anyone else's `/yolo on|off|renew` is
+approval prompt. On Telegram, Teams, Webex and Discord the owner is the identity
+the channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
+`webex.owner_email`, `discord.owner_id`), else the single allow-listed identity,
+else nobody (`messaging.commands.is_channel_owner`). Discord has no `!yolo`; there
+the rule covers the approval answer and the grants below. Anyone else's `/yolo on|off|renew` is
 refused and audited, the status stays readable, and their Approve, Trust or typed
 approve is read as a Deny. One person with two addresses sets the owner field to
 the address they use, to keep `/yolo` and approvals from chat. The grants follow
 the same owner: the `/yolo` grant, a trusted session and the `spawn_run` hook
-approve only an owner's tool calls (`ChannelTurn.honor_auto_approve`, and the
-Telegram turn engine's own owner check), so with two addresses and no owner field
+approve only an owner's tool calls (`ChannelTurn.honor_auto_approve`, Discord's
+`ChannelTurns.answer(honor_auto_approve=)`, and the Telegram turn engine's own owner
+check), so with two addresses and no owner field
 nobody is the owner and those grants approve nothing on that channel. The owner
 check removes only those grants, never the configured approval mode: under
 `auto` or `trust` (`agent.approval_mode` defaults to `auto`) the driver's ladder
 still approves every allow-listed sender's tool calls, owner or not. Under
 `interactive` a non-owner's call meets the ladder alone: Teams and Webex post the
 approval prompt, which only the owner may answer, and deny it when it times out;
-Telegram builds no decider for a non-owner, so it shows no prompt and denies at
-once. With no owner named that is every sender, which is deliberate: each is one
+Telegram and Discord build no decider for a non-owner, so they show no prompt and
+deny at once. With no owner named that is every sender, which is deliberate: each is one
 of several allow-listed people, and a grant that reached them all is the hole
 this rule closes. Set the owner field to use `/yolo` or Trust on such a channel.
 Webex still runs
@@ -6630,7 +6645,7 @@ Two paths besides an ordinary message keep that map honest, one per direction:
 AAD object id, since activities carry that more reliably); an empty allow-list
 authorizes nobody. `TeamsTransport.reconfigure` adopts a reloaded roster and
 updates all THREE copies from one applier — the transport's own set, the
-dispatcher's, and `TeamsSessionResume`, whose `owner_id` is re-derived — because a
+dispatcher's, and `TeamsSessionResume`, which also takes `teams.owner_id` — because a
 roster that lives in three places and is refreshed in one is a roster with two
 stale copies. **Personal-scope only, fail closed:** any non-`personal`
 conversation type is denied and audited BEFORE authorization, because a reply in a
@@ -6659,13 +6674,17 @@ whose `Action.Submit` returns as an ordinary message activity, so it needs no `i
 handler — plus its own display redaction and command spellings. Three properties are
 Teams-specific and load-bearing:
 
-- **Owner-only, and STRICTER than Discord's rule.** Discord's owner is
-  `discord.owner_id` while that id is allow-listed, or the only configured user id
-  when the setting is empty. Teams' allow-list routinely holds several people, and a dashboard
-  session is the operator's whole working transcript, so listing is refused unless
-  `teams.allowed_emails` holds exactly one identity. With more than one it refuses
-  everybody rather than picking the first entry — the same premise that scopes nothing
-  else on that list to one person.
+- **Owner-only, the owner approvals use.** Teams' allow-list routinely holds several
+  people, and a dashboard session is the operator's whole working transcript, so only
+  the owner lists and binds: `teams.owner_id` when it is set, matched on every form
+  Teams attests for the sender, else the only identity on `teams.allowed_emails`
+  (`messaging.commands.is_channel_owner`). At least one attested identity must still
+  be on the live allow-list, even when a different attested form matches the named
+  owner (for example, admission by AAD id and ownership by UPN). With several and
+  none named it refuses everybody rather than picking the first entry.
+  `TeamsSessionResume.route` takes the sender's identities too, so a
+  conversation bound while someone else was the owner stops routing into the
+  dashboard session at its next message, with one generic refusal.
 - **The submit carries an INDEX, never a session key.** A key in the payload would be an
   instruction to bind whatever the sender named; an index is resolved against the list
   this process actually offered, so a forged or replayed press can only ever miss. The

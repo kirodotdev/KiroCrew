@@ -118,6 +118,12 @@ async def _handle_busy(
     assert self.client is not None
     channel_id = msg.conversation_id
     mode = override_mode or str(self._live_cfg().messaging.queue_mode)
+    if msg.thread_id and not self._is_owner(msg.user_id):
+        # A thread's running turn may be the owner's, which carries the owner's
+        # auto-approve grants; another member's words must not steer it. Queued,
+        # the message runs later as that sender's own turn, without them. A DM
+        # channel has one writer, so a turn it is running is the sender's own.
+        mode = "queue"
     if mode != "queue" and not msg.attachments:
         provider = self.sessions.get_provider(session_key)
         steer = getattr(provider, "steer", None)
