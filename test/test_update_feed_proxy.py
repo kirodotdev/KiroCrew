@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 # Capture the transport before the suite's network floor replaces this seam.
 from kiro_crew.dashboard.handlers.updates import _fetch_feed_bytes
@@ -104,3 +106,15 @@ async def test_feed_no_proxy(monkeypatch, feed_transport, no_proxy, expected):
     assert request.await_args.args == ("GET", _FEED_URL)
     assert request.await_args.kwargs.get("proxy") == expected
     assert sessions[0].trust_env is False
+
+
+@pytest.mark.asyncio
+async def test_feed_uses_a_schemeless_proxy_with_a_real_session(monkeypatch):
+    async def feed(request: web.Request) -> web.Response:
+        return web.Response(body=b"proxied feed")
+
+    app = web.Application()
+    app.router.add_get("/feed", feed)
+    async with TestServer(app) as proxy, TestServer(web.Application()) as origin:
+        monkeypatch.setenv("HTTPS_PROXY", f"{proxy.host}:{proxy.port}")
+        assert await _fetch_feed_bytes(str(origin.make_url("/feed"))) == (200, b"proxied feed")

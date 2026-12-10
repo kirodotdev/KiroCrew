@@ -6373,6 +6373,8 @@ with the scheme's default port, is fetched directly. No configured proxy also
 means direct. A configured route whose scheme is not HTTP or HTTPS raises a
 credential-redacted `ProxyUnavailable`; the feed keeps its existing transport
 failure and the MCP registry translates it to `ProviderUnavailableError`.
+A bare `host:port` environment proxy is passed to aiohttp as `http://host:port`.
+A schemeless value with userinfo remains unusable for aiohttp.
 The selected proxy is passed explicitly to aiohttp; the session keeps
 `trust_env=False` so feed requests do not read `.netrc` credentials. The bounded
 response read and update-check timeout apply on both proxied and direct requests.

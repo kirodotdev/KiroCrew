@@ -129,11 +129,14 @@ def test_a_channel_schemeless_proxy_with_userinfo_fails_closed(
     )
 
 
-def test_a_schemeless_proxy_without_userinfo_is_returned_as_on_main(
+def test_schemeless_proxy_gets_an_http_scheme_only_for_aiohttp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _maps(monkeypatch, env={"all": "proxy.example:3128"}, os_map={})
-    assert http_proxy.resolve_proxy(_TARGET) == "proxy.example:3128"
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass_environment", lambda h: False)
+    assert http_proxy.resolve_proxy(_TARGET) == "http://proxy.example:3128"
+    assert http_proxy.proxy_for_url("proxy.example:3128", _TARGET) == "http://proxy.example:3128"
+    assert http_proxy.resolve_proxy(_TARGET, for_aiohttp=False) == "proxy.example:3128"
 
 
 def test_a_lone_no_proxy_stays_direct_without_reading_the_os(
