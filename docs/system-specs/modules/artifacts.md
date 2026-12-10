@@ -965,8 +965,9 @@ listing reports in `error` or `profile_errors`), the page shows one `minor`
 `ErrorNotice` (`LiveSitesNotice`) with Retry, so a missing link never reads as "not
 published". It never shows the listing's reason: that is the cloud provider's raw
 text (a removed profile, an expired token), which nothing on the library can act
-on. The notice points at the Artifact Deploy page, where profiles are managed, and
-the agent hand-off carries the raw reasons in its draft.
+on. The notice links the Artifact Deploy page, where profiles are managed (not while
+the page holds an unsaved folder name), and the agent hand-off carries the raw reasons
+in its draft.
 
 ### Withdrawal is NOT best-effort
 
@@ -1142,7 +1143,10 @@ treated as reachable.
 **One-click upload to the default destination.** `GET /api/artifacts/publish-providers`
 also answers `default_provider`: the `name` of the listed row that the neutral
 `default` registration resolves to (`publish_provider.default_provider_name`), or
-`null` when there is no default or its row is not listed. When that row declares
+`null` when there is no default, its row is not listed, or its provider did not opt
+in. The opt-in is `PublishProvider.offers_quick_upload`, `False` on the base class,
+so the whole one-click path is off unless a build's default provider sets it: with
+it off the library shows no upload control, no upload menu item and no upload notice. When that row declares
 `public_reachable: false`, supports private copies and can hold the artifact's kind,
 every library row, card and table row, and the detail page's More menu, offer
 "Upload to <destination>" (`components/library/UploadToDrive.tsx`). It is the same
@@ -1155,8 +1159,9 @@ copy exists the entry's one upload control opens a menu with a new version and a
 table rows, phone gallery cards) a "More actions" menu takes the pop-out and the
 upload items, and the library grid card's existing menu takes them, so no entry
 gains a control. A 200 answer whose publication carries `last_error` is a failed
-upload, shown through `ErrorNotice`; a provider list that could not be read shows one
-`ErrorNotice` with Retry (`UploadTargetsError`) instead of the offer vanishing. An artifact
+upload, shown through `ErrorNotice`; a provider list that could not be read, after an
+earlier read named a default, shows one `ErrorNotice` with Retry (`UploadTargetsError`)
+instead of the offer vanishing. An artifact
 published to another destination, or whose publication expired, is not offered the
 upload: switching destination needs an unpublish, and an expired one needs an expiry
 choice, both of which the Publish panel owns. A destination whose links are public

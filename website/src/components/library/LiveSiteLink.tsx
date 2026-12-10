@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { Globe } from 'lucide-react'
 import { api } from '../../api/client'
 import { findLiveSite } from '../../lib/publishHelpers'
@@ -92,9 +93,18 @@ export function LiveSitesNotice({ askAgent }: { askAgent: boolean }) {
         askAgent={askAgent}
         askAgentPrompt={i18nT('pages.artifactsPage.live_links_check_failed_prompt', { reasons: reasons.join('; ') })}
         actions={(
-          <Btn onClick={() => { void sites.refetch() }} disabled={sites.isFetching}>
-            {i18nT('pages.artifactsPage.retry')}
-          </Btn>
+          <>
+            <Btn onClick={() => { void sites.refetch() }} disabled={sites.isFetching}>
+              {i18nT('pages.artifactsPage.retry')}
+            </Btn>
+            {/* `askAgent` is false while the page holds an unsaved folder name,
+              * which leaving would drop. */}
+            {askAgent && (
+              <Link to="/deploy" className="text-minor-link underline">
+                {i18nT('pages.developer.featurePreviewsTab.open_artifact_deploy')}
+              </Link>
+            )}
+          </>
         )}
       />
     </div>

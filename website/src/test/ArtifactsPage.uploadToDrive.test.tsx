@@ -118,6 +118,8 @@ describe('Artifacts library: Upload to the default store', () => {
     // Still one control on the row: it now opens a menu with a new version of
     // the same copy (not a second copy) and the copy's link.
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' })
+    // The same text button: it still names the destination, not a bare icon.
+    expect(control).toHaveTextContent('My Drive')
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     const link = await screen.findByRole('menuitem', { name: 'Open in My Drive' })
     expect(link).toHaveAttribute('href', VIEW_URL)
@@ -160,17 +162,42 @@ describe('Artifacts library: Upload to the default store', () => {
     expect(await screen.findByTestId('upload-to-drive-error')).toHaveTextContent('The copy changed in My Drive since the last upload.')
   })
 
-  it('says so when the destination list could not be read, and Retry reads it again', async () => {
-    const m = seed(mk(), [mkProvider('drive')])
-    m.getArtifactPublishProviders = vi.fn().mockRejectedValue(new Error('gateway unreachable'))
+  it('treats a new version that pushed nothing as a failed upload', async () => {
+    const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
+    // overwrite-remote answers 200 with overwritten: false, and leaves last_error alone.
+    m.overwriteRemote.mockResolvedValue({ ...mk({ publication: mkPub() }), overwrite_result: { overwritten: false, reason: 'provider unavailable' } })
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
+    fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
+    expect(await screen.findByTestId('upload-to-drive-error')).toHaveTextContent('provider unavailable')
+  })
+
+  it('says so when the destination list could not be read again, and Retry reads it again', async () => {
+    const m = seed(mk(), [mkProvider('drive')])
+    const { queryClient } = renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    expect(await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS)).toBeInTheDocument()
+    m.getArtifactPublishProviders.mockRejectedValue(new Error('gateway unreachable'))
+    await queryClient.invalidateQueries({ queryKey: ['publish-providers'] })
     const notice = await screen.findByTestId('upload-targets-error', {}, LIBRARY_MS)
     expect(notice).toHaveTextContent('Could not check where artifacts can be uploaded')
     const calls = m.getArtifactPublishProviders.mock.calls.length
     m.getArtifactPublishProviders.mockResolvedValue({ providers: [mkProvider('drive')], kind: 'markdown', default_provider: 'drive' })
     fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('upload-targets-error')).toBeNull(), LIBRARY_MS)
     expect(m.getArtifactPublishProviders.mock.calls.length).toBeGreaterThan(calls)
+  })
+
+  it('says nothing about uploads where the build offers none, even when the list fails', async () => {
+    // The default provider did not opt in: the gateway names no default.
+    const m = seed(mk(), [mkProvider('drive')], null)
+    const { queryClient } = renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    await waitFor(() => expect(queryClient.getQueryState(['publish-providers', 'markdown'])?.status).toBe('success'), LIBRARY_MS)
+    m.getArtifactPublishProviders.mockRejectedValue(new Error('gateway unreachable'))
+    await queryClient.invalidateQueries({ queryKey: ['publish-providers'] })
+    await waitFor(() => expect(queryClient.getQueryState(['publish-providers', 'markdown'])?.status).toBe('error'), LIBRARY_MS)
+    expect(screen.queryByTestId('upload-targets-error')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Upload / })).toBeNull()
   })
 
   it.each([

@@ -13,7 +13,7 @@
  */
 import { useEffect } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, ExternalLink, HardDriveUpload, Loader2, MoreHorizontal } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ExternalLink, HardDriveUpload, Loader2, MoreHorizontal } from 'lucide-react'
 import { api } from '../../api/client'
 import { readPublishOutcome } from '../../lib/publishHelpers'
 import { safeHttpUrl } from '../../lib/safeUrl'
@@ -62,8 +62,17 @@ export function useUploadToDrive(a: Artifact): UploadToDrive | null {
       if (!target) throw new Error('no upload destination')
       const r = (pub
         ? await api.overwriteRemote(a.slug)
-        : await api.publishArtifactToCoreProvider(a.slug, target.name, 'PRIVATE', [])) as Artifact & { error?: string }
+        : await api.publishArtifactToCoreProvider(a.slug, target.name, 'PRIVATE', [])) as Artifact & {
+        error?: string
+        overwrite_result?: { overwritten?: boolean; reason?: string }
+      }
       if (r?.error) throw new Error(r.error)
+      // overwrite-remote answers 200 with `overwritten: false` when nothing was
+      // pushed (destination unavailable, its state unreadable), as the viewer's
+      // own overwrite reads it.
+      if (r?.overwrite_result?.overwritten === false) {
+        throw new Error(String(r.overwrite_result.reason || i18nT('pages.artifactDetailPage.could_not_overwrite')))
+      }
       // A re-publish whose content push failed still answers 200, with the
       // reason on the publication: that is a failed upload, not a done one.
       const outcome = readPublishOutcome(r as unknown as Record<string, unknown>)
@@ -144,7 +153,8 @@ export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive
   const label = uploadLabel(u)
   const icon = u.pending ? <Loader2 size={13} className="animate-spin" /> : <HardDriveUpload size={13} />
   // `labelled` shows the destination as text at the point of action, where the
-  // row has room; elsewhere the icon carries it in its tooltip.
+  // row has room, before and after the first upload; elsewhere the icon carries
+  // it in its tooltip.
   if (labelled && !u.viewUrl) {
     return (
       <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -160,9 +170,18 @@ export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive
       {u.viewUrl ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <IconButton aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive">
-              {icon}
-            </IconButton>
+            {labelled ? (
+              // The same text button after the first upload, now naming the
+              // destination and opening the menu, so it still reads as the
+              // control just pressed.
+              <Btn aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
+                {icon}<span>{u.target.display_name}</span><ChevronDown size={12} aria-hidden="true" />
+              </Btn>
+            ) : (
+              <IconButton aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive">
+                {icon}
+              </IconButton>
+            )}
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <UploadToDriveMenuItems u={u} />
@@ -217,7 +236,13 @@ export function UploadTargetsError({ kinds, askAgent }: { kinds: string[]; askAg
     })),
   })
   const failed = results.filter((r) => r.isError)
-  if (!failed.length) return null
+  // Only a build whose default destination opted in has this offer at all, so
+  // the notice waits until one read has named a default: a failed refetch keeps
+  // that data. shortcut: a failure before any read succeeded says nothing here
+  // (the Publish panel reports its own list failure); upgrade when the build's
+  // opt-in reaches the client by another route.
+  const offered = results.some((r) => !!r.data?.default_provider)
+  if (!failed.length || !offered) return null
   return (
     <div className="mb-4">
       <ErrorNotice

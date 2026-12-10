@@ -132,6 +132,7 @@ describe.each([['phone', true], ['desktop', false]] as const)('ArtifactsPage —
     // A minor notice that says where to look; the provider's own words stay off the page.
     expect(notice).toHaveTextContent('The Artifact Deploy page shows which AWS profile could not be read.')
     expect(notice.querySelector('[role="alert"]')).toBeNull()
+    expect(within(notice).getByRole('link', { name: 'Open Artifact Deploy' })).toHaveAttribute('href', '/deploy')
     expect(screen.queryByText(/GetResources|config profile|\[ERROR\]/)).toBeNull()
     // The entries stay usable, and the link the listing did read still shows.
     expect(screen.getByRole('link', { name: LINK_NAME })).toBeInTheDocument()

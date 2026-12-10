@@ -45,6 +45,7 @@ from kiro_crew.publish_provider import (
     PublishError,
     PublishUnavailableError,
     default_provider_name,
+    get_provider,
     list_providers,
 )
 
@@ -744,9 +745,12 @@ async def api_artifact_publish_providers(request: web.Request) -> web.Response:
             }
         )
     # Which row a publish with no chosen provider goes to, so the library can
-    # offer a one-click upload there. Only a listed row is named.
+    # offer a one-click upload there. Only a listed row whose provider opted in
+    # (`offers_quick_upload`, off by default) is named.
     try:
         default_name = default_provider_name()
+        if default_name is not None and get_provider(default_name).offers_quick_upload is not True:
+            default_name = None
     except Exception as exc:  # pragma: no cover — same isolation as the rows above
         logger.warning("publish-providers: default provider unresolved: %s", exc)
         default_name = None
