@@ -164,7 +164,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_badge_unready_channels",
             "method",
-            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'None'",
+            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'bool'",
         ),
     ),
     "cron_dispatch": (
@@ -391,6 +391,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, update_task: \"'asyncio.Task[None] | None'\") -> 'None'",
         ),
+        ("_unresumable_work", "method", "(self) -> 'int'"),
         ("_run_update_checks", "async method", "(self) -> 'None'"),
         ("_check_for_updates", "async method", "(self) -> 'None'"),
         (

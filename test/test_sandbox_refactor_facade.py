@@ -177,6 +177,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         carveout_shadowed_by_foreign_mask _STRICT_DIRS _STANDARD_DIRS _CC_DIRS _resolves_to
         _crew_home_alias_roots _relocated_crew_targets _POD_OS_HOME_GRANT_STORE_LEAVES
         _POD_OS_HOME_MASKED_SUBLEAVES _pod_os_home_targets _relocated_policy_cache_dirs
+        _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
         _CC_EXPOSE_FILES _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
@@ -202,6 +203,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _mint_gateway_id_before_seal _materialize_sealable_ceilings _warn_aliased_strict_leaves
         require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
         require_unaliased_model_file _resolved_kiro_mcp_registry_targets
+        _resolved_kiro_internal_settings_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
@@ -228,6 +230,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _materialize_refresh_chains_mask_target _create_absent_mask_target
         _materialize_signing_key_mask_target
         _sweep_one_md_notebook_state_dir _materialize_md_notebook_mask_targets
+        _materialize_pod_host_secret_mask_targets
         """.split()),
     "kiro_crew.sandbox_workspace": tuple("""
         _voice_runtime_paths_lock _voice_runtime_paths_cache _ensure_voice_runtime_directory
@@ -267,6 +270,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         delegated_workspace_exposes_sealed_target _spawns_kiro_cli
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
         _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
+        _sandbox_value_is_on _unique_keys_object _LAUNCHER_BLANKS
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
@@ -284,7 +288,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_parent_sequence _probe_unshare_once _PROBE_SHIM_CODE
         _PROBE_SPAWN_TIMEOUT_SECONDS _probe_spawn_unavailable_logged _probe_spawned_death
         _probe_unshare_via_spawn _probe_unshare_via_fork is_wsl is_docker_container
-        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state
+        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state enclosing_sandbox_tier
         _inside_macos_sandbox _MAX_USER_NAMESPACES_PATH _read_max_user_namespaces
         REMEDY_USERNS_CAP_ZERO _last_sandbox_exec_failure _sandbox_exec_failed
         sandbox_exec_failure_reason
@@ -301,7 +305,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _warn_first_party_unconfined_once _first_party_no_backend_passthrough
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
-        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE
+        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure

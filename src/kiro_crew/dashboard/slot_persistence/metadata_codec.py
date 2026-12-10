@@ -34,9 +34,9 @@ The line is a file the agent's own tools can write. Each row's read keeps exactl
 the checks its hand-written reader applied, no more and no fewer: some values are
 re-validated (the title state, the compaction threshold, the dismissed links, the
 model and effort, the mode, the custom color hex, the tags, the agent kind, the
-artifact, the executor, the held notes, the queue), and the rest are still copied
-as written. The checks a value of its own needs before a slot takes it live in
-``metadata_values``.
+artifact, the executor, the held notes, the queue, the title-notice record), and
+the rest are still copied as written. The checks a value of its own needs before a
+slot takes it live in ``metadata_values``.
 New slot-owned metadata fields belong here: a row, its key in ``LINE_ORDER`` and
 ``MERGE_ORDER``, and in ``history.SLOT_OWNED_META_KEYS`` when its absence must
 clear it; ``test/test_slot_metadata_codec.py`` round-trips the row once
@@ -105,9 +105,9 @@ class Restore:
     pins the agent and the mode, so the line's are not read. *agent* is the
     committed agent choice (``_restored_agent_name``) an async reader prefetched
     off the loop; ``None`` reads it inline at the agent's row. *cfg*, *model_map*
-    and *effort_marker* feed the model restore: the restore config, the
-    agent-to-model map for a legacy line with no ``model``, and the off-loop
-    validated-effort marker read.
+    and *effort_marker* feed the model restore: the restore config, the agent-to-model map
+    for a legacy line with no ``model``, and the off-loop validated-effort marker read.
+    *first_row_at*, prefetched as *agent* is, is a line with no ``created_at``'s first row time.
     """
 
     purpose: ClassVar[str] = RESTORE
@@ -118,6 +118,7 @@ class Restore:
     cfg: Any = None
     model_map: Mapping[str, str] = field(default_factory=dict)
     effort_marker: bool = False
+    first_row_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,7 @@ class Resume:
     and *folder_checked_id* are the folder un-hide's verdict and the folder it is
     about. *disk_meta_observed* is whether the line was read off disk (an import
     synthesises it). *app* and *history_key* are construction inputs: the
-    requesting app and the transcript being adopted.
+    requesting app and the transcript being adopted; *first_row_at* is as on :class:`Restore`.
     """
 
     purpose: ClassVar[str] = RESUME
@@ -159,6 +160,7 @@ class Resume:
     #: Whether a non-plain mode the line carries is kept, decided off the loop by the
     #: caller (``apps.hidden_sessions.resume_keeps_mode``); otherwise it resumes plain.
     keeps_mode: bool = True
+    first_row_at: str | None = None
 
 
 Purpose = Restore | Resume
@@ -362,17 +364,15 @@ def _read_title(r: _Read) -> None:
 
 
 def _read_created_at(r: _Read) -> None:
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
     slot, meta = r.slot, r.meta
-    if meta.get("created_at"):
-        slot.created_at = meta["created_at"]
-    # The identity of the file this read saw -- lets a later save recognize a
-    # file recreated by another writer after a permanent delete (the delete-won
-    # guard). Legacy metadata has no ``created_at``: the observation itself is
-    # recorded so the guard's missing-file witness still fires for it. An import
-    # synthesises its line, so it records no disk identity.
+    # The identity of the file this read saw, for the delete-won guard; a legacy line has none,
+    # so the read itself is recorded for the guard's missing-file witness. An import, neither.
     observed = r.purpose.disk_meta_observed if isinstance(r.purpose, Resume) else True
     slot._disk_meta_created_at = str(meta.get("created_at") or "") if observed else ""
     slot._disk_meta_observed = observed and bool(meta)
+    slot.created_at = meta.get("created_at") or cp.first_row_created_at(r) or slot.created_at
     # This slot's memory assignment comes from restored history, not a fresh
     # member selection; the runner reads it when selecting the memory binding.
     slot._memory_assignment_from_history = True
@@ -550,13 +550,9 @@ def _read_crew_mode_agent(r: _Read) -> None:
 
 
 def _read_app_agent_owner(r: _Read) -> None:
-    # "<app>/<agent>": the app-owned agent binding a palette command stamped.
-    owner = r.meta.get("app_agent_owner")
-    if not isinstance(owner, str):
-        return
-    app, sep, agent = owner.partition("/")
-    if sep and app and agent and "/" not in agent:
-        r.slot.app_agent_owner = owner
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_app_agent_owner(r.slot, r.meta)
 
 
 def _read_project(r: _Read) -> None:
@@ -566,21 +562,9 @@ def _read_project(r: _Read) -> None:
 
 
 def _read_executor(r: _Read) -> None:
-    # The marker is restored INDEPENDENTLY of its target fields. The line is a
-    # file, so a truncated write or a hand-edit can leave ``executor="remote"``
-    # without a valid instance_id / remote_slot. Dropping the marker then would
-    # fail OPEN: the session would come back local and run the crew's turn on
-    # THIS machine. Fail CLOSED instead: keep the marker, populate only the valid
-    # target fields, and let the incomplete-binding guards refuse the send.
-    slot, meta = r.slot, r.meta
-    if meta.get("executor") != "remote":
-        return
-    slot.executor = "remote"
-    instance_id, remote_slot = meta.get("instance_id"), meta.get("remote_slot")
-    if isinstance(instance_id, str) and instance_id:
-        slot.instance_id = instance_id
-    if isinstance(remote_slot, str) and remote_slot:
-        slot.remote_slot = remote_slot
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_executor(r.slot, r.meta)
 
 
 def _read_turn_in_flight(r: _Read) -> None:
@@ -967,6 +951,12 @@ def _read_tab_id(r: _Read) -> None:
         tab_id = uuid.uuid4().hex[:12]
         r.applied.minted_tab_id = tab_id
     r.slot._tab_id = tab_id
+
+
+def _read_session_title_notice(r: _Read) -> None:
+    from kiro_crew.dashboard.app_title_notice import read_title_notice  # not a facade import
+
+    read_title_notice(r.state, r.slot, r.meta)
 
 
 _ALL = PURPOSES
@@ -1598,6 +1588,14 @@ FIELDS: tuple[Field, ...] = (
         ),
     ),
     Field(
+        "session_title_notice",
+        _ALL,
+        attr="session_title_notice",
+        line=_truthy(lambda s: s.session_title_notice),
+        merge=_always(lambda s: s.session_title_notice),
+        read=_read_session_title_notice,
+    ),
+    Field(
         "tab_id",
         _STARTUP,
         attr="_tab_id",
@@ -1680,6 +1678,7 @@ LINE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "session_title_notice",
     "project",
     "project_picked",
     "executor",
@@ -1756,6 +1755,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "session_title_notice",
     "project",
     "project_picked",
     "app",
@@ -1875,10 +1875,12 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
     else:
         args["app"] = meta.get("app", "")
         if purpose.purpose == RESTORE:
-            # PERSISTED provenance only: a name is not evidence.
-            args["channel_origin"] = bool(meta.get("channel_origin")) or bool(
-                own_linked_session_key(meta, slot_transcript_key(purpose.name))
-            )
+            # PERSISTED provenance only: a name is not evidence. A job's tab is not a channel's.
+            from kiro_crew.dashboard import chat_persistence as cp
+
+            own = own_linked_session_key(meta, slot_transcript_key(purpose.name))
+            flagged = bool(meta.get("channel_origin") or own)
+            args["channel_origin"] = flagged and not cp.is_cron_link(own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 

@@ -109,6 +109,8 @@ from kiro_crew.apps.official_category_order import forget_cache as forget_catego
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
 from kiro_crew.apps.official_editorial import load_sections
+from kiro_crew.apps.official_usage_scores import forget_cache as forget_usage_scores_cache
+from kiro_crew.apps.official_usage_scores import load_usage_scores
 from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_AGENT_TOOL,
     PRINCIPAL_APP_TOKEN,

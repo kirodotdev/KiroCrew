@@ -460,6 +460,8 @@ _RESTART_EXECS = frozenset(
     {
         "src/kiro_crew/platform_compat_runtime.py::reexec_launcher",
         "src/kiro_crew/platform_compat_runtime.py::reexec_python_module",
+        # A relayed MCP server re-running as its light waiter, which boots it again.
+        "src/kiro_crew/mcp_listing_relay.py::wait_lightly",
         "src/kiro_crew/service/live_target.py::maybe_reexec",
         "src/kiro_crew/pod/runtime_boot.py::exec_in_pod",
         "src/kiro_crew/pod/runtime_boot.py::_boot_unguarded",

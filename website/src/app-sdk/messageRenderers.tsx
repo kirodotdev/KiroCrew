@@ -31,13 +31,14 @@ import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
 import UserMessage from '../pages/chat/UserMessage'
+import ThinkingBlock from '../pages/chat/ThinkingBlock'
 import { continuesAuthorRun } from '../api/sharedCrewUi'
 import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
 import NoticeCard from '../pages/chat/NoticeCard'
-import { isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
+import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
   isProjectHookFilesNotice,
@@ -603,6 +604,12 @@ export interface AssistantBubbleOptions {
   /** Who the reply's offscreen speaker heading names (a crewmate's chat: the
    *  crewmate). Absent: the product name, as on the main chat. */
   speakerName?: string
+  /** Draw no time in the reply's action row: the host shows time elsewhere
+   *  (a Bot's chat draws a time line between messages). Absent: shown. */
+  hideTimestamp?: boolean
+  /** Put the action row to the right of the bubble on a wide screen
+   *  (a Bot's chat). Absent: under the bubble. */
+  actionsBeside?: boolean
   /** The selection toolbar's Quote hint, for a host whose `ctx.onQuote` fills
    *  a composer other than the main chat's (the Side Chat). Absent: the
    *  main-chat hint. */
@@ -667,7 +674,7 @@ export function renderAssistantBubble(
     <AssistantMessage
       content={m.content}
       isStreaming={isStreaming}
-      timestamp={formatTs(m.ts)}
+      timestamp={opts.hideTimestamp ? undefined : formatTs(m.ts)}
       timestampTitle={fmtMessageTimeFull(m.ts)}
       showFooter={showFooter}
       slotRunning={ctx.running}
@@ -703,6 +710,7 @@ export function renderAssistantBubble(
       blockedLinks={(m.meta as Record<string, unknown> | undefined)?.link_blocks}
       redactionSlot={opts.redactionSlot}
       speakerName={opts.speakerName}
+      actionsBeside={opts.actionsBeside}
       suppressSteerAck={suppressSteerAck}
       bubbleClassName={bubbleClassName}
       onReplyInThread={isStreaming ? undefined : replyInThreadFor(m, ctx)}
@@ -764,6 +772,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
         disclosureKey={ctx.key}
       />,
       true,
+    ),
+  },
+  {
+    id: 'live_thinking',
+    roles: ['*'],
+    match: m => typeof m.meta?.liveThinking === 'string',
+    render: (m, ctx) => ctx.row(
+      <ThinkingBlock content={m.content} disclosureKey={String(m.meta?.liveThinking)} />,
     ),
   },
   {
@@ -936,7 +952,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     match: isProjectHooksNotice,
     render: (m, ctx) => ctx.row(
       <Suspense fallback={null}>
-        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} />
+        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} live={isNewestProjectHooksRow(m, ctx.messages)} />
       </Suspense>,
     ),
   },

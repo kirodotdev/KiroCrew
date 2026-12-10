@@ -143,8 +143,8 @@ mechanism:
 
   `test/test_stable_version_display.py`, the `version_display` /
   `update_latest_version_display` tests in
-  `test/test_dashboard_status_snapshot.py`, and the AboutPanel /
-  UpdateFoundModal / SettingsPage frontend tests are the regression gates.
+  `test/test_dashboard_status_snapshot.py`, and the AboutPanel / UpdatePill /
+  SettingsPage frontend tests are the regression gates.
   **A display change still wants to land before the RC is cut**, so the surface
   it fixes is exercised during the soak rather than first appearing in the
   release. It is no longer unrecoverable if it does not: stable is rebuilt from
@@ -1221,13 +1221,24 @@ nightly and insider stamp is a semver prerelease and would otherwise be
 invisible to its own channel). The library still refuses an equal version before
 the `allowDowngrade` branch, which is what prevents a self-reinstall loop.
 
-**Desktop updates download automatically by default, and install on the next
-quit.** The `autoDownloadUpdates` preference (electron-store, default `true`,
-opt out in Settings → About) decides whether the `update-available` handler
-calls `startDownload()` itself. The INSTALL is not made automatic by this: the
-existing `update-downloaded` handler arms a `before-quit` install that stops the
-gateway first, so a downloaded update lands on the user's own next quit rather
-than interrupting a live session. `autoInstallOnAppQuit` stays false on every
+**Desktop updates download automatically by default, and install overnight or on
+the next quit.** The gateway's `overnight_update` (read from
+`GET /api/update/auto` with `overnight_update_tz`; Settings → About → Update
+overnight) decides whether the `update-available` handler calls
+`startDownload()` itself; the old `autoDownloadUpdates` store key is no longer
+read, so an old off does not carry over. `runtime/update/overnight.js` runs the
+desktop overnight cycle: shortly after local midnight (a per-night jitter of up
+to 20 minutes, at most once a night, never a version that did not come in
+before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
+stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
+lets the gateway's graceful stop record the chats it cuts, which the first boot
+of the new build resumes. It does not wait for idle. It runs on macOS, Windows
+and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
+password, so it installs on the person's quit. On Windows the NSIS installer
+asks nothing but shows its own progress window for the update (an update's `/S`
+is turned back into that visible mode by `build/installer.nsh`), an accepted
+known limit.
+Otherwise a downloaded update lands on the user's own next quit. `autoInstallOnAppQuit` stays false on every
 platform — on macOS that flag stages eagerly, which arms ShipIt to swap the
 bundle on ANY exit (including exits that skip the gateway teardown) and cannot
 be un-armed, so it would also defeat release retraction.
@@ -1329,11 +1340,16 @@ downloaded stays armed, because the preference is not what put it there. The
 stage itself is never discarded, so an explicit Install still applies it with
 nothing to re-download.
 
-**This preference and the gateway's `auto_update` are independent.** Neither
-reads or writes the other: `autoDownloadUpdates` lives in the app's
-electron-store, `auto_update` in the gateway's `config.json`. Which gateways
+**The desktop updater raises no notification and no dialog.** A found update, a
+download, a staged build ready to install, a canceled or skipped install and a
+Windows session end are written to the update log and shown in Settings → About
+only (decision 2026-12-08, updates never pop up). The installer window Windows'
+NSIS installer draws while it swaps is the installer's, not an app prompt.
+
+**The desktop app and the gateway read one switch.** The app has no update
+preference of its own: it reads the gateway's `overnight_update`. Which gateways
 defer to this updater is in
-[desktop-app.md → Updates](desktop-app.md#updates-two-updaters-two-switches).
+[desktop-app.md → Updates](desktop-app.md#updates-two-updaters-one-switch).
 
 **Which channel a build follows is a default plus an opt-in, not a property of
 the bytes.** `channelForVersion()` classifies the version stamp and `nightly`

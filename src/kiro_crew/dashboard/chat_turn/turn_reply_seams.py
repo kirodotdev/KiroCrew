@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from kiro_crew.constants import reflow_and_label_glued_option_marker, strip_control_comments
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generation, slot_history_key
+from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.messaging.steer_ack import strip_steering_acks
@@ -34,12 +35,12 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _note_reply_row
     from kiro_crew.dashboard.chat_turn.segment_flush import (
-        _cleared_segment_text,
         _flush_segment,
         _give_back_run,
         _hold_segment_tail,
         _open_segment_with,
         _redact_segment,
+        _reset_segment_text,
         _segment_row_meta,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -466,7 +467,14 @@ def _settle_held(turn, wire: str, *, continued: bool) -> str:
         _give_back_run(state, slot, row, wire, variant_idx)
         _log_given_back(turn, wire, step)
         return ""
-    turn.assistant_text = _open_segment_with(slot, turn.assistant_text, run)
+    pending = turn.assistant_text
+    turn.assistant_text = _open_segment_with(slot, pending, run)
+    if turn._deferred_cut_text:
+        # The run stands in front of the pending text, so it stands in front of
+        # the deferred segment's record too: a compaction terminal keeps the
+        # pending text only while it starts with that record.
+        head = turn.assistant_text[: len(turn.assistant_text) - len(pending)]
+        turn._deferred_cut_text = head + turn._deferred_cut_text
     return wire
 
 
@@ -523,7 +531,10 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     else:
         row = _flush_segment(state, slot, kept, broadcast=broadcast)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
-    turn.assistant_text = _cleared_segment_text(slot)
+    # This cut saved the segment an earlier cut was deferred over, so the
+    # deferral ends here: a compaction terminal finalizes the pending text only
+    # when it starts with the deferred segment (_on_compaction_status).
+    _reset_segment_text(turn)
 
 
 def _drop_wire_tail(turn) -> bool:
@@ -553,6 +564,8 @@ def _flush_thinking_stream(turn) -> None:
     if wire:
         _ttft_visible.mark(wire)
         state.broadcast_ws("chat_thinking", {"slot": slot.key, "content": wire})
+        note_live_thinking(slot, wire)
+    flush_live_thinking(slot)
 
 
 def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
@@ -622,8 +635,9 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
         # the empty-response branch and requeue the ORIGINAL prompt —
         # re-running its side effects.
         turn._produced_visible_output = True
-    # The flush consumes the raw copy; a blank segment does not.
-    turn.assistant_text = _cleared_segment_text(slot)
+    # The flush consumes the raw copy; a blank segment does not. This cut saved
+    # the segment an earlier cut was deferred over, so the deferral ends here too.
+    _reset_segment_text(turn)
 
 
 def _emit_stale(
@@ -873,6 +887,8 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
+            # A chat that failed still interrupts under Do Not Disturb.
+            dnd_exempt=True,
         )
         # One stacked bell row per session, not one per death.
         if session_key:

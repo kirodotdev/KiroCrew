@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.constants import CHANNEL_OWNER_DM_NAMESPACES
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 #: ``session`` values that name a chat channel rather than a delivery mode. Each
 #: one delivers a DM to that channel's own configured owner: the gateway resolves
@@ -394,10 +395,13 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
+                        # UPDATE_MESSAGE_SCHEMA refuses a longer text and the message
+                        # stays as it was, so the model is told the bound up front.
+                        "maxLength": MAX_MEDIUM_STRING,
                         "description": (
                             "Replacement message text. Required unless blocks is "
                             "given; pass it alongside blocks as the notification "
-                            "fallback."
+                            f"fallback. HARD LIMIT: {MAX_MEDIUM_STRING} characters."
                         ),
                     },
                     "blocks": {
@@ -494,6 +498,7 @@ def schemas() -> list[dict[str, Any]]:
                     "path": {"type": "string", "description": "Absolute path to the file to send"},
                     "description": {
                         "type": "string",
+                        "maxLength": MAX_MEDIUM_STRING,
                         "description": (
                             "Preamble for the file. On the Slack leg it is the "
                             "file's initial_comment — a signature or a request to "
@@ -509,7 +514,8 @@ def schemas() -> list[dict[str, Any]]:
                             "delivered once without it, and the result ends "
                             "'(description not sent: ...)' naming the limit. Send "
                             "the note with send_message; calling file_send for the "
-                            "same file adds a second dashboard copy."
+                            "same file adds a second dashboard copy. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
                         ),
                     },
                     "channel": {

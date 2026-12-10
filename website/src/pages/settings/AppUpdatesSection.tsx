@@ -67,7 +67,7 @@ export function AppUpdatesSection() {
       <SettingsCard>
         <SettingsToggle
           label={i18nT('pages.settings.appUpdates.mode_label')}
-          description={i18nT('pages.settings.appUpdates.mode_hint')}
+          hint={i18nT('pages.settings.appUpdates.mode_hint')}
           checked={shownMode === 'on'}
           onChange={on => mode.mutate(on ? 'on' : 'off')}
           disabled={!configQ.isSuccess}

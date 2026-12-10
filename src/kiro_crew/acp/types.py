@@ -26,6 +26,9 @@ from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for exis
 
 # The steer-request readers, re-exported for existing importers.
 from kiro_crew.acp.steering_wire import (  # noqa: F401
+    STEERING_ANSWER_READ,
+    ClaudeSteerRuns,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
@@ -702,12 +705,14 @@ class JsonRpcMessage:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
         """Build a JsonRpcMessage from a parsed JSON-RPC frame."""
+        params = data.get("params")
         return cls(
             id=data.get("id"),
             method=data.get("method"),
             result=data.get("result"),
             error=data.get("error"),
-            params=data.get("params"),
+            # ACP params are always an object; every reader calls ``.get`` on them.
+            params=params if isinstance(params, dict) else None,
         )
 
     def is_response_for(self, req_id: int) -> bool:

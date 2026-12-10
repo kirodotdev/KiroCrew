@@ -60,7 +60,7 @@ async def test_non_api_path_gets_html_403() -> None:
     resp = await mw(req, _ok_handler)
     assert resp.status == 403
     assert resp.content_type == "text/html"
-    assert b"Settings \xe2\x86\x92 Security \xe2\x86\x92 Sign in on mobile" in resp.body
+    assert b"<strong>Connect your phone</strong> in the left rail" in resp.body
     assert b"kirocrew token" in resp.body
 
 

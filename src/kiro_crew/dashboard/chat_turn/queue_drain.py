@@ -45,6 +45,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     GATEWAY_PROMPT_INJECT_KINDS,
+    MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
@@ -588,6 +589,23 @@ def _record_queued_crew_steers(state: DashboardState, consumed: list[dict]) -> N
             logger.warning("crew steer: a queued steer was not recorded", exc_info=True)
 
 
+def _next_queued_is_recovery_continuation(slot: _ChatSlot) -> bool:
+    """Whether the head of the queue continues THIS turn rather than succeeding it.
+
+    A recovery re-queue (a continuation or a false-tool-blocker replay): the reply
+    it produces is the one a pending boundary CLOSES, not the first row of the next
+    unit of work. Releasing a held marker ahead of it would therefore place the
+    boundary one row too early, and permanently — the row is in the transcript.
+
+    Distinct from the origin-tag withhold beside it, which asks whether the successor
+    is a USER turn. A cron notification IS a successor whose rows a boundary precedes;
+    this one is not a successor at all.
+    """
+    if not slot._queue:
+        return False
+    return is_synthetic_recovery_item(slot._queue[0])
+
+
 async def _start_next_queued_turn(
     state: DashboardState,
     slot: _ChatSlot,
@@ -674,6 +692,26 @@ async def _start_next_queued_turn(
                 slot.queue_remove_by_id(item["id"])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
 
+    # Queued app text cannot be re-admitted on an ordinary reopened slot.
+    # Automatic drains have no HTTP caller: settle the refused card with the
+    # same notice, so it cannot hold a new message the owner typed behind it.
+    from kiro_crew.dashboard.crew_api_app_turn import (
+        APP_ROW_REPLAY_CODE,
+        APP_ROW_REPLAY_MESSAGE,
+        app_row_replay_refused,
+    )
+
+    refused_selected = False
+    for item in list(slot._queue):
+        if app_row_replay_refused(slot, item):
+            refused_selected |= item.get("id") == required_queue_id
+            slot.queue_remove_by_id(item["id"])
+            state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
+            slot.append("error", APP_ROW_REPLAY_MESSAGE, meta={"code": APP_ROW_REPLAY_CODE})
+    if refused_selected:
+        state.push_slots_update()
+        return False
+
     # Then, before anything else reads the queue: re-assert each entry's
     # admission-time containment and drop every entry that has stopped
     # qualifying.
@@ -695,29 +733,6 @@ async def _start_next_queued_turn(
     # below would skip the re-checks entirely: forget such a record here, before
     # the queue is read for dispatch, so a later entry cannot inherit it.
     _forget_swept_replays(slot)
-
-    # Above the dequeue, so a held note's visible line lands before this turn's
-    # user row: its context half drains inside _turn_build_prompt via take_turn_context.
-    # Withheld when the next queued item carries a structural origin tag -- a cron
-    # notification or a runner-injected recovery prompt -- for the same reason
-    # _finish_queue_cycle withholds from synthesis: a note is owed to the next
-    # USER turn, and that cycle's own flush delivers it afterwards.
-    if not (slot._queue and slot._queue[0].get("kind")):
-        try:
-            slot.flush_deferred_notes()
-        except Exception:
-            # Everything below this point is the successor handoff -- the dequeue,
-            # the row append and spawn_guarded_turn. A raise here would return
-            # without dispatching, leaving the queued work stranded, so degrade to
-            # "the held note waits for the next seam" and carry on.
-            logger.warning(
-                "flush_deferred_notes failed before the queue drain for slot %s",
-                slot.key,
-                exc_info=True,
-            )
-
-    if not slot._queue:
-        return False
 
     # The promise-only recovery continuation is queue_insert(0)'d at
     # the promising turn's completion, but a Stop, a queued user follow-up, or a
@@ -746,7 +761,33 @@ async def _start_next_queued_turn(
     # announced action must not be dispatched.
     # Same comparison for the session-scoped count: a stop issued on a linked
     # channel surface moves only that one.
-    if await _purge_superseded_continuations(state, slot):
+    superseded = bool(slot._queue) and await _purge_superseded_continuations(state, slot)
+    # The purge may have dropped that recovery too: the boundary goes before the flush.
+    if (
+        predecessor_actor
+        and not turn_ended
+        and not _is_own_recovery(slot._queue[:1], predecessor_actor, predecessor_turn_id)
+    ):
+        _mark_turn_end(slot)
+        turn_ended = True
+
+    # Above the dequeue, so a held note lands before this turn's user row. Read after the
+    # purge, which can drop a recovery (it continues this turn, so nothing is due before it).
+    held_for_recovery = _next_queued_is_recovery_continuation(slot)
+    if not held_for_recovery:
+        # Notes wait out a tagged successor (cron, runner prompt); a marker is a boundary.
+        structural_next = bool(slot._queue and slot._queue[0].get("kind"))
+        try:
+            slot.flush_deferred_notes(markers_only=structural_next)
+        except Exception:
+            # A raise here would strand the queued work, so the held rows wait instead.
+            logger.warning(
+                "flush_deferred_notes failed before the queue drain for slot %s",
+                slot.key,
+                exc_info=True,
+            )
+
+    if not slot._queue or superseded:
         return False
 
     # The self-queued replays (the model-access swap, the lost-session reconnect,
@@ -988,6 +1029,18 @@ async def _start_next_queued_turn(
     # retried, so its reply belongs before the boundary.
     if not turn_ended and not _is_own_recovery(consumed, predecessor_actor, predecessor_turn_id):
         _mark_turn_end(slot)
+    if held_for_recovery and not is_recovery:
+        # The recovery held for above was dropped, so the hold is due after the
+        # ending turn's boundary and ahead of the entry that actually runs.
+        dispatched_structural = bool(consumed and consumed[0].get("kind"))
+        try:
+            slot.flush_deferred_notes(markers_only=dispatched_structural)
+        except Exception:
+            logger.warning(
+                "flush_deferred_notes failed before the dispatched turn for slot %s",
+                slot.key,
+                exc_info=True,
+            )
     directive_user_origin = bool(consumed) and all(
         item.get("_directive_user_origin") is True for item in consumed
     )
@@ -1183,11 +1236,11 @@ async def _start_next_queued_turn(
         # names its sender as the stored row and a `chat_message` echo do.
         # Without it a teammate's queued send shows no byline on an open tab
         # until a reload.
-        from kiro_crew.shared_crew.attribution import message_author
+        from kiro_crew.shared_crew.attribution import author_stamp, message_author
         from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
         if isinstance((item.get("meta") or {}).get(MESSAGE_AUTHOR_META_KEY), dict):
-            _pop_meta[MESSAGE_AUTHOR_META_KEY] = message_author(item["meta"]).to_public_dict()
+            _pop_meta[MESSAGE_AUTHOR_META_KEY] = author_stamp(message_author(item["meta"]))
         # A peer's queued ``session_send`` names its sender (``meta.relay``, set
         # only by the gateway's delivery path; an edit drops it). The rebuilt row
         # is that one entry's text, so its own sender rides its own pop, and the
@@ -1420,6 +1473,18 @@ async def _start_next_queued_turn(
     if _text_injected:
         # Its row keeps the mark: after a restart it is a user row, and Regenerate reads it.
         _drained_meta[TEXT_INJECTED_META_KEY] = True
+    # The retry of an @mention whose prompt body is context: only the words typed
+    # beside the mention are the person's. Queue plumbing, never row meta.
+    _mention_typed_words = _drained_meta.pop(MENTION_TYPED_WORDS_META_KEY, None)
+    if _text_injected or not isinstance(_mention_typed_words, str):
+        _mention_typed_words = None
+    elif not deliver_as_typed:
+        # The replayed text above was redacted because it is not the person's own
+        # send; redact the retained typed words the same way, so the suffix match in
+        # _context_but_typed_words still finds them and a picture the person typed
+        # beside the mention keeps attaching on a redacted retry.
+        _mention_typed_words, _ = redact_exfiltration_urls(_mention_typed_words)
+        _mention_typed_words, _ = redact_credentials(_mention_typed_words)
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1621,6 +1686,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_expansions_off"] = True
     if _text_injected:
         _run_kwargs["_text_injected"] = True
+    elif _mention_typed_words is not None:
+        _run_kwargs["_typed_beside_mention"] = _mention_typed_words
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):

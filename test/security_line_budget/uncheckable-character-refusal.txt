@@ -1,0 +1,2 @@
++43
+A command holding a lone surrogate, which a floor cannot encode to read, is refused deliberately with its own reason, note and deny audit instead of crashing the gate. That needs the refusal key, its note, the wrapper on is_denied that turns the floor's UnicodeEncodeError into that refusal, and the key in the never-waived set.

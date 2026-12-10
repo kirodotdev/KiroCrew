@@ -49,6 +49,7 @@ from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
+from kiro_crew.apps.seams_sdk import SeamsSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
 from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
@@ -238,11 +239,17 @@ class AppContext:
     # reads and writes that app's own record and no other, from code that already runs
     # in the gateway.
     sealed_record: SealedRecordSDK = field(init=False)
+    # This app's provider for a seam core declares and asks (seam level 66,
+    # ``seams_sdk``), under its own id and for this load only. Unconditional, like
+    # `sealed_record`: built from `name`, it narrows what in-process code can already
+    # do through the private registry, and its refusals are the registry's own.
+    seams: SeamsSDK = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
         self.sealed_record = SealedRecordSDK(self.name)
+        self.seams = SeamsSDK(self.name)
 
     @property
     def browser(self) -> BrowserSDK | None:
@@ -319,7 +326,8 @@ class AppContext:
 
         ``backend_sdk.children.start_child`` for this context's own ``name``, with the
         same keywords as ``backend_sdk.start_sandboxed_child``. The child runs in the
-        ``standard`` (or ``strict``) sandbox under the host's fixed resource ceiling;
+        ``standard`` (or ``strict``, or the install's own tier for
+        ``INSTALL_SANDBOX_MODE``) sandbox under the host's fixed resource ceiling;
         the handle reads its redacted output a bounded line at a time, and its
         ``stop()`` ends only the child's own process tree. It has no pid, no signal and
         no port. Granted by ``permissions.sandboxedChildren`` (shown at install), read

@@ -672,6 +672,33 @@ class TestCopyAppTree:
         # The source of the refused update is not the app's business: untouched too.
         assert (v2 / APP_MANIFEST_FILENAME).is_file()
 
+    def test_an_app_folder_that_is_a_git_checkout_refuses_the_update_before_the_transaction(
+        self, tmp_path, app_home
+    ):
+        """A `.git` link file at the app folder's root keeps the folder whole.
+
+        Every caller that reaches the swap is refused here: the checkout's link
+        file, its own files and the installed record are untouched."""
+        from kiro_crew.apps.manager import app_dir
+
+        assert install_app(_make_app_source(tmp_path)).ok
+        dest = app_dir("test-app")
+        (dest / ".git").write_text("gitdir: ../checkout/.git/worktrees/app\n", encoding="utf-8")
+        (dest / "tracked.py").write_text("VERSION = 2\n", encoding="utf-8")
+        before = _read_installed("test-app")
+        files_before = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+
+        result = update_app(_make_app_source(tmp_path / "v2", version="2.0.0"))
+
+        assert not result.ok
+        assert result.error_code == "app_update_git_checkout", result.error
+        files_after = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+        assert files_after == files_before
+        assert _read_installed("test-app") == before
+        assert [
+            p.name for p in dest.parent.iterdir() if p.name.startswith(".test-app-update-old-")
+        ] == []
+
     @requires_symlinks
     def test_a_link_planted_at_the_temp_name_refuses_the_update_before_the_transaction(
         self, tmp_path, app_home

@@ -162,7 +162,8 @@ describe('OverviewPage — mission control', () => {
     renderWithProviders(<OverviewPage />, { store: statusStore() })
     fireEvent.click(screen.getAllByRole('button', { name: /View details/ })[0])
     expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Overview/ }))
+    // The drill-ins now open from the Usage tab, so the back row names it.
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
     expect(screen.queryByTestId('usage-tab')).not.toBeInTheDocument()
   })
 
@@ -170,9 +171,31 @@ describe('OverviewPage — mission control', () => {
   it('opens the WakaTime report from its link and goes back to Overview', () => {
     renderWithProviders(<OverviewPage />, { store: statusStore(), route: '/settings/overview?view=wakatime' })
     expect(screen.getByTestId('wakatime-tab')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Overview/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
     expect(screen.queryByTestId('wakatime-tab')).not.toBeInTheDocument()
     expect(screen.getByText('All systems running')).toBeInTheDocument()
+  })
+
+  // The Usage page draws the usage report itself, with no summary card to
+  // click through; its old `?view=usage` address draws the same page, with no
+  // back row that would lead to a smaller one.
+  it.each(['/settings/usage', '/settings/usage?view=usage'])('draws the usage report at %s without a click', route => {
+    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route })
+    expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View details/ })).not.toBeInTheDocument()
+    // The UsageTab stub has no buttons, so a "Usage" button here can only be
+    // the drill-in's back row.
+    expect(screen.queryByRole('button', { name: 'Usage' })).not.toBeInTheDocument()
+  })
+
+  // Secrets links the WakaTime report to /settings/usage?view=wakatime; it
+  // stays a drill-in whose back row returns to the Usage page.
+  it('opens the WakaTime drill-in on the Usage page and goes back to the report', () => {
+    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route: '/settings/usage?view=wakatime' })
+    expect(screen.getByTestId('wakatime-tab')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
+    expect(screen.queryByTestId('wakatime-tab')).not.toBeInTheDocument()
+    expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
   })
 
   // Overview reads state and edits nothing, so it offers no apply/restart
@@ -184,7 +207,7 @@ describe('OverviewPage — mission control', () => {
     expect(screen.queryByRole('button', { name: /Restart/i })).not.toBeInTheDocument()
   })
 
-  // The region below the summary cards is empty in the stock build, and the
+  // The panel slot under the status is empty in the stock build, and the
   // panel seam is only worth anything if the page actually READS it — a
   // registry nothing renders is the failure this asserts against.
   it('renders nothing in the lower panel region until a panel is registered', () => {
@@ -198,8 +221,20 @@ describe('OverviewPage — mission control', () => {
       id: 'test:lower-panel',
       component: () => <div data-testid="edition-panel">registered</div>,
     })
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
+    const full = renderWithProviders(<OverviewPage />, { store: statusStore() })
+    expect(screen.getAllByTestId('edition-panel')).toHaveLength(1)
+    full.unmount()
+
+    // Nothing mounts the full page any more: Settings > About shows the
+    // status part, so the registered panel has to come with it, and only there.
+    const status = renderWithProviders(<OverviewPage only="status" />, { store: statusStore() })
     expect(screen.getByTestId('edition-panel')).toBeInTheDocument()
+    status.unmount()
+    for (const only of ['usage'] as const) {
+      const part = renderWithProviders(<OverviewPage only={only} />, { store: statusStore() })
+      expect(screen.queryByTestId('edition-panel')).not.toBeInTheDocument()
+      part.unmount()
+    }
   })
 
   // The Kiro sign-in card lives on its own Settings > Kiro account tab. On the

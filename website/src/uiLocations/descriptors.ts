@@ -95,7 +95,7 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
     'zh-CN': ['配色', '颜色主题', '外观'],
   },
   // What users call the behaviour, whatever their platform names the tray.
-  'setting:display.keep-running-in-the-background-after-closing-the-window': {
+  'setting:general.keep-running-in-the-background-after-closing-the-window': {
     'zh-CN': ['关闭到托盘', '关闭时退出', '后台运行', '系统托盘'],
   },
   'settings.tab.channels': {
@@ -172,7 +172,7 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
   'setting:chat.preferred-reply-language': {
     'zh-CN': ['回复语言', '用中文回答', '用英文回答', '回答的语言'],
   },
-  'setting:display.language': {
+  'setting:general.language': {
     'zh-CN': ['界面语言', '切换语言', '改成中文', '显示语言'],
   },
   'setting:chat.turn-time-limit-seconds': {
@@ -187,11 +187,8 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
   'setting:chat.subagent-model': {
     'zh-CN': ['worker 模型', '子 agent 用的模型', '子任务模型'],
   },
-  'setting:about.update-the-gateway-automatically': {
-    'zh-CN': ['自动更新', '关闭自动更新', '不要自动更新', '网关更新'],
-  },
-  'setting:about.install-app-updates-automatically': {
-    'zh-CN': ['自动更新', '关闭自动更新', '桌面应用自动更新'],
+  'setting:about.update-overnight': {
+    'zh-CN': ['自动更新', '夜间更新', '关闭自动更新', '不要自动更新', '网关更新', '桌面应用自动更新'],
   },
   'setting:about.release-notes': {
     'zh-CN': ['发布说明', 'changelog 在哪', '新功能'],
@@ -249,7 +246,7 @@ export const PREVIEW_FLAG_ENABLERS: Record<string, string> = {
 /** Single settings a panel draws only while a preview flag is on, on a tab that
  *  is not itself gated (e.g. Display > Explore). Keyed by setting id. */
 export const SETTING_PREVIEW: Record<string, string> = {
-  'display.explore': PREVIEW_EXPLORE,
+  'general.explore': PREVIEW_EXPLORE,
   // Feature Previews draws the stale-wake switch only while the stale-fields mark is on.
   'developer.wake-bots-to-update-out-of-date-fields': PREVIEW_DASHBOARD_STALE_FIELDS,
 }

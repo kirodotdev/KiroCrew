@@ -212,11 +212,35 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
 #: cap), which the facade imports with the rest of its owners; the module count rose by
 #: that one file and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (523 to 524) and ``mcp-mate`` (383 to 384): the
+#: check-in save and restore of a goal removal lives in the new owner
+#: ``kiro_crew.member_goals_check_ins`` (``kiro_crew.member_goals`` sits at the line-cap
+#: target), which ``member_goals`` imports; the module count rose by that one file and
+#: nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core``, ``mcp-cron``, ``mcp-guide`` and ``mcp-mate`` (the others had
+#: room): ``kiro_crew.lesson_validation``, which platform boot loads through
+#: ``validation_parts.input_bounds``, builds its model-pin pattern at import from the
+#: sentence-end marks in ``kiro_crew.sentence_marks``, so that one small module loads too.
+#: The pattern is compiled at import, so the import cannot move behind the list.
+#: Raised by 1 for ``mcp-core`` (525 to 526): the lesson tier names live in the leaf
+#: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
+#: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
+#: module count rose by that one file and nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (526 to 527): ``ComputerUseConfig`` and its parse live in
+#: the new owner ``kiro_crew.config.sections_computer_use`` instead of
+#: ``config.integration_sections``, which the config facade imports with the other
+#: sections; the module count rose by that one file and nothing new loads. The other
+#: servers had room.
+#: Raised by 1 for ``mcp-core`` (527 to 528): the ssh floor's nested readings take their
+#: words as written from the new owner ``security.argv_floor_ssh_written``
+#: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
+#: the rest of its owners; the module count rose by that one file and nothing new loads. The
+#: other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 523,
-    "mcp-cron": 386,
-    "mcp-guide": 380,
-    "mcp-mate": 383,
+    "mcp-core": 528,
+    "mcp-cron": 387,
+    "mcp-guide": 381,
+    "mcp-mate": 385,
     "mcp-work": 382,
     "mcp-panel": 457,
     "mcp-dashboard": 384,
@@ -402,6 +426,7 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: Lowered by 180 for ``mcp-cron`` (305 loaded): the cron engine, the script runner, the
 #: trigger client and the hook graph load on a tool's first call, not with the handlers.
 HANDLER_MODULE_CEILING = {
+    "mcp-computer": 320,
     "mcp-cron": 320,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
@@ -427,6 +452,16 @@ FORBIDDEN_IN_A_SMALL_HANDLER["mcp-cron"] = (
     "kiro_crew.cron_script",
     "kiro_crew.cron_trigger",
     "kiro_crew.hooks",
+)
+
+#: ``mcp-computer`` starts only while Computer Use is on, once per session and sub-agent.
+#: It reads the gateway client and the session-key check from the ``mcp_core_parts`` owners,
+#: so the conversation store and the hook graph stay unloaded.
+FORBIDDEN_IN_A_SMALL_HANDLER["mcp-computer"] = (
+    "kiro_crew.history",
+    "kiro_crew.hooks",
+    "pysqlite3",
+    "sqlite3",
 )
 
 _HANDLER_PROBE = f"""

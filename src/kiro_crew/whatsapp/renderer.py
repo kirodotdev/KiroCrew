@@ -76,7 +76,9 @@ from kiro_crew.messaging.split import (
     FENCE_CLOSE,
     FENCE_OPEN,
     bounded_for_delivery,
+    close_open_fence,
     iter_fence_lines,
+    iter_fence_spans,
     split_markdown_safe,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -174,6 +176,20 @@ def _fence_info(opener: str) -> str:
     """The lowercased info string of a fence *opener* line, or ``""``."""
     match = _FENCE_INFO_RE.match(opener)
     return match.group(1).lower() if match else ""
+
+
+def open_diagram_start(text: str) -> int | None:
+    """Where a ``mermaid`` fence still open at the end of *text* begins, else ``None``.
+
+    :func:`to_whatsapp_text` converts an open block as far as it goes: its source
+    as code while no line reads as an edge, flattened arrows once one does, so
+    every line in it can still change. A closed block, and any other open fence,
+    converts the same whatever follows.
+    """
+    if close_open_fence(text) == text:
+        return None
+    start = list(iter_fence_spans(text))[-1][0]
+    return start if _fence_info(text[start:].split("\n", 1)[0]) == MERMAID_INFO else None
 
 
 def _sub_outside_code(

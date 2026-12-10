@@ -56,6 +56,7 @@ from kiro_crew.messaging.outbound_files import (
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
 from kiro_crew.span_rewrite import rewrite_spans
+from kiro_crew.url_token_end import url_runs
 from kiro_crew.validation import sanitize_string
 from kiro_crew.widget_parse import is_markdown_widget_body, parse_widgets
 
@@ -287,8 +288,8 @@ def readable_text(content: str) -> str:
 
 
 def row_links(text: str) -> list[str]:
-    """The web links *text* carries, in order."""
-    return _URL_RE.findall(text)
+    """The web links *text* carries, in order; a fullwidth mark ends one."""
+    return [text[start:end] for start, end in url_runs(_URL_RE, text)]
 
 
 def artifact_links(text: str) -> list[tuple[str, str]]:
@@ -321,8 +322,7 @@ def artifact_links(text: str) -> list[tuple[str, str]]:
     return links
 
 
-def _short_url(match: re.Match) -> str:
-    url = match.group(0)
+def _short_url(url: str) -> str:
     if len(url) <= URL_SNIPPET_MAX:
         return url
     host = url.split("://", 1)[1].split("/", 1)[0]
@@ -333,7 +333,8 @@ def snippet_text(text: str) -> str:
     """*text* as a person reads it: link labels instead of markdown links, long
     URLs cut to their host, and table and emphasis markup dropped."""
     text = _MD_LINK_RE.sub(lambda m: m.group(1) or m.group(2), text)
-    text = _URL_RE.sub(_short_url, text)
+    links = [(start, end, _short_url(text[start:end])) for start, end in url_runs(_URL_RE, text)]
+    text = rewrite_spans(text, links)
     return _MD_NOISE_RE.sub(" ", text)
 
 
@@ -499,21 +500,25 @@ def _names(paths: list[str]) -> list[str]:
     return [_label(_basename(p)) for p in paths[:MAX_NAMES]]
 
 
-def hit_snippet(shown: str, query: Any) -> str:
-    """The excerpt of a hit whose redacted excerpt source is *shown*."""
+def with_snippet(hit: dict[str, Any], shown: str, query: Any) -> dict[str, Any]:
+    """*hit* with the excerpt of its redacted excerpt source *shown*, and the ``marks``
+    (spans of the excerpt the query matched, as the message search names them) when it has any."""
     if query is not None:
         found, _count = message_hits(
             [{"role": "user", "content": shown}], query, _ROLES, max_hits=1
         )
         if found:
-            return found[0]["snippet"]
-    return _plain_snippet(shown)
+            hit["snippet"] = found[0]["snippet"]
+            if "marks" in found[0]:
+                hit["marks"] = found[0]["marks"]
+            return hit
+    hit["snippet"] = _plain_snippet(shown)
+    return hit
 
 
 def _hit_of(msg: dict, index: int, row: _Row, query: Any) -> dict:
     """The hit *row* makes at *index*: the excerpt, counts and preview names."""
-    hit = static_hit(msg, index, row)
-    hit["snippet"] = hit_snippet(row.shown, query)
+    hit = with_snippet(static_hit(msg, index, row), row.shown, query)
     return with_html_labels(hit, len(row.html), row.html_labels)
 
 
@@ -952,7 +957,7 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
       - ``before``: resume below this row index (a previous reply's ``next_before``)
       - ``limit``: hits per reply (default ``DEFAULT_HITS``, at most ``MAX_HITS``)
 
-    Returns ``{hits: [{index, role, ts?, mid?, snippet, file_count?, link_count?,
+    Returns ``{hits: [{index, role, ts?, mid?, snippet, marks?, file_count?, link_count?,
     image_count?, images?, video_count?, video_names?, pdf_count?, pdf_names?,
     html_count?, html_names?, widget_count?, widget_titles?}], next_before, total,
     counts, row_layout}``; ``row_layout`` (:func:`row_layout`) names the rows the

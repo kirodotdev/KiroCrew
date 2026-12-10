@@ -135,8 +135,8 @@ class FrameScope:
     app: str = ""
 
 
-# Per-thread, because the dispatch runs synchronously on ONE worker thread
-# (``run_in_executor(subprocess_executor(), …)``) and the pool reuses threads. A
+# Per-thread, because the dispatch runs synchronously on ONE worker thread of
+# computer use's dispatch pool, and the pool reuses threads. A
 # module-global would leak one surface's identity into the next dispatch on a
 # different thread; a contextvar would not survive the executor hop.
 _scope_local = threading.local()

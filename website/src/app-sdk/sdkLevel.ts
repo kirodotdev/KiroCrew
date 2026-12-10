@@ -217,5 +217,27 @@
  * dashboard gains nothing at that level.
  * Level 61 adds the backend SDK's names for the classes the backend's AWS CLI and
  * artifact library seams raise; the dashboard gains nothing at that level.
+ * Level 62 adds the backend SDK's `copy_file_nofollow`; the dashboard gains nothing at
+ * that level.
+ * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
+ * app's own agents; a page gains nothing at that level.
+ * Level 64 adds the backend's `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`,
+ * which start a run only on a harness that enforces the guarantees it names; a page
+ * gains nothing at that level.
+ * Level 65 adds `thinking` to the slot-detail read, the running turn's reasoning so far,
+ * which `ChatMessageList` draws as its `liveThinking` and `ChatEmbed` passes on
+ * unless its `hide` names `thinking`.
+ * Level 66 adds the backend's `ctx.seams.register`, which fills a seam core declares from
+ * the app's own context; a page gains nothing at that level.
+ * Level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
+ * `attachments=True` on the backend's `ctx.host_exports.sessions`, which adds the chat's
+ * pictures to the sessions copy: a raster image's bytes as they are, a picture that is
+ * text redacted, and anything else left out; a page gains nothing at that level.
+ * Level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
+ * `submit` never waits on a thread start; a page gains nothing at that level.
+ * Level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn mode the gateway
+ * resolves to the install's own sandbox tier; a page gains nothing at that level.
+ * Level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
+ * the git the hook listing runs; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 61
+export const APP_SDK_LEVEL = 70

@@ -404,6 +404,11 @@ class AcpSessionHandle:
         # after that turn timed out or was cancelled, whether the prompt reached
         # the backend.
         self.prompts_written: int = 0
+        # Whether the engine may hold state for this session that Kiro Crew did not
+        # write itself: set before a prompt or a KAS command goes out, and on a load
+        # that replayed turns. ``kas_record_retirement`` deletes the engine record of
+        # a session that ends with it still False.
+        self.holds_engine_state: bool = False
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.
@@ -443,6 +448,10 @@ class AcpSessionHandle:
         # session's on the shared runtime. Empty when the gateway injected no
         # stubs. Never logged: it is a bearer name for this session's identity.
         self.stub_session_token: str = ""
+        # The MCP set the start request carried
+        # (``acp.mcp_projection_fingerprint``); "" when unknown, which a live
+        # re-inject treats as changed.
+        self.mcp_projection_fingerprint: str = ""
         # Watchdog windows are snapshotted here (construction time) so the
         # dispatch loop never reads config; the liveness oracle carries the
         # per-session evidence state (tracked child, counter samples).
@@ -1286,7 +1295,9 @@ class AcpSessionHandle:
         codex (``ACP_BACKENDS_STEERING_REQUEST``) drops injected text when a later
         approval in the turn is denied or the turn is cancelled, so an accepted
         steer is reported consumed only at a clean terminal and the caller must
-        keep and requeue it otherwise. Only the dashboard composer, whose pending
+        keep and requeue it otherwise. A claude steer is held to the same rule,
+        except that a stopped turn reports the ones a model cycle had started on,
+        which claude keeps. Only the dashboard composer, whose pending
         entry the turn's teardown requeues, steers such a session; the
         provider-wrapper surfaces (messaging channels, Side Chat, ``spawn_steer``)
         read this and queue instead.

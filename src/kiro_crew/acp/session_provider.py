@@ -255,6 +255,8 @@ class AcpSessionProvider(LLMProvider):
         # Set by a dashboard MCP write on a re-injecting host; applied at the
         # next turn boundary (``apply_pending_mcp_reinjection``).
         self._mcp_reinject_pending: bool = False
+        # True from that mark's consumption until its apply returns.
+        self._mcp_reinject_applying: bool = False
         # A shared KAS sub-agent's tenancy from its bind to its shutdown
         # (``hold_shared_session``); None otherwise.
         self._session_claim: str | None = None
@@ -628,10 +630,6 @@ class AcpSessionProvider(LLMProvider):
     # teardown that leaves the process (``acp/session_provider_shared.py``).
     _shutdown_shared = _sp_shared.shutdown_shared
 
-    @property
-    def turn_survives_disconnect(self) -> bool:
-        return self._runtime.is_cloud_sandbox is True
-
     async def shutdown(self) -> None:
         """Destroy the session and optionally kill the runtime.
 
@@ -739,7 +737,7 @@ class AcpSessionProvider(LLMProvider):
             self._runtime.subagent_departed = True
             try:
                 try:
-                    if self._handle.is_turn_active and not self.turn_survives_disconnect:
+                    if self._handle.is_turn_active:
                         try:
                             await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
                         except Exception:

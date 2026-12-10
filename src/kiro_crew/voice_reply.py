@@ -59,6 +59,7 @@ from kiro_crew.speech_providers import (  # noqa: F401
     REMOVED_PROVIDERS,
     VALID_PROVIDERS,
 )
+from kiro_crew.url_token_end import url_runs
 from kiro_crew.voice_reply_registered import (  # noqa: F401 - re-exported
     _synthesize_registered,
     iter_registered_chunks,
@@ -343,6 +344,25 @@ def validated_language_code(value: object) -> str | None:
 #: ``[``, so a run of ``[`` cannot make every opener rescan the text.
 _MARKDOWN_LINK_RE = re.compile(rf"\[([^\[\]]+)\]\({md_link_destination('[^()]')}+\)")
 
+#: A bare link in a reply, as the spoken text replaces it.
+_BARE_LINK_RE = re.compile(r"https?://\S+")
+
+
+def _speak_links(text: str) -> str:
+    """*text* with every bare link replaced by the spoken word for one.
+
+    A link ends where :mod:`kiro_crew.url_token_end` says a raw link ends, so
+    the sentence that follows one without a space is still spoken.
+    """
+    spoken: list[str] = []
+    last = 0
+    for start, end in url_runs(_BARE_LINK_RE, text):
+        spoken.append(text[last:start])
+        spoken.append(" (link) ")
+        last = end
+    spoken.append(text[last:])
+    return "".join(spoken)
+
 
 def strip_markdown(text: str) -> str:
     """Strip Slack mrkdwn / markdown to plain speakable text."""
@@ -397,7 +417,7 @@ def strip_markdown(text: str) -> str:
     t = _drop_markers(t)
     # Bare URLs, after the parse, so a marker that closes right after a URL
     # (~~see https://example.com~~) is paired and dropped first.
-    t = re.sub(r"https?://\S+", " (link) ", t)
+    t = _speak_links(t)
     # Unicode emoji
     t = re.sub(
         r"[\U0001f300-\U0001faff\U00002702-\U000027b0\U0000fe00-\U0000fe0f\U0000200d]+",

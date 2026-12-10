@@ -16,6 +16,8 @@
  * Enter on an item) keeps the ring, because there it shows where focus landed.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** A key that only modifies a pointer gesture (Shift+click) and is not navigation. */
 function isModifierKey(key: string): boolean {
   return key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta'
@@ -36,6 +38,12 @@ if (typeof window !== 'undefined') {
 export function lastInputIsPointer(): boolean {
   return lastInputWasPointer
 }
+
+/** Test seam: no pointer input seen yet, as at load. */
+export function __resetQuietFocusReturnForTests(): void {
+  lastInputWasPointer = false
+}
+registerModuleStateReset(__resetQuietFocusReturnForTests)
 
 /**
  * Make *el*'s next `focus()` call, made later in this task, skip the

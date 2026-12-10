@@ -849,7 +849,10 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
     tmp_path, dispatched, monkeypatch
 ):
     """Loop teardown is what cancels a run: one frame marked ``cancelled`` still
-    goes out, with the slots recorded so far, and the button is free again."""
+    goes out, with the slots recorded so far, and the button is free again.
+
+    The run dispatches one chat at a time, in order, so the cancel lands while the
+    first chat's dispatch is in flight and the later ones have not queued yet."""
     state = _make_state(tmp_path)
     frames = _frames(state)
     for i in range(3):
@@ -860,8 +863,7 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
 
     async def start(_state, slot):
         entered.append(slot.key)
-        if len(entered) == 3:
-            all_in.set()
+        all_in.set()
         await hold.wait()
         return True
 
@@ -871,7 +873,7 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
         status, _body = mod.start_resume_all(state, {"app": ""})
         assert status == 202
         run, _run_id, _total = getattr(state, mod._RUN_ATTR)
-        await await_until(all_in, what="every dispatch in flight")
+        await await_until(all_in, what="the first dispatch in flight")
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
             await await_until(run, what="the cancelled run finishing")
@@ -884,12 +886,14 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
     assert outcome["cancelled"] is True
     assert outcome["resumed"] == [] and outcome["failed"] == []
     assert getattr(state, mod._RUN_ATTR) is None
-    # Only loop teardown cancels a run, so each slot whose dispatch was in flight
-    # keeps its queued recovery entry for the restart to reload.
+    assert entered == ["s0"]
+    # Only loop teardown cancels a run, so the slot whose dispatch was in flight
+    # keeps its queued recovery entry for the restart to reload; the later ones
+    # queued nothing and stay interrupted, with their Resume.
     assert {k: state._slots[k].queue_depth for k in ("s0", "s1", "s2")} == {
         "s0": 1,
-        "s1": 1,
-        "s2": 1,
+        "s1": 0,
+        "s2": 0,
     }
 
 

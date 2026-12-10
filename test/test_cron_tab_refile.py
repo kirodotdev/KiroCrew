@@ -269,6 +269,75 @@ class TestRemintKeepsTheStoredMarks:
         _assert_marked(state)
 
 
+class TestRemintKeepsTheStoredMuteAndThreshold:
+    """The row mute, "mute sessions it opens" and the auto-compact threshold are the
+    tab's own settings too: a re-minted tab takes them, and its first save keeps them.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("field", ["muted", "mutes_opened"])
+    async def test_run_start_keeps_the_mute(self, tmp_path, monkeypatch, field) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await asyncio.to_thread(state.conversation_log.update_metadata, "cron:job42", {field: True})
+        await ensure_cron_slot(state, _job())
+        await asyncio.to_thread(_save_run, state, "run two")
+        slot = state.get_slot("cron-job42")
+        assert slot is not None and getattr(slot, field) is True
+        meta = await asyncio.to_thread(state.conversation_log.get_metadata, "cron:job42")
+        assert meta.get(field) is True
+
+    @pytest.mark.asyncio
+    async def test_run_start_keeps_the_threshold(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, "cron:job42", {"autocompact_pct": 60.0}
+        )
+        await ensure_cron_slot(state, _job())
+        await asyncio.to_thread(_save_run, state, "run two")
+        slot = state.get_slot("cron-job42")
+        assert slot is not None and slot.autocompact_pct == 60.0
+        meta = await asyncio.to_thread(state.conversation_log.get_metadata, "cron:job42")
+        assert meta["autocompact_pct"] == 60.0
+        # The session manager's override map is process-local: the minted tab pushes
+        # the threshold there, or the session compacts at the global one.
+        state.sessions.set_autocompact_pct.assert_any_call("cron:job42", 60.0)
+
+    @pytest.mark.asyncio
+    async def test_no_stored_threshold_pushes_nothing(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await ensure_cron_slot(state, _job())
+        slot = state.get_slot("cron-job42")
+        assert slot is not None and slot.autocompact_pct is None
+        state.sessions.set_autocompact_pct.assert_not_called()
+
+
+class TestRemintKeepsTheStoredProject:
+    @pytest.mark.asyncio
+    async def test_run_start_keeps_the_picked_project_directory(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        log = state.conversation_log
+        project = str(tmp_path / "repo")
+        await asyncio.to_thread(
+            log.update_metadata, "cron:job42", {"project": project, "project_picked": True}
+        )
+        await ensure_cron_slot(state, _job())
+        slot = state.get_slot("cron-job42")
+        assert slot is not None and (slot.project, slot._project_picked) == (project, True)
+        await asyncio.to_thread(_save_run, state, "run two")
+        meta = log.get_metadata("cron:job42")
+        assert (meta.get("project"), meta.get("project_picked")) == (project, True)
+
+
 class TestToChat:
     @pytest.mark.asyncio
     async def test_to_chat_hands_the_stored_folder_to_the_injection(
@@ -357,3 +426,44 @@ class TestGatewayDelivery:
             PLACEMENT_CEILING_SECS,
         )
         assert inject.call_args.kwargs["stored_line"] == {"folder_id": FOLDER}
+
+
+#: A creation time no slot built during the test can have.
+STORED_CREATED = "2026-01-02T03:04:05+00:00"
+
+
+def _stamp_created(state: DashboardState) -> None:
+    """Give the closed ``cron:job42`` line the creation time STORED_CREATED."""
+    import json
+
+    path = state.conversation_log._path("cron:job42")
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    meta = json.loads(lines[0])
+    meta["created_at"] = STORED_CREATED
+    lines[0] = json.dumps(meta) + "\n"
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+class TestRemintKeepsTheTranscriptsCreationTime:
+    @pytest.mark.asyncio
+    async def test_run_start_takes_the_transcripts_created_at(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await asyncio.to_thread(_stamp_created, state)
+        await ensure_cron_slot(state, _job())
+        slot = state.get_slot("cron-job42")
+        assert slot is not None and slot.created_at == STORED_CREATED
+
+    def test_a_runs_own_tab_takes_nothing_from_the_jobs_line(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import _bind_cron_slot
+
+        state = _closed_tab(tmp_path, monkeypatch)
+        slot = _bind_cron_slot(
+            state,
+            _job(),
+            [],
+            session_key="cron:job42:run1",
+            stored_line={"created_at": STORED_CREATED},
+        )
+        assert slot is not None and slot.created_at != STORED_CREATED

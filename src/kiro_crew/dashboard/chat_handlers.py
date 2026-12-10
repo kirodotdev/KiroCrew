@@ -360,6 +360,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _effort_unapplied_fields,
     _inherited_effort,
     _own_models_field,
+    _pin_row_field,
     _push_live_effort,
     _restart_for_approve_for_me,
     _write_session_switch,
@@ -625,6 +626,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -821,6 +823,7 @@ from kiro_crew.session_agent_selection import (  # noqa: F401
     restore_agent_selection,
     session_agent_selection_name,
 )
+from kiro_crew.session_directive import default_row_cls  # noqa: F401
 from kiro_crew.session_lifecycle import compaction_in_flight  # noqa: F401
 from kiro_crew.session_summary import count_user_turns_in_records  # noqa: F401
 from kiro_crew.start_priority import person_priority  # noqa: F401
@@ -897,6 +900,8 @@ _SESSION_RELOAD_NOTICE = (
 #: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
 #: ``PERSON_REQUEST_META_KEY`` gives such a row's regenerate the person's authority
 #: over session directives (``chat_regenerate``), so only the API route writes it.
+#: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
+#: entry, of where the person's words start in an @mention's expansion.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -921,6 +926,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
+        MENTION_TYPED_WORDS_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).

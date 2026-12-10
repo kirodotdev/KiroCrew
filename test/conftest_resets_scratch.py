@@ -1,0 +1,93 @@
+"""Per-test resets of process-global ``kiro_crew.agent_scratch_trees`` state.
+
+Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
+each fixture as the suite conftest's own; see the import block there. Plain module,
+never collected.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from conftest_guards import per_test_guard
+
+
+@per_test_guard
+def _forget_unpersisted_scratch_refusals():
+    """Start and end each test with no in-process scratch refusal.
+
+    ``agent_scratch_trees._REFUSED_UNPERSISTED`` refuses, for the life of the
+    process, a directory whose quarantine the tree index did not take. Tests reuse
+    directory names under fresh scratch roots, so a refusal one test held would
+    refuse an unmarked directory in the next.
+    """
+
+    def clear():
+        # getattr: prove.py runs these guards against the tree with the fix reverted.
+        held = getattr(
+            sys.modules.get("kiro_crew.agent_scratch_trees"), "_REFUSED_UNPERSISTED", None
+        )
+        if held is not None:
+            held.clear()
+        # The spawn parents of live bindings: a parent one test recorded would be
+        # copied into the next test's owner file under a reused key.
+        parents = getattr(
+            sys.modules.get("kiro_crew.agent_scratch_trees"), "_TREE_INDEX_LIVE_PARENTS", None
+        )
+        if parents is not None:
+            parents.clear()
+        # A mount admission a test left pending would be revoked or flagged by the next.
+        admissions = getattr(
+            sys.modules.get("kiro_crew.agent_scratch_trees"), "_MOUNT_ADMISSIONS", None
+        )
+        if admissions is not None:
+            admissions.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_update_ownership(_floor_monkeypatch):
+    """Give every test its own update-ownership registry, and fail one that leaks a step.
+
+    ``update_ownership`` keeps process-wide state that production paths a test
+    drives fill; a leftover entry would make a later test in the same worker see
+    a gap owner that belongs to an earlier one. The registry is REBOUND, not
+    cleared: ``step()`` removes its entry from the list it joined, so a step an
+    earlier test left open unwinds against its own list, and the inherited state
+    is put back at teardown. A step still open when this test ends is a task it
+    never finished, which would own the gap in whatever test runs next, so that
+    fails the test that left it.
+    """
+    from kiro_crew import update_ownership
+
+    registry: list = []
+    _floor_monkeypatch.setattr(update_ownership, "_live", registry)
+    _floor_monkeypatch.setattr(update_ownership, "_deferred_restart_until", None)
+    _floor_monkeypatch.setattr(update_ownership, "_restart_refusal", None)
+    _floor_monkeypatch.setattr(update_ownership, "_refusal_probe_clears", True)
+    from kiro_crew import update_restart_ready
+
+    # The "restart to use it" note is process-wide too: one test's staged update
+    # must not light the next test's status frame.
+    _floor_monkeypatch.setattr(update_restart_ready, "_current", None)
+    yield
+    open_steps = [entry.step.label for entry in registry]
+    assert not open_steps, f"the test left update steps open: {open_steps}"
+
+
+@per_test_guard
+def _fresh_released_sessions_warning(_floor_monkeypatch):
+    """Start every test with the stranded-records warning not yet given.
+
+    ``released_sessions.sweep`` warns once per process about records that wait on a
+    backend that is not selected, so a test that drives that warning would
+    otherwise silence it for every later test on the same worker.
+    """
+    from kiro_crew import released_sessions
+
+    _floor_monkeypatch.setattr(released_sessions, "_stranded_warned", False)

@@ -428,11 +428,10 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
   // shell's stacking context — beats on the tie, keeping nav rows clickable
   // while the dialog is open; and a pointer-events-none DIALOG LAYER above all
   // of that chrome. The dialog layer must ALSO stay below the shell's z-[100]
-  // full-screen takeovers (`UpdateModal.tsx`'s "Installing update…" surface and
-  // friends): this component renders inside the App shell's `relative z-[1]`
-  // root — NOT on document.body where Modal.tsx portals — so a z-[100] here
-  // ties with the DOM-earlier takeovers and wins on document order, keeping a
-  // live QR on screen over the very surface meant to hide everything. jsdom
+  // layer (the shortcuts dialog, a sibling inside the same root): this
+  // component renders inside the App shell's `relative z-[1]` root — NOT on
+  // document.body where Modal.tsx portals — so a z-[100] here would tie with
+  // that layer and win on document order. jsdom
   // does no painting, so this compares the layers the sources declare, which
   // is the property paint order follows.
   const readSource = (...parts: string[]) =>
@@ -474,25 +473,16 @@ describe('MobileConnectModal — paints above the chat chrome, below the takeove
     expect(dialogLayerZ()).toBeGreaterThan(Math.max(...chrome))
   })
 
-  it('the dialog layer sits below the full-screen takeovers, which must hide a live QR', () => {
+  it('the dialog layer sits below the shell z-[100] layer', () => {
     mount(['login_link'])
-    // UpdateModal's full-screen takeover (the "Installing update…" /
-    // install-failed surface) — the overlay that must cover everything,
-    // including an open panel. It is the HIGHEST `fixed inset-0 z-[N]` overlay
-    // UpdateModal declares: since #15776 that component ALSO renders a
-    // dismissible "update ready" dialog in the chat-chrome band (z-[65], the
-    // same layer as this one), so the takeover is specifically the top overlay,
-    // not every one. The dialog renders in the same shell stacking context
-    // DOM-later, so a tie or more would paint the panel — and its live QR/link —
-    // over the takeover and cover the install-failed card's "Back to dashboard"
-    // button.
+    // The shortcuts dialog is the App-root sibling at the shell's z-[100]
+    // layer; a tie would paint whichever mounted later on top.
     const overlays = [
-      ...readSource('components', 'UpdateModal.tsx')
+      ...readSource('components', 'ShortcutsModal.tsx')
         .matchAll(/fixed inset-0 z-\[(\d+)\]/g),
     ].map(m => Number(m[1]))
-    expect(overlays.length).toBeGreaterThan(0)
-    const takeover = Math.max(...overlays)
-    expect(dialogLayerZ()).toBeLessThan(takeover)
+    expect(overlays).toContain(100)
+    expect(dialogLayerZ()).toBeLessThan(100)
   })
 
   it('clicks outside the panel pass through the dialog layer to what is underneath', () => {

@@ -650,6 +650,9 @@ _FLEET_CACHE: dict[str, Any] = {"data": None, "ts": 0.0}
 # the SAME task instead of each starting their own. Holding the reference here
 # also keeps a fire-and-forget rebuild from being garbage-collected mid-flight.
 _FLEET_INFLIGHT: asyncio.Task[dict] | None = None
+# Whether that rebuild has started reading git and the pods. A `fresh=1` read
+# sent after an action must not be answered by a build that read before it.
+_FLEET_INFLIGHT_BEGUN = False
 # Worktrees evicted by `_fleet_forget`, keyed to an eviction counter. A rebuild
 # that started BEFORE an eviction still reads the worktree from git, so storing
 # its result would resurrect the row the eviction just dropped. Entries are
@@ -674,7 +677,8 @@ def _drop_worktrees(data: dict, names: set[str]) -> dict:
 
 
 async def _fleet_build() -> dict:
-    global _FLEET_TOMBSTONES
+    global _FLEET_TOMBSTONES, _FLEET_INFLIGHT_BEGUN
+    _FLEET_INFLIGHT_BEGUN = True
     started = _FLEET_EPOCH
     data = await _build_fleet()
     # Removals that landed DURING this build are invisible to it — the git state
@@ -691,20 +695,36 @@ async def _fleet_build() -> dict:
 
 def _fleet_rebuild_task() -> asyncio.Task[dict]:
     """The in-flight rebuild, starting one if none is running."""
-    global _FLEET_INFLIGHT
+    global _FLEET_INFLIGHT, _FLEET_INFLIGHT_BEGUN
     task = _FLEET_INFLIGHT
     if task is None or task.done():
+        _FLEET_INFLIGHT_BEGUN = False
         task = asyncio.ensure_future(_fleet_build())
         _FLEET_INFLIGHT = task
     return task
 
 
-async def _fleet_refresh() -> dict:
+async def _fleet_refresh(*, after_action: bool = False) -> dict:
+    """A rebuilt fleet, sharing the build already in flight.
+
+    ``after_action`` is the route's ``fresh=1`` read, sent after a row action.
+    Only that read must not be answered by a build that began before it; the
+    cold load, the warm build and the status refresher join any build in flight.
+    """
     # shield: a client disconnecting mid-request must not cancel a rebuild that
-    # other waiters (and the cache) depend on. Coalescing onto a build already in
-    # flight is safe even for a `fresh=1` request that raced a removal:
-    # `_fleet_build` re-applies any eviction that landed mid-build.
-    return await asyncio.shield(_fleet_rebuild_task())
+    # other waiters (and the cache) depend on. Requests that arrive before the
+    # build has begun share it, so a burst of `fresh=1` reads costs one build.
+    task = _fleet_rebuild_task()
+    if after_action and _FLEET_INFLIGHT_BEGUN:
+        # That build read the worktrees before this request: an action that just
+        # finished (pod up, sync, make live) is not in it. Let it land, then
+        # answer from one that starts now. `wait` neither raises that build's
+        # error nor cancels it when this request goes away. The flag is not read
+        # again: any task made after the older one finished began after this
+        # request arrived.
+        await asyncio.wait({task})
+        task = _fleet_rebuild_task()
+    return await asyncio.shield(task)
 
 
 def _fleet_forget(name: str) -> None:

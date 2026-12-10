@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils import (
     reject_if_slot_under_construction,
     slot_history_key,
 )
+from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -342,12 +343,23 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             )
             return slot_not_found()
 
+        # Only the message's author may rewrite it for everyone in the session
+        # (``shared_crew.edit_rule``). After the app 404s, before any mutation.
+        from kiro_crew.shared_crew.edit_rule import refuse_unless_author
+
+        not_author = refuse_unless_author(request, msgs[index])
+        if not_author is not None:
+            return not_author
+
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
         # copy shares the hold and its note dicts, so a flush there would retire
         # notes from the live hold for rows a refused rewind then throws away. A
         # refused rewind leaves the notes delivered here, as the next seam would.
         rewound_row = msgs[index]
+        refusal = app_row_replay_refusal(slot, rewound_row)
+        if refusal is not None:
+            return refusal
         pre_flush_rows = list(slot.messages)
         pre_flush_ids = {id(row) for row in pre_flush_rows}
         flush_restored_hold(slot, logger=logger)
@@ -784,6 +796,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # Remove only the entries captured in the pre-await snapshot:
                 # an entry queued while the boundaries were pending belongs to
                 # the NEW timeline and must survive for the teardown drain.
+                removed_queue = [e for e in slot._queue if e["id"] in discarded_queue_ids]
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
@@ -866,6 +879,23 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # rather than this slot's optimistic edit.
                 for item in discarded_queue:
                     state.broadcast_ws("queue_cancel", {"slot": slot.key, "queue_id": item["id"]})
+                # A queued session_send's sender holds a "will run later" receipt
+                # and does not read this chat: tell it, as the card's Cancel does.
+                # Imported here, not at module level: session_control loads the crew
+                # log's storage, which a flag-off gateway boot must not import.
+                from kiro_crew.dashboard.session_control import (
+                    SEND_DISCARD_QUEUE_CANCEL,
+                    notify_send_origin_discarded,
+                )
+
+                for item in removed_queue:
+                    notify_send_origin_discarded(
+                        state,
+                        entry_meta=item.get("meta"),
+                        target_slot=slot,
+                        text=item["content"],
+                        cause=SEND_DISCARD_QUEUE_CANCEL,
+                    )
                 sel().log_api_access(
                     caller=request_app or "dashboard",
                     operation="chat.rewind",

@@ -782,8 +782,9 @@ def validate_config_data(data: dict) -> dict:
     # recognized spelling becomes its bool here, before the type check sees it,
     # and anything else unreadable becomes False. The loader applies the same
     # rule (``fields._coerce_bool``) for a host without ``jsonschema``.
-    if "auto_update" in data and not isinstance(data["auto_update"], bool):
-        data["auto_update"] = _coerce_bool(data["auto_update"], False)
+    for key in ("auto_update", "overnight_update"):
+        if key in data and not isinstance(data[key], bool):
+            data[key] = _coerce_bool(data[key], False)
 
     # 3c. A retired verbosity level is renamed, not rejected: the enum check
     # would otherwise delete it and drop the user back to the verbose default.
@@ -875,6 +876,14 @@ def validate_config_data(data: dict) -> dict:
         memory["inject_lessons_per_turn"] = inject_lessons_per_turn_mode_from(
             memory["inject_lessons_per_turn"]
         )
+    # 3f. A stage whose ``shadow`` mode is gone reads a stored ``shadow`` as its
+    # default, ``enforce``; mapped here so the enum check does not warn on every load.
+    if isinstance(memory, dict):
+        from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
+
+        for name in SHADOW_RETIRED_STAGES:
+            if memory.get(name) == "shadow":
+                memory[name] = "enforce"
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

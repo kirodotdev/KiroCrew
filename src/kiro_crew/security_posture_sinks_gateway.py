@@ -276,7 +276,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "with a longer reach than an egress response, not a lesser one. Every "
         "body passes the shared credential chain (inside URLs too) in the "
         "emitter rather than at its call sites, so a new call site cannot forget, "
-        "and a redaction that fails writes the empty string instead of the input.",
+        "and a redaction that fails writes the empty string instead of the input. "
+        "An app's own entries (`apps/chat_slot_crew_log.py`) pass the same chain over "
+        "every key and value of their `data`, through `_safe_work_value`, before "
+        "they are sized and queued.",
     ),
     (
         "Live browser metadata broadcasts",
@@ -358,7 +361,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Memory graph activity frames",
         "memory_graph_activity.py",
         "The memory_activity frame sent to owner dashboard sockets when memories "
-        "are read: store, kind, time and up to 64 memory ids, never memory text. "
+        "are read: store, kind, time and the memory ids the read carried (one "
+        "prompt's lessons and findings, or one bounded recall reply), never memory text. "
         "Each id passes through the graph routes' own id redaction before the frame "
         "is broadcast.",
     ),
@@ -1003,6 +1007,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "continuations discarded. Approved links' token values are redacted too.",
     ),
     (
+        "Crew API chat list",
+        "dashboard/crew_api_chat_rows.py",
+        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
+        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
+        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "gets null. Every other field of a row is an id, a time, a model name or a fixed "
+        "value, never text written in the chat.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "
@@ -1209,15 +1222,35 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "still masked. The tool's input and output never reach the callback.",
     ),
     (
+        "A session's first title, to the app whose row created it",
+        "dashboard/app_title_notice.py",
+        "The first automatic title of a session an app's Sessions New row created, on its way "
+        "to the app's `on_session_title_ready` hook. Titling runs inside the chat output seam, "
+        "where the owner's redaction switch can stand the chat pass down, so the title passes "
+        "`redacted_for_app` in a worker thread (both scanners, under `always_scan`) before the "
+        "hook is called. The row id and the session's project directory go with it; no "
+        "message of the session does.",
+    ),
+    (
         "An app's host export archives",
         "apps/host_exports_sdk.py",
         "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
         "level 41) and writes into the app's own `exports` folder. The data-home snapshot "
         "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
-        "under the app's credential policy; each chat or kiro-cli session file is read as "
-        "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
+        "under the app's credential policy; each chat or kiro-cli session file must be text "
+        "`redacted_for_app` reads (strict UTF-8 holding no NUL, whatever its first bytes, so "
+        "UTF-16 or UTF-32 text is left out and counted) and is passed through it before it is "
+        "archived, and a member name "
         "that pass would change is left out. A pass that cannot complete refuses the export, "
-        "and a refusal's message is masked the same way before the app reads it.",
+        "and a refusal's message is masked the same way before the app reads it. The one "
+        "unredacted part is the image bytes of the chat pictures an app that holds "
+        "`export.sessions.attachments` asks for: no text redactor can read an image, so it is "
+        "copied as it is, and the trust prompt says so on that entry's own line. A file among "
+        "those pictures that decodes as UTF-8 (an SVG, or text under a picture's name) is text, "
+        "and goes through `redacted_for_app` like a transcript. Only a file that opens as a "
+        "PNG, JPEG, GIF, WebP or BMP image is copied as it is, and one whose bytes also read "
+        "as text is copied only when `redacted_for_app` would change nothing in it; anything "
+        "else, UTF-16 text among it, is left out and counted.",
     ),
     (
         "An app's copy of kiro-cli's conversation tables",
@@ -1236,5 +1269,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "match, so each one passes the "
         "exfiltration-URL and credential redactors (`redact`) before it leaves the "
         "record, and a release compares the list it was sent with that same view.",
+    ),
+    (
+        "A relayed remote pane's reads",
+        "dashboard/instance_pane_body_redaction.py",
+        "Every text and JSON body the pane relay and its doc relay return from a remote "
+        "crew, on its way to the capability holder's browser. Only the credential "
+        "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
+        "the body is the remote's own read, not model output carrying a link; binary "
+        "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
 )

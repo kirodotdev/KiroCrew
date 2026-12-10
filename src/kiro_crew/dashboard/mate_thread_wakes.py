@@ -896,10 +896,13 @@ def _record_report(
     title: str,
     reply: str,
     mcp_report: dict[str, Any] | None = None,
+    *,
+    worker: str = "",
 ) -> None:
     """Hold worker *key*'s latest reply for crewmate thread *thread_key* and schedule the wake.
 
-    One entry per worker, replaced and counted by its later turn ends. The reply
+    One entry per worker (*worker*, else *key*), replaced and counted by its
+    later turn ends; the entry names *key*, the session that ended. The reply
     is held as its excerpt (at most :data:`MAX_REPORT_CHARS`) with a cut flag, and
     beside it the servers the worker session's *mcp_report* says it cannot use
     (``mate_capability_catalog.session_unusable``).
@@ -907,9 +910,10 @@ def _record_report(
     from kiro_crew.mate_capability_catalog import session_unusable
 
     reports = _pending(state).setdefault(thread_key, {})
-    prior = reports.get(key)
+    worker = worker or key
+    prior = reports.get(worker)
     text, cut = _excerpt(reply)
-    reports[key] = {
+    reports[worker] = {
         "key": key,
         "title": title,
         "reply": text,
@@ -977,7 +981,16 @@ async def note_cron_result(
         if thread is None or not is_crewmate_thread(thread):
             return False
         title = crewmate_prompts.fill("worker_report.cron_title", name=getattr(job, "name", ""))
-        _record_report(state, thread.key, session_key, title, reply_text or "", mcp_report)
+        # A stateless job keys each run apart; its runs are still one worker.
+        _record_report(
+            state,
+            thread.key,
+            session_key,
+            title,
+            reply_text or "",
+            mcp_report,
+            worker=f"cron:{job.id}",
+        )
         return True
     except Exception:
         logger.warning("cron report for %s failed", session_key, exc_info=True)

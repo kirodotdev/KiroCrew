@@ -39,7 +39,8 @@ most :data:`UPLOAD_MAX_BYTES`.
 Inside a folder or a glob's matches, dot entries, links and anything not a
 regular file are skipped (counted in ``skipped``), never followed; a protected file
 or folder refuses the whole call, naming that folder, never a child of it. With no
-card (a person's act site grant, ``OpContext.upload_grant_host``) a path in the strict
+card (a person's act site grant, or a chat that trusts all tools or that YOLO
+reaches: ``OpContext.upload_strict``) a path in the strict
 sandbox's hidden folders answers ``needs_card``, and the route asks on the card. One call is at most :data:`UPLOAD_MAX_TREE_FILES` files and
 :data:`UPLOAD_MAX_BYTES` together, and a folder walk reads at most
 :data:`UPLOAD_MAX_WALK` entries. Two delivered names that differ only by case are
@@ -791,7 +792,10 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(_still_allowed, groups, ctx.read_allowed)
         else:
             groups, skipped = await asyncio.to_thread(
-                expand, entries, strict=bool(ctx.upload_grant_host), read_allowed=ctx.read_allowed
+                expand,
+                entries,
+                strict=ctx.upload_strict,
+                read_allowed=ctx.read_allowed,
             )
     except _PathRefused as exc:
         for path in shown:
@@ -803,9 +807,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             _audit(path, None, str(unfit.get("code")))
         return unfit
     try:
-        staged = await asyncio.to_thread(
-            stage, groups, upload_dir, strict=bool(ctx.upload_grant_host)
-        )
+        staged = await asyncio.to_thread(stage, groups, upload_dir, strict=ctx.upload_strict)
     except _PathRefused as exc:
         for path in shown:
             _audit(path, None, exc.code)

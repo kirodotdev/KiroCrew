@@ -55,6 +55,7 @@ writes the effective cap, and the controller's own sampling is unchanged.
 | `adaptive/signals.py` | `Sample` (one observation), `Thresholds`, `SpawnGateStats` (typed `stats.admission.spawn_gate`), and the pure `classify(sample, thresholds) -> PressureReport`. |
 | `adaptive/policy.py` | `AdaptivePolicy` -- the deterministic AIMD state machine over two tracks (execution cap, spawn-gate capacity). `PolicyParams`, `Decision`, `params_from_config`. No clock, no I/O. |
 | `adaptive/controller.py` | `AdaptiveController` -- the gateway-loop task: samples the host off-loop, feeds the policy, applies decisions through `SubagentManager.set_effective_cap` and `GatewayManager.set_spawn_capacity`, exposes `state()`, and the process registry `register/current/current_state` that `resource_status` reads. |
+| `adaptive/busy.py` | `LoopBusySampler` -- the daemon thread the controller arms before each sleep; if the controller has not woken by that deadline, it reads the loop thread's frame once and names the code running there (see *Visibility*). |
 
 ## Signals
 
@@ -203,13 +204,13 @@ memory and on failing or slow inits, and climbs only on clean backend inits with
 (slow start doubles its step, never its bar), so a 20-wide fan-out takes it past
 8 within a few windows. Like every other `mcp_gateway` admission key the
 daemon's ceiling is fixed at its launch; a later `max_subagents` change reaches
-it at the next broker start. The host budget is unchanged: at 40 GiB available
-it derives a 273-process ceiling, far above 20 subagents with five private
-servers each. Pinned by `test_subagent_memory_bounds_concurrency.py`
+it at the next broker start. The host budget is sized from the machine (total RAM, clamped to a
+container memory limit): a 16 GiB host derives a 109-process ceiling, above 20
+subagents with five private servers each. Pinned by `test_subagent_memory_bounds_concurrency.py`
 (`test_the_spawn_gate_ceiling_reaches_the_subagent_ceiling`,
 `test_twenty_backend_initializations_run_at_once_under_the_derived_ceiling`,
 `test_the_gate_track_climbs_past_eight_on_clean_init_evidence`,
-`test_the_host_budget_admits_twenty_subagents_of_backends_at_40_gib`).
+`test_the_host_budget_admits_twenty_subagents_of_backends_on_a_16_gib_host`).
 
 The degrade reason the gateway publishes to session health
 (`_wire_overload_health`) keeps its closed set, but `adaptive_pause` and

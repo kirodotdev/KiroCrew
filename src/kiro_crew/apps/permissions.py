@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from kiro_crew.apps import host_data_grants
+from kiro_crew.apps import harness_requirements, host_data_grants
 from kiro_crew.apps.manager import _read_installed, get_app_manifest, is_app_enabled
 from kiro_crew.apps.manifest import AppManifest
 
@@ -412,6 +412,10 @@ _HOST_DATA_WORDS: dict[str, str] = {
         "copies your chat sessions, and kiro-cli's session files on request, redacted,"
         " into its folder"
     ),
+    host_data_grants.EXPORT_SESSIONS_ATTACHMENTS: (
+        "adds the pictures shared in those chats to that copy; credentials are removed"
+        " from text, not from images"
+    ),
     host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
 }
 
@@ -507,6 +511,8 @@ def format_permissions_summary(manifest: AppManifest) -> str:
     if host_data:
         lines.append("  Your data: the gateway, for it:")
         lines.extend(f"             {words}" for words in host_data)
+    if harness_requirements.declared_requirements(perms.harnessRequirements):
+        lines.append(f"  Harness:   {harness_requirements.INSTALL_WORDS}")
 
     if not lines:
         return "  No special permissions required"

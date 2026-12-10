@@ -365,6 +365,90 @@ Level 61 adds backend SDK names, one batch, each the gateway's own class by refe
 ``AWSError``, what ``ctx.aws_cli`` raises for a failed call; and ``ArtifactNotFoundError``
 and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
 them in code that runs before a hook has handed it a context. They grant nothing.
+
+Level 62 adds one backend SDK name by reference, not gated: ``copy_file_nofollow``, the
+gateway's descriptor-pinned copy of a file into a new owner-only file in a directory the
+app names, refused for a sensitive real target, a hardlinked or non-regular source, or a
+link swapped in after the check. It copies only what ``read_bytes_nofollow`` would read,
+without holding it in memory.
+
+Level 63 adds ``agent`` on ``ctx.members.create``: an app makes a Bot on one of its own
+agents. The Bot is made as every Bot is, on its own file, and then given that agent's
+abilities as the Bot editor's Add abilities gives them (its servers, skills, resources and
+directions on the Bot's file, its hooks, permissions and tool settings on the Bot's worker
+only); an agent that is not the app's own, an add the worker cannot carry exactly and an
+add that would grant anything (an approval, or a setting that lets a tool run without a
+prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
+and no context seam.
+
+Level 64 adds ``require=`` on ``ctx.spawn.run`` and ``ctx.spawn.can_require``: a run that
+names a harness guarantee (``tools_allowlist``, granted through the manifest's
+``permissions.harnessRequirements``) starts only on a harness that enforces it, is never
+moved to one that does not, and is re-checked at every cold start and continue. A refusal
+starts nothing and raises ``SpawnError`` whose ``code`` is ``unknown_requirement``,
+``requirement_not_enabled``, ``spec_not_bounded`` or ``no_enforcing_harness``. It adds no
+backend SDK name.
+
+Level 65 adds ``thinking`` to the slot-detail read (``GET /api/chat/slots/{slot}``): the
+running turn's reasoning so far, accumulated from its ``chat_thinking`` frames, bounded to a
+background run's ``thinking`` size and always redacted before every reader receives the same
+copy, and present only while the turn runs and has some. ``ChatMessageList`` takes it as
+``liveThinking`` and draws it as a reasoning row in the turn's steps, and ``ChatEmbed`` passes
+it on unless its ``hide`` names ``thinking``. It grants nothing: the read's access check is
+unchanged.
+
+Level 66 adds ``ctx.seams.register(seam, provider)``: an in-process app fills one of the
+registration seams core declares and asks (``seams.DECLARED_SEAMS``) from its own hooks,
+so a provider that runs through the app's context, such as one that asks ``ctx.aws_cli``,
+can serve a core feature. It registers under the context's own app id alone, never over
+another holder (another app, or the app's own wheel copy or adopted tree), and only for
+the load the context was built for: the unload of a disable, an update or an uninstall
+removes it. It adds no permission, route or backend SDK name.
+
+Level 67 adds the ``permissions.hostData`` entry ``export.sessions.attachments`` (shown at
+install on its own line, held on an update that adds it, declarable only beside
+``export.sessions``) and ``attachments=True`` on ``ctx.host_exports.sessions``: the pictures
+under each ``sessions/<stem>.attachments/`` folder: a PNG, JPEG, GIF, WebP or BMP image
+byte for byte (left out when its bytes also read as text the redactor would change), a
+file that decodes as UTF-8 text (such as an SVG) redacted like a transcript, and anything
+else left out and counted as not an image, for
+exactly the sessions whose transcript the same call archived and whose header the person's
+own export lets travel, each read no-follow and within a per-picture and a per-archive
+bound. A call that asks without the grant is refused with a denial row and writes nothing;
+without it the pictures are left out and counted. It adds no backend SDK name.
+
+Level 68 adds one backend SDK name, not gated: ``blocking_pool(max_workers,
+thread_name_prefix)``, a new thread pool of the caller's own of the class behind the
+gateway's shared pools, ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues and
+never waits on the stdlib's process-wide shutdown lock or a thread start, so an app that
+hands blocking calls to it from the gateway's event loop cannot stall the loop on a slow
+worker start. Each call builds a new pool, never one of the gateway's shared pools, and
+the caller shuts it down. It runs only the caller's own callables.
+
+Level 69 adds one backend SDK name, not gated: ``INSTALL_SANDBOX_MODE``, a ``mode`` the
+spawn names (``sandboxed_argv``, ``run_sandboxed``, their async forms,
+``start_sandboxed_child`` and ``ctx.start_sandboxed_child``, and ``git_hook_disable_args``
+and its async form) take besides ``standard`` and ``strict``. It names no tier: on each
+spawn the gateway resolves the install's own one from what it reads itself, the
+operator's ``agent.sandbox`` clamped up to the governed ``sandbox.min_level`` floor, then
+raised to ``standard`` when looser (``off``), so the child is never outside the sandbox and
+never looser than the install's tier. The hidden-path checks, the environment scrub and
+the chokepoint are the ones a named tier goes through. A spawned backend already runs in
+a sandbox, and a child it starts runs in that one (the nested passthrough, which adds only
+the requested tier's environment scrub, never the ``.aws`` or ``.kube`` masks): where the
+enclosing sandbox's tier is looser than the install's, or is not known while the
+install's is above ``standard``, the spawn is refused with ``SandboxUnavailableError``.
+It adds no reach: the tier it resolves to is never looser than ``standard``, which an app
+can already name.
+
+Level 70 adds one keyword, not gated: ``git=`` on ``git_hook_disable_args`` and its async
+form, the absolute path of the git the app's real call runs, so the listing runs that same
+program. It must name an existing regular executable file, or the call raises
+``ValueError`` before a git starts, and the listing still runs inside the sandbox at the
+caller's ``mode`` and ``env`` through the same chokepoint. A listing the sandbox launcher
+did not start, or whose git cannot be started where no launcher wraps it, now raises
+``GitHookScanError`` instead of reading as no hooks. It adds no reach: it picks only which
+program the sandboxed listing runs.
 """
 
-APP_SDK_LEVEL = 61
+APP_SDK_LEVEL = 70

@@ -48,6 +48,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.exfil import refuses
 from kiro_crew.security.redaction import redact_credentials_with_records
 from kiro_crew.session_summary import _is_injected
+from kiro_crew.url_token_end import url_runs
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +442,25 @@ _USER_SAMPLE_CHARS = 300
 _PASTED = re.compile(r"```.*?(?:```|$)|`[^`\n]*`|https?://\S+", re.DOTALL)
 
 
+def _cut_pasted(match: re.Match[str]) -> str:
+    """What a pasted span leaves in the language sample.
+
+    A space, and for a link the words typed straight after it: a link ends
+    where :mod:`kiro_crew.url_token_end` says a raw link ends, so prose that
+    follows one without a space stays in the sample.
+    """
+    span = match.group(0)
+    if span.isascii() or not span.startswith("http"):
+        return " "
+    kept: list[str] = []
+    last = 0
+    for start, end in url_runs(_PASTED, span):
+        kept.append(span[last:start])
+        last = end
+    kept.append(span[last:])
+    return " " + " ".join(kept) + " "
+
+
 def _card_language(rows: list[dict], ui_language: str) -> dict[str, str] | None:
     """The language the card's sentences must be written in, as model evidence.
 
@@ -457,7 +477,7 @@ def _card_language(rows: list[dict], ui_language: str) -> dict[str, str] | None:
     for row in rows:
         if row.get("role") != "user":
             continue
-        text = " ".join(_PASTED.sub(" ", row.get("text") or "").split())
+        text = " ".join(_PASTED.sub(_cut_pasted, row.get("text") or "").split())
         if text:
             sample = f"{sample} {text}" if sample else text
         if len(sample) >= _USER_SAMPLE_CHARS:
@@ -1275,7 +1295,13 @@ class CardLifecycle:
     # keeps costs nothing, so gating it there would hide the one card on the machine that
     # is free -- and the conductor's board is the dashboard, not an extra.
 
-    def _out_of_order(self, key: str, revision: str, authoritative: bool) -> bool:
+    def _out_of_order(
+        self,
+        key: str,
+        revision: str,
+        authoritative: bool,
+        board: tuple[str, int, int] | None = None,
+    ) -> bool:
         """Whether a write carrying *revision* is older than what *key* already holds.
 
         ONE rule, shared by publication and RETIREMENT, because a retirement is a write whose
@@ -1305,7 +1331,16 @@ class CardLifecycle:
         # EQUAL is refused from the refresher only: a second-granularity stamp cannot separate
         # two records written in one second, so the tie goes to the writer that holds the record
         # rather than to whichever arrival lands last.
-        return stored == revision and not authoritative
+        if stored != revision or authoritative:
+            return False
+        # EXCEPT a card rebuilt from the SAME record (*board*'s source) over no fewer fold
+        # entries in a later build: a work entry moves the card's numbers but not the stamp.
+        held_board = held.get("board") if held is not None else None
+        if board is None or not isinstance(held_board, tuple):
+            return True
+        source, entries, build = board
+        held_source, held_entries, held_build = held_board
+        return not (source == held_source and entries >= held_entries and build > held_build)
 
     def forget_retired(self, key: str) -> None:
         """Drop *key*'s retirement stamp.
@@ -1339,6 +1374,7 @@ class CardLifecycle:
         payload: dict | None,
         revision: str = "",
         authoritative: bool = False,
+        board: tuple[str, int, int] | None = None,
     ) -> bool:
         """Store *payload* as *slot*'s card, if it is not older than what is stored.
 
@@ -1366,6 +1402,9 @@ class CardLifecycle:
         revision is NEWER (the store is behind, as after a restart) and when nothing is held
         at all (there is no card to make stale), which is what keeps it a rehydrator.
 
+        *board* is ``(record source, fold entries, build)`` for a card derived from a fold the
+        stamp does not follow; see ``_out_of_order`` for the equal-revision case it settles.
+
         An EMPTY *revision* is accepted, because a record with no ``published_at`` has no stamp
         to compare and refusing it would drop a real board over a missing field. It does not
         advance the stored stamp either, so it cannot make a later genuine write look older.
@@ -1382,7 +1421,7 @@ class CardLifecycle:
         if not _derived_allowed(slot):
             return False
         held = self.derived.get(slot.key)
-        if self._out_of_order(slot.key, revision, authoritative):
+        if self._out_of_order(slot.key, revision, authoritative, board):
             return False
         # NOT ``_eligible``: that also excludes a session another session created, and its
         # stated reason is the shared hourly budget -- a fan-out of workers would spend it
@@ -1416,6 +1455,8 @@ class CardLifecycle:
             # one record have the same revision and different store times, and it is the record
             # they describe that decides which is newer.
             "revision": revision or (held or {}).get("revision", ""),
+            # What the card was derived from beside the record stamp: see ``_out_of_order``.
+            "board": board,
         }
         # The STORE is written either way, even when the content is unchanged: the stamp it
         # carries is what orders the next write, so leaving it at an older revision would let

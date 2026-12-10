@@ -1101,6 +1101,22 @@ def fallback_profile_names() -> "frozenset[str]":
     return _store().snapshot().fallback_profiles
 
 
+def profile_load_failed() -> bool:
+    """Whether a present profile, or the profiles dir, could not be loaded.
+
+    True for any fallback substitution or unrecoverable file, including one whose
+    bind was lost with it, so no surface resolves to it and its pins are unknown.
+    Off the event loop the store is refreshed first, as ``resolve_active_scope``
+    does, and a store that cannot be resolved counts as failed. On the loop only
+    the published snapshot is read, so the loop never walks the profiles dir.
+    """
+    store = _store()
+    if not _on_event_loop() and not store.resolved():
+        return True
+    snap = store.snapshot()
+    return bool(snap.fallback_profiles or snap.unrecoverable)
+
+
 def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":
     """Per-profile capability scopes THIS build does not register, by file stem.
 

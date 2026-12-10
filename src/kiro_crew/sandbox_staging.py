@@ -45,7 +45,7 @@ from kiro_crew.sandbox_seals import (
     _refuse_if_symlink_leaf,
     _require_real_dir_nofollow,
 )
-from kiro_crew.sandbox_tiers import carveout_chain_has_planted_link
+from kiro_crew.sandbox_tiers import _crew_home_alias_roots, carveout_chain_has_planted_link
 from kiro_crew.terminal_safe import safe_terminal_line
 
 # Logged under the sandbox's name, which operator log filters, level settings
@@ -352,7 +352,9 @@ def _materialize_refresh_chains_mask_target(
     return _create_absent_mask_target("refresh_chains.json", b"{}", established)
 
 
-def _materialize_signing_key_mask_target(established: list[str] | None = None) -> str | None:
+def _materialize_signing_key_mask_target(
+    established: list[str] | None = None, root: str | None = None
+) -> str | None:
     """Create the token-signing key when there is none, so its mask can mount.
 
     The same gap on the key that signs every dashboard token, which the gateway creates at
@@ -362,8 +364,10 @@ def _materialize_signing_key_mask_target(established: list[str] | None = None) -
     create path and leaves the key the gateway would have made. Held off while a
     pre-upgrade staging temp is in the root: it may be the key's last name, which the
     legacy sweep keeps for the operator to rename. See security.md, *Token-signing key*.
+    *root* is the data home it goes in, the live one when not given.
     """
-    root = str(config_dir())
+    key_path = None if root is None else Path(root, _AUTH_STORE_PUBLISHED_KEY_LEAF)
+    root = str(config_dir()) if root is None else root
     target = os.path.join(root, _AUTH_STORE_PUBLISHED_KEY_LEAF)
     created = False
     try:
@@ -374,7 +378,7 @@ def _materialize_signing_key_mask_target(established: list[str] | None = None) -
             # Imported here: only an absent key needs the dashboard's key module.
             from kiro_crew.dashboard.token_secret import _load_or_create_secret
 
-            _load_or_create_secret()
+            _load_or_create_secret(key_path=key_path)
             created = True
         if not stat.S_ISREG(os.lstat(target).st_mode):
             return None
@@ -385,7 +389,7 @@ def _materialize_signing_key_mask_target(established: list[str] | None = None) -
 
 
 def _create_absent_mask_target(
-    leaf: str, content: bytes, established: list[str] | None
+    leaf: str, content: bytes, established: list[str] | None, root: str | None = None
 ) -> str | None:
     """Create the data-home file *leaf* holding *content* when the name is absent.
 
@@ -393,8 +397,9 @@ def _create_absent_mask_target(
     this stub or the operator's own, is recorded as established, so the launcher requires
     it at every spawn; anything else, such as the symlink the alias pass reports, is left
     alone. A failed create warns, and the spawn goes ahead with this leaf unmasked.
+    *root* is the data home it goes in, the live one when not given.
     """
-    target = os.path.join(str(config_dir()), leaf)
+    target = os.path.join(root if root is not None else str(config_dir()), leaf)
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -416,6 +421,54 @@ def _create_absent_mask_target(
     except OSError:
         return None
     return target if created else None
+
+
+def _materialize_pod_host_secret_mask_targets(established: list[str] | None = None) -> list[str]:
+    """In a pod, create the HOST data home's absent mask targets, so a later leaf stays masked.
+
+    A pod's sandbox masks the host's ``$HOME/.kiro/crew`` leaves as well as its own, but a
+    mask binds only over a name that exists, and the materialisers above work in the pod's
+    own data home. So a host secret absent at spawn and written later, such as the gateway
+    secret, SEL key and token-signing key a host gateway's first start writes, was in view
+    of the running agent. This creates each absent one the way the host does: ``run``,
+    ``trust`` and the on-demand hidden directories owner-only, ``.local_secret`` empty
+    (every reader takes it as no secret, as for a missing file, and the gateway writes it
+    in place, so the mask keeps covering it), and the signing key through the gateway's
+    own create path, which a host gateway adopts as its key.
+
+    Only absent names, and only what it creates is recorded as established: a name already
+    there is masked exactly as before. Never the root itself, ``~/.kirocrew`` (no current
+    build writes there), the legacy ``sel_hmac.key`` (the SEL key's move would take it up),
+    ``.env`` or a host data home that is the pod's own, by name or by alias. A failed
+    create warns and leaves that name as it was. Returns the paths it created.
+    """
+    if os.environ.get("KIROCREW_POD") != "1":
+        return []
+    root = os.path.normpath(os.path.join(str(Path.home()), _CREW_HOME_PREFIXES[0]))
+    own = {os.path.normpath(str(config_dir()))}
+    own.update(os.path.normpath(alias) for alias, *_rest in _crew_home_alias_roots())
+    if root in own or not os.path.isdir(root):
+        return []
+    created: list[str] = []
+    for leaf in ("run", "trust", *_CREW_PRECREATE_HIDDEN_DIR_LEAVES):
+        target = os.path.join(root, leaf)
+        try:
+            os.mkdir(target, 0o700)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            logger.warning("could not create %s (%s); its mask is skipped", target, exc)
+            continue
+        created.append(target)
+    for made in (
+        _create_absent_mask_target(".local_secret", b"", None, root=root),
+        _materialize_signing_key_mask_target(None, root=root),
+    ):
+        if made is not None:
+            created.append(made)
+    for target in created:
+        _note_established(established, target)
+    return created
 
 
 def _refuse_if_live_target_symlink(target: str) -> None:
