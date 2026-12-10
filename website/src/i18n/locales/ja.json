@@ -8841,6 +8841,7 @@
       "no_matching_apps": "一致するアプリがありません",
       "not_installed_from_apps_your_local_source_code_w": "アプリからインストールされていません — ローカルソースコードは影響を受けません。",
       "removing": "削除中…",
+      "recently_updated": "最近更新",
       "search_apps": "アプリを検索",
       "search_library": "ライブラリを検索",
       "skill_other": "{{count}} スキル",

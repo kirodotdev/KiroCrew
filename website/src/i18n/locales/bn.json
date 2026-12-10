@@ -9014,6 +9014,7 @@
       "no_matching_apps": "মিলে যাওয়া কোনো অ্যাপ নেই",
       "not_installed_from_apps_your_local_source_code_w": "অ্যাপ থেকে ইনস্টল করা হয়নি — আপনার লোকাল সোর্স কোড প্রভাবিত হবে না।",
       "removing": "সরানো হচ্ছে…",
+      "recently_updated": "সম্প্রতি আপডেট করা",
       "search_apps": "অ্যাপ খুঁজুন",
       "search_library": "লাইব্রেরিতে খোঁজো",
       "skill_one": "{{count}}টি স্কিল",
