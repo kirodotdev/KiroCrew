@@ -466,6 +466,9 @@ class TestMemberBriefingEndpoint:
         with (
             _patched_config([CREW]),
             patch("kiro_crew.members.member_briefing_supported", return_value=False),
+            # The fake config has no `agent` section, which reads as the crew panel
+            # off; the block below reads the default config, where it is on.
+            patch.object(dashboard_agentic, "_crew_panel_on", return_value=True),
         ):
             async with TestClient(TestServer(_make_members_app(state))) as client:
                 resp = await client.get(

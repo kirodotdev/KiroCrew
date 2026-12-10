@@ -434,7 +434,8 @@ Bot shell and gets no scripts and no helper path.
 The text and the helpers are read from the SHIPPED catalog entry. The Bot's copy
 of the manifest is on the agent-writable side and `edit` may change it, so its `upkeep`
 is never read; only a `builtin` template may name a helper. The profile's Notes tab
-shows the same text (`GET /api/members/{slug}/briefing` `upkeep`). Decision:
+shows the same text (`GET /api/members/{slug}/briefing` `upkeep`), and its pointer
+line only under the block's own gate, so with `agent.crew_panel` off it shows none. Decision:
 `rfc-crewmate-dashboard-upkeep-skill.md`.
 
 
