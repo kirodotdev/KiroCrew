@@ -1243,7 +1243,13 @@ A command run that exits non-zero says its exit code once, in the alert's header
 the command wrote: the stderr tail first, then `stdout:` and stdout when both are
 non-empty, or `no output`. `run_command_sandboxed` returns the two streams apart
 (`stdout`/`stderr`) with blank edge lines trimmed, and its stored `output` leaves
-an empty stream out. The body cap keeps a head, so the alert hands it the last
+an empty stream out. The run keeps the redacted end of stderr, up to
+`_MAX_COMMAND_STDERR` (32KB), so a long traceback reaches the run's history in
+full; a longer one is cut at a line break under a `[first N lines omitted]` note.
+A failed run's stdout keeps its redacted first `_MAX_FAILED_COMMAND_STDOUT` (16KB),
+cut at a line break only when one falls within its last `_LINE_CUT_SLACK` (1KB), so both
+streams fit the history trace's 50KB cap, which keeps the trace's head.
+The body cap keeps a head, so the alert hands it the last
 `_CRON_FAILURE_DETAIL_CAP` characters of stderr. A command that never ran (a
 timeout, a spawn error: exit code `-1` and no streams) keeps its one-line reason
 with no exit code; a process that exited keeps its code, `-1` (SIGHUP) included.
