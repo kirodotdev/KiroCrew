@@ -1021,6 +1021,7 @@ class VectorMemoryStore:
         q: str = "",
         after_key: str | None = None,
         exclude_lessons: bool = False,
+        consolidation_columns: bool = False,
     ) -> list[dict]:
         """Get active semantic memory entries."""
         return _semantic.get_all_semantic(
@@ -1030,6 +1031,7 @@ class VectorMemoryStore:
             q=q,
             after_key=after_key,
             exclude_lessons=exclude_lessons,
+            consolidation_columns=consolidation_columns,
         )
 
     def _stamp_facets(self, item_id: str, facets: "memory_schema.MemoryFacets | None") -> None:

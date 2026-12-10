@@ -2572,7 +2572,9 @@ an entry ends, so the next load is attempted at once, when:
 
 - the app's hooks load (`record_loaded_hook_signature`, or the anti-churn record
   of a denied app);
-- its hook signature changes, since new code or a rotated secret is a fresh start;
+- its hook signature changes, since new code or a rotated secret is a fresh start
+  (the signature covers each declared hook file and every other `.py` file under
+  its top-level package, so an edit to a module a hook imports counts);
 - it is enabled from the dashboard (`handle_enable_app`), whether it was off or
   already on;
 - it is disabled or uninstalled (`on_app_disable`, or the reconciler finding it
@@ -4492,7 +4494,9 @@ them reads the tier off a cached row:
   one bounded batch per fresh registry run together: the provenance gate below
   reads every sibling's cache, and a prewarm run inside the per-registry load
   would find the siblings' caches still unwritten on a first load and skip every
-  row as ambiguous. `refresh_registries` does the same after its per-registry
+  row as ambiguous. `refresh_registries` fetches its registries concurrently too
+  (bounded by `_gather_bounded`, so the request lasts about as long as the
+  slowest registry, not the sum) and does the same after its per-registry
   loop — it collects each refreshed registry's fresh rows and prewarms them only
   once every registry has been fetched and had its manifest caches expired, so a
   later sibling's index cache is already written when an earlier registry's
@@ -7278,6 +7282,46 @@ Writers: `website/src/app-sdk/FileTree.tsx`, `website/src/pierre/workspaceTreeCl
 `website/src/app-sdk/index.ts`, `website/public/vendor/kirocrew-app-sdk.mjs`,
 `website/src/app-sdk/sdkLevel.ts`, `apps/app_sdk_level.py`.
 
+## 18o. `contributes.guideTargets`: a guide points at an app's own controls
+
+An app declares the controls on its own page that a guide may point at
+(`apps/manifest_guide_targets.py`): `{id, label, page?}`, at most 50, with the
+grammar the manifest reference gives. A malformed block refuses the install
+(`Contributes.validate`).
+
+The `app.show` guide action (`guide_app_show.py`, registered in
+`guide_catalog.ACTIONS`) names one target by `{app, target}` and has one `ui`
+step: it points, and nothing is clicked or saved. At start the gateway reads the
+calling app's declared targets (`guide_app_show.declared_targets`: the app must
+be installed and enabled), and the catalog refuses an undeclared target
+(`unknown_target`), an app that is not installed and enabled (`unknown_app`), and
+a label that widens what the agent may do (`sensitive_label`, the same
+`CEILING_LABEL_RE` `ui.find` applies). A label that removes something carries
+`caution`. Only the app's own session may name its own app
+(`guide_app_show.check_app_session_actions`: another app is `foreign_app`, a
+session that is not an app's is `app_session_only`).
+
+The dashboard cannot walk `app.show` yet, so `guide_app_show.APP_SHOW_AVAILABLE`
+is off: a start that passes every check above is refused as 409
+`app_show_not_available`, `guide_list_actions` and the `guide_start` schema do not
+show the action, and `find_ui` returns a matching target with its label and page
+but no guide_ref. A person never sees a guide card that cannot start.
+
+An app's own session (its live slot's `_app` equals the app the transport derived
+for the calling session) may start `ui.show` and `ui.find` guides to dashboard
+pages, under the same label and page refusals as every caller. The admission is
+`dashboard.handlers.guide._resolve_agent_caller(app_session=True)`, passed only by
+the guide start, status, cancel, actions and language routes; `guide.observe` and
+every card route still refuse an app.
+
+The target `id` is the only thing that crosses between the guide and the app's
+page, so a page drawn inside a frame can resolve it there and report only the
+control's position to the dashboard.
+
+Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
+`guide_app_show.py`, `guide_catalog.py`, `dashboard/handlers/guide.py`,
+`dashboard/guide_runs.py`, `mcp_guide.py`.
+
 ## 19. Spec Builder ships from its own repository
 
 Spec Builder (`spec-builder`) has left this repository: it installs from
@@ -7600,9 +7644,27 @@ transaction opens, naming both paths, with an SEL `data_in_two_places` record: n
 deletes either copy, and the user moves what they need back into `data/`. With no
 `data/`, the copy is what the install or update puts back.
 
+**An app directory that is a git checkout.** The copy never carries a `.git` entry,
+so one of any shape at the app directory's root was put there after the install: the
+directory is someone's git checkout, and an update's swap would retire it with the
+files it tracks. An update refuses it with code `app_update_git_checkout`, not
+retryable, and a sentence that names the folder, says nothing was changed and gives
+both ways on: keep the folder's version (copy it elsewhere, remove the `.git` entry,
+`kirocrew app update <name> --source <the copy>`) or replace it (remove the `.git`
+entry, update again) (`git_checkout_obstruction`). Each update entry asks before it
+changes anything: the update route in `_locked_preflight` (`409`), so Sync from the
+recorded folder, Update All and the automatic updater refuse before a startup hook, the
+backend or a registration is stopped; `install_from_registry` beside its
+marketplace refusal, before any clone or take-down, for the detail page's Update and
+Discover over an installed app. `update_app` asks again before its transaction opens,
+for every caller that reaches the swap; a caller that passes its result through
+answers `400`.
+
 Writers: `apps/manager_install.py::install_app`, `update_app`, `apps/manager_uninstall.py::uninstall_app`,
 `apps/manager_tree.py::copy_app_tree_as_installed`, `_remove_any_shape`, `gateway_data_dir_obstruction`,
-`_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`, `_restore_old_entries`;
+`git_checkout_obstruction`, `_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`,
+`_restore_old_entries`; `apps/routes_install.py::_locked_preflight`;
+`apps/registry_pipeline/install.py::install_from_registry` (the git-checkout refusal);
 `apps/manager_adopt.py::recover_interrupted_adoption`, `_sweep_dead_leftovers`;
 `apps/registry.py::_run_app_build`,
 `apps/registry_pipeline/install.py::install_from_registry` (the refusal's two
@@ -7622,7 +7684,10 @@ sandbox keeps its seal and mask across an update; the rollback at each swap step
 a hard kill at every forward and restore step settling whole; the taken-name stop;
 the no-record sweep; the earlier-shape recovery; the case-folded `Data/`),
 `test/test_app_update_swap_leftovers.py`,
-`test/test_app_data_moves_by_rename.py`.
+`test/test_app_data_moves_by_rename.py`,
+`test/test_app_manager_copy_tree.py::TestCopyAppTree::test_an_app_folder_that_is_a_git_checkout_refuses_the_update_before_the_transaction`,
+`test/test_apps_routes_coverage_update_uninstall.py::TestUpdateApp` (Sync and the registry
+install routes over a git checkout refused before anything stops or is cloned).
 
 
 
@@ -7946,6 +8011,7 @@ This section records which module owns which part, so a change lands in its owne
 | `manifest_agent_tools.py` | The `agentTools` block: the MCP tools an app serves from its own process, their namespace, route, argument-schema subset and `strictSession` rules (§30.1) |
 | `manifest_memory_providers.py` | The `contributes.memoryProviders` block: the memory providers an app's backend serves, their id, route and display caps |
 | `manifest_session_create.py` | The `contributes.sessionCreateItems` block: Sessions New menu rows, their id, label, icon and endpoint, and the per-app cap (§18m) |
+| `manifest_guide_targets.py` | The `contributes.guideTargets` block: the controls a guide may point at, their id, label and page, and the per-app cap (§18o) |
 | `manifest_contributes.py` | The `contributes` block: session controls, Command Bar commands and their argument, side-panel tabs, file-menu rows, `Contributes`, and the caps and grammars the dashboard mirrors for them |
 | `job_sdk.py` | The facade, plus `JobSDK`, the per-app `JobStore`, the process-wide SDK registry, the interruption message `reconcile` composes (`_interrupt_error`), the process identity (`_ORIGIN`) and the tunables only they read |
 | `job_sdk_records.py` | The run record (`JobRun`), its lifecycle states and interruption causes, the params bounds and the ingest redaction (`_validated_params`, `_redact`), the `JobHandle` a runner holds, and the Job SDK exceptions |
@@ -9193,10 +9259,16 @@ they are (§55);
 level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
 `submit` never waits on a thread start (§40);
 level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn `mode` the gateway
-resolves to the install's own sandbox tier, never looser than `standard` (§40).
+resolves to the install's own sandbox tier, never looser than `standard` (§40);
+level 70 adds `git=` to the backend SDK's `git_hook_disable_args` and its async form, the
+absolute path of the git the sandboxed hook listing runs, and a listing the sandbox
+launcher did not start raises `GitHookScanError` (§40);
+level 71 adds `hide_data_home` on the backend SDK's spawn names and `start_sandboxed_child`,
+the whole data home hidden from the child but the four ceilings and a working directory
+strictly inside the app's own `data_dir` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62, 68 and 69 have one name each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12248,11 +12320,12 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 17) | `run_sandboxed_async(..., max_output_bytes=None)`, `OutputLimitExceeded`, `minimal_env(**extra)` | the same spawn with each pipe drained under the cap; `minimal_env` of the `apps.registry` facade, read from its owner `apps.registry_pipeline.subprocess_env` |
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
 | Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
+| Sandboxed children (level 71) | `hide_data_home=True` or `hide_data_home=ctx` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed`, `run_sandboxed_async` and `start_sandboxed_child` | `apps.backend_sdk.data_home_mask.whole_data_home`: the resolved data-home roots appended to the level-21 mask as `extra_hidden_dirs`, the four ceilings as `extra_expose_files` and `extra_readonly_windows`, and a working directory strictly inside the app's own `data_dir` as `extra_private_dirs` with its identity in `extra_private_dir_ids`, all through `sandbox.sandboxed_spawn_argv`; refused with `ValueError` or `SandboxUnavailableError` before anything is prepared |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
 | Sandbox tier (level 48) | `stricter_sandbox_mode(mode, floor)` | `sandbox._clamp_sandbox_mode_to_floor(mode, floor)` with *floor* first read through `sandbox._SANDBOX_MODE_ALIASES` and checked against `platform.governance._ORDINAL_SCALES["sandbox"]` (`ValueError` otherwise, `TypeError` for a non-`str`), the answer read through `_SANDBOX_MODE_ALIASES` |
-| Sandbox tier (level 69) | `INSTALL_SANDBOX_MODE`, a `mode` of the four spawn names, `start_sandboxed_child` (and `ctx.start_sandboxed_child`) and the two git hook names | `spawn._install_tier` on each spawn, after the platform context: `stricter_sandbox_mode(sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode()), "standard")`, refused with `SandboxUnavailableError` when `sandbox.enclosing_sandbox_tier()` is looser (or `unknown` above `standard`), then the named tier's own path (`spawn._hidden_dirs_for` against that tier, then the chokepoint) |
-| Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
-| Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
+| Sandbox tier (level 69) | `INSTALL_SANDBOX_MODE`, a `mode` of the four spawn names, `start_sandboxed_child` (and `ctx.start_sandboxed_child`) and the two git hook names | `spawn._install_tier` on each spawn, after the platform context: `stricter_sandbox_mode(sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode()), "standard")`, refused with `SandboxUnavailableError` when `sandbox.enclosing_sandbox_tier()` is looser (or `unknown` above `standard`), then the named tier's own path (`spawn._masks_for` against that tier, then the chokepoint) |
+| Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets, hide_data_home)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
+| Git hooks (level 17; `git` level 70) | `git_hook_disable_args(cwd, *, mode, env, git)`, `git_hook_disable_args_async(cwd, *, mode, env, git)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner and `backend_sdk.git_hooks._checked_git` vetting `git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
@@ -12923,6 +12996,46 @@ the four ceilings, and at both the default and a relocated data home exactly tho
 stay readable while every secret leaf is hidden (pinned in
 `test/test_app_backend_sdk_hidden_dirs.py`), because leaving out an entry that held a
 ceiling would leave out the secrets beside it as well.
+`hide_data_home` (level 71, #26967) hides the whole data home, so a child that
+runs commands the app did not write reaches no chat, memory, other app or secret. Its
+masks are `data_home_mask.whole_data_home`'s: every resolved root the data home is
+reached at (`config_dir()`, its `apps` folder when that resolves elsewhere, and
+`~/.kiro/crew` and `~/.kirocrew` when they exist, the outermost only), appended to the
+caller's `extra_hidden_dirs` and everything `hide_data_home_secrets` hides, which it
+implies, so it is a superset of level 21. Inside those roots only two things are
+re-opened, both through the chokepoint's narrowing primitives and never through
+`extra_visible_dirs`, so no mask is cancelled. The four ceilings stay readable at every
+data home and never writable: each file through `extra_expose_files` (on Linux a
+copy taken when the child starts, so a long-lived child reads a later change only once
+it is started again) and `profiles` through `extra_readonly_windows`, pinned by its
+identity when it exists. The child's
+working directory is the one writable window, and only when it resolves strictly inside
+the calling app's own `data_dir`: the exemption comes from the working directory alone,
+and no list or keyword names another path. It is resolved once with `realpath`, and that
+one path is the window, the child's working directory and the identity checked three
+times (`extra_private_dir_ids`, which the Linux launcher compares after pinning each
+component with `O_NOFOLLOW` and `sandbox_exec_argv` re-reads before it writes the
+profile, and `SpawnMasks.confirm_cwd` after the preparation and before the start). A
+working directory that holds `..`, resolves to `data_dir` itself, to anywhere else in
+the data home or out of `data_dir` through a link, or holds or sits in a hidden,
+read-only or visible data-home leaf, an app-declared mask, an entry of
+`security.sensitive_home_dirs()` or a caller path is refused with `ValueError`, by name
+and by `(st_dev, st_ino)` (`data_home_mask._overlaps_by_identity`: a target whose
+identity is the window's or an ancestor's up to `data_dir`, or the window's identity on
+a target's ancestor chain), so a name in another case on a case-insensitive filesystem
+refuses too; one outside the data home opens no window and is passed resolved. The app is the
+`AppContext` passed as the value, whose `data_dir` must resolve to `app_dir(name)/data`
+(checked by `data_home_mask.whole_data_home` on every spawn given a context, with or
+without a working directory, so a forged one raises `ValueError` before anything is
+prepared), or for `True` the app `start_child` names or the `KIROCREW_APP_NAME` of a spawned
+backend; with neither, no working directory in the data home is exempt. A data home the
+namespace plan would fold onto a link (`sandbox_plan.fold_crew_home_alias`), a ceiling
+that is not a plain file or directory, a pinned window the Seatbelt writer refuses
+(`SandboxCeilingUnsealable`, re-raised as the SDK's class) and a host where
+`credential_mask_applies` is `False` (Windows has no backend) raise
+`SandboxUnavailableError`. Nothing starts on any refusal, and the backend and its
+semantics are the security spec's ("The app SDK's whole-data-home mask"). Pinned in
+`test/test_app_backend_sdk_hide_data_home.py`.
 The read has no `admit_hardlinked` or `canonical_gate`. The path gate takes the path
 alone, so neither `canonical_gate` nor `classify_sensitive` is offered: how the check is
 bounded is the gateway's choice. Its answer judges a NAME, so the bytes come from
@@ -12981,9 +13094,22 @@ deadline nothing reads such a writer's pipes, so the pipe's flow control, not th
 process's memory, holds it back. The uncapped run (`max_output_bytes=None`) keeps
 `communicate()` and `kill_and_reap` unchanged. The git hook names are listed by a
 git that runs inside the sandbox at the caller's tier, through `sandboxed_spawn_argv`
-read at call time: `git_config_hooks`' unsandboxed default runner and its `runner`,
-`spawn_argv` and `git` parameters each pick what runs outside that chokepoint, so none
-is offered, and the listing reaches nothing a `run_sandboxed` git could not. A relative
+read at call time: `git_config_hooks`' unsandboxed default runner and its `runner` and
+`spawn_argv` parameters each pick what runs outside that chokepoint, so none is offered,
+and the listing reaches nothing a `run_sandboxed` git could not. `git` (level 70) picks
+only the program the sandboxed listing runs, so an app whose real call runs a git by
+absolute path lists the hooks with that same git: `None` runs `git` by name, and anything
+but the absolute path of an existing regular file this process may execute (followed
+through a link, as `exec` follows it) raises `ValueError` before a git starts, `TypeError`
+for a value that is no path; the async form stats it on a worker thread. A listing the
+sandbox launcher did not start (a non-zero exit with a line under
+`sandbox_unavailable.LAUNCHER_EXIT_PREFIXES`, such as a git it cannot exec inside the
+sandbox) raises `GitHookScanError` with the launcher's stderr as `git_stderr`, rather than
+reading the launcher's exit 1 as `git config`'s "no match"; a git that ran and found no
+hook still exits 1 with no such line and lists none. That holds for every caller of
+`config_hook_disable_args_sandboxed`, the gateway's own included, and the worktree
+endpoint's `_run_git` answers such a scan as it answers its real call's launcher refusal.
+A relative
 `cwd` is joined to the process's working directory once, in
 `config_hook_disable_args_sandboxed`, and that one path is both the listing git's
 working directory and its `-C` target, so the scan reads the repository the caller's git
@@ -13022,8 +13148,9 @@ a program that keeps running while the app reads its output, and hands back a
   `official_catalog._DISCLOSED_PERMISSIONS` and `trustGrants`), and E9 refuses an adopted
   copy that declares it while its wheel copy does not.
 - *Same sandbox, fixed ceiling.* The spawn goes through the chokepoint as
-  `run_sandboxed_async`'s does, at `standard` or `strict` with `extra_hidden_dirs` and
-  `hide_data_home_secrets` checked by the same functions, and with none of the
+  `run_sandboxed_async`'s does, at `standard` or `strict` with `extra_hidden_dirs`,
+  `hide_data_home_secrets` and `hide_data_home` checked by the same functions (the
+  working directory judged for the app that starts the child), and with none of the
   chokepoint's lifting options, so the child gets the backend's own sandbox or a
   narrower one. `env` defaults to `minimal_env()`. The rlimit profile is the one the
   app's backend spawns with (`builtin_host_grants.build_rlimit_apps`: `build` for a
@@ -13209,7 +13336,14 @@ plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `l
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
 `ArtifactNotFoundError` and `ArtifactValidationError`. Level 62 adds `copy_file_nofollow`.
-Level 68 adds `blocking_pool`. Level 69 adds `INSTALL_SANDBOX_MODE`.
+Level 68 adds `blocking_pool`. Level 69 adds `INSTALL_SANDBOX_MODE`. Level 70 adds the
+keyword `git` on `git_hook_disable_args` and its async form, which `_KEYWORD_LEVELS` does
+not list: the pin tool counts a whole word, and a tree that runs git names that word
+whether or not it passes the keyword, so listing it would pin every such tree at 70. An
+app that passes `git=` checks `SDK_LEVEL >= 70` itself; an older gateway refuses the
+keyword with `TypeError`.
+Level 71 adds the keyword `hide_data_home` on the four spawn names and
+`start_sandboxed_child` (`_KEYWORD_LEVELS`) and no backend SDK name.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13463,6 +13597,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_blocking_pool.py`,
 `test/test_app_backend_sdk_install_sandbox_mode.py`,
+`test/test_app_backend_sdk_git_hooks_absolute_git.py`,
+`test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
@@ -16403,7 +16539,7 @@ startup hooks and the cron service's run claims are read after them, in the loop
 step that returns the answer, so work that starts on the loop while the off-loop
 reads run is still seen. Then it
 calls `routes_install.apply_app_update`, the sequence `handle_update_app` runs for the
-Update endpoint: lifecycle lock, startup-hook preflight, then for a registry app
+Update endpoint: lifecycle lock, git-checkout and startup-hook preflight, then for a registry app
 `_reinstall_from_registry`, which runs `install_from_registry` (provenance pin,
 admission, clone, build) and takes the app down, backend stop and deregistration,
 only right before `update_app` copies the new files with `data/` kept, restoring it

@@ -440,6 +440,26 @@ enclosing sandbox's tier is looser than the install's, or is not known while the
 install's is above ``standard``, the spawn is refused with ``SandboxUnavailableError``.
 It adds no reach: the tier it resolves to is never looser than ``standard``, which an app
 can already name.
+
+Level 70 adds one keyword, not gated: ``git=`` on ``git_hook_disable_args`` and its async
+form, the absolute path of the git the app's real call runs, so the listing runs that same
+program. It must name an existing regular executable file, or the call raises
+``ValueError`` before a git starts, and the listing still runs inside the sandbox at the
+caller's ``mode`` and ``env`` through the same chokepoint. A listing the sandbox launcher
+did not start, or whose git cannot be started where no launcher wraps it, now raises
+``GitHookScanError`` instead of reading as no hooks. It adds no reach: it picks only which
+program the sandboxed listing runs.
+
+Level 71 adds ``hide_data_home`` on the backend SDK's four spawn names and on
+``start_sandboxed_child`` (``True``, or the app's own ``ctx``): the child's sandbox hides
+the whole data home at every root it is reached at, and everything
+``hide_data_home_secrets`` hides. Only the four governance ceilings stay readable, never
+writable, and the child's working directory stays open, read and write, when it resolves
+strictly inside the calling app's own ``data_dir``; its ancestors and siblings stay
+hidden. A working directory anywhere else in the data home, one that holds ``..``, leaves
+``data_dir`` through a link, or holds or sits in a hidden or read-only leaf, and a host
+that cannot carry the mask, refuse the spawn before anything starts. It adds no backend
+SDK name and no permission.
 """
 
-APP_SDK_LEVEL = 69
+APP_SDK_LEVEL = 71

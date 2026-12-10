@@ -198,12 +198,16 @@ function resolveCrewmateCreate(params: Record<string, unknown>): GuideActionReso
       titleKey: 'components.guideLayer.title_crewmate_create',
       titleVars: {},
       // One step: the New crewmate card opens with the name and goal filled
-      // in, and the guide points at its Create button.
+      // in, and the guide points at its Create button. When the assistant
+      // filled a field, the step says so: the person reviews words they did
+      // not type before their own Create makes the Bot.
       steps: [
         {
           target: { kind: 'anchor', anchor: GUIDE_ANCHORS.crewmateCreate },
           complete: { kind: 'committed' },
-          textKey: 'components.guideLayer.step_crewmate_create',
+          textKey: name || goal
+            ? 'components.guideLayer.step_crewmate_create_prefilled'
+            : 'components.guideLayer.step_crewmate_create',
         },
       ],
       enter: {

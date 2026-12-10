@@ -12,10 +12,12 @@ ruling allows):
 
 * **Same sandbox.** The ``standard`` or ``strict`` tier, or the install's own tier
   for ``INSTALL_SANDBOX_MODE`` (seam level 69), through
-  ``sandbox.sandboxed_spawn_argv``, with ``extra_hidden_dirs`` and
-  ``hide_data_home_secrets`` checked as ``run_sandboxed_async`` checks them, and no
-  option that lifts a mask. The environment defaults to ``minimal_env()``, never this
-  process's whole one.
+  ``sandbox.sandboxed_spawn_argv``, with ``extra_hidden_dirs``,
+  ``hide_data_home_secrets`` and ``hide_data_home`` (seam level 71) checked as
+  ``run_sandboxed_async`` checks them, and no option that lifts a mask. With
+  ``hide_data_home`` the child starts in its resolved ``cwd``, the one directory of the
+  data home it keeps when that sits strictly inside this app's own ``data_dir``. The
+  environment defaults to ``minimal_env()``, never this process's whole one.
 * **Fixed resource ceiling.** The rlimit profile the app's own backend gets
   (``builtin_host_grants.build_rlimit_apps``), applied after ``exec``; on Linux the
   chokepoint's cgroup scope, on Windows a Job object with the operator's process and
@@ -57,12 +59,15 @@ import sys
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _process_group_supervisor, platform_compat, sandbox
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import _platform, spawn
 from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.context import AppContext
 
 __all__ = ["SandboxedChild", "SandboxedChildRefused", "start_sandboxed_child"]
 
@@ -671,17 +676,24 @@ async def _launch(
     env: dict[str, str],
     strip_python_env: bool,
     cwd: str | None,
-    hidden: tuple[str, ...],
+    masks: spawn.SpawnMasks,
     merge_stderr: bool,
     has_input: bool,
     stop_grace: float,
     source: str,
 ) -> tuple[asyncio.subprocess.Process, int | None, int | None, str | None]:
-    """Prepare and spawn the child; ``(process, control fd, job, cleanup path)``."""
+    """Prepare and spawn the child; ``(process, control fd, job, cleanup path)``.
+
+    A working directory *masks* resolved replaces *cwd*, and is confirmed unchanged
+    after the preparation and before the child starts.
+    """
     profile = await asyncio.to_thread(_rlimit_profile, app_name)
-    wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
-        argv, mode, env=env, strip_python_env=strip_python_env, **spawn._hidden_option(hidden)
-    )
+    if masks.cwd is not None:
+        cwd = masks.cwd
+    with spawn._prepare_refusals(masks):
+        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+            argv, mode, env=env, strip_python_env=strip_python_env, **masks.options()
+        )
     stdio: dict[str, Any] = {
         "stdin": asyncio.subprocess.PIPE if has_input else asyncio.subprocess.DEVNULL,
         "stdout": asyncio.subprocess.PIPE,
@@ -690,6 +702,7 @@ async def _launch(
         "cwd": cwd,
     }
     try:
+        await masks.confirm_cwd_off_loop()
         if platform_compat.IS_WINDOWS:
             proc = await sandbox.create_subprocess_limited(
                 *wrapped,
@@ -811,6 +824,7 @@ async def start_child(
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
+    hide_data_home: bool | AppContext = False,
 ) -> SandboxedChild:
     """Start *argv* as a long-lived sandboxed child of *app_name*; the shared body.
 
@@ -818,7 +832,8 @@ async def start_child(
     the app's stop fence, the grant and the host (each refusal one denial row, an
     admitted start one allowed row), then the sandbox prepares the spawn. A start
     cancelled once the child exists stops that child before the cancellation
-    propagates.
+    propagates. *hide_data_home* judges the working directory for *app_name*: a
+    context passed as it must be that app's own.
     """
     args = _checked_argv(argv)
     checked_mode = spawn._checked_mode(mode)
@@ -839,10 +854,18 @@ async def start_child(
     work_dir = _checked_cwd(cwd)
     _checked_resolvable(args[0], work_dir)
     # The hidden paths are arguments too: a ceiling among them is refused here, as a
-    # host that cannot hide them is, before any grant is read or row written.
+    # host that cannot hide them is, before any grant is read or row written, and so is
+    # a working directory ``hide_data_home`` will not open.
     await _platform.ensure_context_off_loop()
     tier = await spawn._resolved_mode_off_loop(checked_mode)
-    hidden = await spawn._hidden_dirs_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets)
+    masks = await spawn._masks_off_loop(
+        extra_hidden_dirs,
+        tier,
+        hide_data_home_secrets,
+        hide_data_home,
+        work_dir,
+        app_name=app_name,
+    )
 
     # A disable, uninstall or trust revoke holds the app's stop fence from before its
     # teardown until the stopped state is on disk: a start refuses while it is held,
@@ -870,7 +893,7 @@ async def start_child(
                 env=dict(checked_env) if checked_env is not None else spawn.minimal_env(),
                 strip_python_env=strip_python_env,
                 cwd=work_dir,
-                hidden=hidden,
+                masks=masks,
                 merge_stderr=merge_stderr,
                 has_input=input is not None,
                 stop_grace=grace,
@@ -942,6 +965,7 @@ async def start_sandboxed_child(
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
+    hide_data_home: bool = False,
 ) -> SandboxedChild:
     """Start *argv* as a long-lived sandboxed child of this spawned backend's app.
 
@@ -959,7 +983,8 @@ async def start_sandboxed_child(
     handle stops the child (``None``: never); *stop_grace* is the seconds from SIGTERM
     to SIGKILL on Linux, at most 30; *max_line_chars*, *max_buffered_lines* and
     *max_output_bytes* bound the output;
-    *extra_hidden_dirs* and *hide_data_home_secrets* are checked as for
+    *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* (seam level 71,
+    a bool here: the app is the one the variable names) are checked as for
     ``run_sandboxed_async``. Raises ``LookupError`` when the variable is unset or not
     an app name (an in-process backend uses ``ctx.start_sandboxed_child``),
     ``ValueError`` or ``TypeError`` for a refused argument, and
@@ -990,4 +1015,5 @@ async def start_sandboxed_child(
         max_output_bytes=max_output_bytes,
         extra_hidden_dirs=extra_hidden_dirs,
         hide_data_home_secrets=hide_data_home_secrets,
+        hide_data_home=hide_data_home,
     )

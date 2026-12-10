@@ -298,11 +298,23 @@ async def _locked_preflight(
 ) -> tuple[int, dict[str, Any]] | None:
     """The checks an update makes once it holds the lifecycle lock, before it stops anything.
 
-    The app must still be installed, no retained startup hook may be running,
-    and *still_idle* (when given) must answer ``""``.
+    The app must still be installed, its folder must not be a git checkout, no
+    retained startup hook may be running, and *still_idle* (when given) must
+    answer ``""``.
     """
     if await asyncio.to_thread(get_app, name) is None:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
+    # Local: these two would otherwise become names the routes facade serves.
+    from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
+
+    checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
+    if checkout:
+        return 409, {
+            "ok": False,
+            "name": name,
+            "error": checkout,
+            "code": "app_update_git_checkout",
+        }
     startup_refusal = await _startup_refusal_body(name)
     if startup_refusal is not None:
         return startup_refusal

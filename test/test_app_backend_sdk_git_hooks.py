@@ -2,8 +2,9 @@
 
 What is pinned is what an app cannot check for itself: the listing git is always
 prepared by the gateway's own sandbox chokepoint, read at call time, at a tier the
-SDK accepts; no parameter lets the caller pick another spawner, runner or git; the
-refusal is the gateway's own class; and the names are published at seam level 17.
+SDK accepts; no parameter lets the caller pick another spawner or runner (the git it
+may name, at seam level 70, is pinned in ``test_app_backend_sdk_git_hooks_absolute_git.py``);
+the refusal is the gateway's own class; and the names are published at seam level 17.
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ def test_the_refusal_is_the_gateway_class() -> None:
 
 
 @pytest.mark.parametrize("fn", ["git_hook_disable_args", "git_hook_disable_args_async"])
-@pytest.mark.parametrize("knob", ["runner", "spawn_argv", "git", "extra_visible_dirs"])
+@pytest.mark.parametrize("knob", ["runner", "spawn_argv", "extra_visible_dirs"])
 def test_no_parameter_picks_what_runs_the_listing(fn, knob) -> None:
     assert knob not in inspect.signature(getattr(sdk, fn)).parameters
 

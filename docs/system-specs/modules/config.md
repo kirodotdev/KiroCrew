@@ -237,7 +237,18 @@ differs from the pod's endorsed copy it endorses that copy floored instead, so a
 never pending, a raw edit made in the pod home stays pending across a restart, and both the file (what
 a pod gateway too old to read the copy loads) and the copy carry the floor. A reader outside the load decides that a protected file is absent only through
 `read_endorsed_config_text` / `read_config_for_update` (no `is_file()` / `exists()` check
-first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. The
+first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. A
+reader whose answer is written into an agent spec (the user's `agent.kiro_hooks` and
+autoimported scripts in `build_agent_config` and `_refresh_dynamic_fields`, the operator's
+OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_config`: a file
+that is there and cannot be read, with no endorsed copy standing in, raises
+`CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
+is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
+read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
+spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
+current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
+failed. Every other raw reader of the file keeps its
+default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse
 for depth) is listed as `disk_valid: false` and cannot be applied; so is one holding a number

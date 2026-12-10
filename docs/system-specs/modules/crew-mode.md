@@ -1900,7 +1900,8 @@ divider names the same thing the user pressed rather than a third phrasing of it
 closes the card, then calls `POST /api/members/{slug}/fresh-start` (owner-only, app
 tokens get 404, same gates as the greet route). The route resolves the slot through the
 DM binding and never makes one, so the slot key, its monitor loops, the work ledger and
-the crew log stay bound. A thread with queued messages or unconsumed steers answers 409
+the crew log stay bound. A thread with queued messages or unconsumed steers (a steer held
+for the turn's next tool boundary counts) answers 409
 `slot_queue_pending` before anything is stopped, and again if one arrives during a stop
 wait: a soft stop keeps them, and they would then run on the old conversation.
 A held entry (`is_held_queue_entry`: restored after a restart and not chosen) does not
@@ -6292,7 +6293,8 @@ for authorization, started with no tools, or the reason a server Kiro Crew
 withheld from the session was recorded with (the report's `withheld` key,
 `McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
 in an MCP config, its url is not https, removed by the worker's latest
-settings, its feature is off), and the host's own registry drop and a
+settings, its feature is off, it has no command or url, one of its tools is
+switched off and this harness cannot switch off one tool), and the host's own registry drop and a
 switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
 `unusable_line`, `dispatch.worker_unusable`; a server with no record is never
 named; names
@@ -7009,9 +7011,10 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the worker spec withholds from every KAS session on it, decided from the
+that the worker spec withholds from every session on its harness, decided from the
 spec before any session starts (`mate_capability_catalog.spec_unusable`, the
-start's own rule `kas_spec_projection.spec_withheld`), or that the target
+start's own rule: `kas_spec_projection.spec_withheld` on KAS,
+`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
 worker slot's MCP report says its session cannot use, is left off the worker's
 list and named in a sentence of its own instead (`dispatch.worker_unusable`).
 The spec answers on `session_create`, on a send that starts a new session and

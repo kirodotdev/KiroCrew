@@ -325,9 +325,10 @@ class AppContext:
         """Start *argv* as a long-lived sandboxed child of this app (seam level 29).
 
         ``backend_sdk.children.start_child`` for this context's own ``name``, with the
-        same keywords as ``backend_sdk.start_sandboxed_child``. The child runs in the
-        ``standard`` (or ``strict``, or the install's own tier for
-        ``INSTALL_SANDBOX_MODE``) sandbox under the host's fixed resource ceiling;
+        same keywords as ``backend_sdk.start_sandboxed_child`` (``hide_data_home`` may
+        also be this context). The child runs in the ``standard`` (or ``strict``, or the
+        install's own tier for ``INSTALL_SANDBOX_MODE``) sandbox under the host's fixed
+        resource ceiling;
         the handle reads its redacted output a bounded line at a time, and its
         ``stop()`` ends only the child's own process tree. It has no pid, no signal and
         no port. Granted by ``permissions.sandboxedChildren`` (shown at install), read

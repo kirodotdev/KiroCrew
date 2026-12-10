@@ -1032,8 +1032,10 @@ store lock so the pass goes on. There is no dashboard view of it.
 The prompt's `## Current Semantic Memory` block is bounded too, on BOTH passes
 (the preference-only pass builds the same block): the active table is read
 whole, in key-ordered pages of 500 (`_semantic_snapshot_in_pages`, keyset
-`get_all_semantic(limit=500, after_key=...)` from a `""` cursor, on the key index,
-the store lock released between pages), rendered as the JSON array the model updates
+`get_all_semantic(limit=500, after_key=..., consolidation_columns=True)` from a `""`
+cursor, on the key index, the store lock released between pages; each row carries
+only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector),
+rendered as the JSON array the model updates
 against, and the rendering is held under
 `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION = 65_536` characters
 (`_bounded_semantic_table`). A table that fits renders byte-identical to the
@@ -1046,8 +1048,8 @@ update or delete only keys it can see. The cap bounds the prompt copy only:
 every active key stays in the `snapshot` the writers read for a correction's
 check and the V1 retirement, reduced once the block is built to each row's
 `value_json`, `updated_at` and (on the private path) `record_revision` as read
-before the model call; the full rows, their stored vectors and the entry list
-the block was cut from are released before the turn starts. The keys the
+before the model call; the page rows and the entry list the block was cut
+from are released before the turn starts. The keys the
 bounded copy showed travel with the model's answer as `visible_keys`: a
 `delete` of a key the model never saw is
 withheld (logged once per key) on both write paths, the V1 writer and the
@@ -3385,20 +3387,28 @@ The graph also shows memory reads as they happen. `GET /api/memory/recall` (the
 agent's `memory_recall`, the page's Test recall) and a session's first prompt send
 a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only
 (`broadcast_ws_owners`, and only while one is open): the store, the kind
-(`recall` or `session_start`), at most 64 memory ids through the graph's own id
+(`recall` or `session_start`), memory ids through the graph's own id
 redaction, and the time, never memory text. A recall names the stored ids of
 exactly the rows its bounded reply carries, by the positions
 `bound_recall_payload` reports in `kept`, never by matching redacted text, which
 two ids can share. A bounded lookup of those ids in the
 existing layout runs off the event loop and adds their cluster ids and the layout
-revision. It never builds a layout; with no usable layout no frame is sent, since
+revision; the frame then keeps every id the layout places, in read order, and
+leaves out an id it does not place, which is drawn nowhere. Its size is bounded by
+what one read carries (one prompt's lessons and findings, or one bounded recall
+reply), with no count cap, so a kind filter that hides one read memory of a
+cluster still leaves the others to light it; a read that names no placed id sends
+no frame. It never builds a layout; with no usable layout no frame is sent, since
 a stored id would light no dot. The tab lights memories by id only: ids are the
 graph's opaque ids, keyed per layout file and the same across placements, so a frame lights its dots
 whatever placement it was read at, and the tab does not read the frame's cluster
 ids or layout revision. A frame naming a memory not drawn yet lights nothing. The tab of that store
-(`memoryGraph/graphActivityRunner.ts`) lights at most 20 hits a second, coalesced.
-A session start lights its own marks without spreading. A recall lights its origin
-and up to four nearest marks within 14% of the cluster's radius immediately,
+(`memoryGraph/graphActivityRunner.ts`) keeps one waiting origin per cluster and
+lights every waiting cluster, whatever kind of read named it: a session start
+lights each cluster it touches whole, as a recall does. One step starts at most
+`STEP_MARKS` (6,000) marks; the clusters left light in the next frames, so a read
+over every cluster of a large store never holds one long frame, and none is dropped. It lights each
+origin and up to four nearest marks within 14% of the cluster's radius immediately,
 then spreads radially through that cluster in 200 ms. Arrival is linear with
 distance; each arriving mark rises with an 80 ms smoothstep. Neighbouring clusters
 stay unchanged. Full coverage triggers a 60 ms ease-out-back strike

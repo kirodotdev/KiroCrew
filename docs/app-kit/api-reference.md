@@ -2054,6 +2054,23 @@ between the end of its run and its delivery is in it; and the rows are read befo
 `running` and `activity`, so read once more when a read first looks finished, in
 case the last reply landed in between. An older Gateway omits `activity`.
 
+A turn whose retries run out on a throttle (the model provider's, or Kiro's per-user
+request limit) ends on an `error` row reading `Error: …` whose `meta.error_kind` is
+`throttle`, so an app that resumes throttled turns does not need to match the row's
+text. The Gateway sets it only from the throttle tag of the backend's error, so a
+missing `error_kind` does not prove the turn failed for another reason: a row with a
+`kind` of its own (a sign-in, a refused model), a turn a Stop ended, a turn the
+agent started on its own, and an older Gateway carry none. When a fallback model
+(`agent.fallback_model`, `auto` by default) also failed, the row reads that model's
+error. A throttle retry cut short (a Stop during the wait, for example) can end
+instead on a row whose `meta.notice` is `transient_throttle_give_up`, or on no error
+row of its own. Look for the row between the row that opened the turn you are
+resuming and the row that opens the next turn: a later turn leaves it in place,
+where it can still be the last `error` row. It is not always the last row either:
+rows that report on the ended turn can follow it, such as a `notice` row or, when
+the turn recorded file changes and wrote no reply row to carry them, an `assistant`
+row with empty `content` and `meta.file_changes`.
+
 While a turn of the session runs, the read also carries `thinking`, the turn's
 reasoning so far (level 65). It is accumulated from the text the full chat
 receives as `chat_thinking` events, but is always redacted before every reader
@@ -4029,8 +4046,10 @@ async def build(ctx, worktree: str) -> int | None:
   `PATH`, or a path; a relative path (`./build.sh`) is taken from `cwd`, as
   `run_sandboxed_async` takes it. `mode` is `"standard"` (the default), `"strict"` or,
   from level 69, `INSTALL_SANDBOX_MODE`, the install's own tier; no option lifts a
-  mask. `extra_hidden_dirs` and `hide_data_home_secrets` hide more, as
-  for `run_sandboxed_async`. `env` is the environment the sandbox scrubs, and defaults to
+  mask. `extra_hidden_dirs`, `hide_data_home_secrets` and `hide_data_home` (level 71;
+  `True` or this `ctx`) hide more, as for `run_sandboxed_async`, and with
+  `hide_data_home` the program starts in its `cwd` as resolved. `env` is the
+  environment the sandbox scrubs, and defaults to
   `minimal_env()`, never your process's whole environment. `cwd` is the working folder.
   `input` (bytes) is written to the program's input, which is then closed; without it
   the input is empty.
@@ -4256,6 +4275,11 @@ and level 68 adds the backend SDK's `blocking_pool`, a thread pool of your own w
 `submit` never waits on a thread start;
 and level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn `mode` that runs
 your child at the install's own sandbox tier;
+and level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
+the git the hook listing runs;
+and level 71 adds `hide_data_home` on the backend SDK's spawn names, which hides the
+whole data home from a sandboxed child but the policy files and a working folder inside
+your own `data_dir`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4327,8 +4351,8 @@ A name added after level 7 is feature-detected by name as well, since the level 
 does not say which batch member a host has: `getattr(sdk, "copy_file_pinned", None)`
 is `None` on a Gateway older than level 14. Keep your own refusal when it is. A keyword
 added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18),
-`hide_data_home_secrets` (level 21) or `parent_dir_fd` on `atomic_write` (level 27), is
-detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
+`hide_data_home_secrets` (level 21), `parent_dir_fd` on `atomic_write` (level 27) or
+`hide_data_home` (level 71), is detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
 older name raises `TypeError` for it.
 
 To copy a whole file a person named into a private file, `copy_file_nofollow(path,
@@ -4411,8 +4435,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None, max_output_bytes=None)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. `max_output_bytes` (level 17) keeps at most that many bytes of each of stdout and stderr: once either passes it, the child is stopped the same way and `OutputLimitExceeded` is raised. While a capped run stops, on any of those exits, what is still written to its pipes (by a descendant that left the group, say) is read in bounded chunks and dropped, so the run keeps no more than the cap. It must be a positive `int` (anything else raises `ValueError` and starts nothing); `None` keeps everything. |
 | `OutputLimitExceeded` | Level 17. Raised by `run_sandboxed_async` past `max_output_bytes`, after the child was stopped. A `subprocess.SubprocessError` with `limit`, and `stdout` and `stderr` holding what was kept. |
 | `minimal_env(**extra)` | Level 17. Your process's environment cut to location hints (`PATH`, `HOME`, the locale, temp and per-user directories, the SSH agent socket and a few tool homes), plus `extra`: the base environment the Gateway gives its own install and build children, without API keys, tokens or cloud credentials. Pass it as `env` to `run_sandboxed`. |
-| `git_hook_disable_args(cwd, *, mode="standard", env=None)`, `git_hook_disable_args_async(...)` | Level 17. The `-c hook.<name>.enabled=false` entries for every hook a repository defines in its config (git 2.54 and later run these, and `core.hooksPath` does not stop them), its initialized submodules' included, then the pins that stop submodule recursion. Put them before the subcommand of a git you run with `run_sandboxed` at the same `mode` and `env`. The names are listed by a git that runs in the sandbox at that `mode`. Raises `GitHookScanError` when they cannot be listed safely and `SandboxUnavailableError` when the host cannot sandbox the listing: refuse the git call on either. The sync form blocks, so call it off the event loop. |
-| `GitHookScanError` | Level 17. Raised by the two above. `git_stderr` is the listing git's own stderr when it ran and refused, else `None`. |
+| `git_hook_disable_args(cwd, *, mode="standard", env=None, git=None)`, `git_hook_disable_args_async(...)` | Level 17. The `-c hook.<name>.enabled=false` entries for every hook a repository defines in its config (git 2.54 and later run these, and `core.hooksPath` does not stop them), its initialized submodules' included, then the pins that stop submodule recursion. Put them before the subcommand of a git you run with `run_sandboxed` at the same `mode` and `env`. The names are listed by a git that runs in the sandbox at that `mode`. `git` (level 70; check `SDK_LEVEL >= 70`, since an older Gateway raises `TypeError` for it) is the absolute path of the git your real call runs, and the listing runs that program, still in the sandbox at that `mode` and `env`; `None` runs `git` by name, and anything but the absolute path of an existing regular executable file raises `ValueError` before a git starts. Raises `GitHookScanError` when they cannot be listed safely, a listing the sandbox launcher did not start included (from level 70; before it such a listing read as no hooks), and `SandboxUnavailableError` when the host cannot sandbox the listing: refuse the git call on either. The sync form blocks, so call it off the event loop. |
+| `GitHookScanError` | Level 17. Raised by the two above. `git_stderr` is the listing's own stderr when it ran and refused (git's, or from level 70 the sandbox launcher's when the launcher did not start git), else `None`. |
 | `worktree_probe_failure_is_empty_scope(gitdir, base)` | Level 21. After a `git config --worktree ...` probe FAILED, whether it only met the empty worktree scope: `True` only when `config.worktree` is absent under `gitdir`, the raw, unstripped output of `git rev-parse --absolute-git-dir` (or `""` when that failed; `base` anchors a relative one). Anything else answers `False`, so keep your refusal. Run the probe first and ask this after, never the other way round. It runs one `lstat`: call it off the event loop. |
 | `sandboxed_argv(...)`, `sandboxed_argv_async(...)` | Only the preparation, `(argv, env, cleanup)`, for a child whose output you stream yourself. Run that argv with that env, and delete `cleanup`, when it is not `None`, after the child exits. |
 | `configured_sandbox_mode()` | Level 22. The sandbox tier the operator set for the agent (`agent.sandbox`: `"auto"`, `"standard"`, `"cc"`, `"strict"` or `"off"`), with the Gateway's safe fallback when the config cannot be read. It reads the config, so call it off the event loop. |
@@ -4421,6 +4445,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `effective_sandbox_mode(mode)` | Level 22. The tier the Gateway really applies for `mode` on this host: `mode` raised to the governed minimum when there is one. Ask it when a refusal of yours depends on whether the agent is sandboxed, as `effective_sandbox_mode(configured_sandbox_mode())`. It raises when the policy of a governed host cannot be read: refuse then. Call it off the event loop. |
 | `extra_hidden_dirs=[...]` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 18. More files and folders to hide from the child, on top of everything the sandbox mode already hides; nothing the mode hides can be shown by it. A relative path is resolved against your process's working directory. A path that is, holds or sits in one of the Gateway's policy files or the other data-home files sandboxed code must read (`security_policy.json`, `profiles`, the data home itself) raises `ValueError`, because hiding a policy file switches it off rather than protecting it. When the host cannot apply the paths to this child (no sandbox, or your backend is itself already sandboxed) it raises `SandboxUnavailableError`. On every refusal nothing starts. |
 | `hide_data_home_secrets=True` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 21. Hides the Gateway's own secrets from the child: every path on the list the Gateway's file tools refuse to read or write (the credential folders such as `~/.aws` and `~/.ssh`, and the data home's secret files such as `.env`, `.local_secret` and `sel_hmac.key`), at the data home's default location and where it actually is, and every other data-home file sandboxed code reads, the ones holding a token among them. Only the four policy files (`security_policy.json`, `profiles`, `admission_policy.json`, `computer_use.json`) stay readable to the child, and are never writable. The list is the Gateway's, read when you spawn, so a path it adds later is hidden too. It only hides, and goes with `extra_hidden_dirs`. Pass a `bool`; anything else raises `TypeError`. When the host cannot apply the paths to this child it raises `SandboxUnavailableError`, as for `extra_hidden_dirs`. Use it for a child that reads files it did not choose, such as a compiler running a document from anywhere. |
+| `hide_data_home=True` (or `ctx`) on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async` and `start_sandboxed_child` | Level 71. Hides the Gateway's whole data home from the child, everywhere it is reached (where it actually is, its `apps` folder, and the default `~/.kiro/crew` and `~/.kirocrew`), and everything `hide_data_home_secrets=True` hides, which it implies: the chats, the memory, the other apps and every secret. Only the four policy files stay readable to the child, and are never writable; on Linux the child reads them as they were when it started, so a long-lived child from `start_sandboxed_child` sees a policy change once it is started again. On a name that takes `cwd` (every one but `sandboxed_argv` and `sandboxed_argv_async`), the working folder stays readable and writable when it is strictly inside your own `data_dir` (`ctx.data_dir / "scratch"`, say), and the child starts in it as resolved; the rest of `data_dir`, its parents and its other folders included, stays hidden. Pass `ctx` from an in-process backend, or `True` from a spawned one, so the Gateway knows whose `data_dir` it is; a `ctx` whose `data_dir` is not the one the Gateway keeps for that app raises `ValueError`. A `cwd` that is `data_dir` itself or anywhere else in the data home, holds `..`, leaves `data_dir` through a link, holds or sits in a path the Gateway hides or keeps read-only, or is not a folder raises `ValueError`, and so does a folder replaced between the check and the start. A `cwd` outside the data home is used as resolved. When the host cannot apply the mask (no sandbox backend, as on Windows, or a data home reached through a link the sandbox masks by name) it raises `SandboxUnavailableError`. Nothing starts on any refusal. Pass a `bool` or your `ctx`; anything else raises `TypeError`. Use it for a child that runs commands you did not write, in a scratch folder of your own. |
 | `kill_and_reap(proc, *, timeout=None)` | A coroutine. Kills a child and its descendants and waits for it, for a `communicate()` you abandoned on a timeout or a cancel. On POSIX the descendants are reached through the child's own process group, so start it with `start_new_session=True`; a descendant that outlives an already-reaped child is not reached. `run_sandboxed_async` covers that case itself. |
 | `is_link_or_junction(path)`, `first_linked_ancestor(path)` | A symlink (or Windows junction) at `path`, or the first linked ancestor above it. |
 | `rmtree_force(path)` | Removes a tree, read-only files included; `True` when it is gone. Never raises. |
@@ -4479,7 +4504,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
-writing (`extra_hidden_dirs` and `hide_data_home_secrets` only hide more), the URL check
+writing (`extra_hidden_dirs`, `hide_data_home_secrets` and `hide_data_home` only hide more,
+and the working folder `hide_data_home` keeps is one the child already reached), the URL check
 has no option to allow
 another port or a private address, and the verified download has no option to follow a
 redirect to another host or skip its digest: those choices are the Gateway's. None of these names needs a permission, because none

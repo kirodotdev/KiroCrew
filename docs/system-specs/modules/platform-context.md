@@ -1488,7 +1488,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `<Bot worktrees>/workers/<worker>/<names...>` on
   `<prefix><slug>/<worker>/<repo>`, removed when its session is closed
   (crew-mode.md). Any other answer is `None` with a warning; read through
-  `safe_context_call` like `works_in_place`.
+  `safe_context_call` like `works_in_place`. `spawn_run`'s `isolate: "worktree"`
+  (`make_run_worktree`) asks it too and refuses a repository it gives a layout
+  for, since the run's folder beside the checkout has none (subagent.md).
 - `AgentRuntime.prepare_worktree(repo: str, path: str) -> None`: called by
   `crewmate_worktree.ensure` once, right after a `git worktree add` it made
   succeeds, in either layout. A raise undoes the add (folder, registration, and

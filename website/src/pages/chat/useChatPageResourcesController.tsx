@@ -53,6 +53,7 @@ import {
   sourceSelection,
   type RevealedSources,
   type SourceLinkKind,
+  withGitlabUrlRoot,
   withSourceSelection,
 } from '../../utils/pullRequestLinks'
 import type { ResizeInfo } from '../../utils/resizeImage'
@@ -202,7 +203,8 @@ export function useChatPageResourcesController({
     showActionError(i18nT('pages.chatPage.source_hosts_failed_reason', { reason: errMessage(sourceHostError) || i18nT('pages.chatPage.unknown_error') }))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one notice per failure
   }, [sourceHostErrorAt])
-  const sourceHosts = sourceHostCfg?.gitlab_hosts ?? []
+  const gitlabSourceHosts = sourceHostCfg?.gitlab_hosts
+  const sourceHosts = useMemo(() => gitlabSourceHosts ?? [], [gitlabSourceHosts])
   const jiraSourceHosts = sourceHostCfg?.jira_hosts ?? []
   const githubSourceHosts = sourceHostCfg?.github_hosts ?? []
   const bitbucketServerSourceHosts = sourceHostCfg?.bitbucket_server_hosts ?? []
@@ -281,8 +283,18 @@ export function useChatPageResourcesController({
   // silent swap one page load later.
   const [revealedSources, setRevealedSources] = useState<RevealedSources>(loadRevealedSources)
   const revealedForSlot = activeSlot ? revealedSources[activeSlot] : undefined
-  const revealedChange = revealedForSlot?.change ?? null
-  const revealedIssue = revealedForSlot?.issue ?? null
+  // A reveal restored from storage was parsed without the allowlist, so its
+  // GitLab URL root is resolved here before its project path is read.
+  const storedChange = revealedForSlot?.change
+  const storedIssue = revealedForSlot?.issue
+  const revealedChange = useMemo(
+    () => (storedChange ? withGitlabUrlRoot(storedChange, sourceHosts) : null),
+    [storedChange, sourceHosts],
+  )
+  const revealedIssue = useMemo(
+    () => (storedIssue ? withGitlabUrlRoot(storedIssue, sourceHosts) : null),
+    [storedIssue, sourceHosts],
+  )
   // The pull requests the user closed from the Changes strip, per slot. A slot
   // this window has not written is read from storage when it is shown; a close
   // or a reopen writes storage and keeps the slot's new list here.
