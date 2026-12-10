@@ -15736,10 +15736,10 @@ probes and the drop-in; `plan` the dry-run plan, the operator's text and the und
 binding; `target` the target check; `cutover` the single-flight cutover (its restart a
 step of it), the committed latch, staged cancel, undo and the pointer state. The restart
 check the cutover asks once per request (systemd > launchd > foreground) is
-`gateway_service_facts.restart_check`, which also builds the pointer read's service
-facts; like `apps/checkout_start_sdk.py` it sits outside the package. The systemd,
-launchd and foreground restart backends it drives are `service/gateway_backends.py`,
-beside the installer that writes their units. The pointer stays hidden from every
+`gateway_backends.restart_check`, beside the systemd, launchd and foreground restart
+backends it chooses from in `service/gateway_backends.py` and the installer that writes
+their units; the pointer read's service facts (`gateway_service_facts.py`, outside the
+package like `apps/checkout_start_sdk.py`) ask it with the same probes. The pointer stays hidden from every
 sandboxed process, as before: a process that is not the
 gateway installs a pointer provider and reads the state from the gateway, and
 `cutover.make_live` refuses there with `wrong_process`. `make_live` takes no caller's
@@ -15765,8 +15765,8 @@ app's namespace, so the trust prompt lists them in its host-path box at install,
 and update (§ 33, "The trust prompt names the host paths").
 
 **The service facts** (level 78). The pointer read answers the gateway as a service
-under `service`, built by `gateway_service_facts.facts` from `restart_check`, the check
-the cutover acts on:
+under `service`, built by `gateway_service_facts.facts` from `gateway_backends.restart_check`,
+the check the cutover acts on, asked with the cutover's own `gateway_cutover.service` probes:
 
 | Field | Value |
 |---|---|

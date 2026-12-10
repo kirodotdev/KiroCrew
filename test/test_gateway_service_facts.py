@@ -4,8 +4,9 @@ Each field on each manager branch: a systemd user unit, a launchd agent, a gatew
 manager owns that the foreground restart drives, a Windows host (where nothing here
 drives a gateway that a scheduled task starts), and a host with no manager at all.
 Every branch runs the real backends over a recorded ``run_tool``. The verdict is
-``restart_check``, the check the cutover acts on, so a running agent whose definition
-the cutover refuses answers manual, and a gateway the desktop app runs says to quit it. The answer carries facts only: a start identity that is not a plain
+``gateway_backends.restart_check``, the check the cutover acts on, so a running agent
+whose definition the cutover refuses answers manual, and a gateway the desktop app runs
+says to quit it. The answer carries facts only: a start identity that is not a plain
 number is dropped, so a token a probe printed never reaches it, no path is in it, and
 the restart command is the generic one. One read is reused, and shared while in flight.
 """
@@ -287,8 +288,6 @@ async def test_a_gateway_the_desktop_app_runs_says_to_quit_the_app(monkeypatch, 
     """The CLI's restart refuses that gateway while the app runs, so the remedy is the app."""
     foreground = _foreground(tmp_path, desktop_app=True)
     _host(monkeypatch, "linux", _Tools(), tools_present=(), foreground=foreground)
-    check = await facts_mod.restart_check()
-    assert (check.manager, check.desktop_app) == (None, True)
     answer = await facts_mod.facts()
     assert (answer["manager"], answer["active"], answer["start_id"]) == (None, False, str(PID))
     assert answer["reason"] == facts_mod._DESKTOP_APP_REASON

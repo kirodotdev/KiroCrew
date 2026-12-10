@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from kiro_crew import gateway_service_facts
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.gateway_cutover import host_tools, leases
 from kiro_crew.gateway_cutover import plan as _plan
@@ -575,13 +574,19 @@ async def _make_live_inner(
     # staged either way, and when we cannot bounce the gateway ourselves we hand
     # the operator the one command that finishes it. Refusing here instead would
     # make the whole feature unreachable on the most common Linux install.
-    # Strictly systemd > launchd > foreground, the foreground restart only as the
-    # LAST RESORT (``gateway_service_facts.restart_check``). Probed ONCE per request,
-    # so the plan and the act cannot disagree; the pointer read reports the same check.
-    check = await gateway_service_facts.restart_check()
-    svc = check.backend
-    unit_status = check.status
-    can_restart = svc is not None
+    svc = service._gateway_backend()
+    unit_status = await service._live_user_unit_status()
+    # Strictly systemd > launchd > foreground: when no manager is drivable at all,
+    # a detached `kirocrew restart` is the LAST RESORT that can still finish the
+    # cutover (``backends.restart_check``, which the pointer read's service facts
+    # report too). Probed ONCE per request, so the plan and the act cannot disagree.
+    check = await backends.restart_check(
+        svc,
+        unit_status,
+        foreground_eligible=service._foreground_eligible,
+        foreground_backend=service._foreground_backend,
+    )
+    can_restart = check.backend is not None
     foreground = check.foreground
     # The desktop app runs the gateway: the CLI refuses to restart it until the
     # app has quit, so the staged notice must say so.

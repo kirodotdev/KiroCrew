@@ -42,6 +42,7 @@ from kiro_crew.dashboard.handlers import updates_apply
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.token_auth_app_scope import app_token_path_allowed
 from kiro_crew.gateway_cutover import cutover, leases, service
+from kiro_crew.service import gateway_backends as backends
 from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -360,10 +361,12 @@ async def test_the_service_facts_drop_a_start_identity_that_is_no_number(
             return_value=cutover.PointerState(live=None, staged=None, staged_cancel_available=False)
         ),
     )
-    check = gateway_service_facts.RestartCheck(
-        backend=SimpleNamespace(kind="systemd"), status="ok", foreground=None, desktop_app=False
+    check = backends.RestartCheck(
+        backend=SimpleNamespace(kind="systemd"), foreground=None, desktop_app=False
     )
-    monkeypatch.setattr(gateway_service_facts, "restart_check", AsyncMock(return_value=check))
+    monkeypatch.setattr(service, "_gateway_backend", lambda: None)
+    monkeypatch.setattr(service, "_live_user_unit_status", AsyncMock(return_value="ok"))
+    monkeypatch.setattr(backends, "restart_check", AsyncMock(return_value=check))
     monkeypatch.setattr(service, "_cached_gateway_start_id", AsyncMock(return_value=planted))
     status, body = await _call("app", "GET", POINTER)
     assert status == 200

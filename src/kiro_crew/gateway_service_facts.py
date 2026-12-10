@@ -1,17 +1,18 @@
-"""The gateway's restart check, and the ``service`` object the pointer read answers.
+"""The ``service`` object the gateway's pointer read answers.
 
-:func:`restart_check` is the check the cutover acts on (``cutover._make_live_inner``):
-whether a restart from the gateway runs by itself, through which backend, and what the
-live service's status was. :func:`facts` is the ``service`` object of ``GET
-/api/gateway/live-target``, ``{manager, active, start_id, reason,
-manual_restart_command}``, read from that same check so a page reports what the
-cutover will do instead of probing the host's service manager itself.
+:func:`facts` is the ``service`` object of ``GET /api/gateway/live-target``,
+``{manager, active, start_id, reason, manual_restart_command}``. Its verdict is
+``gateway_backends.restart_check``, the check the cutover acts on
+(``cutover._make_live_inner``), asked with the same ``gateway_cutover.service``
+probes, so a page reports what the cutover will do instead of probing the host's
+service manager itself.
 
 The cutover asks the check once per request, right before it acts. A page polls the
 pointer and each check spawns the service manager, so :func:`facts` reuses one answer
 for the cutover probe's ``service._GATEWAY_SERVICE_TTL``, with one read in flight. The
 start identity is the health route's cached read. The module only reads
-``kiro_crew.gateway_cutover``, whose modules are the cutover's own.
+``kiro_crew.gateway_cutover`` and the backends it drives, and nothing it imports
+imports it.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
 
 from kiro_crew.gateway_cutover import plan, service
 from kiro_crew.service import gateway_backends as backends
@@ -39,53 +39,6 @@ _DESKTOP_APP_REASON = (
     "the Kiro Crew desktop app runs this gateway, so it cannot be restarted for you: "
     "quit the app first"
 )
-
-
-@dataclass(frozen=True)
-class RestartCheck:
-    """What the restart check found, asked once."""
-
-    #: The service manager's backend while it restarts the gateway, else ``None``.
-    backend: backends.GatewayServiceBackend | None
-    #: The live service's status code (``service._live_user_unit_status``).
-    status: str
-    #: The foreground last resort while no manager can and it may, else ``None``.
-    foreground: backends.ForegroundBackend | None
-    #: The desktop app supervises the gateway, so the foreground restart is refused.
-    desktop_app: bool
-
-    @property
-    def manager(self) -> str | None:
-        """The ``kind`` of the backend a restart runs through, or ``None`` when it is manual."""
-        if self.backend is not None:
-            return self.backend.kind
-        if self.foreground is not None:
-            return self.foreground.kind
-        return None
-
-
-async def restart_check() -> RestartCheck:
-    """Whether a restart from the gateway runs by itself: systemd > launchd > foreground.
-
-    The live service restarts it when its status is ``ok``. Otherwise a detached
-    ``kirocrew restart`` is the last resort (see ``backends.ForegroundBackend``), but
-    only for the ``backends.FOREGROUND_ELIGIBLE`` codes, so a mis-set-up manager keeps
-    its named remedy instead of being bounced behind its back, and only when the
-    foreground backend's ``status()`` is ``ok``. Uncached: each call asks again.
-    """
-    svc = service._gateway_backend()
-    status = await service._live_user_unit_status()
-    if svc is not None and status == "ok":
-        return RestartCheck(backend=svc, status=status, foreground=None, desktop_app=False)
-    foreground: backends.ForegroundBackend | None = None
-    desktop_app = False
-    if service._foreground_eligible(status):
-        fg = service._foreground_backend()
-        fg_status = None if fg is None else await fg.status()
-        if fg_status == backends.STATUS_OK:
-            foreground = fg
-        desktop_app = fg_status == backends.STATUS_DESKTOP_SUPERVISED
-    return RestartCheck(backend=None, status=status, foreground=foreground, desktop_app=desktop_app)
 
 
 #: What :func:`facts` keeps of one check: (its manager, or ``None`` when manual; its
@@ -154,9 +107,16 @@ async def _cached_verdict() -> _Verdict:
 
 
 async def _verdict_read() -> _Verdict:
-    """One check for :func:`_cached_verdict`; one that raises is not kept."""
+    """One check, asked as the cutover asks it; one that raises is not kept."""
     global _VERDICT
-    check = await restart_check()
-    verdict = (check.manager, check.status, check.desktop_app)
+    svc = service._gateway_backend()
+    status = await service._live_user_unit_status()
+    check = await backends.restart_check(
+        svc,
+        status,
+        foreground_eligible=service._foreground_eligible,
+        foreground_backend=service._foreground_backend,
+    )
+    verdict = (check.manager, status, check.desktop_app)
     _VERDICT = (time.monotonic(), verdict)
     return verdict
