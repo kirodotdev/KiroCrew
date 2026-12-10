@@ -17753,7 +17753,8 @@
       },
       "promptInstructionsEditor": {
         "save": "সংরক্ষণ করো",
-        "reset_to_default": "ডিফল্টে ফেরাও",
+        "saved": "সংরক্ষিত",
+        "fill_with_default": "ডিফল্ট টেক্সট বসাও",
         "see_the_full_prompt": "পুরো প্রম্পট দেখো"
       },
       "postureDisclosure": {

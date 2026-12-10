@@ -18199,7 +18199,8 @@
       },
       "promptInstructionsEditor": {
         "save": "Salva",
-        "reset_to_default": "Ripristina predefinito",
+        "saved": "Salvato",
+        "fill_with_default": "Inserisci il testo predefinito",
         "see_the_full_prompt": "Vedi il prompt completo"
       },
       "postureDisclosure": {

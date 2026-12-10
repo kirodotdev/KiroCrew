@@ -112,7 +112,7 @@ describe('TitleInstructionsSetting', () => {
     fireEvent.change(input, { target: { value: 'Lead with the repo.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fill with default text' }))
     const saveButton = screen.getByRole('button', { name: 'Save' })
     await waitFor(() => expect(saveButton).toBeEnabled())
     fireEvent.click(saveButton)

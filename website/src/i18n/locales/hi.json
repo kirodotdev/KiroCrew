@@ -17753,7 +17753,8 @@
       },
       "promptInstructionsEditor": {
         "save": "सहेजो",
-        "reset_to_default": "डिफ़ॉल्ट पर रीसेट करो",
+        "saved": "सहेजा गया",
+        "fill_with_default": "डिफ़ॉल्ट टेक्स्ट भरो",
         "see_the_full_prompt": "पूरा प्रॉम्प्ट देखो"
       },
       "postureDisclosure": {

@@ -17307,7 +17307,8 @@
       },
       "promptInstructionsEditor": {
         "save": "保存",
-        "reset_to_default": "デフォルトに戻す",
+        "saved": "保存済み",
+        "fill_with_default": "デフォルトのテキストを入力",
         "see_the_full_prompt": "プロンプト全体を表示"
       },
       "postureDisclosure": {

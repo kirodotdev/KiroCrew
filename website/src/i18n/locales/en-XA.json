@@ -19141,7 +19141,8 @@
       },
       "promptInstructionsEditor": {
         "save": "[Şàṽè ······]",
-        "reset_to_default": "[Ŕèşèţ ţø ðèƒàùĺţ ··············]",
+        "saved": "[Şàṽèð ········]",
+        "fill_with_default": "[Ƒìĺĺ ẁìţĥ ðèƒàùĺţ ţèẋţ ···············]",
         "see_the_full_prompt": "[Şèè ţĥè ƒùĺĺ þŕøɱþţ ·················]"
       },
       "iMessagePanel": {

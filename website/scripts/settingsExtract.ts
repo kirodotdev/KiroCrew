@@ -402,7 +402,7 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
   // Prompt-instructions editor: the same composite contract, a text box with
-  // Save and Reset to default.
+  // Save and Fill with default text.
   PromptInstructionsEditor: 'input',
 }
 
