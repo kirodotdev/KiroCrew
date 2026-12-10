@@ -16,13 +16,14 @@ wrappers run, so every floor that walks nested payloads reads them too:
 Every reading only ADDS payloads, so it adds refusals and never an allow. Like ``eval``'s
 argument join, the cmd / PowerShell join is made at most once per call and not at all
 when *allow_join* is false, which keeps the payload walk linear (see
-``_nested_shell_payloads``). Each ``Start-Process`` reads only its own command and its
-payload holds no ``Start-Process``, so those payloads cannot chain either. A wrapper word
-that is a data consumer's argument (``echo cmd /c x``) is read as data.
+``_nested_shell_payloads``). Nested ``Start-Process`` levels share one forward scan;
+each emits only its own words, so launcher payloads cannot form shrinking chains.
+A wrapper word that is a data consumer's argument (``echo cmd /c x``) is read as data.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Callable
 
 _CMD_PROGRAMS = frozenset({"cmd"})
@@ -31,28 +32,61 @@ _START_PROCESS_PROGRAMS = frozenset({"start-process", "saps", "start"})
 _SCRIPT_PROGRAMS = frozenset({"script"})
 _WRAPPER_PROGRAMS = _CMD_PROGRAMS | _POWERSHELL_PROGRAMS | _SCRIPT_PROGRAMS
 
-# Start-Process parameters that name the program and its arguments.
-_FILE_PATH_PARAMS = ("filepath", "path", "pspath")
-_ARGUMENT_LIST_PARAMS = ("argumentlist", "args")
+# PowerShell 7 Start-Process and common parameters: aliases, takes a value.
+_START_PROCESS_PARAMS = {
+    "filepath": (("pspath", "path"), True),
+    "argumentlist": (("args",), True),
+    "credential": (("runas",), True),
+    "workingdirectory": ((), True),
+    "loaduserprofile": (("lup",), False),
+    "nonewwindow": (("nnw",), False),
+    "passthru": ((), False),
+    "redirectstandarderror": (("rse",), True),
+    "redirectstandardinput": (("rsi",), True),
+    "redirectstandardoutput": (("rso",), True),
+    "verb": ((), True),
+    "windowstyle": ((), True),
+    "wait": ((), False),
+    "usenewenvironment": ((), False),
+    "environment": ((), True),
+    "verbose": (("vb",), False),
+    "debug": (("db",), False),
+    "erroraction": (("ea",), True),
+    "warningaction": (("wa",), True),
+    "informationaction": (("infa",), True),
+    "progressaction": (("proga",), True),
+    "errorvariable": (("ev",), True),
+    "warningvariable": (("wv",), True),
+    "informationvariable": (("iv",), True),
+    "outvariable": (("ov",), True),
+    "outbuffer": (("ob",), True),
+    "pipelinevariable": (("pv",), True),
+    "whatif": (("wi",), False),
+    "confirm": (("cf",), False),
+}
 _START_PROCESS_WORDS = frozenset(
     name + suffix for name in _START_PROCESS_PROGRAMS for suffix in ("", ".exe", ".cmd", ".bat")
 )
-# Its switches, the PowerShell common switches included; every other parameter takes a
-# value. PowerShell refuses an unknown or ambiguous name, so such a line runs nothing,
-# and a parameter's exact name wins over a longer one it begins (``-Verb``, ``-Verbose``).
-_START_PROCESS_VALUE_PARAMS = frozenset({"verb"})
-_START_PROCESS_SWITCH_PARAMS = (
-    "confirm",
-    "debug",
-    "verbose",
-    "whatif",
-    "nonewwindow",
-    "passthru",
-    "wait",
-    "usenewenvironment",
-    "loaduserprofile",
-    "lup",
-)
+
+
+def _start_process_parameter(name: str) -> "tuple[str, bool]":
+    """Exact names/aliases win, then unique prefixes of names AND aliases.
+
+    Unknown/ambiguous names cannot run in PowerShell. Keep the discarded-value
+    reading: it preserves existing refusals without branching over invalid bindings.
+    """
+    for full, (aliases, takes_value) in _START_PROCESS_PARAMS.items():
+        if name == full or name in aliases:
+            return full, takes_value
+    matches = [
+        full
+        for full, (aliases, _) in _START_PROCESS_PARAMS.items()
+        if any(candidate.startswith(name) for candidate in (full, *aliases))
+    ]
+    if len(matches) == 1:
+        full = matches[0]
+        return full, _START_PROCESS_PARAMS[full][1]
+    return "", True
 
 
 def _ends_command(token: str) -> bool:
@@ -118,59 +152,116 @@ def _script_command_payload(token: str) -> "str | None":
     return cluster[at + 1 :]
 
 
-def _start_process_payload(
-    tokens: "list[str]", start: int, program_basename: "Callable[[str], str]"
-) -> "tuple[str, int]":
-    """The command line ``Start-Process`` at ``tokens[start - 1]`` runs, and the index
-    just past the command it reads.
+@dataclass
+class _StartProcessLevel:
+    program: list[str] = field(default_factory=list)
+    rest: list[str] = field(default_factory=list)
+    arguments: list[str] = field(default_factory=list)
+    # Split argument continuations retain their order only within this value token.
+    argument_end: int = -1
+    # Parameter and last word of its value; -1 takes the whole next token.
+    value: "tuple[str, int] | None" = None
 
-    The named program first, then the other words in order, then the argument list, its
-    commas read as word breaks. A parameter's value is the next word or the text after
-    its colon (``-FilePath:x``). Launcher-only parameters and their values are dropped;
-    switches take no next word. Positional words name the program then its arguments.
-    A ``Start-Process`` word is dropped too, so the payload holds no launcher of its own
-    and its frame adds no reading.
+
+def _start_process_payloads(
+    tokens: "list[str]", start: int, program_basename: "Callable[[str], str]", nest: bool
+) -> "tuple[list[str], int]":
+    """Read nested launchers in one forward pass, without copying ancestor suffixes.
+
+    With *nest* false a launcher word is dropped and its words stay in the enclosing
+    level: the flat reading, which keeps a launcher word that is only data (``-ArgumentList
+    x,start``) from splitting the program from its words. :func:`wrapper_payloads` takes
+    both readings, so each only adds payloads.
+
+    Each level owns disjoint words, emitted as program, positionals, then arguments.
+    A launcher opens a level rather than entering a payload for the walk to re-read;
+    a command terminator closes that level and resumes its parent. Split a value's
+    commas/spaces once. Parameters inside that value consume their own next word,
+    while an unsplit parameter's next token remains its complete value.
     """
-    program: list[str] = []
-    rest: list[str] = []
-    arguments: list[str] = []
+    levels = [_StartProcessLevel()]
+    payloads: list[str] = []
+
+    def finish() -> None:
+        level = levels.pop()
+        line = " ".join(level.program + level.rest + level.arguments)
+        if line:
+            payloads.append(line)
+
+    ordinal = 0
     i = start
     while i < len(tokens):
         token = tokens[i]
-        last = _ends_command(token)
-        word = token.rstrip(";&|") if last else token
-        name = _param_name(word.lower()) if word.startswith("-") else None
+        words = [part for atom in token.split() for part in atom.split(",")]
+        split_value = "," in token or any(char.isspace() for char in token)
         i += 1
-        if name is not None:
-            into = None
-            if any(full.startswith(name) for full in _FILE_PATH_PARAMS):
-                into = program
-            elif any(full.startswith(name) for full in _ARGUMENT_LIST_PARAMS):
-                into = arguments
-            _, colon, value = word.partition(":")
-            switch = (
-                into is None
-                and name not in _START_PROCESS_VALUE_PARAMS
-                and any(full.startswith(name) for full in _START_PROCESS_SWITCH_PARAMS)
+        first = ordinal
+        end = ordinal + len(words) - 1
+        for raw in words:
+            at = ordinal
+            ordinal += 1
+            raw = raw.strip("'\"")
+            level = levels[-1]
+            if level.value is not None and 0 <= level.value[1] < at:
+                level.value = None
+            name = _param_name(raw.lower()) if level.value is None and raw.startswith("-") else None
+            # Dequoting loses whether an operator was literal. Bound values and
+            # split value tokens cannot prove a command boundary; keep reading.
+            last = (
+                not split_value
+                and not (name is not None and ":" in raw)
+                and level.value is None
+                and _ends_command(raw)
             )
-            if not switch and not colon and not last and i < len(tokens):
-                last = _ends_command(tokens[i])
-                value = tokens[i].rstrip(";&|")
-                i += 1
-            if into is not None and value:
-                into.append(value.replace(",", " "))
-        elif word and program_basename(word) not in _START_PROCESS_PROGRAMS:
-            rest.append(word.replace(",", " "))
-        if last:
-            break
-    return (
-        " ".join(
-            word
-            for word in " ".join(program + rest + arguments).split()
-            if program_basename(word).lower() not in _START_PROCESS_WORDS
-        ),
-        i,
-    )
+            word = raw.rstrip(";&|").strip("'\"") if last else raw
+            if name is not None:
+                parameter, takes_value = _start_process_parameter(name)
+                _, colon, word = word.partition(":")
+                if takes_value:
+                    # Whole parameters bind the next token. Inside a split value,
+                    # bind one part, never the remaining comma run. A leading
+                    # colon parameter still owns its original token's value.
+                    bound = (
+                        (end if at == first else at) if colon else (-1 if first == end else at + 1)
+                    )
+                    level.value = (parameter, bound)
+                if colon and not word and takes_value:
+                    # ``-FilePath: x``: an empty colon binds the next word, read here as a
+                    # parameter instead when it is one, so a value never hides a name.
+                    after = at - first + 1
+                    nxt = words[after] if after < len(words) else "".join(tokens[i : i + 1])
+                    if not nxt.strip("'\"").startswith("-"):
+                        level.value = (parameter, -1 if first == end else at + 1)
+                if not colon or not takes_value:
+                    word = ""
+            if word:
+                if level.value is None:
+                    into: list[str] | None = (
+                        level.arguments if at <= level.argument_end else level.rest
+                    )
+                else:
+                    parameter, bound = level.value
+                    if bound < 0:
+                        level.value = (parameter, end)
+                    if parameter == "argumentlist":
+                        level.argument_end = end
+                    into = (
+                        level.program
+                        if parameter == "filepath"
+                        else level.arguments if parameter == "argumentlist" else None
+                    )
+                if into is not None:
+                    if program_basename(word).lower() not in _START_PROCESS_WORDS:
+                        into.append(word)
+                    elif nest:
+                        levels.append(_StartProcessLevel())
+            if last:
+                finish()
+                if not levels:
+                    return payloads, i
+    while levels:
+        finish()
+    return payloads, i
 
 
 def wrapper_payloads(
@@ -200,15 +291,19 @@ def wrapper_payloads(
     armed: "str | None" = None
     skip_to = 0
     for i, token in enumerate(tokens):
-        if i < skip_to:
-            continue
         base = program_basename(token)
         base = base[:-4] if base.endswith((".exe", ".cmd", ".bat")) else base
-        if base in _START_PROCESS_PROGRAMS and not is_data_word(i):
+        # A launcher inside a command already read opened its own level there; every
+        # other wrapper is still read, since that reading cannot prove where it ended.
+        if base in _START_PROCESS_PROGRAMS and i >= skip_to and not is_data_word(i):
             armed = None
-            # Each launcher's own command, in any frame: its payload holds no launcher.
-            line, skip_to = _start_process_payload(tokens, i + 1, program_basename)
-            _add_joined(line)
+            # The nested and the flat reading; neither payload holds a launcher word.
+            nested, skip_to = _start_process_payloads(tokens, i + 1, program_basename, True)
+            flat, flat_end = _start_process_payloads(tokens, i + 1, program_basename, False)
+            skip_to = max(skip_to, flat_end)
+            seen = set(nested)
+            for line in nested + [line for line in flat if line not in seen]:
+                _add_joined(line)
             continue
         if base in _WRAPPER_PROGRAMS and not is_data_word(i):
             armed = base
