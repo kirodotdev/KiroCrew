@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -678,17 +679,21 @@ async def test_a_call_past_its_time_is_unreachable_and_frees_its_slot(
 async def test_an_unreachable_vendor_names_only_the_error_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(connection_mcp, "resolve_proxy", lambda _url: None)
-    # A port nothing listens on: bound and released, so the connect is refused.
-    server = TestServer(web.Application())
-    await server.start_server()
-    url = str(server.make_url("/mcp"))
-    await server.close()
+    url = "https://mcp.vendor.invalid/v1/mcp"
     monkeypatch.setattr(connection_calls, "mcp_endpoint", lambda _slug: url)
+    # The refused connect is modelled at the client seam, so no host's loopback decides it.
+    key = SimpleNamespace(host="mcp.vendor.invalid", port=443, ssl=True)
+    refused = aiohttp.ClientConnectorError(key, ConnectionRefusedError(111, f"refused {url}"))
+
+    async def post(_self: Any, _body: dict[str, Any]) -> Any:
+        raise refused
+
+    monkeypatch.setattr(connection_mcp._Session, "_post", post)
     with pytest.raises(connection_calls.ConnectionCallError) as err:
         await _call()
     assert (err.value.status, err.value.code) == (502, "connection_unreachable")
-    assert url not in err.value.message
+    assert "ClientConnectorError" in err.value.message
+    assert url not in err.value.message and "mcp.vendor.invalid" not in err.value.message
 
 
 @pytest.mark.asyncio
@@ -833,7 +838,14 @@ async def test_the_route_refuses_a_large_or_bad_body_before_sending(
     big = b"{" + b" " * connection_calls.MAX_REQUEST_BYTES + b"}"
     resp = await client.post(_PATH, data=big, headers=headers)
     assert resp.status == 413
-    for bad in (b"[1]", b"{}", b'{"tool": 3}', b'{"tool": "getJiraIssue", "arguments": []}'):
+    for bad in (
+        b"",
+        b"null",
+        b"[1]",
+        b"{}",
+        b'{"tool": 3}',
+        b'{"tool": "getJiraIssue", "arguments": []}',
+    ):
         resp = await client.post(_PATH, data=bad, headers=headers)
         assert resp.status == 400 and (await resp.json())["code"] == "invalid_json", bad
     resp = await client.post(_PATH, data=b"[" * 200_000, headers=headers)
