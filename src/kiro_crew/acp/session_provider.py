@@ -681,7 +681,21 @@ class AcpSessionProvider(LLMProvider):
             await self.release_runtime_lease()
             killed = False
             try:
-                if self.memory_mode != "persistent":
+                if self.memory_mode != "persistent" and (
+                    await _handle_lifecycle.leave_record_to_sweep(
+                        self._runtime, getattr(self._handle, "session_id", None)
+                    )
+                ):
+                    # The record's delete is stored for the sweep, so the runtime is
+                    # killed first rather than cutting a delete off mid-scan; the
+                    # destroy then sends nothing to the dead runtime.
+                    try:
+                        await self._runtime.kill(
+                            expected=True, reason="provider shutdown (non-persistent)"
+                        )
+                    finally:
+                        await self._handle.destroy()
+                elif self.memory_mode != "persistent":
                     try:
                         await self._handle.destroy()
                     finally:

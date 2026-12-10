@@ -460,6 +460,27 @@ def _teardown_deletes_record(backend: object) -> bool:
         return False
 
 
+async def leave_record_to_sweep(runtime: Any, session_id: object) -> bool:
+    """Schedule *session_id*'s record delete due now in ``released_sessions``.
+
+    For a disposable session whose owning provider is about to kill *runtime*:
+    on KAS the teardown verb deletes the record by scanning the engine's whole
+    store, which can outlast the teardown timeout and is then cut off by the
+    kill. Returns True once the entry is stored, so the provider can kill first.
+    False, with nothing written, on a host whose teardown keeps the record, in a
+    process the sandbox launched (``released-sessions/`` is masked there), or
+    when the entry cannot be stored; the caller then sends the delete before
+    the kill.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    if not _teardown_deletes_record(getattr(runtime, "acp_backend", None)):
+        return False
+    from kiro_crew.kas_record_retirement import _schedule
+
+    return bool(await drained_to_thread(functools.partial(_schedule, session_id, delay_secs=0.0)))
+
+
 async def delete_native_record(runtime: Any, session_id: str) -> None:
     """Delete *session_id*'s native record from the store of the host it ran on.
 
