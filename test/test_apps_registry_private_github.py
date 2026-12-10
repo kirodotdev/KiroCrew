@@ -171,6 +171,7 @@ async def test_first_network_attempt_pins_the_classifier_locale(
         ("https://github.com/acme/private-apps", "acme/private-apps"),
         ("https://github.com/acme/private-apps/", "acme/private-apps"),
         ("https://github.com/a-b/x.y_z", "a-b/x.y_z"),
+        ("https://github.com/jdoe_acme/my-app-registry.git", "jdoe_acme/my-app-registry"),
     ],
 )
 def test_a_plain_github_https_url_names_its_repository(url: str, repo: str) -> None:
@@ -186,6 +187,13 @@ def test_a_plain_github_https_url_names_its_repository(url: str, repo: str) -> N
         "https://github.com/acme/apps|sh",
         "https://github.com/acme/apps\nx",
         "https://github.com/-acme/apps",
+        "https://github.com/-x/apps",
+        "https://github.com/_leading/apps",
+        "https://github.com/a__b/apps",
+        "https://github.com/a_b_c/apps",
+        "https://github.com/jdoe_/apps",
+        "https://github.com/" + "a" * 40 + "/apps",
+        "https://github.com/jdoe_" + "a" * 21 + "/apps",
         "https://github.com/acme/..",
         "https://github.com/acme/apps/tree/main",
         "https://user:pw@github.com/acme/apps",
