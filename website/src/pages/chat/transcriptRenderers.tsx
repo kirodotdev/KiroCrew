@@ -58,7 +58,7 @@ import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
 import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
-import { REASONING_ROLES, hasReasoningContent } from './groupDisplayItems'
+import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
@@ -449,6 +449,18 @@ function lastErrorIndex(messages: readonly ChatMessage[]): number {
   return -1
 }
 
+/** True when no row after `index` starts a new run turn (`opensRunTurn`: a
+ *  typed prompt, a nudge, a sub-agent completion, or an inject that dispatched
+ *  a turn of its own such as a cron delivery), so the row belongs to the
+ *  transcript's last turn. A turn's reasoning bursts render as one block
+ *  (TurnBlock's merge), so while that turn runs its block can still grow. */
+function inLastTurn(messages: readonly ChatMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    if (opensRunTurn(messages[i])) return false
+  }
+  return true
+}
+
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
@@ -681,7 +693,7 @@ export function createTranscriptRenderers(
       // reasoning predicate (see groupDisplayItems.ts) so this surface can
       // never drift from ChatPage's renderer or the gate→fold pipeline.
       roles: [...REASONING_ROLES],
-      render: (m, ctx) => (hasReasoningContent(m) ? ctx.row(<ThinkingBlock content={m.content} disclosureKey={ctx.key} />) : null),
+      render: (m, ctx) => (hasReasoningContent(m) ? ctx.row(<ThinkingBlock content={m.content} disclosureKey={ctx.key} live={ctx.running && inLastTurn(ctx.messages, ctx.index)} />) : null),
     },
     {
       // Same card and the same record check as the default (lib/fileRecord.ts);
