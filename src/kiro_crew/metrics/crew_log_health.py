@@ -487,11 +487,17 @@ def register_crew_log_health_instruments(meter: "Meter") -> None:
     newer consent superseded it. A registration that cleared this module's state
     would let that discarded build zero the totals of the provider still serving,
     which both loses the losses already accrued and makes the series go
-    backwards. The baseline is taken instead by the first COLLECTION of the
-    process, which is what keeps losses accrued before telemetry was enabled out
-    of the stream. Its callback runs only when a reader collects, on that
-    reader's own ticker thread -- no sampler of ours, no work at rest, and
-    nothing on the crew log's append thread.
+    backwards. The baseline is taken instead by the FIRST registration of the
+    process, which folds one reading through :func:`write_lost_totals`: its
+    first accrual of a cause is the baseline, and a later registration only
+    folds growth the next collection would fold anyway. That keeps losses
+    accrued before telemetry was first enabled in this process out of the
+    stream, while a loss after it still counts when it lands before the
+    reader's first collection. That one read runs on the registering thread,
+    under the provider's lock when the first synchronous build registers (see
+    :func:`write_lost_totals` for the lock order); after it the callback runs
+    only when a reader collects, on that reader's own ticker thread -- no
+    sampler of ours and no work at rest.
 
     The two synchronous counters (:func:`savepoint_write`,
     :func:`bus_subscriber_error`) are NOT registered here -- the recorder facade
@@ -528,6 +534,10 @@ def register_crew_log_health_instruments(meter: "Meter") -> None:
                 "Absent when this process built no writer"
             ),
         )
+        try:
+            write_lost_totals()  # the baselines, taken as telemetry comes on
+        except Exception:  # noqa: BLE001 - a failed read must not lose the gauge
+            logger.debug("crew log loss baseline unreadable", exc_info=True)
         meter.create_observable_gauge(
             name=WRITE_LOST,
             unit="1",
@@ -768,8 +778,9 @@ def _count(name: str, attrs: "Attributes") -> None:
 #: two collections can overlap.
 _lost_guard = threading.Lock()
 #: Per cause, the last raw reading taken from the owning subsystem. ``None``
-#: until the first collection, which is the BASELINE: losses a process accrued
-#: before telemetry was enabled are not this metric's to report.
+#: until the first live registration (or, with none, the first collection) takes
+#: the BASELINE: losses a process accrued before telemetry was enabled are not
+#: this metric's to report.
 _lost_seen: "dict[str, int]" = {}
 #: Per cause, the monotonic total this module has accumulated from the deltas it
 #: read. In memory only, so a restart starts again at zero and no loss counted
@@ -834,8 +845,9 @@ def _accrue(cause: str, current: int) -> int:
     seen = _lost_seen.get(cause)
     _lost_seen[cause] = current
     if seen is None:
-        # First collection: adopt the reading as the baseline. Losses from before
-        # telemetry was enabled are not reported -- see the module docstring.
+        # No registration took a baseline (its read failed, or a caller collects
+        # without registering): adopt this reading as one, so no loss up to this
+        # first collection is reported on this path -- see the module docstring.
         return _lost_total.setdefault(cause, 0)
     total = _lost_total.get(cause, 0) + max(current - seen, 0)
     _lost_total[cause] = total
@@ -854,7 +866,11 @@ def write_lost_totals() -> "dict[str, int]":
     that went backwards and then forwards again: the same loss is then added
     twice. The read is three O(1) counter reads, so holding the lock across it
     costs nothing, and no path takes this lock while holding the writer's or the
-    fold queue's, so it cannot deadlock against them.
+    fold queue's, so it cannot deadlock against them. Registration also calls it
+    once, inside the provider's lock on the first synchronous build (provider
+    lock, then this one, then the writer's or the fold queue's), so that holds
+    only while no path holding the writer's or the fold queue's lock builds the
+    recorder; none does, since a writer job runs outside the writer's lock.
 
     Public so a test can assert the accrual without an OTEL reader, and so the
     callback below is one line over it.
