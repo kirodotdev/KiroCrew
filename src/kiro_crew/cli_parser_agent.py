@@ -1404,6 +1404,7 @@ def register_trace_parser(sub: _Commands) -> None:
         "trace",
         epilog="""
 Examples:
+  kirocrew trace list --limit 5
   kirocrew trace show 3f2a9c1e5b7d4a6c8e0f1a2b3c4d5e6f
   kirocrew trace show <session key>
 """,
@@ -1422,6 +1423,19 @@ Examples:
     trace_show.add_argument(
         "key", help="A turn id, a session key or id, an ACP session id or a trace id"
     )
+    trace_list = trace_sub.add_parser(
+        "list",
+        help="List recent traces, newest first",
+        description=(
+            "Read the same span files as trace show and print one row per trace: its "
+            "start, duration, span count, trace id and root span name, with ! when a "
+            "span failed. Reads files only."
+        ),
+    )
+    trace_list.add_argument(
+        "--limit", type=positive_int, default=20, help="How many to list (default: 20)"
+    )
+    trace_list.add_argument("--json", action="store_true", help="Print the rows as JSON")
 
 
 def register_workspace_parser(sub: _Commands) -> None:
