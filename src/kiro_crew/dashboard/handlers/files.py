@@ -233,6 +233,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _classify_request_paths,
     _file_write_blocking,
     _is_live_memory_store_file,
+    _is_process_file,
     _open_checked,
     _open_checked_file,
     _open_rb_nofollow,

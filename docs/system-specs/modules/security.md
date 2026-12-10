@@ -8217,7 +8217,16 @@ with `X-Content-Type-Options: nosniff`. Every request passes the owner-only gate
 the `O_NOFOLLOW` open, at any size: a `.env` or credential path is refused
 whatever the file weighs and whatever the query says. The route does not scan
 content: it is owner-only, so the reader is the person whose machine holds the
-file.
+file. A file inside a `/proc/<pid>` folder on Linux is refused as
+`sensitive_path` too (`pinned_io._is_process_file`): it is a running process's
+state, and the gateway's own `environ` holds what the `.env` refusal keeps out of
+the file API once an in-app restart has re-executed it. The check reads the
+opened descriptor's own path, which the kernel gives in numbered form whatever
+`self`, thread or link spelling led there, so `/proc/mounts` and `/proc/net`
+(links into `/proc/self`) are refused too, while `/proc/cpuinfo` and
+`/proc/meminfo` stay readable. The shared open prefix applies it, so every reader
+on that prefix refuses it, and `/api/file-watch` checks before it streams and on
+every read. Pinned by `test_file_api_process_files.py`.
 
 - **Up to `_DOWNLOAD_SCAN_MAX_BYTES` (50 MB, the upload cap):** the file is read
   whole from the open descriptor and sent. A file that grows past the threshold

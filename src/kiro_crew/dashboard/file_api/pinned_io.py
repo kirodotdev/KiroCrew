@@ -99,6 +99,20 @@ def _is_live_memory_store_file(path: str) -> bool:
     return False
 
 
+def _is_process_file(fd: int, path: str) -> bool:
+    """Whether the open *fd* is a file in a ``/proc/<pid>`` folder: a process's state, not a document.
+
+    ``environ`` there is the gateway's environment, which an in-app restart fills with
+    the ``.env`` lines this API refuses. Judged on the descriptor's own path, which the
+    kernel gives in numbered form whatever spelling or link led there (``/proc/mounts``
+    is ``/proc/<pid>/mounts`` too); *path* stands in when that cannot be read.
+    """
+    if not platform_compat.IS_LINUX:
+        return False
+    parts = (pinned_fs.fd_real_path(fd) or path).split("/", 3)
+    return len(parts) == 4 and parts[0] == "" and parts[1] == "proc" and parts[2].isdigit()
+
+
 class _TextRead(NamedTuple):
     """The outcome of one :func:`_read_request_path` transaction.
 
@@ -249,6 +263,7 @@ def _open_checked_file(
 
     validate -> sensitive-path check (the floor, and the live memory store files
     of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow`` ->
+    :func:`_is_process_file` on that descriptor ->
     fstat (cap enforced only when *fstat_cap* is passed), then RETURNS the
     checked open file object. What happens to the bytes afterwards is
     per-endpoint POLICY and stays with the caller: the whole-read envelope
@@ -321,6 +336,9 @@ def _open_checked_file(
             # onto an outcome, and SEL records outcome, not cause.
             logger.exception("%s open failed for %s", tool_name, path)
         return _OpenDenied("read_failed", path)
+    if _is_process_file(fd, path):
+        os.close(fd)
+        return _OpenDenied("sensitive_path", path)
     fobj = os.fdopen(fd, "rb")
     try:
         # fstat is authoritative for THIS fd; a file that grows afterwards

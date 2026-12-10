@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         ValidationError,
         _CheckedFile,
         _is_live_memory_store_file,
+        _is_process_file,
         _open_checked_file,
         _open_refusal,
         _OpenDenied,
@@ -81,13 +82,29 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
             session_key="dashboard", tool_name="file_watch", outcome="not_found", resources=path
         )
         return web.json_response({"error": "not found"}, status=404)
-    # Refused as in the open prefix the other readers share: every poll below opens
-    # and closes the file, which would drop the memory store's locks on it.
+
+    def _refused(p: str) -> bool:
+        if _is_live_memory_store_file(p):
+            return True
+        if not platform_compat.IS_LINUX:  # the only system with process files
+            return False
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:  # cannot be opened now: every poll below checks again
+            return False
+        try:
+            return _is_process_file(fd, p)
+        finally:
+            os.close(fd)
+
+    # Refused as in the open prefix the other readers share: a process file streams
+    # that process's state, and every poll below opens and closes the file, which
+    # would drop the memory store's locks on it.
     try:
-        live_store_file = await _run_path_probe(_is_live_memory_store_file, path)
+        refused = await _run_path_probe(_refused, path)
     except _PathProbeBusy:
         return _probe_busy_response(resource=path, tool_name="file_watch")
-    if live_store_file:
+    if refused:
         return _open_refusal(_OpenDenied("sensitive_path", path), tool_name="file_watch").response
 
     _sel().log_tool_invocation(
@@ -111,12 +128,13 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
     last_mtime: float = 0.0
     last_content = ""
 
-    def _read_file(p: str, cap: int) -> str:
+    def _read_file(p: str, cap: int) -> str | None:
+        """The file's text, or ``None`` for a process file (see ``_is_process_file``)."""
         # Not the builtin open: on Windows that is the CRT open, which grants no
         # delete sharing, so it fails while Word or Excel holds the file.
         fd = platform_compat.open_file_for_shared_read(p)
         with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
-            return f.read(cap)
+            return None if _is_process_file(fd, p) else f.read(cap)
 
     try:
         await resp.prepare(request)
@@ -156,6 +174,14 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
                     break
                 try:
                     content = await asyncio.to_thread(_read_file, current_resolved, read_cap)
+                    if content is None:  # a link changed since the check above
+                        _sel().log_tool_invocation(
+                            session_key="dashboard",
+                            tool_name="file_watch",
+                            outcome="denied",
+                            resources=path,
+                        )
+                        break
                     # A read that filled the cap saw only the head of the file,
                     # so an equal head says nothing about the rest: a write past
                     # the cut changes the mtime and nothing this read can see.
