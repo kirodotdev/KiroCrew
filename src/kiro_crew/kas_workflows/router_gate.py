@@ -380,15 +380,19 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     chat with no reader, or a reader that raises, counts as channel content's.
     """
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
-    reader = self._slot_turn_channel.get(slot_key) if slot_key else None
-    try:
-        from_channel = True if reader is None else reader() is not False
-    except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
-        logger.debug("chat turn's channel content unreadable for %s", slot_key, exc_info=True)
-        from_channel = True
-    _note_run_origin(self, workflow_id, from_channel=from_channel)
+    _note_run_origin(self, workflow_id, from_channel=_turn_from_channel(self, slot_key))
     if slot_key and _card_turn_runs(self, slot_key):
         _stop_card_run(self, workflow_id)
+
+
+def _turn_from_channel(self: KasWorkflowRouter, slot_key: str | None) -> bool:
+    """Whether channel content reached *slot_key*'s running turn; True when it cannot be read."""
+    reader = self._slot_turn_channel.get(slot_key) if slot_key else None
+    try:
+        return True if reader is None else reader() is not False
+    except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
+        logger.debug("chat turn's channel content unreadable for %s", slot_key, exc_info=True)
+        return True
 
 
 #: The security log's reason for a refused request of a run a card's turn started.
@@ -445,13 +449,13 @@ def _stop_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
     self._card_runs[workflow_id] = False
     while len(self._card_runs) > MAX_ROUTED_RUNS:
         self._card_runs.pop(next(iter(self._card_runs)))
-    logger.warning("stopping KAS workflow %s: started by a Dashboard card's turn", workflow_id)
 
 
 def _send_card_stop(self: KasWorkflowRouter, workflow_id: str) -> None:
     """Send the stop a kept card run is owed, once, after a notification routed it."""
     if self._card_runs.get(workflow_id) is False and workflow_id in self._run_runtime:
         self._card_runs[workflow_id] = True
+        logger.warning("stopping KAS workflow %s: started by a Dashboard card's turn", workflow_id)
         self._spawn(_cancel_card_run(self, workflow_id))
 
 
@@ -462,26 +466,44 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     session before the run's ``run_start``, and the router reads that frame before the
     chat's turn does. So a runs list read in between, the card's turn ending before
     ``run_start`` is read, or a mirror full of live runs does not hide the run. A call
-    of another turn of the chat is read while no card mark is set.
+    of another turn of the chat is read while no card mark is set, and a run the
+    mirror holds under another session is another chat's, left alone. A call whose
+    first frame (``tool_call``) was read with no card mark stays that turn's when its
+    completion is read during a card's turn: its run's origin is kept from that turn,
+    so the run's first sight does not stop it either.
     """
     from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
+    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 
     slot_key = self._parent_slot.get(session_id)
     if slot_key is None or not isinstance(update, Mapping):
         return
-    if update.get("sessionUpdate") != "tool_call_update" or update.get("status") != "completed":
-        return
+    kind, call_id = update.get("sessionUpdate"), update.get("toolCallId")
     called, result = update.get("rawInput"), update.get("rawOutput")
-    if not isinstance(called, Mapping) or not isinstance(result, Mapping):
-        return
     # run_workflow's two forms. update_workflow also takes a workflowPrompt, but names
     # the run it changes, as every other workflow tool of Kiro Agent does.
-    if called.get("workflowId") is not None or (
-        called.get("workflowPath") is None and called.get("workflowPrompt") is None
-    ):
+    if not isinstance(called, Mapping) or called.get("workflowId") is not None:
         return
-    workflow_id = wire.as_str(result.get("workflowId"))
-    if workflow_id and len(workflow_id) <= MAX_RUN_ID_CHARS and _card_turn_runs(self, slot_key):
+    if called.get("workflowPath") is None and called.get("workflowPrompt") is None:
+        return
+    call_id = call_id if isinstance(call_id, str) else None
+    if kind == "tool_call":
+        if call_id is not None and not _card_turn_runs(self, slot_key):
+            self._person_calls[call_id] = _turn_from_channel(self, slot_key)
+            while len(self._person_calls) > MAX_ROUTED_RUNS:
+                self._person_calls.pop(next(iter(self._person_calls)))
+        return
+    if kind != "tool_call_update" or update.get("status") != "completed":
+        return
+    workflow_id = wire.as_str(result.get("workflowId")) if isinstance(result, Mapping) else None
+    if not workflow_id or len(workflow_id) > MAX_RUN_ID_CHARS:
+        return
+    if self.mirror.parent_of(workflow_id) not in (None, session_id):
+        return
+    from_channel = self._person_calls.pop(call_id, None) if call_id is not None else None
+    if from_channel is not None:
+        _note_run_origin(self, workflow_id, from_channel=from_channel)
+    elif _card_turn_runs(self, slot_key):
         _stop_card_run(self, workflow_id)
         _send_card_stop(self, workflow_id)
 

@@ -291,6 +291,9 @@ class KasWorkflowRouter:
         #: Runs a Dashboard card's turn started, to whether their stop was sent; their
         #: steps' requests are refused (``router_gate._stop_card_run``).
         self._card_runs: dict[str, bool] = {}
+        #: ``run_workflow`` calls whose first frame was read with no card mark, to that
+        #: turn's channel origin (``router_gate._note_card_run_call``).
+        self._person_calls: dict[str, bool] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).

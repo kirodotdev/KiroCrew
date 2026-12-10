@@ -45,6 +45,10 @@ The switch is read again once the tool gate returns, before a grant, an approval
 mode or a hold, so a request whose PreToolUse hooks were running when it went off
 is refused too. A person's allow or the mode sweep that passed its own switch check
 and then reads the switch off in its re-check rejects the held request.
+The read after the gate narrows the window and does not close it: after a request's
+last switch read, the name-grant check and the audit write are still awaited (for
+the mode sweep, the input screen and the gate too), and a switch turned off then
+does not stop its answer.
 
 ## Modules
 
@@ -230,18 +234,33 @@ Every run has a visible parent, the chat it belongs to:
   is: a run recovered after a gateway restart has none.
   A run is also kept as a card's when the chat's session reports a completed
   `run_workflow` call naming it while a card's turn runs
-  (`router_gate._note_card_run_call`). Kiro Agent sends that frame before
+  (`router_gate._note_card_run_call`), unless the mirror holds that run under
+  another session, which leaves another chat's run alone. Kiro Agent sends that frame before
   `run_start`, so a runs list read in between, the card's turn ending before
   `run_start` is read, or a mirror full of live runs does not hide the run; its
   stop is sent once a notification routes it (`router_gate._send_card_stop`). A run
   with neither sighting, such as a person's run Kiro Agent resumes during a card's
   turn, is not stopped, and neither is one whose card's turn a Stop ended before the
-  router read that call's frame. The observe turn for such a run's end is a card's
+  router read that call's frame, nor one the turn Kiro Agent wakes for a card run's
+  end starts before the observe turn reading it has entered the card mark.
+  A call whose first frame (`tool_call`) was read
+  while no card's turn ran stays that turn's: its run is not stopped when the
+  call's completion or the run's `run_start` is read during a later card's turn.
+  A call whose first frame is itself read during a card's turn is taken for that
+  turn's, which a person's call can be when a Stop's cancel goes unanswered past
+  its grace: the person's turn then ends while Kiro Agent goes on
+  (`session_handle_dispatch`). The observe turn for a card run's end is a card's
   turn (`router.observe_from_card`; the dashboard's starter runs it with the card
   mark): its calls get no approval the card's own turn would not, and a run its
-  model starts is stopped the same way.
+  model starts is stopped the same way. Its row carries the card mark
+  (`card_send.CARD_ORIGIN_META_KEY`), so a person's Continue after it is a card's
+  turn too.
+  The observe turn for a waking note of a card run's step is a card's turn as well.
+  A card run's end or note that arrives while the chat runs a turn gets no observe
+  turn: Kiro Agent folds it into that turn, which keeps its own origin.
   A person's Run again, Retry or Resume of a run stopped as a card's keeps every
-  request of its steps refused, with no second stop sent.
+  request of its steps refused, with no second stop sent, and its next end is read
+  by a card's turn as well.
   A local app grant's turn holds the same mark as a Dashboard card's
   (`chat_runner`'s card mark), so a run it starts is stopped with the same row.
 - **Observe.** When a run ends, KAS wakes its parent with a model turn no client

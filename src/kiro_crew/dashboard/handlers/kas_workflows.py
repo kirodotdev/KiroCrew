@@ -364,11 +364,17 @@ def observe_turn_starter(state: Any) -> Any:
 
         run, meta = _run_chat, _marker_queue_meta()
         router = getattr(router_mod, "_ROUTER", None)
-        if router is not None and router.observe_from_card(message):
+        card = router is not None and router.observe_from_card(message)
+        if card:
             # A Dashboard card's turn started the run: its end is read as a card's turn.
             run = functools.partial(_run_chat, _card_origin=True)
             meta[CARD_ORIGIN_META_KEY] = True
         started = bool(slot.enqueue_or_run_prompt(message, run, state, extra_meta=meta))
+        if started and card:
+            # Started at once, so no queue entry carries the mark: the row it appended
+            # does, as a card's own row does, so a Continue after the turn is a card's.
+            row = next(r for r in reversed(slot.messages) if r.get("role") == "user")
+            row.setdefault("meta", {})[CARD_ORIGIN_META_KEY] = True
         state.push_slots_update()
         return started
 

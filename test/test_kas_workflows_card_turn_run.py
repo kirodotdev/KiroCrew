@@ -41,17 +41,22 @@ async def _no_name_refusal(_command):
     return None
 
 
-def _router(rows: list):
-    """Chat ``chat-1`` under Trust, named by a turn with the dashboard's card reader."""
-    router = make_router(gate=_gate_passes, name_grant=_no_name_refusal, audit=lambda **_kw: None)
-    name_chat_session(router)
+def _chat(router, slot: str, session: str) -> None:
+    """Chat *slot* on *session* under Trust, named by a turn with the dashboard's card reader."""
+    name_chat_session(router, slot, session)
     router.note_chat_session(
-        "chat-1",
+        slot,
         None,
         lambda _from_channel: ("trust", "trust"),
-        identity=lambda: ("", "", "dashboard:chat-1"),
-        card_turn=_kas_card_turn_reader(SimpleNamespace(key="chat-1", linked_session_key="")),
+        identity=lambda: ("", "", f"dashboard:{slot}"),
+        card_turn=_kas_card_turn_reader(SimpleNamespace(key=slot, linked_session_key="")),
     )
+
+
+def _router(rows: list):
+    """Chat ``chat-1`` on ``acp-parent`` (:func:`_chat`), its run end rows kept in *rows*."""
+    router = make_router(gate=_gate_passes, name_grant=_no_name_refusal, audit=lambda **_kw: None)
+    _chat(router, "chat-1", "acp-parent")
     router.set_dashboard_hooks(
         DashboardHooks(append_marker=lambda _s, content, meta: bool(rows.append((content, meta))))
     )
@@ -62,7 +67,7 @@ def _cancels(rt: FakeRuntime) -> list[str]:
     return [m for m, _p in rt.calls if m == wire.METHOD_CANCEL]
 
 
-def _run_workflow_called(sink) -> None:
+def _run_workflow_called(sink, workflow_id: str = "w0") -> None:
     """Chat-1's ``run_workflow`` call completing, as Kiro Agent reports it before ``run_start``."""
     update = {
         "sessionUpdate": "tool_call_update",
@@ -70,7 +75,19 @@ def _run_workflow_called(sink) -> None:
         "status": "completed",
         "title": "Run Workflow",
         "rawInput": {"inputs": {}, "workflowPath": "/notes/count-notes.workflow.json"},
-        "rawOutput": {"status": "running", "workflowId": "w0"},
+        "rawOutput": {"status": "running", "workflowId": workflow_id},
+    }
+    sink.on_watched_notification("session/update", {"sessionId": "acp-parent", "update": update})
+
+
+def _run_workflow_begun(sink) -> None:
+    """The first frame of chat-1's ``run_workflow`` call, as Kiro Agent sends it."""
+    update = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-run",
+        "status": "in_progress",
+        "title": "Run Workflow",
+        "rawInput": {"inputs": {}, "workflowPath": "/notes/count-notes.workflow.json"},
     }
     sink.on_watched_notification("session/update", {"sessionId": "acp-parent", "update": update})
 
@@ -165,6 +182,97 @@ async def test_a_run_whose_run_start_is_read_after_its_turn_ended(card):
 
     # Then: only the card's run is stopped and its step refused
     assert (_cancels(rt), _sent(rt)) == (([wire.METHOD_CANCEL], ["no"]) if card else ([], ["yes"]))
+
+
+@pytest.mark.parametrize(
+    "read_in_card_turn",
+    [{"completed", "run_start"}, {"run_start"}, {"begun", "completed", "run_start"}],
+    ids=["persons-call-completed-late", "persons-run-start-late", "cards-call"],
+)
+async def test_a_call_is_the_turns_its_first_frame_is_read_in(read_in_card_turn):
+    # Given: chat-1's run_workflow call, whose frames are read in order: its first
+    # frame, its completion naming run w0, and w0's run_start
+    router = _router([])
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    frames = {
+        "begun": lambda: _run_workflow_begun(sink),
+        "completed": lambda: _run_workflow_called(sink),
+        "run_start": lambda: sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START)),
+    }
+
+    # When: the frames named are read during a card's turn, the ones before them during
+    # a person's turn that ended first; then w0's step asks
+    for name, read in frames.items():
+        with (
+            card_send.card_turn("dashboard:chat-1") if name in read_in_card_turn else nullcontext()
+        ):
+            read()
+    await _step_asks(router, rt, sink)
+
+    # Then: only a call whose first frame was read during the card's turn is the card's:
+    # its run is stopped and its step refused
+    card = "begun" in read_in_card_turn
+    assert (_cancels(rt), _sent(rt)) == (([wire.METHOD_CANCEL], ["no"]) if card else ([], ["yes"]))
+
+
+async def test_a_replay_of_a_past_call_during_a_card_turn_keeps_nothing():
+    # Given: run w0, which a person's turn of chat-1 started, working
+    router = _router([])
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    _run_workflow_begun(sink)
+    _run_workflow_called(sink)
+    sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+
+    # When: a card's turn loads chat-1's session, and Kiro Agent replays that call as
+    # session/load does: a tool_call with its input, then a tool_call_update with the
+    # stored result text and no input; then w0's step asks
+    replayed = [
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-run",
+            "status": "completed",
+            "title": "Run Workflow",
+            "rawInput": {"inputs": {}, "workflowPath": "/notes/count-notes.workflow.json"},
+        },
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-run",
+            "status": "completed",
+            "rawOutput": "Workflow 'w0' started successfully. Status: running.",
+        },
+    ]
+    with card_send.card_turn("dashboard:chat-1"):
+        for update in replayed:
+            sink.on_watched_notification(
+                "session/update", {"sessionId": "acp-parent", "update": update}
+            )
+        await _step_asks(router, rt, sink)
+
+    # Then: the person's run is not stopped, and chat-1's Trust approves its step
+    assert (_cancels(rt), _sent(rt)) == ([], ["yes"])
+
+
+async def test_a_card_turns_call_naming_another_chats_run_leaves_that_run_alone():
+    # Given: a person's run w2 working in chat-2, and a card's turn on chat-1
+    router = _router([])
+    _chat(router, "chat-2", "acp-2")
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": "w2", "parentSessionId": "acp-2"})
+
+    # When: chat-1's session reports a completed call of run_workflow's shape naming
+    # w2, and w2's step asks
+    with card_send.card_turn("dashboard:chat-1"):
+        _run_workflow_called(sink, "w2")
+        step = {**_STEP_START, "workflowId": "w2", "parentSessionId": "acp-2"}
+        sink.on_notification(wire.NOTIFY_NODE_START, step)
+        sink.on_step_request(1, "s0", PERM, _shell())
+    await async_wait_until(lambda: rt.responses and not router._tasks)
+
+    # Then: chat-2's run is not stopped, and chat-2's Trust approves its step
+    assert (_cancels(rt), _sent(rt)) == ([], ["yes"])
 
 
 @pytest.mark.parametrize("card", [True, False], ids=["card-turn", "persons-turn"])
