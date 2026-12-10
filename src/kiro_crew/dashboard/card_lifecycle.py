@@ -30,6 +30,7 @@ from kiro_crew.crew_main_contract import (
     crew_main_phrases,
     merge_crew_main,
 )
+from kiro_crew.dashboard import card_tree_seed
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.dynamic_cards import (
     MAX_HTML_BYTES,
@@ -204,16 +205,17 @@ def is_root_session(slot: Any) -> bool:
     return node is None or node.parent_slot is None
 
 
-def _ask_for_lineage_seed() -> None:
+def _ask_for_lineage_seed(roster: Callable[[], tuple[str, ...]] | None = None) -> None:
     """Ask the dashboard's one seeder for the session tree. Never raises, never blocks.
 
     The seeder lives in :mod:`kiro_crew.dashboard.state`, which imports this module, so
     it is reached at call time. Its in-flight guard collapses a burst of asks into one.
+    *roster* is the live slots' session ids the seed admits first, as the slots frame passes.
     """
     try:
         from kiro_crew.dashboard.state import _request_lineage_seed
 
-        _request_lineage_seed()
+        _request_lineage_seed(roster)
     except Exception:
         logger.debug("root card: could not ask for a session-tree seed", exc_info=True)
 
@@ -903,6 +905,11 @@ class CardLifecycle:
         # Per card, the worker slots its board folds, so a worker's report re-binds the
         # conductor's numbers rather than looking for a card under the worker's slot.
         self._card_workers: dict[str, frozenset[str]] = {}
+        # The open-session seed owed until the session tree can be read.
+        self._owed_seed = card_tree_seed.OwedSeed(
+            self._seed_owed_sessions,
+            lambda: _ask_for_lineage_seed(card_tree_seed.live_roster(state)),
+        )
         _listen_for_log_growth(self)
 
     def set_enabled(self, enabled: bool) -> None:
@@ -918,6 +925,7 @@ class CardLifecycle:
             # clearing it would make turning that cost off also delete the conductor's
             # board, which the owner did not ask for and cannot see the connection to.
             self.restart_after_cancel = False
+            self._owed_seed.drop()
             keys = list(self.publisher.entries)
             self.publisher.entries.clear()
             self._derived_pending.clear()
@@ -933,7 +941,8 @@ class CardLifecycle:
         """Stop producing and settle BOTH tasks this producer owns.
 
         There are two: the model queue and the number refresher. A teardown that awaited
-        only the first left the second running past shutdown.
+        only the first left the second running past shutdown. An owed open-session seed
+        holds no task, only a bus subscription, which disabling drops.
         """
         self.set_enabled(False)
         for task in (self.worker, self._derived_worker):
@@ -941,13 +950,27 @@ class CardLifecycle:
                 await asyncio.gather(task, return_exceptions=True)
 
     def seed_open_sessions(self) -> None:
-        """Enabling and post-restore bootstrap are events; GET never calls this."""
+        """Enabling and post-restore bootstrap are events; GET never calls this.
+
+        For a restored idle session this is the ONLY event, and the root test refuses an
+        unseeded tree, so until the tree can be read the seed is owed (:mod:`.card_tree_seed`).
+        """
         if not self.enabled:
             return
+        if not crew_log_enabled() or card_tree_seed.tree_trusted() or not self._owed_seed.owe():
+            self._seed_open_sessions_now()
+
+    def _seed_owed_sessions(self) -> None:
+        if self.enabled:
+            # A live event on the seeded tree may have queued a session already.
+            self._seed_open_sessions_now(skip_queued=True)
+
+    def _seed_open_sessions_now(self, *, skip_queued: bool = False) -> None:
         for slot in self.state._slots.values():
             if len(self.publisher.entries) >= self.publisher.budget.capacity:
                 break
-            self.notify(slot, RESTORED)
+            if not (skip_queued and slot.key in self.publisher.entries):
+                self.notify(slot, RESTORED)
 
     @staticmethod
     def _eligible(slot: Any) -> bool:

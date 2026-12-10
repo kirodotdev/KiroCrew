@@ -4942,7 +4942,12 @@ cost opt-in was ever enabled. Later toggles
 retain the same instance and budgets, and disabling the model path does not discard a
 derived card. Cleanup disables and awaits its worker.
 Enabling queues eligible open sessions, and post-restore startup does the same
-when enabled. Only a ROOT session is eligible for a MODEL card (`is_root_session`: no
+when enabled. That seed is the only event a restored idle session gets, so while the
+session tree is not yet seeded (or holds a failed seed's empty stand-in) the seed is owed:
+it asks the dashboard's one seeder for the tree and queues, once, when the tree announces
+itself seeded, skipping a session a live event already queued. A live event that meets an
+unseeded tree is still refused and asks for a seed, because its next event comes.
+Only a ROOT session is eligible for a MODEL card (`is_root_session`: no
 `created_by` and no session-tree parent, so an adopted worker is excluded too): every
 attempt comes from the one shared hourly budget, so a fan-out would otherwise spend it on
 workers and starve the session a person follows. A worker's MODEL card read answers
