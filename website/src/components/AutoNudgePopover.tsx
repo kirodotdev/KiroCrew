@@ -14,6 +14,7 @@ import { i18nT } from '../i18n/t'
 import { fmtTimeNumeric } from '../i18n/format'
 import { type AutoNudgeLoop, cycleText as loopCycleText, nextCycleText, judgeReading, judgeVerdictTime, loopFinished, isPullRequestWatchKind, AUTONUDGE_LOOPS_QUERY_KEY } from './autoNudgeLoop'
 import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 export type { AutoNudgeLoop } from './autoNudgeLoop'
 
 interface Props {
@@ -105,6 +106,11 @@ class StaleGoalBaseline extends Error {}
  *  the notice is dismissed. */
 const startRefusals = new Map<string, { loopId: string, message: string }>()
 const startRefusalListeners = new Set<() => void>()
+/** Test seam: no refused first fire held, as at load. */
+function __resetStartRefusalsForTests(): void {
+  startRefusals.clear()
+}
+registerModuleStateReset(__resetStartRefusalsForTests)
 function holdStartRefusal(slotKey: string, loopId: string, message: string) {
   startRefusals.set(slotKey, { loopId, message })
   startRefusalListeners.forEach(listener => listener())
