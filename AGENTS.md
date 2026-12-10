@@ -205,6 +205,17 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   tool can skip that gate. `click_method: "auto"` must NEVER resolve onto
   `"global"`: that is the only thing between an ordinary click and the operator's
   real cursor.
+- **YOLO and Trust stay unbound.** On an owner-sent dashboard turn, a live YOLO or an
+  owner-set "Trust all tools" answers deny-rule override cards and confirm-only MCP asks
+  with no card and no limit; only the maintainer's held set keeps a card. Never add a
+  condition, card, held rule, cap or extra approval beyond what the decision names
+  without a new decision entry that supersedes [2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md).
+  A held rule id in a category the decision already holds (a whole-disk or home wipe,
+  mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
+  check that closes a leak to a caller the decision does not name, is allowed. A grant
+  reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
+  floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
+  `AUTOSDE.yaml`.
 
 ## Never hardcode a model id
 
