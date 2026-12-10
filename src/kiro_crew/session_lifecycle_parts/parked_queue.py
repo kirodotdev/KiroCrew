@@ -12,7 +12,7 @@ is rebuilt with. A new way a stop or reset keeps queued work goes here.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
@@ -193,6 +193,31 @@ def _folded(sessions: Any, key: str) -> str:
 
 def _parked_for(sessions: Any, key: str) -> bool:
     return bool(_parked_queue.get(_folded(sessions, key)))
+
+
+async def respawn_while_parked(
+    sessions: Any,
+    key: str,
+    entries: tuple[Any, ...],
+    respawn: Callable[[str, dict[str, Any]], Awaitable[Any]],
+    identity: Callable[[], dict[str, Any]],
+) -> None:
+    """Start *key*'s successor only while one of *entries* is still parked for it.
+
+    *entries* are what the caller's teardown parked. When none of them is parked
+    any more, a registration already adopted them and its own claim drains them,
+    or a ``destroy`` ended the conversation and dropped them. Anything parked for
+    the key since belongs to a later conversation, which must not start under the
+    popped session's *identity*.
+    shortcut: checked once, before the start. A ``destroy`` that lands while the
+    start is in flight still drops the parked entries, but an empty successor
+    registers; it answers nothing and the idle sweep reaps it. Fencing that start
+    needs ``destroy`` to refuse in-flight allocations for the key.
+    """
+    mine = {id(entry) for entry in entries}
+    if not any(id(entry) in mine for entry in _parked_queue.get(_folded(sessions, key), ())):
+        return
+    await respawn(key, identity())
 
 
 def take_parked_queue(key: str) -> tuple[Any, ...]:
