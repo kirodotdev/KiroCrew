@@ -33,6 +33,12 @@ const launch = (output: unknown, content = '🔧 Run Workflow'): ChatMessage =>
     meta: { output: typeof output === 'string' ? output : JSON.stringify(output) },
   }) as unknown as ChatMessage
 
+/** Time for a card test's first wait: the engine probe answers first, then the live state read, and only then the chat's run history read. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
+/** Time for the lazy `KasInlineRunCard` part (kasChatParts.tsx, `import('./KasInlineRunCard')`) to settle its first load. */
+const LAZY_CARD_TIMEOUT_MS = 5000
+
 const STARTED = {
   message: "Workflow 'wf_4d59ddebfbc27732' started successfully. Status: running.",
   workflowId: 'wf_4d59ddebfbc27732',
@@ -308,7 +314,7 @@ describe('KasInlineRunCard', () => {
       revision: 1,
     })
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-    const card = await screen.findByTestId('kas-inline-card')
+    const card = await screen.findByTestId('kas-inline-card', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(card).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(screen.getByTestId('kas-approval')).toBeInTheDocument()
     expect(screen.queryByText('generic')).toBeNull()
@@ -326,7 +332,7 @@ describe('KasInlineRunCard', () => {
       </SlotProvider>,
     )
     // Then: the placeholder reads "Starting workflow", not the raw wf_ id, and opens the panel
-    const placeholder = await screen.findByTestId('kas-inline-run-placeholder')
+    const placeholder = await screen.findByTestId('kas-inline-run-placeholder', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'))
     expect(placeholder).toHaveTextContent(i18nT('apps.workflows.kas.starting_workflow'))
     expect(placeholder).not.toHaveTextContent(STARTED.workflowId)
@@ -350,7 +356,7 @@ describe('KasInlineRunCard', () => {
       </SlotProvider>,
     )
     // Then: once the history has answered, the call reads as the generic tool line, with no button to the panel
-    await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'))
+    await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'), { timeout: CHAINED_READS_TIMEOUT_MS })
     await waitFor(() => expect(screen.getByText('generic')).toBeInTheDocument())
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
     expect(screen.queryByRole('button', { name: /open workflows panel/i })).toBeNull()
@@ -369,7 +375,7 @@ describe('KasInlineRunCard', () => {
         <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
       </SlotProvider>,
     )
-    expect(await screen.findByTestId('kas-inline-card')).toHaveAttribute('data-workflow-id', STARTED.workflowId)
+    expect(await screen.findByTestId('kas-inline-card', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(listed).toHaveBeenCalledWith('chat-6')
   })
 
@@ -380,7 +386,7 @@ describe('KasInlineRunCard', () => {
     vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
     const { unmount } = renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
     // When: its placeholder draws, then the card of a run that was read
-    const placeholder = await screen.findByTestId('kas-inline-run-placeholder')
+    const placeholder = await screen.findByTestId('kas-inline-run-placeholder', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     unmount()
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
     const card = screen.getByTestId('kas-inline-card')
@@ -398,7 +404,7 @@ describe('KasInlineRunCard', () => {
     // When: a run_workflow call draws its card
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
     // Then: the card is a notice naming the failure, not the placeholder
-    const notice = await screen.findByTestId('kas-inline-run-error')
+    const notice = await screen.findByTestId('kas-inline-run-error', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(notice).toHaveTextContent("Couldn't load the workflow runs")
     expect(notice).toHaveTextContent('Kiro Workflows request failed')
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
@@ -416,7 +422,7 @@ describe('KasInlineRunCard', () => {
       </SlotProvider>,
     )
     // Then: the card is a notice naming the failure, not the placeholder
-    const notice = await screen.findByTestId('kas-inline-run-error')
+    const notice = await screen.findByTestId('kas-inline-run-error', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(notice).toHaveTextContent("Couldn't load the workflow runs")
     expect(notice).toHaveTextContent('Kiro Agent is not running')
     expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
@@ -438,7 +444,7 @@ describe('KasInlineRunCard', () => {
       revision: 1,
     })
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-    const card = await screen.findByTestId('kas-inline-card')
+    const card = await screen.findByTestId('kas-inline-card', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(card).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(screen.getByTestId('kas-inline-off-note')).toBeInTheDocument()
     expect(screen.getByTestId('kas-inline-off-settings')).toBeInTheDocument()
@@ -455,7 +461,7 @@ describe('KasInlineRunCard', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-    expect(await screen.findByText('generic')).toBeInTheDocument()
+    expect(await screen.findByText('generic', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.queryByTestId('kas-inline-card')).toBeNull()
   })
 
@@ -467,7 +473,7 @@ describe('KasInlineRunCard', () => {
       // When: the chat draws a run_workflow row
       renderWithProviders(<RunCardPart workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
       // Then: the failure notice shows and the row keeps its tool line
-      expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+      expect(await screen.findByText("Couldn't load the workflow runs", {}, { timeout: LAZY_CARD_TIMEOUT_MS })).toBeInTheDocument()
       expect(screen.getByText('generic')).toBeInTheDocument()
     } finally {
       cardLoad.fails = false

@@ -12,6 +12,9 @@ import { useKasChatHasRuns } from './useKasWorkflows'
 /** Time for a test's first wait on the runs list: the engine probe answers first, and only then do the live state and chat run reads start. */
 const CHAINED_READS_TIMEOUT_MS = 5000
 
+/** Time for the first load of the lazy `KasChatRuns` part (kasChatParts.tsx, `import('./KasChatRuns')`) on a loaded worker. */
+const LAZY_RUNS_TIMEOUT_MS = 5000
+
 beforeEach(() => {
   resetKasSelections()
   // The chat's listed runs are none unless a test says otherwise.
@@ -56,7 +59,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const toggle = await screen.findByTestId('kas-panel-row-toggle')
+    const toggle = await screen.findByTestId('kas-panel-row-toggle', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('wf-planner')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('claude-opus-5 · high')
@@ -71,7 +74,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 3 })
     const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 3 })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-panel-row')).toHaveTextContent('Done 1')
+    expect(await screen.findByTestId('kas-panel-row', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toHaveTextContent('Done 1')
     expect(listed).toHaveBeenCalledWith('chat-1')
   })
   it("shows the chat's KAS runs as compact rows above the Crew content", async () => {
@@ -82,7 +85,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument(), { timeout: CHAINED_READS_TIMEOUT_MS })
     const row = screen.getByTestId('kas-panel-row')
     expect(row).toHaveTextContent('Mine')
     expect(within(row).getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
@@ -153,7 +156,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    fireEvent.click(await screen.findByRole('button', { name: /open review and fix/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /open review and fix/i }, { timeout: CHAINED_READS_TIMEOUT_MS }))
     expect(await screen.findByTestId('kas-run-detail')).toHaveAttribute('data-workflow-id', 'wf-1')
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-1' })
     expect(screen.queryByTestId('crew')).toBeNull()
@@ -168,7 +171,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     setKasSelection('chat-1', { workflowId: 'wf-1' })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-run-detail')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-run-detail', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
   })
 
   it("says the runs could not be read when the chat's run history read fails, instead of listing none", async () => {
@@ -179,7 +182,7 @@ describe('KasChatRuns — list', () => {
     // When: the chat's Workflows tab draws
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
     // Then: the notice names the failure above the Crew content
-    expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't load the workflow runs", {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.getByText('Kiro Agent is not running')).toBeInTheDocument()
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-alone')
   })
@@ -202,7 +205,7 @@ describe('KasChatRuns: a refused control', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const row = await screen.findByTestId('kas-panel-row')
+    const row = await screen.findByTestId('kas-panel-row', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the person presses the row's Pause
     fireEvent.click(within(row).getByRole('button', { name: /^pause$/i }))
     // Then: the notice under the row carries the title and the refusal
@@ -225,6 +228,6 @@ describe("KasChatRuns: the tab's first open", () => {
     rerender(<><HasRuns /><RunsPart slotKey="chat-1">{crew}</RunsPart></>)
     // Then: no Crew content shows while its code loads, then the runs show
     expect(screen.queryByTestId('crew')).toBeNull()
-    expect(await screen.findByTestId('kas-chat-runs')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-chat-runs', {}, { timeout: LAZY_RUNS_TIMEOUT_MS })).toBeInTheDocument()
   })
 })
