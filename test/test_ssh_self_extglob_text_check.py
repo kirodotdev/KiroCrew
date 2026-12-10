@@ -112,10 +112,11 @@ _ESCAPED_IN_GROUP = (
 )
 
 # Known over-refusals: the check cannot tell these words from an ssh name, so the line is
-# refused whatever host it names. ``!(..)`` matches any name, so every ``!(`` group refuses;
-# write ``! (cmd)`` with a blank for a negated subshell. An ssh-shaped group in an argument,
-# a group in quoted code or text, and a ``*(`` after an expansion or a subscript refuse too;
-# write the words out, or put the code in a file.
+# refused whatever host it names. ``!(..)`` matches any name, so a ``!(`` group a shell may
+# run refuses; write ``! (cmd)`` with a blank for a negated subshell. A group in an argument
+# or in quoted code is read too when the frame runs a program outside the data-program
+# allowlist (``bash -c``, ``ruby``, ``python3``, ``sed``, ``rg``), and so is a ``*(`` after an
+# expansion or a subscript; write the words out, or put the code in a file.
 _KNOWN_OVER_REFUSED = (
     "bash -O extglob -c 'ls @(ss|x)h 0'",
     "arr[i*(j+1)]=x",
@@ -126,12 +127,7 @@ _KNOWN_OVER_REFUSED = (
     "shopt -s extglob\ncp -r !(node_modules|.git) /tmp/build/",
     "shopt -s extglob\nrsync -av ./!(node_modules|.git) deploy@web-01.example.com:/srv/app/",
     "git commit -m 'fix(ssh): handle @(ss|x)h patterns in docs'",
-    "cat <<'EOF' > notes.md\nUse shopt -s extglob then !(x) to match everything but x.\nEOF",
     "ruby -e 'puts \"ssh\".match?(/s*(sh)/)'",
-    "echo @(ss|x)h",
-    "test -x /usr/bin/@(ss|x)h || echo no",
-    "grep -c '!(' README.md",
-    "echo '!(foo)'",
     "d=`(cd /tmp && pwd)`; echo $d",
     "func }(){ echo hi; }",
     "python3 - <<'EOF'\nimport re\nprint(re.sub(r'@(\\w+)', r'\\1', '@(ss)'))\nEOF",
@@ -144,11 +140,6 @@ _KNOWN_OVER_REFUSED = (
     "\\b(?:curl|wget)\\b[^#]*\\|\\s*(?:ba|z)?sh\\b",
     # The CI lanes' spellings on 30f79c079e: a !(..) word, a ( after } or a backquote, and a
     # *( whose body the check does not model, in code text, data and heredoc bodies.
-    "node -e 'if(!(1===2)) console.log(42)'",
-    "awk '!(NR%2)' /dev/null",
-    "printf '%s\\n' '!(foo)'",
-    "ls !(node_modules)",
-    "cat > a.js <<'EOF'\nif(!(x)) process.exit(1)\nEOF",
     "cat > main.go <<'EOF'\nfunc main() { defer func(){ println(1) }() }\nEOF",
     'python3 -c "print(*(map(str, xs)))"',
     # A backslash inside a group makes its span unclean: printf, echo -e and %b can decode
@@ -157,13 +148,11 @@ _KNOWN_OVER_REFUSED = (
     "perl -pe 's/\\s+(\\S+)/$1/' f",
     "python3 -c \"import re; print(re.findall(r'\\s+(\\d+)', 'a 1'))\"",
     "sed -E 's/\\s+(\\w+)/\\1/' file",
-    "grep -P '\\r?(\\n)' f",
     # An opener whose ( is backslash-escaped still reads as one: eval re-reads s+\(h\) as
-    # s+(h). After a range class that can hold s, a regex such as [a-z_]+\( refuses.
-    "grep -nE '[a-z_]+\\(\\) *\\{' scripts/*.sh",
+    # s+(h). After a range class that can hold s, a regex such as [a-z_]+\( refuses when a
+    # program outside the allowlist (rg) is given it.
     "rg -n '[a-z_]+\\(' src/hooks.py",
-    "grep -oE '[a-z]+(\\.[a-z]+)*' hosts.txt",
-    # A quoted "${arr[@]}" before a later group keeps the word unsure, as in the jq row below.
+    # A quoted "${arr[@]}" before a later group keeps the word unsure.
     'for f in "${files[@]}"; do grep -E \'error.*(timeout|refused)\' "$f"; done',
     "ls \"${dirs[@]}\" && sed -E 's/a+(b)/c/' f",
     # A group whose alternatives the check does not model (a $ or a nested ( inside) is
@@ -173,13 +162,10 @@ _KNOWN_OVER_REFUSED = (
     'python3 -c "print(*(f(x) for x in y))"',
     'echo "Built $pkg($arch)"',
     # A regex group after a range class that can hold s, or after a [ that starts no plain
-    # class (a POSIX class), reads as a group the check cannot read: anything.
+    # class (a POSIX class), reads as a group the check cannot read: anything (sed).
     "sed -E 's/[[:space:]]+(#.*)?$//' config.ini",
-    "grep -oE 'https?://[a-z0-9.-]+(/[^ ]*)?' build.log",
-    "grep -rnE 'import [a-z_]+(\\.[a-z_]+)*' src/pkg",
     # A quote after a [ that starts no plain class keeps the word unsure to the end of the
-    # text, so a later group refuses. Run the later command on its own.
-    "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",
+    # text, so a later group refuses outside the allowlist. Run the later command on its own.
     "python3 -c 'd={}; print(d[\"k\"])'; python3 -c 'print(2*(3))'",
     "python3 -c \"import requests; print(requests.get('http://localhost:8000/n').json()['n']*(1 + 1))\"",
 )
@@ -291,6 +277,40 @@ _ALLOWED = (
 )
 def test_a_reaching_extglob_word_is_refused(command):
     assert _denied_by(command) == _RULE, command
+
+
+# Data words of data programs (``argv_floor_ssh_extglob_scope``): in a frame where every
+# command is a program that runs nothing it is given, a plain argument word, a plain glued
+# group and a plain heredoc body are not read, as on origin/main. Each was refused by the
+# whole-text read alone (f9c7fe1e8e).
+_DATA_WORDS_ALLOWED = (
+    "cat <<'EOF' > notes.md\nUse shopt -s extglob then !(x) to match everything but x.\nEOF",
+    "echo '!(foo)'",
+    "test -x /usr/bin/@(ss|x)h || echo no",
+    "echo @(ss|x)h",
+    "grep -c '!(' README.md",
+    "node -e 'if(!(1===2)) console.log(42)'",
+    "awk '!(NR%2)' /dev/null",
+    "printf '%s\\n' '!(foo)'",
+    "grep -P '\\r?(\\n)' f",
+    "ls !(node_modules)",
+    "cat > a.js <<'EOF'\nif(!(x)) process.exit(1)\nEOF",
+    "grep -nE '[a-z_]+\\(\\) *\\{' scripts/*.sh",
+    "grep -oE '[a-z]+(\\.[a-z]+)*' hosts.txt",
+    "grep -rnE 'import [a-z_]+(\\.[a-z_]+)*' src/pkg",
+    "grep -oE 'https?://[a-z0-9.-]+(/[^ ]*)?' build.log",
+    "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",
+    # The Design Review's rows.
+    "cat > a.js <<'EOF'\nif (!(a && b)) return;\nEOF",
+    'git commit -m "guard: if (!(x)) bail"',
+    'gh pr create --body "use !(y)"',
+    'grep -rn "!(" src',
+)
+
+
+@pytest.mark.parametrize("command", _DATA_WORDS_ALLOWED)
+def test_a_data_word_of_a_data_program_is_allowed(command):
+    assert _denied_by(command) is None, command
 
 
 @pytest.mark.parametrize("command", _KNOWN_OVER_REFUSED)

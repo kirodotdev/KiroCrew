@@ -30,7 +30,7 @@ from .argv_floor_ssh import (
     _ssh_reading_depth,
     _unsubstituted,
 )
-from .argv_floor_ssh_extglob import extglob_could_name_ssh_verb
+from .argv_floor_ssh_extglob_scope import extglob_names_ssh_where_run
 from .argv_floor_ssh_written import _written_scripts
 from .call_views import _CALL_VIEWS, once_per_call, sharing_views
 from .shell_commands import (
@@ -1270,8 +1270,9 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     (:func:`_with_backslash_path_separators`); the bodies are judged once, in the
     quote-aware reading. *raw_text* is the command as submitted, for the wrapper option
     words of the line and its bodies."""
-    # Refuse-only, before every reading: an extglob word that could name an ssh program.
-    if extglob_could_name_ssh_verb(raw_text if raw_text is not None else text_lower):
+    # Refuse-only, before every reading: an extglob word a shell may run that could name an
+    # ssh program (data words of data programs are not read; see the module).
+    if extglob_names_ssh_where_run(raw_text if raw_text is not None else text_lower):
         return True
     if _CALL_VIEWS.get() is None:  # one memo for both legs, also outside a gate call
         return sharing_views(_reaches_self_over_ssh)(text_lower, raw_text)

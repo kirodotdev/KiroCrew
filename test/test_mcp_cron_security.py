@@ -27,7 +27,6 @@ import time
 import pytest
 from denied_commands_security_helpers import _interpreter_work
 from named_cases_helpers import named_cases
-from ssh_self_extglob_over_refusals import declared_over_refusal
 
 from kiro_crew import mcp_cron, mcp_cron_shell_scan, mcp_cron_vet
 from kiro_crew.mcp_cron import (
@@ -701,11 +700,7 @@ def test_long_prefix_never_hides_later_assignments(prefix, separator):
 @pytest.mark.parametrize(
     "cmd",
     [
-        *named_cases(
-            "test_vet_shell_command_allows_benign",
-            "cmd",
-            [declared_over_refusal(cmd) for cmd in BENIGN_COMMANDS],
-        ),
+        *named_cases("test_vet_shell_command_allows_benign", "cmd", BENIGN_COMMANDS),
         *named_cases(
             "test_an_assignment_nothing_reads_is_ordinary",
             "cmd",

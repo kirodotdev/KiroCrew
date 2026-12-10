@@ -81,6 +81,7 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
 #   ``argv_floor_ssh_extglob`` -- the refuse-only read of an extglob word that could name an
 #   ssh program, run before every other ssh reading
+#   ``argv_floor_ssh_extglob_scope`` -- where that read applies: only what a shell may run
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
 #   and run-time hostname-substitution helpers
 #   ``argv_floor_ssh_assign`` -- the same-line variable-assignment reader the ssh and git/tar
@@ -104,6 +105,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
     "kiro_crew.security.argv_floor_ssh_extglob",
+    "kiro_crew.security.argv_floor_ssh_extglob_scope",
     "kiro_crew.security.argv_floor_ssh_operand",
     "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh_words",
@@ -543,6 +545,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _views,
         _Word,
         extglob_could_name_ssh_verb,
+    )
+    from kiro_crew.security.argv_floor_ssh_extglob_scope import (  # noqa: F401
+        _CODE_DENY,
+        _GH_VERB,
+        _GIT_DENY,
+        _GIT_SUB,
+        _GROUP,
+        _PLAIN,
+        _REBIND,
+        _RUNS_TEXT,
+        _SIMPLE,
+        _TAG,
+        _TAG_NOISE,
+        _TAR_EXEC,
+        _U,
+        _blank,
+        _blankable,
+        _body_blankable,
+        _data_spans,
+        extglob_names_ssh_where_run,
     )
     from kiro_crew.security.argv_floor_ssh_gate import (  # noqa: F401
         _GATE_WORD_SEPARATORS,

@@ -1,17 +1,16 @@
-"""A live extglob is read wherever it sits, including in argument position: a declared
-fail-closed over-refusal.
+"""A live extglob is read wherever a shell may run it, an argument too, unless every command
+in its frame is a data program.
 
-``bash -O extglob -c 'printf "%s\\n" @(src*|test*) 0'`` and ``ls @(ss|x)h 0`` only print or
-list, yet the floor reads a group that can name an ssh-family verb as that verb and refuses the
-line. Origin/main allows these lines. The refusal fails closed: it shows nothing and runs
-nothing.
+``ls @(ss|x)h 0`` only lists: ``ls`` runs nothing it is given, so its plain argument words are
+not read (``argv_floor_ssh_extglob_scope``), as on origin/main. Under a runner
+(``bash -O extglob -c '..'``) the frame's program is the runner, so the group is read and the
+line refused, as is a group after ``find -exec``, ``parallel`` or ``watch``. The refusal fails
+closed: it shows nothing and runs nothing.
 
-Reading the group as a file name where it is "only an argument" was tried and taken out.
-Whether bash runs an argument depends on the rest of the line: ``find -exec``, ``watch`` and
-``parallel`` run it, a quoted separator in another word must not split the line, and a function
-named ``echo`` or ``ls`` runs what it is given. Each of those lines reached this machine in one
-revision of that reading, so the floor does not try to prove an argument inert. The same list
-passes with the names written out (``ls ssh xh 0``, ``printf "%s\\n" src* test* 0``).
+Whether bash runs an argument depends on the rest of the line: a quoted separator in another
+word must not split the line, and a function named ``echo`` or ``ls`` runs what it is given.
+The data-program reading uses main's own command reader and refuses any rebinding token, so
+those lines stay refused. The same list passes with the names written out.
 """
 
 from __future__ import annotations
@@ -103,19 +102,20 @@ for _runner in ("xargs", "env", "sudo", "command", "timeout 5"):
         _L,
     )
 
-# An ssh-shaped extglob word is refused in any position, an argument too: the declared
-# fail-closed over-refusal. Origin/main allows each of these lines.
+# An ssh-shaped extglob word in a frame a runner reads is refused, an argument too: the
+# declared fail-closed over-refusal. Origin/main allows each of these lines.
 _OVER_REFUSED = {
     "ls_extglob_arg": "bash -O extglob -c 'ls @(ss|x)h 0'",
     # A quote inside a group leaves its ``)`` unproven, so the rest of the word is anything.
     "printf_quoted_word": 'bash -O extglob -c \'printf "%%s\\n" @("README.md"|docs) %s\'' % _L,
-    "ls_extglob_arg_unwrapped": "ls @(ss|x)h 0",
-    "ls_quoted_semi_arg": "ls 'a ; find . -exec' @(ss|x)h 0",
     "payload_ls_quoted_semi_arg": "bash -O extglob -c \"ls 'a ; find . -exec' @(ss|x)h 0\"",
 }
 
-# The same lists with the names written out pass, as on origin/main.
+# The same lists with the names written out pass, as on origin/main, and so does a plain
+# argument word of a data program run directly.
 _ALLOWED = {
+    "ls_extglob_arg_unwrapped": "ls @(ss|x)h 0",
+    "ls_quoted_semi_arg": "ls 'a ; find . -exec' @(ss|x)h 0",
     "ls_plain_names": "ls %s xh 0" % _V,
     "payload_ls_plain_names": "bash -O extglob -c 'ls %s xh 0'" % _V,
     "printf_plain_globs": 'printf "%s\\n" src* test* 0',
@@ -133,8 +133,8 @@ def test_an_extglob_bash_runs_is_refused(key):
 
 @pytest.mark.parametrize("key", sorted(_OVER_REFUSED))
 def test_an_argument_position_extglob_is_a_declared_over_refusal(key):
-    # Current verdict: refused (fail closed). Origin/main allows it. The floor does not try to
-    # prove that bash leaves an argument alone, so it refuses rather than read the line wrong.
+    # Current verdict: refused (fail closed). Origin/main allows it. Under a runner the floor
+    # does not try to prove that bash leaves an argument alone.
     assert _denied_by(_OVER_REFUSED[key]) == _RULE, key
 
 

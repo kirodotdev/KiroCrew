@@ -1796,11 +1796,36 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     ssh-family program. It has no tokenizer, no position test and no host test, and every
     modelling choice widens what it refuses: a `!(..)` group, a group with characters it
     does not model, or text after an expansion reads as "anything". main's readers and the
-    script descent run after it with no extglob hooks. Declared over-refusals: any
-    `!(..)` word (`! (cmd)` with a blank passes), an ssh-shaped group in an argument or
-    quoted text, a group after an expansion or a subscript in code text, and a group whose
-    alternatives it does not model (a PowerShell `@(..)` array, a `*(` or `@(` before an
-    expression in code text).
+    script descent run after it with no extglob hooks.
+  - `argv_floor_ssh_extglob_scope.py` — where that check reads
+    (`extglob_names_ssh_where_run`, the call the floor makes). It reads the whole text,
+    except in a frame where every command main's `read_commands` finds is a data program:
+    a program that runs nothing it is given (`cat`, `echo`, `grep`, `ls`, `tee`, `jq`,
+    `printf` without `-v`, `tar` without an option that runs a program or a `host:`
+    archive, `git` commit/add/status/log/show/diff/grep with no exec, pager, editor,
+    ssh, hook, filter or config word, `gh pr|issue` create/comment/edit/view/list/review,
+    and `awk` / `node -e` code with none of a list of exec-reaching tokens). In such a
+    frame it blanks the plain argument words, plain glued groups and plain heredoc bodies
+    and reads the rest with the same check. Frames are the text and main's
+    `_shell_payload_sources`; a frame under a runner (`bash -c`) names the runner, so it
+    is read whole. Every failed guard leaves the text as it is: a rebinding token
+    (`alias hash enable function () PATH= BASH_ENV ENV=`) refuses, a substitution,
+    backquote or process substitution reads the frame whole, and a frame main cannot
+    read or that ends inside a quote refuses. A word is plain when unquoted with no
+    `` $ ` ' " \ ; & | < > ( ) ``, or one `'..'` span with no newline, or one `".."` span
+    with no `$`, backquote, backslash or newline; a heredoc body is blanked when its tag
+    is quoted or it holds no `$`, backquote or backslash, it is not arithmetic-held, and
+    no line of it equals a `<<` tag once quotes and blanks are removed. Blanking keeps
+    every newline and offset and never touches a program word, a separator or a
+    redirection. The allowlist widens one program at a time, each with a "runs nothing
+    it is given" argument and a pin. Limits: the `awk` / `node -e` check is a token list,
+    so code that reaches an exec API with no listed token passes; a data program's output
+    or a body written to a file that a later, separate command runs is not seen, the same
+    limit main has for `echo '<ssh line>' > f`; extglob switched on outside the text is
+    assumed for every frame. The OS fence (#9806) is the fix for all three. Declared
+    over-refusals: a `!(..)` word a shell may run (`! (cmd)` with a blank passes), and
+    any group in a frame with a program outside the allowlist (a pipe into `sort` or
+    `xargs`, `sed`, `rg`, `find`, `gh api`, an in-text `shopt`, a nested payload).
   - `argv_floor_ssh_bodies.py` — the floor's reading of substitution bodies
     (`_reaches_self_over_ssh`). The static splice reads only the first command of a
     `$( )` or backtick body, so `$(echo hi; ssh -p 22 <this host> id)` would splice to

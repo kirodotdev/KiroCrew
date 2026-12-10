@@ -239,9 +239,11 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 2 more for every server by the ssh-to-self floor, which adds
 #: ``shell_normalizer_quote_pairs`` (the empty-quote collapse), loaded through ``_OWNERS`` when
 #: the floor is imported, before tool listing, and ``argv_floor_ssh_extglob``, the refuse-only
-#: extglob text check the floor runs first.
+#: extglob text check the floor runs first. Raised by 1 more for ``mcp-core`` (530 to 531):
+#: ``argv_floor_ssh_extglob_scope``, where that check reads, a new owner the facade imports;
+#: the other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 530,
+    "mcp-core": 531,
     "mcp-cron": 389,
     "mcp-guide": 383,
     "mcp-mate": 387,
