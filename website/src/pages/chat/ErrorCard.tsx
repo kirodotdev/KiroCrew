@@ -365,6 +365,12 @@ export interface ErrorCardProps {
    */
   sessionStartRepeat?: boolean
   /**
+   * The newest row is an `install_removed` start refusal whose gateway said a
+   * restart from it can run. With `onRestartGateway` the card is the restart
+   * card, and its one sentence names the button it shows.
+   */
+  installRemovedRestart?: boolean
+  /**
    * The in-product remedy for a `sessionStartRepeat` row: restart the gateway
    * (`POST /api/restart`) through the shared two-step `RestartGatewayButton`.
    * Omitted on a surface that cannot drive the gateway (embed, popout); the
@@ -562,9 +568,13 @@ function restartHint(variant: keyof typeof RESTART_HINT_KEYS = 'terminal'): Reac
  *  install (`_resolve_restart_target`): pressing again meets the same refusal. */
 const CANNOT_RUN_CODES: ReadonlySet<string> = new Set(['restart_launcher_invalid', 'restart_interpreter_missing'])
 
-function RestartGatewayCard({ displayText, onRestartGateway }: {
+function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = false }: {
   displayText: string
   onRestartGateway: () => Promise<unknown>
+  /** The install this gateway runs from was removed (`install_removed`): the
+   *  prose already says what to press, the cost line stays beside the button,
+   *  and a restart that cannot run leaves the quit-and-open step. */
+  installRemoved?: boolean
 }) {
   const [restarting, setRestarting] = useState(false)
   // The failure, and the one next step it leaves. `owner`: the owner gate
@@ -609,6 +619,12 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
       />
     </div>
   )
+  // What the press costs, beside the button in the first and retry states.
+  // The install-removed card's red line already says to press, so its grey
+  // line keeps only the cost.
+  const costLine = installRemoved
+    ? i18nT('pages.chat.gatewayNotice.install_removed_restart_cost')
+    : i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')
   let body: ReactNode
   if (restarting) {
     body = (
@@ -625,11 +641,14 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
     // use a terminal" beside the button. With no server
     // sentence (a network error) the title alone is the message, said once.
     const hasDetail = Boolean(failure.detail) && failure.detail !== failure.title
+    // A removed install whose restart cannot run: the server's cause sentence
+    // adds nothing to the one step left, quitting and opening the app again.
+    const quitInstead = installRemoved && failure.next === 'terminal'
     body = (
       <>
         <ErrorNotice
-          title={hasDetail ? failure.title : undefined}
-          message={hasDetail ? failure.detail : failure.title}
+          title={hasDetail && !quitInstead ? failure.title : undefined}
+          message={hasDetail && !quitInstead ? failure.detail : failure.title}
           messagePlacement="below"
           variant="inline"
           noHandoffReason="This card exists because this chat's agent session cannot start; an Ask-the-agent chat would need the same start and fail the same way."
@@ -640,16 +659,22 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
             {restartHint('refused')}
           </div>
         ) : failure.next === 'terminal' ? (
-          <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
-            {restartHint('terminal')}
-          </div>
+          installRemoved ? (
+            <div className="text-[13px] leading-5 text-text" data-testid="error-card-install-removed-quit">
+              {i18nT('pages.chat.gatewayNotice.install_removed_quit')}
+            </div>
+          ) : (
+            <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
+              {restartHint('terminal')}
+            </div>
+          )
         ) : (
           <>
             {/* The cost line stays wherever the button does: a retry is the
                 same disruptive restart, so it must be decided with the same
                 warning in view. */}
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-restart-hint">
-              {i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')}
+              {costLine}
             </div>
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-restart-retry-hint">
               {restartHint('retry')}
@@ -660,10 +685,12 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
       </>
     )
   } else {
+    // The press stops every other chat's running turn, which the person
+    // cannot see from here, so the cost line sits above the button on both cards.
     body = (
       <>
         <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-restart-hint">
-          {i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')}
+          {costLine}
         </div>
         {button}
       </>
@@ -673,7 +700,8 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
     <div
       className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
       data-testid="error-card"
-      data-session-start-repeat="true"
+      data-session-start-repeat={installRemoved ? undefined : 'true'}
+      data-install-removed={installRemoved ? 'true' : undefined}
     >
       {/* Muted once the restart is accepted: the failure it reports is being
           fixed, and red text above the restarting line reads as still broken. */}
@@ -721,6 +749,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     limitContinueSlot,
     kiroCliMissing,
     sessionStartRepeat,
+    installRemovedRestart = false,
     onRestartGateway,
     onOpenCapabilities,
     onOpenTurnLimit,
@@ -1156,6 +1185,19 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
           )}
         </div>
       </div>
+    )
+  }
+  if (installRemovedRestart && onRestartGateway && !onContinue) {
+    // The install this gateway runs from was removed and a restart from it can
+    // run: one sentence names the press, quoting the button's own label.
+    return (
+      <RestartGatewayCard
+        displayText={i18nT('pages.chat.gatewayNotice.install_removed_press', {
+          button: i18nT('pages.settings.aboutPanel.restart_gateway'),
+        })}
+        onRestartGateway={onRestartGateway}
+        installRemoved
+      />
     )
   }
   if (sessionStartRepeat && onRestartGateway && !onContinue) {
