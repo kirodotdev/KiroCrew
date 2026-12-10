@@ -417,9 +417,11 @@ jobs:
         # cites a doc that does not exist, no doc cites a source LINE past the end of
         # the file it names, no module spec names a source file that exists nowhere,
         # and no doc whose filename is hardcoded in code has been renamed out from
-        # under its consumer.
+        # under its consumer. --strict-identifiers makes a backticked name that no
+        # code tree defines fail too; a doc that names one on purpose declares it
+        # with a docs-lint comment, and older ones sit in the baseline.
         # Stdlib-only checks still use the project's pinned Python runtime.
-        run: ./scripts/docs-lint.sh
+        run: ./scripts/docs-lint.sh --strict-identifiers
 
   static-ratchets:
     # Exact-set / exact-count ratchets that read only source text and ASTs.
