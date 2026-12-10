@@ -458,9 +458,10 @@ def test_the_cap_audit_row_names_the_caps_field(layout, monkeypatch):
     project_hook_files_for_gating(str(checkout))
     assert len(rows) == 1
     args, kwargs = rows[0]
-    # The caps are what was refused, not a hook command.
-    assert args[0] == "project_hook_files" and args[1] == ""
-    assert kwargs == {"field": "caps"}
+    # The caps are what was refused, not a hook command: on this release line
+    # `_sel_hook_rejected` takes (event, command, reason), so "caps" is the command.
+    assert args[0] == "project_hook_files" and args[1] == "caps"
+    assert kwargs == {}
 
 
 def test_files_past_the_file_cap_are_reported_once(layout, monkeypatch):
