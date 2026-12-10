@@ -518,6 +518,20 @@ PATH, checked under the same lock after the pin compare and before anything is s
 Each ``pod ls --json`` row names ``provisioned``, ``{venv, dist}`` for its pinned
 checkout or ``null``, and ``pod ls --json --usage`` adds ``usage``, the unit's memory,
 CPU time and task count from one service-manager query on Linux and ``null`` elsewhere.
+
+Level 77 adds one backend SDK name, not gated: ``run_git_isolated(args, cwd, *, env, stdin,
+scan_git_stderr)``, the gateway worktree route's own git runner for a repository the app
+does not trust. It runs the fixed system directories' git at the strict tier only, with
+the ``core.hooksPath`` and ``core.fsmonitor`` overrides ahead of the app's arguments, the
+repository's config-defined hooks listed by that same git inside the same sandbox and
+switched off, the resource-limit ceiling, the route's timeout and
+``GIT_TERMINAL_PROMPT=0``. It takes no tier, and it raises ``SandboxUnavailableError``
+with no git started where git would not run strictly sandboxed: no backend (the
+unsandboxed-exec opt-in is not read), or an enclosing sandbox below ``strict``. The
+environment git starts from, the caller's ``env`` or the process's own, loses the
+``GIT_CONFIG_*`` command-line config, ``GIT_TERMINAL_PROMPT`` and every ``KIROCREW_``
+name before the scrub, so none of what the gateway sets can be outranked. It adds no reach: an app could already run git at ``strict`` through
+``run_sandboxed`` with the hook names.
 """
 
-APP_SDK_LEVEL = 76
+APP_SDK_LEVEL = 77

@@ -207,6 +207,33 @@ def _checked_mode(mode: str) -> str:
     )
 
 
+def _enclosing_holds(enclosing: str, tier: str) -> bool:
+    """Whether a child started in a Kiro Crew sandbox at *enclosing* runs at *tier* or stricter.
+
+    Such a child cannot leave that sandbox and is not wrapped again, so it runs at
+    *enclosing* (``sandbox.enclosing_sandbox_tier``'s answer). Any Kiro Crew sandbox holds
+    ``standard``; a stricter *tier* is held only by a tier the strictness order puts at or
+    above it, so ``"unknown"`` holds no tier above ``standard``. The install tier and
+    ``run_git_isolated`` refuse a spawn on ``False``.
+    """
+    if tier == "standard":
+        return True
+    return enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing
+
+
+def _looser_enclosing_refusal(
+    enclosing: str, wanted: str, detail: str
+) -> sandbox.SandboxUnavailableError:
+    """The refusal of a child that would run in the enclosing sandbox at *enclosing*, not *wanted*."""
+    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
+    return SandboxUnavailableError(
+        f"this process runs inside a sandbox at {held}, and a child started here runs in "
+        f"it rather than at {wanted}, so no child was started",
+        kind="no_backend",
+        detail=detail,
+    )
+
+
 def _install_tier() -> str:
     """The tier a spawn that asked for :data:`INSTALL_SANDBOX_MODE` runs at.
 
@@ -229,16 +256,12 @@ def _install_tier() -> str:
     configured = sandbox.configured_sandbox_mode()
     tier = stricter_sandbox_mode(str(sandbox.effective_sandbox_mode(configured)), "standard")
     enclosing = sandbox.enclosing_sandbox_tier()
-    if enclosing is None or tier == "standard":
+    if enclosing is None or _enclosing_holds(enclosing, tier):
         return tier
-    if enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing:
-        return tier
-    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
-    raise SandboxUnavailableError(
-        f"this process runs inside a sandbox at {held}, and a child started here runs in "
-        f"it rather than at the install's {tier} tier, so no child was started",
-        kind="no_backend",
-        detail=f"enclosing sandbox tier {enclosing}, install tier {tier}",
+    raise _looser_enclosing_refusal(
+        enclosing,
+        f"the install's {tier} tier",
+        f"enclosing sandbox tier {enclosing}, install tier {tier}",
     )
 
 

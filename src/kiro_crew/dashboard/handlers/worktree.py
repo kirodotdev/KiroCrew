@@ -226,12 +226,16 @@ def _run_git(
     env: dict[str, str] | None = None,
     scan_git_stderr: bool = False,
     stdin: bytes | None = None,
+    git: str = "git",
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an argv list (never a shell) inside ``cwd``, OS-sandboxed.
 
     ``env`` is the environment the credential scrub starts from (default
-    ``os.environ``). ``stdin`` is written to git's standard input. The hook-config scan runs under it too, because its git can be
-    the one whose error the caller reads. A scan that fails reads as exit 128 with
+    ``os.environ``). ``stdin`` is written to git's standard input. ``git`` is the
+    program both the hook-config scan and the call run, by name (the default) or by
+    absolute path, so the scan lists the hooks of the git that runs. The hook-config
+    scan runs under ``env`` too, because its git can be the one whose error the caller
+    reads. A scan that fails reads as exit 128 with
     the scan's one-line error as stderr; ``scan_git_stderr`` asks instead for the
     scan git's own stderr when that git refused the listing, which is how a caller
     that classifies git's reason gets git's whole line rather than a clipped one. A
@@ -268,7 +272,7 @@ def _run_git(
     # cannot be listed safely git does not run, and the call reads as a git failure.
     try:
         hook_off = config_hook_disable_args_sandboxed(
-            cwd, spawn_argv=sandboxed_spawn_argv, mode=_SANDBOX_MODE, env=env
+            cwd, spawn_argv=sandboxed_spawn_argv, mode=_SANDBOX_MODE, env=env, git=git
         )
     except ConfigHookScanError as exc:
         # The scan is the first sandboxed spawn, so a launcher that cannot confine git stops
@@ -277,12 +281,12 @@ def _run_git(
         if launcher_failure:
             raise SandboxUnavailable(launcher_failure) from exc
         own = exc.git_stderr if scan_git_stderr else None
-        return subprocess.CompletedProcess(["git", *args], 128, "", own or f"fatal: {exc}")
+        return subprocess.CompletedProcess([git, *args], 128, "", own or f"fatal: {exc}")
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in (scan path)
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, spawn_env, cleanup = sandboxed_spawn_argv(
-            ["git", *_git_no_repo_code(), *_git_long_paths(), *hook_off, *args],
+            [git, *_git_no_repo_code(), *_git_long_paths(), *hook_off, *args],
             mode=_SANDBOX_MODE,
             env=env,
         )
