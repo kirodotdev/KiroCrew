@@ -261,6 +261,7 @@
     "star_kirocrew_on_github": "Star Kiro Crew on GitHub",
     "click_to_collapse_readouts": "click to collapse readouts",
     "click_to_expand_readouts": "click to expand readouts",
+    "readouts": "Readouts",
     "gateway_offline_reconnecting": "Gateway offline — reconnecting",
     "relay_access_refused": "Relay refused the connection — retrying",
     "relay_session_ended": "Relay session ended — reopen this Crew",

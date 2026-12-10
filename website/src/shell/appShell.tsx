@@ -49,6 +49,7 @@ import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
+import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
 import { useFirstRunChapters } from './boot/firstRun'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
@@ -1000,6 +1001,7 @@ export function useAppShell() {
   const updatePillShown = useUpdateRemindersShown() && updateAvailable
   const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
+  const capsuleFold = useCapsuleFold({ isMobile, updatePillShown, actionsLevel: topbarLevels.right, groupRef: metricsGroupRef, onOpen: metrics.closeMetricsPopover })
 
   // Guide facts the shell knows: the gate a guide pauses on (it never flips
   // it), the phone menu's scope, and whether this is the Sessions page (whose
@@ -1173,7 +1175,7 @@ export function useAppShell() {
     toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
-    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef,
+    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold,
     subscribeLogs, subscribeSubagents, forceReconnect, reportProblemOpen,
     setReportProblemOpen, requestFeature, toggleNav, effectiveCollapsed, closeMobileNav, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
