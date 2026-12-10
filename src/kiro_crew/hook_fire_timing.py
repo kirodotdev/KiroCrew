@@ -38,7 +38,8 @@ from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 _T = TypeVar("_T")
 
 #: A hook fire at or above this many milliseconds, matcher to verdict, logs one
-#: warning with its phases; an event's whole fire at or above it logs one more.
+#: warning with its phases; an event's whole fire at or above it logs one more,
+#: unless its only hook logged its own and the time outside that hook was under it.
 SLOW_FIRE_WARN_MS = 1000.0
 
 #: A healthy hop (a governance check, the deny-list vet, a matcher, the status
@@ -135,6 +136,8 @@ class HookFireTiming:
         self._started = time.perf_counter()
         self._gc_at_start = _gc_collections()
         self._phases: list[FirePhase] = []
+        #: Set once :meth:`warn_if_slow` has logged this fire's line.
+        self.warned = False
 
     def elapsed(self) -> float:
         """Seconds since this hook's fire started."""
@@ -184,6 +187,7 @@ class HookFireTiming:
             _ms(max(total - in_phases, 0.0)),
             gc_runs,
         )
+        self.warned = True
 
 
 class EventFireTiming:
@@ -193,30 +197,36 @@ class EventFireTiming:
         self.event = event
         self._started = time.perf_counter()
         self._hooks: list[tuple[str, float]] = []
+        self._only_hook_warned = False
 
     def add(self, hook: HookFireTiming) -> None:
         """Record *hook* as one that ran, with its total up to now."""
         self._hooks.append((hook.subject, hook.elapsed()))
+        self._only_hook_warned = len(self._hooks) == 1 and hook.warned
 
     def warn_if_slow(self, log: logging.Logger) -> None:
         """Log one warning when hooks ran and the whole fire took the threshold or longer.
 
         ``other`` is the fire's time in no hook that ran: matchers that did not
-        match, the bookkeeping between hooks, and the status write.
+        match, the bookkeeping between hooks, and the status write. When one hook
+        ran and already logged its own line, this line adds only ``other``, so it
+        is not logged while ``other`` is under the threshold.
         """
         if not self._hooks:
             return
         total = time.perf_counter() - self._started
         if total * 1000 < SLOW_FIRE_WARN_MS:
             return
-        in_hooks = sum(secs for _, secs in self._hooks)
+        other = max(total - sum(secs for _, secs in self._hooks), 0.0)
+        if self._only_hook_warned and other * 1000 < SLOW_FIRE_WARN_MS:
+            return
         log.warning(
             "Slow hook event: %s took %dms; hooks=%d: %s; other=%dms",
             self.event,
             _ms(total),
             len(self._hooks),
             ", ".join(f"{name}={_ms(secs)}ms" for name, secs in self._hooks),
-            _ms(max(total - in_hooks, 0.0)),
+            _ms(other),
         )
 
 
