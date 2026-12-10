@@ -2572,7 +2572,9 @@ an entry ends, so the next load is attempted at once, when:
 
 - the app's hooks load (`record_loaded_hook_signature`, or the anti-churn record
   of a denied app);
-- its hook signature changes, since new code or a rotated secret is a fresh start;
+- its hook signature changes, since new code or a rotated secret is a fresh start
+  (the signature covers each declared hook file and every other `.py` file under
+  its top-level package, so an edit to a module a hook imports counts);
 - it is enabled from the dashboard (`handle_enable_app`), whether it was off or
   already on;
 - it is disabled or uninstalled (`on_app_disable`, or the reconciler finding it
