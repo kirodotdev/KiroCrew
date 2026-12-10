@@ -31,6 +31,7 @@ import { accessibleName, findNeedsPick, findPick, findState, isProbing, resolveC
 import { isSafeOpenerTarget } from './findTargetPolicy'
 import { GUIDE_LAYER_SELECTOR } from './probeRegistry'
 import { closestRegistered } from '../uiLocations/targetRegistry'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * How long a page still loading (a skeleton marks its container `aria-busy`)
@@ -112,6 +113,7 @@ export function clearFrozenPicks(selection?: string): void {
   if (selection === undefined) frozenPicks.clear()
   else frozenPicks.delete(selection)
 }
+registerModuleStateReset(clearFrozenPicks)
 
 /**
  * Whether the selection a step depends on still holds: an entity is open
