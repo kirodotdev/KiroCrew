@@ -559,6 +559,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SIMPLE,
         _TAG,
         _TAG_NOISE,
+        _TAG_WORD,
         _TAR_EXEC,
         _U,
         _blank,

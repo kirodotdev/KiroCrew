@@ -279,6 +279,21 @@ _GUARD_PINS = {
         "echo x@(a\nb) @(ss|x)h " + _L,
         "echo x@(a);@(ss|x)h " + _L + " id",
     ),
+    # a word on the << line that may run past its newline (main's reader starts the body early)
+    "op_line": (
+        "cat - <<'PY' ${x:-\n}; @(ss|x)h " + _L + " id\nbody\nPY",
+        "cat <<PY ${x:-\n}; @(ss|x)h " + _L + " id\nbody\nPY",
+        "echo <<'PY' ${x:-\n}; @(ss|x)h " + _L + " id\nbody\nPY",
+        'cat - <<"PY" ${x:+\n} && @(ss|x)h ' + _L + " id\nbody\nPY",
+        "cat - <<'PY' ${x:+\n} && @(ss|x)h " + _L + " id\nbody\nPY",
+        "cat - <<PY ${x:+\n} && @(ss|x)h " + _L + " id\nbody\nPY",
+        'cat - <<"PY" ${x:-\n} && @(ss|x)h ' + _L + " id\nbody\nPY",
+        "cat - <<'PY' ${x:-\n} && @(ss|x)h " + _L + " id\nbody\nPY",
+        "cat - <<PY ${x:-\n} && @(ss|x)h " + _L + " id\nbody\nPY",
+        'cat - <<"PY" ${x:-${y:-\n}} && @(ss|x)h ' + _L + " id\nbody\nPY",
+        "cat - <<'PY' ${x:-${y:-\n}} && @(ss|x)h " + _L + " id\nbody\nPY",
+        "cat - <<PY ${x:-${y:-\n}} && @(ss|x)h " + _L + " id\nbody\nPY",
+    ),
 }
 
 # Each row is also held by another guard: removing its own guard alone keeps it refused.
@@ -342,6 +357,7 @@ _BELT_PINS = {
     "body_arith": (
         "echo $[1<<EOF]\n@(ss|x)h " + _L + " id\nEOF",
         "let x=1<<EOF\n@(ss|x)h " + _L + " id\nEOF",
+        "cat <<EOF $[1]\n@(ss|x)h " + _L + " id\nEOF",
     ),
     # a glued group with a quote or nested group, or followed by an opener or a separator
     "group_plain": (

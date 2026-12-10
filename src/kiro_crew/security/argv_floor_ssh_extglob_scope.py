@@ -20,12 +20,14 @@ Each guard that fails leaves the frame's text as it is, so a guard can only keep
   ``'..'`` span with no newline, or one ``".."`` span with no ``$``, backquote, backslash or
   newline;
 - a heredoc body is blanked only when its tag is quoted or it holds no ``$``, backquote or
-  backslash, it is not arithmetic-held, and no line of it equals a ``<<`` tag once quotes
-  and blanks are removed.
+  backslash, it is not arithmetic-held, no line of it equals a ``<<`` tag once quotes
+  and blanks are removed, and its ``<<`` line holds only plain words and tags from the
+  ``<<`` on (a word that runs past the newline moves where bash starts the body).
 
 Blanking keeps every newline and offset and never touches argv[0], a separator or a
 redirection. What it cannot see is the same as main: a data program's output, or a body
-written to a file, that a later separate command runs. The OS fence (#9806) is the real fix.
+written to a file, that a later separate command runs. An OS-level fence on connections to
+this machine's own addresses is the real fix.
 The ``awk`` / ``node -e`` code check is a token list (shortcut: it keeps main's two benign
 rows allowed; drop both programs from the allowlist if a code word reaches an exec API
 without a listed token).
@@ -65,6 +67,8 @@ _SIMPLE = re.compile(rf"^{_U}*(?:'[^'\n]*'|\"[^\"$`\\\n]*\")?{_U}*$")
 _GROUP = re.compile(r"\([^\s$`'\"\\;&<>()]*\)[^\s$`'\"\\;&|<>()@!?*+]*(?=[\s;&|<>]|$)")
 _TAG = re.compile(r"<<-?\s*([^\s;&|<>()]+)")
 _TAG_NOISE = re.compile(r"['\"\\\s]")
+#: A ``<<`` and its tag, plain or wholly quoted: what an operator line may hold besides plain words.
+_TAG_WORD = re.compile(r"<<-?[ \t]*(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"\\$`]+)")
 
 
 def _blankable(names: list[str]) -> set[int] | None:
@@ -93,8 +97,17 @@ def _blankable(names: list[str]) -> set[int] | None:
     return None
 
 
-def _body_blankable(doc, tags: set[str]) -> bool:
+def _body_blankable(doc, tags: set[str], frame: str) -> bool:
     if doc.arith_held or (not doc.quoted and re.search(r"[$`\\]", doc.body)):
+        return False
+    # The body starts after the line that holds its ``<<`` only when no word on that line
+    # can run past its newline (``${x:-`` newline ``}``): from the ``<<`` to the line's end,
+    # nothing but plain words and plain or wholly quoted tags.
+    end = max(doc.start - 1, 0)
+    op_line = frame[frame.rfind("\n", 0, end) + 1 : end]
+    if "<<" not in op_line:
+        return False
+    if re.search(r"[$`\\'\"]", _TAG_WORD.sub("", op_line[op_line.index("<<") :])):
         return False
     return all(_TAG_NOISE.sub("", line).lower() not in tags for line in doc.body.split("\n"))
 
@@ -144,7 +157,7 @@ def _data_spans(frame: str) -> list[tuple[int, int]]:
                     spans.append(group)
             elif _SIMPLE.match(w.raw) and "\n" not in w.raw:
                 spans.append((w.start, w.end))
-        spans += [(d.start, d.end) for d in c.heredocs if _body_blankable(d, tags)]
+        spans += [(d.start, d.end) for d in c.heredocs if _body_blankable(d, tags, frame)]
     return spans
 
 

@@ -1814,8 +1814,11 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     read or that ends inside a quote refuses. A word is plain when unquoted with no
     `` $ ` ' " \ ; & | < > ( ) ``, or one `'..'` span with no newline, or one `".."` span
     with no `$`, backquote, backslash or newline; a heredoc body is blanked when its tag
-    is quoted or it holds no `$`, backquote or backslash, it is not arithmetic-held, and
-    no line of it equals a `<<` tag once quotes and blanks are removed. Blanking keeps
+    is quoted or it holds no `$`, backquote or backslash, it is not arithmetic-held,
+    no line of it equals a `<<` tag once quotes and blanks are removed, and the text from
+    its `<<` to the end of that line holds no `$`, backquote, backslash or quote beyond
+    the tag's own (a word such as `${x:-` that runs past the newline moves where bash
+    starts the body). Blanking keeps
     every newline and offset and never touches a program word, a separator or a
     redirection. The allowlist widens one program at a time, each with a "runs nothing
     it is given" argument and a pin. Limits: the `awk` / `node -e` check is a token list,
