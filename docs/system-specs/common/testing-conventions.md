@@ -632,6 +632,17 @@ def test_custom_work_dir(self, tmp_path):
     client = AcpClient(work_dir=tmp_path)
 ```
 
+Reach a store or config file through the product's own path function, never a
+file name typed into the test. The product moves a store when it needs to, and
+every test that spells the old name then reads or seeds a file nothing opens.
+```python
+# WRONG: red as soon as the cron store moves to another file
+jobs = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+# RIGHT: follows the store wherever the product keeps it
+from kiro_crew.cron_service.store_location import store_path
+jobs = json.loads(store_path(config_dir()).read_text(encoding="utf-8"))
+```
+
 Assert path containment against the fixture's resolved root, not a substring
 such as `.kiro/crew` that may also occur in `tmp_path`'s ancestors. Parameterize
 path-repair tests with a same-named ancestor directory so this stays independent
@@ -975,6 +986,24 @@ For SSE, the initial `dashboard` frame proves registration. A delivery fence
 orders events within registered queues; it cannot establish that a connection
 joined before an earlier event. Use bounded frame receives to establish readiness.
 
+### Fake servers and threads: wait for the fake to record
+
+A fake server, bus or worker thread a test starts records what it saw on its own
+thread, often after it has answered. The client call returning proves the reply
+was sent, not that the fake stored the request. Have the fake set a
+`threading.Event` (or put on a `queue.Queue`) once it has recorded, and wait on it
+with a bound before asserting; or `join(timeout)` a thread that exits when done,
+then assert `not t.is_alive()`. Never `sleep` to give it time (D1).
+```python
+# WRONG: the fake bus may not have stored the peer yet
+client.call("Hello")
+assert bus.peers == ["client"]
+# RIGHT: the fake sets bus.recorded after it appends to bus.peers
+client.call("Hello")
+assert bus.recorded.wait(timeout=30), "fake bus never recorded the peer"
+assert bus.peers == ["client"]
+```
+
 ### Loop-wiring tests stub every dispatched operation
 
 A test that drives a periodic/maintenance loop (e.g. `SessionManager.
@@ -1253,6 +1282,15 @@ over budget.
   inventory landed while a change adding three readers was open (fixed in
   [cf5a3845d5](https://github.com/kirodotdev/KiroCrew/commit/cf5a3845d5036b6d7a932dc58dccfac63622afc1)).
   Review notes it through AutoSDE `a-cross-file-check-reruns-on-latest-main`.
+- **A change that adds a member a check covers reruns it on the latest `main` too.**
+  The gate may have landed after your base: a dashboard route under a route
+  classification gate, a `__reset…ForTests` seam under the `moduleStateReset` registry,
+  a UI string under the `noSoErrorCopy` baseline, an API route the crew SDK
+  publishes. Wrong: a route added on a base older than the gate; both PRs pass and
+  `main` is red once both merge. Right: rebase, regenerate
+  (`packages/crew-sdk/tools/regenerate.sh` for the SDK, the two `website/` commands
+  above), run the gate's own test, satisfy it (classify the route, register the
+  reset), push.
 - **Prove it with a two-branch merge.** In a scratch clone, cut two branches from one
   base, make one change of the counted class on each (different files) and update the
   record exactly as the failure message says, then merge both and run the test. It is
@@ -3662,15 +3700,15 @@ full collection over the 2,233 `test/metrics` tests that ran next took 0.14-0.18
 instead of 0.65-0.66 s (two runs each).
 
 **3. Never leave a closure over a test's state in a module global.** A setter such as
-`set_share_tree_reader(lambda key: ...)` keeps the state, and every `MagicMock` call it
+`set_share_tree_placement_reader(lambda key: ...)` keeps the state, and every `MagicMock` call it
 recorded, until something overwrites the global.
 
 ```python
 # Wrong: the 2,000-slot state and its mocks live until the next test builds a state
-set_share_tree_reader(lambda key: _share_tree_root(self, key))
+set_share_tree_placement_reader(lambda key: _share_tree_placement(self, key))
 
 # Right (test side): put back what the test inherited
-monkeypatch.setattr(sharing, "_tree_root_reader", sharing._tree_root_reader)
+monkeypatch.setattr(sharing, "_tree_placement_reader", sharing._tree_placement_reader)
 ```
 
 A global that production wires once at boot belongs in the floor's
@@ -4362,6 +4400,25 @@ cannot help: by then the turn is over.
 the demux has not read the line yet. The same pin behind the buffer-drain signal reds on
 the mutation that broadcasts an unknown session's frame; behind the budget it can pass
 either way.
+
+**A fake server publishes its per-connection handler before it starts the handler's
+thread.** `self.peer = FakeBusPeer(sock).start()` runs the assignment only after
+`start()` returns, and by then the peer thread can already have answered the client:
+the test finishes its whole exchange and reads `bus.peer` as `None`. Bind the object
+first, then start it, so anything the client received happened after the publish:
+
+```python
+# WRONG: the peer serves the client before self.peer is set
+self.peer = FakeBusPeer(sock).start()
+# RIGHT: published first; the reply the client waited on orders the read after it
+peer = FakeBusPeer(sock)
+self.peer = peer
+peer.start()
+```
+
+Measured on 32 cores, 64 xdist workers beside 32 busy loops:
+`test_dbus_client.py::test_connect_uses_the_first_candidate_that_listens` failed
+1,353 of 9,000 runs in the wrong shape and 0 of 12,000 in the right one.
 
 **Ask before you park when a refusal has to be armed under the waiter's own handle.**
 `_rearm_resume` captures `info._resume_event` at ARM time and the re-armed retry drops

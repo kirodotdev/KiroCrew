@@ -8,6 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.validation_parts.artifact_schemas import (
+    ARTIFACT_COMMENT_TEXT_MAX,
+    ARTIFACT_DESCRIPTION_MAX,
+    ARTIFACT_NAME_MAX,
+)
+
 
 def schemas() -> list[dict[str, Any]]:
     """Descriptors for the artifacts tools."""
@@ -32,7 +38,12 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Human-readable name (e.g. 'CR Queue Dashboard'). Used to derive the slug if omitted.",
+                        "maxLength": ARTIFACT_NAME_MAX,
+                        "description": (
+                            "Human-readable name (e.g. 'CR Queue Dashboard'). Used to derive "
+                            "the slug if omitted. "
+                            f"HARD LIMIT: {ARTIFACT_NAME_MAX} characters."
+                        ),
                     },
                     "content": {
                         "type": "string",
@@ -93,7 +104,11 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "description": {
                         "type": "string",
-                        "description": "Short description of what the artifact shows or does.",
+                        "maxLength": ARTIFACT_DESCRIPTION_MAX,
+                        "description": (
+                            "Short description of what the artifact shows or does. "
+                            f"HARD LIMIT: {ARTIFACT_DESCRIPTION_MAX} characters."
+                        ),
                     },
                     "tags": {
                         "type": "array",
@@ -172,11 +187,19 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "name": {
                         "type": "string",
-                        "description": "New name (optional rename).",
+                        "maxLength": ARTIFACT_NAME_MAX,
+                        "description": (
+                            "New name (optional rename). "
+                            f"HARD LIMIT: {ARTIFACT_NAME_MAX} characters."
+                        ),
                     },
                     "description": {
                         "type": "string",
-                        "description": "New description (optional).",
+                        "maxLength": ARTIFACT_DESCRIPTION_MAX,
+                        "description": (
+                            "New description (optional). "
+                            f"HARD LIMIT: {ARTIFACT_DESCRIPTION_MAX} characters."
+                        ),
                     },
                     "tags": {
                         "type": "array",
@@ -350,7 +373,10 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
-                        "description": "Comment body text.",
+                        "maxLength": ARTIFACT_COMMENT_TEXT_MAX,
+                        "description": (
+                            f"Comment body text. HARD LIMIT: {ARTIFACT_COMMENT_TEXT_MAX} characters."
+                        ),
                     },
                     "scope": {
                         "type": "string",
@@ -379,7 +405,10 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
-                        "description": "Reply body text.",
+                        "maxLength": ARTIFACT_COMMENT_TEXT_MAX,
+                        "description": (
+                            f"Reply body text. HARD LIMIT: {ARTIFACT_COMMENT_TEXT_MAX} characters."
+                        ),
                     },
                 },
                 "required": ["slug", "parent_id", "text"],

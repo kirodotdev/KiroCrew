@@ -237,7 +237,18 @@ differs from the pod's endorsed copy it endorses that copy floored instead, so a
 never pending, a raw edit made in the pod home stays pending across a restart, and both the file (what
 a pod gateway too old to read the copy loads) and the copy carry the floor. A reader outside the load decides that a protected file is absent only through
 `read_endorsed_config_text` / `read_config_for_update` (no `is_file()` / `exists()` check
-first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. The
+first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. A
+reader whose answer is written into an agent spec (the user's `agent.kiro_hooks` and
+autoimported scripts in `build_agent_config` and `_refresh_dynamic_fields`, the operator's
+OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_config`: a file
+that is there and cannot be read, with no endorsed copy standing in, raises
+`CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
+is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
+read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
+spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
+current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
+failed. Every other raw reader of the file keeps its
+default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse
 for depth) is listed as `disk_valid: false` and cannot be applied; so is one holding a number
@@ -1500,7 +1511,7 @@ registered for that key (`register_overlay_owner`, an edition seam described in
 [platform-context](platform-context.md#edition-seam-additions-v1-no-contract_version-bump))
 and reports `overlay_source` `"user"` or `"policy"`, with the policy's label and
 detail for the latter. The public core registers no owner, so every pin it reports
-is the person's own. The `auto_update` answers that carry these fields are in
+is the person's own. The `overnight_update` answers that carry these fields are in
 [cli](cli.md).
 
 ### `config_local_path() -> Path`
@@ -2346,7 +2357,7 @@ reader:
   `dashboard.default_memory_mode` builds `temporary` whatever the section holds:
   `build_config`'s fail-closed override, applied before the reader runs.
 - A malformed value that does not fall back to the field default:
-  - `auto_update` reads as off, and `skills.project_skills_enabled` and
+  - `overnight_update` reads as off, and `skills.project_skills_enabled` and
     `mcp.honour_auto_approve` honour only a real `true`.
   - An unknown `stt.provider` reads as `off`, an unrecognised
     `dashboard.default_memory_mode` as `temporary`, and an invalid
@@ -2359,7 +2370,7 @@ reader:
     `mint_timeout_secs` as the transport constants. Validation removes a value of
     the wrong type at these keys and at `mcp.honour_auto_approve`, so through
     `load()` they read their field default.
-  - The read stage reads a present non-boolean `auto_update` as off
+  - The read stage reads a present non-boolean `overnight_update` as off
     (`fields._coerce_bool`) and a present non-boolean `agent.session_control`,
     `agent.member_dispatch`, `agent.crew_panel`, `agent.kas_persist_mcp_sign_in`,
     `agent.kas_repair_kiro_cli_extract` or `skills.project_skills_enabled`
@@ -2796,7 +2807,12 @@ The snapshot is only ever rebuilt off-loop:
   project-hooks check) the directory is walked once per resolve; outside a
   scope every lookup walks. The scope is keyed on the in-process spec
   generation, so a `clear_list_agents_cache()` is seen at once; any other write
-  is seen by the next resolve. The key read after a scan is always a fresh walk
+  is seen by the next resolve. On Windows, where a walk reads every spec's bytes,
+  the key read before a scan reuses the latest walk's revision for 0.5 s
+  (`agent_discovery.recent_agents_dir_revision`) while the spec generation is the
+  same, no entry was younger than 2 s at that walk, and the listing's names,
+  mtimes and sizes still match it, so a hit opens no spec; a same-size rewrite
+  with its mtime set back is seen when the window ends. The key read after a scan is always a fresh walk
   (`fresh_agents_dir_revision`), so a write during the scan is never memoized.
   A reuse heals like a scan, outside the lock, and the agent-catalog
   fetch (`dashboard/handlers/agent_catalog.py`) calls the refresh once and then
@@ -2910,7 +2926,7 @@ untouched, and builds its response from a fresh load.
 ### Partial config updates: `read_config_for_update()` / `write_config_atomically()`
 
 Many callers do not hold a whole `KiroCrewConfig` — they flip one toggle
-(`auto_update`), persist one channel, or seed one default. That shape is a
+(`overnight_update`), persist one channel, or seed one default. That shape is a
 **read the whole file → mutate one key → write it all back** cycle, and both
 halves of it are data-loss-prone. These two helpers are the required primitives
 for it; do not hand-roll the cycle.
@@ -3684,7 +3700,7 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `auto_update`,
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `overnight_update`,
 `dashboard.update_reminders` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
@@ -4067,6 +4083,7 @@ class MemoryConfig:
     writes_enabled: bool = True      # off = the same automatic writers persistence_enabled stops, while injection and memory_recall continue (read-only memory)
     lesson_extraction_enabled: bool = True  # off = consolidation (default and member stores) and the task runner save no extracted lessons; other writes and learn_add continue
     kind_routing: str = "enforce"    # off | enforce (default enforce since 2026-11-20): whether consolidation tags each project.* write with a kind (fact/event/state) in one separate label call and what it does with it; the consolidation prompt is the same under every mode; off makes no label call and writes every item, enforce labels them before the writes and skips state items; unknown values, including the removed shadow, read as enforce (memory_kind_routing.py)
+    pref_kind_routing: str = "off"  # off | shadow | enforce: whether consolidation's pref.* / user.* creates and updates get kind routing's state label (same label call and rules, memory_pref_kind_routing.PREF_KIND_RULES swaps only the "always facts" line); enforce adds PROMPT_RULE to the consolidation prompt and drops a state item before the writes, shadow keeps off's prompt and writes and labels after the writes into a capped log (memory_pref_kind_log:); deletes, user_explicit writes and the preferences file are never routed; unknown values read as off (memory_pref_kind_routing.py)
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, control characters are dropped, text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
     lesson_origin_gate: str = "enforce"  # off | enforce (default enforce since 2026-12-07): whether a lesson from a consolidation span with no person-sent turn, or a learn_add an agent or automatic turn triggered, may be a standing rule; enforce stores it on_topic, off keeps the submitted tier; a span with a person-sent turn keeps its tiers (the per-lesson check is lesson_tier_policy); unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_sections.SHADOW_RETIRED_STAGES) so it logs no warning (memory_origin_gate.py)
     fact_origin_gate: str = "off"  # off | shadow | enforce: whether a pref.* / user.* semantic item (write or delete) or a preferences_update from a consolidation span with no person-sent turn is applied; enforce drops them, project.* and episodic items are never gated; off keeps today's prompt and writes, shadow writes as before and keeps capped counts and keys (memory_fact_origin_log:); unknown values read as off
@@ -4228,7 +4245,8 @@ class KiroCrewConfig:
     aws: AwsConfig
     hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on) and hooks.batch_write_guard_commands (list, default empty) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
-    auto_update: bool = True
+    auto_update: bool = True       # retired: read by nothing; an old false does not carry over
+    overnight_update: bool = True  # build beside, restart onto it after local midnight
     snapshot_dir: str = ""         # snapshot output dir (default ~/.kiro/crew/snapshots)
     slack_channels: dict[str, ChannelConfig]  # per-channel config keyed by channel ID
     slack_dm_activation: str = "always"       # activation mode for DMs (D-prefix channels)
@@ -4565,8 +4583,7 @@ screenshot.
 `session_environments` (`SessionEnvironmentsConfig` in `config/sections_session.py`)
 persists what the Settings UI needs to offer remote session environments, and
 nothing else: `coder_url`, `profiles`, and the optional `sprites_profiles`,
-`boxd_profiles`, `kiro_cloud_profiles`, `default_profile` and
-`stop_on_shutdown`. `config/session_environments.py` owns
+`boxd_profiles`, `default_profile` and `stop_on_shutdown`. `config/session_environments.py` owns
 every rule: its strict `validate_*` functions back the dashboard write gate (a
 400, nothing written) and its lenient `load_session_environments` backs
 `SessionEnvironmentsConfig.from_raw`, which keeps every valid part of a
@@ -4598,32 +4615,35 @@ duplicate or over-cap profile is dropped with a warning).
 - `default_profile`: a saved profile id of any provider or `""` (this machine); a whole-section
   save refuses a default the same save drops, and a `sprites_profiles` or
   `boxd_profiles` leaf write refuses to drop the profile the saved default names
-  (`unknown_profile`).
+  (`unknown_profile`). A default naming a profile of a retired key (below) that
+  no active profile list also holds loads as `""` (this machine)
+  (`names_retired_profile`); a whole-section save that submits a default naming
+  a profile of its own retired list stores `""`.
 - `stop_on_shutdown`: a boolean, default `true`.
-- `kiro_cloud_profiles` (optional): at most 20 Kiro Cloud Sessions records,
-  each exactly `{id, name, repositories}`: `id` and `name` follow the profile
-  rules above, and `repositories` is a list of at most 10 `name` or
-  `owner/name` entries (whitespace-stripped, duplicates dropped; empty opens an
-  empty workspace). The cross-provider id rule above applies to it, with the
-  same 400 `profile_id_collision`. Unlike a Sprites or boxd leaf write, a
-  `kiro_cloud_profiles` leaf write that removes the default's profile is
-  accepted and drops the default (below).
+- Retired keys (`RETIRED_SECTION_KEYS`): `kiro_cloud_profiles`, the profile
+  list of the removed Kiro Cloud Sessions provider. The loader ignores it and a
+  whole-section save accepts it and drops it from the result, so a config or an
+  older Settings tab that still holds it saves without an error. It has no leaf
+  path. The first `session_environments` write after the upgrade removes it from
+  disk under the config lock, first setting to `""` a default that names only one
+  of its profiles (`core_config_patch._drop_retired_keys`), so a later write or an
+  explicit choice of an active profile reusing that id is never mistaken for it.
 
 There is no `enabled` field (the opt-in is the per-device preview flag) and no
-credential field, so the masked GET returns the whole section; unknown keys are
-refused. An absent or non-object section loads with every key at its default,
+credential field, so the masked GET returns the whole section; unknown keys
+other than a retired one are refused. An absent or non-object section loads with every key at its default,
 and an unmodelled key inside it is preserved by `save()` and omitted from the
 GET.
 
 `PATCH /api/config/kirocrew` accepts `session_environments` and the leaf paths
-`coder_url`, `sprites_profiles`, `boxd_profiles`, `kiro_cloud_profiles`,
-`default_profile` and `stop_on_shutdown` (`profiles` only through the whole
+`coder_url`, `sprites_profiles`, `boxd_profiles`, `default_profile` and
+`stop_on_shutdown` (`profiles` only through the whole
 section), all through the `"normalized"` spec type. Whole-section saves
 require the Coder keys; an omitted `SECTION_OPTIONAL_KEYS` key keeps its saved
 value under the config lock. After every write to the section, a saved
 `default_profile` that no profile list of the merged section still holds is
-dropped under the same lock, so a `kiro_cloud_profiles` leaf write that removes
-the default's profile cannot leave it dangling. A write goes through `update_config_locked`,
+dropped under the same lock, so a default naming a removed provider's profile
+cannot stay dangling. A write goes through `update_config_locked`,
 preserves unrelated config and is hot-applied. Saving registers no provider,
 checks no connection and provisions nothing.
 
@@ -5005,8 +5025,6 @@ Only a stored literal `false` turns reminders off. Off hides:
 
 | Surface | Where it is decided |
 |---|---|
-| the update-found popup | `components/UpdateFoundModal.tsx`: a voluntary popup needs the switch read and on; a failed read counts as on |
-| the desktop "Update ready" dialog | `components/UpdateModal.tsx`: a live `downloaded` opens it only with the switch on |
 | the top-bar update pill, its phone menu row and its labelled phone form | `components/UpdatePill.tsx`, and `updatePillShown` in `shell/appShell.tsx`, which also decides whether the top bar makes room for it |
 | the desktop app's update-found system notification | the shell's own copy, `updateReminders` in its electron-store ([release.md](../../build/release.md#client-auto-update)) |
 
@@ -5017,7 +5035,7 @@ the locked ready dialog keep their own tests, the pill reads
 update is required. Settings → About, its tab's dot, the "What's new" dialog
 after an update, an install the person started and its failure are not
 reminders and do not read the key. Neither does the update loop: what is
-installed is `auto_update`'s decision.
+installed is `overnight_update`'s decision.
 
 The readers share `hooks/useUpdateReminders.ts`, which reads the key from the
 shared `kirocrewConfig` query; the switch's optimistic save is apart, in

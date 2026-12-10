@@ -154,6 +154,7 @@ async def test_activity_locates_ids_in_the_overview_without_reading_node_tiles(e
         memory_graph_activity._located_frame, name, "recall", ["user.n0", "user.n29"]
     )
     assert frame["layout"] == overview["layout"]
+    assert frame["ids"] == [_gid(env, name, "user.n0"), _gid(env, name, "user.n29")]
     assert set(frame["clusters"]) == {_gid(env, name, "user.n0"), _gid(env, name, "user.n29")}
     assert set(frame["clusters"].values()) <= {c["id"] for c in overview["clusters"]}
     assert frame["store"] == ("" if name == "default" else name)
@@ -1415,7 +1416,7 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
     # not try that store again; the read path retries on its own clock.
     memory_graph_service.graph_for(_db(env, "default"))._build.proc.kill()
     body = await _get(env, api.api_memory_graph_overview, "default")
-    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert body["status"] == memory_graph_service.STATUS_FAILED
     assert memory_graph_service.graph_for(_db(env, "default"))._build is None
     assert memory_graph_service.start_due_build(stores) is False
     assert started == [_db(env, "default")]
@@ -1559,9 +1560,9 @@ async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatc
         return _ExitedBuild(1)
 
     _spawned(monkeypatch, failed)
-    for _ in range(2):
+    for status in (memory_graph_service.STATUS_BUILDING, memory_graph_service.STATUS_FAILED):
         body = await _get(env, api.api_memory_graph_overview, name)
-        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        assert body["status"] == status
 
     assert not outs[0].exists()
     # Untied, the journal waits for the next build's start.
@@ -1889,9 +1890,9 @@ async def test_a_child_that_lost_its_gateway_is_not_adopted_even_with_a_whole_fi
         return _ExitedBuild(OWNER_GONE_EXIT)
 
     _spawned(monkeypatch, spawn)
-    for _ in range(2):
+    for status in (memory_graph_service.STATUS_BUILDING, memory_graph_service.STATUS_FAILED):
         body = await _get(env, api.api_memory_graph_overview, name)
-        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        assert body["status"] == status
     graph = memory_graph_service.graph_for(_db(env, name))
     assert graph.sidecar.meta() is None
     assert not outs[0].exists()

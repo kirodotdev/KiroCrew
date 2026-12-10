@@ -133,7 +133,7 @@ about style when the user delegated that choice.
 | `artifact_reply_comment` | Reply in an existing thread |
 | `artifact_mark_review` | Advance a thread to REVIEW — addressed, awaiting human check |
 | `artifact_delete_comment` | Delete a thread you demonstrably applied; requires a reason |
-| `deploy_artifact` | Preview-only deploy of a static artifact (`widget`/`html`/`markdown`) or a local built directory; a `kind=webapp` slug is rejected |
+| `deploy_artifact` | Preview-only deploy of a static artifact (`widget`/`html`/`markdown`) or a local built directory; a `kind=webapp` slug deploys its app's static root, refused with `webapp_root_unavailable` when that root cannot be resolved |
 
 All under the `@kirocrew-core` MCP server.
 

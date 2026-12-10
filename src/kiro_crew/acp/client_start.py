@@ -69,6 +69,7 @@ from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
 from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
 from kiro_crew.acp.launch import LaunchRequest, launch
+from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
@@ -579,7 +580,11 @@ async def _spawn(self: AcpClient) -> None:
             lambda: asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(),
                 functools.partial(
-                    finish_suspended_spawn, self._process, self._pid, label=_spawn_label
+                    finish_suspended_spawn,
+                    self._process,
+                    self._pid,
+                    label=_spawn_label,
+                    before_resume=functools.partial(admitted_until_resume, self),
                 ),
             )
         )
@@ -897,57 +902,62 @@ async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> Acp
 
 
 @client_session_start
-async def _initialize_session(self: AcpClient) -> None:
-    """Handshake: initialize → session/load or session/new → set_mode → set_model."""
-    # 1. Initialize, once systemd has admitted the spawn's scope. Inside the try, so
-    # a start that ends at admission discards the launch MCP config as well.
-    try:
-        try:
-            budget = await self._admit_scope()
-            init_id = await self._send_request(METHOD_INITIALIZE, self._initialize_params())
-            init_resp = await self._wait_for_response(init_id, timeout=budget)
-        except AcpError as exc:
-            exited = await _start_exit_error(self, exc, METHOD_INITIALIZE)
-            if exited is None:
-                raise
-            raise exited from exc
-    finally:
-        # Copilot CLI reads its launch MCP config when it boots (measured on 1.0.100:
-        # the file deleted right after the initialize answer, the stdio server it
-        # names still mounted and answered tools/call). It carries a session
-        # credential, so it goes now, on a failed handshake too. The Strands CLI reads
-        # its --mcp-config file at start as well, before it serves initialize.
-        if self._is_copilot or self._is_strands:
-            await self._discard_copilot_mcp_config()
-    logger.info("ACP initialized (protocol=%s)", init_resp.get("protocolVersion"))
+async def _initialize_session(self: AcpClient, *, new_session_only: bool = False) -> None:
+    """Handshake: initialize → session/load or session/new → set_mode → set_model.
 
-    # Whether this harness can restore a session at all, read the way the shared
-    # runtime reads it (``backends_sessions.can_restore_session``).
-    capabilities = init_resp.get("agentCapabilities") or {}
-    self._can_load_session = can_restore_session(self.backend, capabilities)
-    # Read on every handshake so a respawn onto a harness that dropped image
-    # support cannot keep a stale yes. Only a literal ``true`` counts.
-    prompt_capabilities = capabilities.get("promptCapabilities")
-    self._agent_accepts_image = (
-        isinstance(prompt_capabilities, dict) and prompt_capabilities.get("image") is True
-    )
-    # No harness this core drives narrows the session MCP array against the
-    # advertised ``mcpCapabilities``: every one of them either reads no array
-    # or accepts the shapes Crew already sends, opencode being the measured
-    # case of the latter (stdio, http and sse alike -- see
-    # ``OpencodeAcpClient._opencode_session_mcp_servers``). The harness that DOES narrow reads
-    # the handshake on the core that drives it, in
-    # ``acp.harness.codex.session_mcp_servers``, so nothing is held here.
-    self._agent_version = agent_version_from_init(init_resp)
-    self._agent_version_read = True
-    self._steering_advertised = steering_advertised(init_resp)
-    self._initialize_result = init_resp if isinstance(init_resp, dict) else {}
-    self._note_pi_adapter_version()
-    self._note_harness_adapter_version()
-    # Copilot only: a release other than the verified one is refused here, before
-    # any session exists; the AcpToolGateUnroutable it raises ends the child with no
-    # respawn (see ``ensure_ready``).
-    self._refuse_unverified_copilot_version()
+    *new_session_only* opens a second session on a process that already answered
+    ``initialize``, so it skips that and any resume or fork (:func:`new_conversation`).
+    """
+    if not new_session_only:
+        # 1. Initialize, once systemd has admitted the spawn's scope. Inside the try, so
+        # a start that ends at admission discards the launch MCP config as well.
+        try:
+            try:
+                budget = await self._admit_scope()
+                init_id = await self._send_request(METHOD_INITIALIZE, self._initialize_params())
+                init_resp = await self._wait_for_response(init_id, timeout=budget)
+            except AcpError as exc:
+                exited = await _start_exit_error(self, exc, METHOD_INITIALIZE)
+                if exited is None:
+                    raise
+                raise exited from exc
+        finally:
+            # Copilot CLI reads its launch MCP config when it boots (measured on 1.0.100:
+            # the file deleted right after the initialize answer, the stdio server it
+            # names still mounted and answered tools/call). It carries a session
+            # credential, so it goes now, on a failed handshake too. The Strands CLI reads
+            # its --mcp-config file at start as well, before it serves initialize.
+            if self._is_copilot or self._is_strands:
+                await self._discard_copilot_mcp_config()
+        logger.info("ACP initialized (protocol=%s)", init_resp.get("protocolVersion"))
+
+        # Whether this harness can restore a session at all, read the way the shared
+        # runtime reads it (``backends_sessions.can_restore_session``).
+        capabilities = init_resp.get("agentCapabilities") or {}
+        self._can_load_session = can_restore_session(self.backend, capabilities)
+        # Read on every handshake so a respawn onto a harness that dropped image
+        # support cannot keep a stale yes. Only a literal ``true`` counts.
+        prompt_capabilities = capabilities.get("promptCapabilities")
+        self._agent_accepts_image = (
+            isinstance(prompt_capabilities, dict) and prompt_capabilities.get("image") is True
+        )
+        # No harness this core drives narrows the session MCP array against the
+        # advertised ``mcpCapabilities``: every one of them either reads no array
+        # or accepts the shapes Crew already sends, opencode being the measured
+        # case of the latter (stdio, http and sse alike -- see
+        # ``OpencodeAcpClient._opencode_session_mcp_servers``). The harness that DOES narrow reads
+        # the handshake on the core that drives it, in
+        # ``acp.harness.codex.session_mcp_servers``, so nothing is held here.
+        self._agent_version = agent_version_from_init(init_resp)
+        self._agent_version_read = True
+        self._steering_advertised = steering_advertised(init_resp)
+        self._initialize_result = init_resp if isinstance(init_resp, dict) else {}
+        self._note_pi_adapter_version()
+        self._note_harness_adapter_version()
+        # Copilot only: a release other than the verified one is refused here, before
+        # any session exists; the AcpToolGateUnroutable it raises ends the child with no
+        # respawn (see ``ensure_ready``).
+        self._refuse_unverified_copilot_version()
 
     # The subprocess has now read its agent spec, which closes the window the
     # pre-spawn snapshot opened: a write landing before this point is caught here,
@@ -973,10 +983,13 @@ async def _initialize_session(self: AcpClient) -> None:
 
     # 2. Try session/load if we have a resume ID and kiro-cli supports it
     self._resumed = False
-    resume_sid = self._resume_session_id
-    self._resume_session_id = None  # consume — no retry loop
-    fork_request = self._fork_request
-    self._fork_request = None
+    if new_session_only:
+        resume_sid, fork_request = None, None
+    else:
+        resume_sid = self._resume_session_id
+        self._resume_session_id = None  # consume — no retry loop
+        fork_request = self._fork_request
+        self._fork_request = None
     if fork_request and not resume_sid and self._can_load_session:
         # A successful fork is then restored like any resume.
         resume_sid = await self._fork_session(*fork_request, capabilities)

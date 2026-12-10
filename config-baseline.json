@@ -3248,6 +3248,7 @@
         "lesson_extraction_enabled": true,
         "repeated_failures_notice": false,
         "kind_routing": "enforce",
+        "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
         "fact_origin_gate": "off",
@@ -3866,6 +3867,24 @@
         "enforce"
       ],
       "defaultValue": "enforce"
+    },
+    {
+      "path": "memory.pref_kind_routing",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Preference Kind Routing",
+      "help": "Whether consolidation's pref.* and user.* facts get the same state check as project.* ones, so the status of tracked work is not stored as a fact about you. 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and, in one small extra model call after the writes, only counts within fixed size caps which ones would be skipped. 'enforce' tells consolidation that pref.* and user.* are only for your own preferences and who you are, and skips a state item. Facts you save yourself, the preferences file and stored facts are never changed.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "memory.extraction_instructions",
@@ -5037,7 +5056,6 @@
         "profiles": [],
         "sprites_profiles": [],
         "boxd_profiles": [],
-        "kiro_cloud_profiles": [],
         "default_profile": "",
         "stop_on_shutdown": true
       }
@@ -5198,34 +5216,6 @@
     },
     {
       "path": "session_environments.boxd_profiles.*",
-      "kind": "core",
-      "type": "object",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "*",
-      "help": "",
-      "hasChildren": true,
-      "enumValues": null,
-      "defaultValue": null
-    },
-    {
-      "path": "session_environments.kiro_cloud_profiles",
-      "kind": "core",
-      "type": "array",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Kiro Cloud Sessions Profiles",
-      "help": "Named Kiro Cloud Sessions profiles (at most 20), each {id, name, repositories}. The session runs in a Kiro Cloud Sessions sandbox through Kiro Agent, without Kiro Crew's tools, MCP servers or governance gate; the gateway's Kiro sign-in authenticates.",
-      "hasChildren": true,
-      "enumValues": null,
-      "defaultValue": []
-    },
-    {
-      "path": "session_environments.kiro_cloud_profiles.*",
       "kind": "core",
       "type": "object",
       "required": false,
@@ -7343,6 +7333,7 @@
         "choice": "auto",
         "isolation": "shared",
         "report_changes": false,
+        "local_network_access": true,
         "live": {
           "enabled": true,
           "quality": "auto",
@@ -7414,6 +7405,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "browser.local_network_access",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Let the agent's browser reach your local network",
+      "help": "Kiro's Chromium lets every page it opens send requests to private-network addresses this machine can reach (such as 10.x or 192.168.x), which some internal sites need to load, including services on this machine that listen on a network address. Loopback (127.0.0.1, localhost) and the cloud metadata services (such as 169.254.169.254) stay blocked either way. Off leaves Chromium's own default: blocked when it runs with no window, a prompt when it has one. Takes effect the next time the browser starts.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "browser.live",
@@ -9897,6 +9902,7 @@
         "base_url": "https://ilinkai.weixin.qq.com",
         "dm_policy": "allowlist",
         "allowed_user_ids": [],
+        "owner_user_id": "",
         "soft_threshold_pct": 80,
         "hard_threshold_pct": 95,
         "session_folder": ""
@@ -10011,6 +10017,22 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "weixin.owner_user_id",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "weixin"
+      ],
+      "label": "Owner User ID",
+      "help": "Your own Weixin user id. A /dashboard link you request from it then opens your own dashboard session, chat included; every other allow-listed user's link stays theirs. The id must also be in Allowed User IDs. Empty = no owner here.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "weixin.soft_threshold_pct",
@@ -13789,7 +13811,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Self-Hosted GitLab Hosts",
-      "help": "Exact hostnames (optionally host:port) of self-managed GitLab instances that glab-backed features may reach: the Changes panel, session source links, the monitor's merge-request path and Issue Radar. Empty = gitlab.com only (deny-by-default): a merge-request URL is only sent to the glab CLI if its host is an exact member of this list, so a pasted link cannot aim the credential-bearing CLI at an arbitrary or internal host. Suffixes and wildcards are not matched. Adding an entry authorizes the local glab CLI, with its token, to reach that host, including hosts only resolvable on your network.",
+      "help": "Exact hostnames (optionally host:port) of self-managed GitLab instances that glab-backed features may reach: the Changes panel, session source links, the monitor's merge-request path and Issue Radar. Empty = gitlab.com only (deny-by-default): a merge-request URL is only sent to the glab CLI if its host is an exact member of this list, so a pasted link cannot aim the credential-bearing CLI at an arbitrary or internal host. Suffixes and wildcards are not matched. An instance served under a relative URL root lists it after the host (gitlab.example.com/gitlab); Issue Radar does not use such an entry. Adding an entry authorizes the local glab CLI, with its token, to reach that host, including hosts only resolvable on your network.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -15340,11 +15362,25 @@
       "kind": "core",
       "type": "boolean",
       "required": false,
-      "deprecated": false,
+      "deprecated": true,
       "sensitive": false,
       "tags": [],
       "label": "Auto Update",
-      "help": "Where the install can apply updates, true downloads and prepares them automatically and they take effect the next time you restart Kiro Crew; nothing restarts by itself. False only notifies. Elsewhere it has no effect. On those same installs a policy minimum version applies regardless.",
+      "help": "Retired: replaced by overnight_update and no longer read. An old false value does not turn the overnight update off; set overnight_update to false for that.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "overnight_update",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update overnight",
+      "help": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone (the timezone setting, else the computer's). Chats that were running pick up where they stopped, and every chat keeps its settings. False only shows that an update is available.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true

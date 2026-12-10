@@ -7,7 +7,6 @@ import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
 import { Btn, Card, CardTitle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -17,7 +16,7 @@ import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
 import { boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
-import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
+import { MemoryGraphDetail, PANEL_PX } from './memoryPage/MemoryGraphDetail'
 import { GraphControls } from './memoryGraph/GraphControls'
 import { noticeText } from './memoryGraph/noticeText'
 import { useClosable } from './memoryGraph/useClosable'
@@ -25,7 +24,7 @@ import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
   FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, drawnLabel,
-  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
+  morphStart, toScreen, visibleBox, zoomAt, zoomTo, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, neededTiles, sameBuild, type Tile } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
@@ -33,6 +32,7 @@ import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
+import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
 import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
@@ -43,6 +43,7 @@ import { useNewPicture } from './memoryGraph/useNewPicture'
 import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { GraphBoxStatus } from './memoryGraph/GraphOverlay'
+import { GraphNotices, NOTICES_MIN_PX, Over } from './memoryGraph/GraphNotices'
 import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, SELECT_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
@@ -329,6 +330,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const [liveError, setLiveError] = useState<{ error: unknown; retry: () => void; tiles?: true } | null>(null)
   /** The canvas could not load or start (no WebGL, a failed chunk). */
   const [canvasError, setCanvasError] = useState<unknown>(null)
+  /** The notices column's height while it stands over an open panel on a narrow pane. */
+  const [columnPx, setColumnPx] = useState(0)
   /** Bumped by Refresh, so the search runs again too. */
   const [reloads, setReloads] = useState(0)
 
@@ -382,6 +385,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The canvas drew its first frame with dots: until then the card holds its
    *  wait (no age, Refresh or controls over an empty canvas). */
   const [drawn, setDrawn] = useState(false)
+  const [outOff, setOutOff] = useState(true) // At the fit view: zoom out is off.
   const firstDrawRef = useRef(false)
   useEffect(() => { performance.mark('memory-graph:mount') }, [])
   const resetMotion = useCallback(() => {
@@ -599,7 +603,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!g) return
     const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current)
     // Each topic's dots ink a fixed share of its round on screen: light where they pile up, solid once zoomed in.
-    const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k)
+    const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k, viewRef.current.k / zoomFromFit(viewRef.current, sizeRef.current, boundsRef.current), colorsRef.current?.dark ?? false)
     if (activityRef.current) activityRef.current.uniforms.ink = ink
     const opacity = patchedRef.current ? 1 : ink
     // cosmos.gl compares its whole config on each call: skip it when nothing changed.
@@ -926,7 +930,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       scaleMarks()
       paintLinks(true)
     }
-    lastK.current = viewRef.current.k
+    lastK.current = viewRef.current.k; setOutOff(atFloor(viewRef.current.k, floorK(boundsRef.current, sizeRef.current)))
     if (hoverShownRef.current) { hoverShownRef.current = false; setHover(null) }
     if (settleRef.current) clearTimeout(settleRef.current)
     // Replace the names and update links once the view stops moving.
@@ -948,23 +952,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     frameRef.current = requestAnimationFrame(() => { frameRef.current = null; syncView() })
   }, [syncView])
 
-  /** Move the camera to `to` over MOTION_MS, easing out, or at once with reduced
-   *  motion. Every frame redraws the whole view, so dots grow as the camera
-   *  moves; a new move, pan or zoom stops it where it is. */
+  /** Move the camera to `target` (the fit view if it is zoomed out past it) over MOTION_MS,
+   *  easing out and ending on it exactly, or at once with reduced motion. Every frame redraws
+   *  the whole view, so dots grow as it moves; a new move, pan or zoom stops it where it is. */
   const animRef = useRef<number | null>(null)
   /** Where the move in flight is going. */
   const flightTo = useRef<View | null>(null)
   const stopFlight = useCallback(() => {
     if (animRef.current !== null) { cancelAnimationFrame(animRef.current); animRef.current = null }
   }, [])
-  const flyTo = useCallback((to: View) => {
-    stopFlight()
+  const flyTo = useCallback((target: View) => {
+    stopFlight(); const to = floored(target, boundsRef.current, sizeRef.current)
     flightTo.current = to
     if (reducedRef.current) { viewRef.current = to; viewChanged(); return }
     const from = { ...viewRef.current }, t0 = performance.now()
     const step = (now: number) => {
       const t = Math.min(1, (now - t0) / MOTION_MS), e = easeOut(t)
-      viewRef.current = { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, k: from.k * (to.k / from.k) ** e }
+      viewRef.current = t < 1 ? { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, k: from.k * (to.k / from.k) ** e } : floored(to, boundsRef.current, sizeRef.current)
       animRef.current = t < 1 ? requestAnimationFrame(step) : null
       syncView()
     }
@@ -1243,16 +1247,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     fetchVisible()
 
     const { detach, cancel } = attachGraphGestures(el, {
-      // A pan or zoom by hand stops a camera move in flight, where it is. The camera
-      // goes to the canvas at once: the browser hands input over before the frame's
-      // callbacks, so the marks and the names drawn this frame show this move.
+      // A pan or zoom by hand stops a camera move in flight, where it is, and goes to the canvas
+      // at once (input lands before the frame's callbacks, so this frame shows it). Past the
+      // fit view a hand's zoom out is stretched (zoomFloor); its release flies back to it.
       panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); applyView(); liveFns.current.viewChanged() },
-      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); applyView(); liveFns.current.viewChanged() },
+      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); const v = viewRef.current, size = sizeRef.current; viewRef.current = zoomTo(v, size, at, stretchK(v.k, f, floorK(boundsRef.current, size), !reducedRef.current)); applyView(); liveFns.current.viewChanged() },
+      release: () => { const to = !handHeld.current && animRef.current === null && restingView(viewRef.current, boundsRef.current, sizeRef.current); if (to) liveFns.current.flyTo(to) },
       hold: down => {
         handHeld.current = down; handMovedAt.current = performance.now()
-        // A hand that lands stops a settle under way; lifting it starts the one
-        // settle that places the names again.
-        if (down) { if (settleRef.current) clearTimeout(settleRef.current) }
+        // A hand that lands stops a camera move and a settle under way; lifting it
+        // starts the one settle that places the names again.
+        if (down) { liveFns.current.stopFlight(); if (settleRef.current) clearTimeout(settleRef.current) }
         else liveFns.current.viewChanged()
       },
     }, {
@@ -1341,7 +1346,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return () => {
       disposed = true
       teardown?.()
-      if (animRef.current !== null) cancelAnimationFrame(animRef.current)
+      if (animRef.current !== null) { cancelAnimationFrame(animRef.current); animRef.current = null }
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
       frameRef.current = null
       if (settleRef.current) clearTimeout(settleRef.current)
@@ -1382,7 +1387,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (canvasRef.current) observer?.observe(canvasRef.current)
     return () => { window.removeEventListener('resize', fit); observer?.disconnect() }
   }, [ready])
-  useEffect(() => { if (cosmosRef.current) viewChanged() }, [tick, viewChanged])
+  // A frame or a store that changed under a view at rest past the new fit view jumps to it; a move under way ends on its own floored target.
+  useEffect(() => { const to = !handHeld.current && animRef.current === null && restingView(viewRef.current, boundsRef.current, sizeRef.current); if (to) viewRef.current = to; if (cosmosRef.current) viewChanged() }, [tick, viewChanged, overview?.bounds])
 
   // ---- search over every node, on the server -----------------------------------
 
@@ -1474,12 +1480,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   // ---- zoom controls: + and − about the centre, and fit the whole store ---------
 
-  const zoomBy = (factor: number) => {
-    const size = sizeRef.current
-    // A second press during a move zooms on from where the first one was going.
-    const from = animRef.current !== null && flightTo.current ? flightTo.current : viewRef.current
-    flyTo(zoomAt(from, size, { x: size.width / 2, y: size.height / 2 }, factor))
-  }
+  // A second press during a move zooms on from where the first one was going; flyTo stops it at the fit view.
+  const zoomBy = (factor: number) => { const size = sizeRef.current, from = animRef.current !== null && flightTo.current ? flightTo.current : viewRef.current; flyTo(zoomAt(from, size, { x: size.width / 2, y: size.height / 2 }, factor)) }
   const fitAll = () => { if (boundsRef.current) flyTo(fitBox(boundsRef.current, sizeRef.current)) }
 
   // ---- keyboard: arrows move between the nodes on screen, Enter opens one ----------
@@ -1653,8 +1655,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const controls = (counts: Record<string, number>, o: { hidden?: boolean; off?: boolean }) => <GraphControls phone={phone} {...o}
     mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
-  const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below" onDismiss={closeLoad}
-    {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)}
+  const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="w-full" messagePlacement="below" onDismiss={closeLoad}
+    // Over a drawn picture the title says how to bring it up to date; over an empty store, that nothing loaded.
+    {...noticeText(i18nT(ready ? 'pages.overview.memoryGraphTab.refresh_failed' : 'pages.overview.memoryGraphTab.load_failed'), loadShown)}
     actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself. On a phone the age and Refresh always
   // have their own line under it, so a read's longer words in the age's slot
@@ -1676,6 +1679,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
   const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
+    top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
     // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
     onForgotten={() => { const now = openedNow(opened); gone(now ? now.id : opened.id); if (!now) pic.refresh() }}
@@ -1692,7 +1696,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
   if (!overview && !rereading) return withDetail(<Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}{detailRoom}</Card>)
-  if (!ready && !rereading) return withDetail(<Card>{title}{loadShown != null && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
+  if (!ready && !rereading) return withDetail(<Card>{title}{loadShown != null && <div className="mb-3">{loadError}</div>}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
 
   // While a dropped picture is read again, the controls keep the counts last drawn.
   const shown = rereading ? shownTotals.current! : totals
@@ -1700,19 +1704,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // Until the canvas's first frame of dots the controls hold their place unseen
   // and the wait shows over the canvas (it enters after 300 ms, so a quick return shows none).
   const held = !rereading && !drawn && canvasError == null
+  /** The height kept free at the graph area's bottom: the zoom controls, and the select line over them while it shows. */
+  // An open panel on a wide screen: the column stands beside it when the canvas has room for both
+  // (676 px: 12 + NOTICES_MIN_PX + PANEL_PX + 24); narrower, the column takes the full width and the
+  // panel starts under it, so no notice covers the panel's title, close, Edit or Forget.
+  const besidePanel = !!opened && !phone && sizeRef.current.width >= 12 + NOTICES_MIN_PX + PANEL_PX + 24
+  const abovePanel = !!opened && !phone && !besidePanel
+  const keptFree = (size: { width: number; height: number }) => Math.max(CONTROLS_BOX(size, touch).height, touchSelect ? size.height - SELECT_HINT_BOX(size, touch).y : 0)
   return withDetail(<Card className="mb-0 max-w-none">
     {title}
     {controls(counts, rereading ? { off: true } : { hidden: held })}
-    {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands:
-        through Retry too, while the bar under Refresh shows that read. */}
-    {!rereading && loadShown != null && loadError}
-    {meaningUnavailable != null && <ErrorNotice askAgent testId="memory-graph-meaning-unavailable" className="mb-3 w-full" messagePlacement="below"
-      title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
-      actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}
-    {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below" onDismiss={() => setLiveError(null)}
-      {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), liveError.error)}
-      actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
-    {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
       {/* A dropped picture read again: nothing of it is drawn or takes input; only the
           canvas is cleared, and the read's step shows inside it (after 300 ms,
@@ -1725,10 +1726,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
         className={`relative w-full overflow-hidden rounded-md border ${touchSelect ? 'border-accent' : 'border-border'} bg-bg-elevated focus-ring`}
         style={touch ? { height, transition: 'none' } : { height }} />}
-      {canvasError != null && <div className="absolute inset-x-3 top-3">
-        <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
-          {...noticeText(i18nT('pages.overview.memoryGraphTab.canvas_unavailable'), canvasError)} />
-      </div>}
       <p id="memory-graph-keys" className="sr-only">{i18nT('pages.overview.memoryGraphTab.keyboard_hint')}</p>
       <p className="sr-only" aria-live="polite">{focusedText}</p>
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
@@ -1741,16 +1738,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className={`pointer-events-none absolute m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm ${touch ? 'bottom-[58px] right-2 max-w-[calc(100%-16px)]' : 'bottom-3 left-3'}`}>{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
-      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
+      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} outOff={outOff} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
-      <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
+      <GraphNotices right={besidePanel ? PANEL_PX + 24 : 12} onHeight={abovePanel ? setColumnPx : undefined}
+        below={abovePanel ? sizeRef.current.height / 2 : drawn && canvasError == null ? keptFree(sizeRef.current) + 8 : 12}
+        meaning={meaningUnavailable != null ? { error: meaningUnavailable, onWords: () => setMode('words'), onClose: () => setMeaningUnavailable(null) } : null}
+        live={liveError && { error: liveError.error, onRetry: () => { const { retry } = liveError; setLiveError(null); retry() }, onClose: () => setLiveError(null) }}
+        canvas={canvasError != null ? { error: canvasError } : null}>
         <GraphBoxStatus store={store || 'default'} litTotal={lit ? lit.total : null} picked={picked} pending={selectPending} touch={touch} onClear={clearSelection}
           onShow={jump ? pick => jump([], undefined, pick) : undefined} copying={copy.running} onCopy={(target, pick) => {
             clearSelection()
             void copy.start(target, { selection: boxSelection(pick), count: pick.count })
           }} />
-      </div>
+        {copy.status && <Over>{copy.status}</Over>}
+        {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands or it is closed. */}
+        {!rereading && loadShown != null && <Over>{loadError}</Over>}
+      </GraphNotices>
     </div>
   </Card>)
 }

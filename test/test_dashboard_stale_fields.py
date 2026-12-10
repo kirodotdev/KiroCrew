@@ -450,7 +450,8 @@ class TestThePageServedWithoutScript:
         assert html.count('data-dashboard-out-of-date="true"') == 1, html
         assert (
             '<p data-dashboard-field="verdict" data-dashboard-out-of-date="true" '
-            'data-dashboard-out-of-date-label="可能已过期 · 已提醒 Bot 更新">On track</p>'
+            'data-dashboard-out-of-date-label="可能已过期 · 已提醒 Bot 更新" '
+            'data-dashboard-agentic="true">On track</p>'
         ) in html
 
     def test_no_map_or_a_missing_field_gets_no_label(self) -> None:

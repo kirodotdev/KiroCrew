@@ -2,7 +2,7 @@
 
 Any chat or bot can ask, from a turn the person sent in the dashboard
 (:func:`handlers.guide._resolve_agent_caller`). The body names the hook (``name``,
-``does``, ``matcher``, ``command``) and why; it never names a scope. The gateway works out
+``does``, ``matcher``, ``command``, ``block_message``) and why; it never names a scope. The gateway works out
 what the card offers from the asking session itself:
 
 * the bot the session belongs to (its own chat, or a task it started), by the
@@ -39,7 +39,7 @@ OP_REQUEST_HOOK = "cards.request_hook"
 #: (set by ``change_cards`` before the route runs).
 REQ_CARD_HOOK_CREATE = "card_hook_create_apply"
 
-_BODY_KEYS = frozenset({"name", "does", "matcher", "command", "reason"})
+_BODY_KEYS = frozenset({"name", "does", "matcher", "command", "block_message", "reason"})
 
 #: Why a caller gets words instead of a card: nobody who could press it sees it.
 _CALLER_REFUSALS: dict[str, str] = {
@@ -99,7 +99,7 @@ def _offered_scope(sk: str) -> tuple[str, str]:
 
 
 async def api_cards_agent_request_hook(request: web.Request) -> web.Response:
-    """POST /api/cards/agent/request-hook — ``{name, does, matcher?, command, reason}`` → Card."""
+    """POST /api/cards/agent/request-hook — ``{name, does, matcher?, command, block_message, reason}`` → Card."""
     from kiro_crew.dashboard.handlers.change_cards import propose_for_caller
 
     try:
@@ -113,9 +113,10 @@ async def api_cards_agent_request_hook(request: web.Request) -> web.Response:
         _audit(sk, OP_REQUEST_HOOK, "denied", "unknown_field")
         return _deny(400, "invalid_body", f"unknown field '{unknown[0][:64]}'")
     from kiro_crew.change_card_catalog import CardCatalogError
-    from kiro_crew.change_card_hook import reason_line
+    from kiro_crew.change_card_hook import block_message_required, reason_line
 
     try:
+        block_message_required(body.get("block_message"))
         reason = reason_line(body.get("reason"))
     except CardCatalogError as exc:
         _audit(sk, OP_REQUEST_HOOK, "denied", exc.code)
@@ -126,6 +127,7 @@ async def api_cards_agent_request_hook(request: web.Request) -> web.Response:
         "does": body.get("does"),
         "matcher": body.get("matcher", ""),
         "command": body.get("command"),
+        "block_message": body.get("block_message"),
         PARAM_OFFER_BOT: bot,
         PARAM_OFFER_FOLDER: folder,
         # Pre-ticked: the bot when the chat is one, else the chat's folder.

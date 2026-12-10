@@ -32,10 +32,13 @@ export function useChatFileDrop(
   const [active, setActive] = useState(false)
   const depthRef = useRef(0)
   const suppressedRef = useRef(false)
+  const dropTargetRef = useRef<Element | null>(null)
+  const claimedEnterRef = useRef<Event | null>(null)
 
   const reset = useCallback(() => {
     depthRef.current = 0
     suppressedRef.current = false
+    dropTargetRef.current = null
     setActive(false)
   }, [])
 
@@ -48,29 +51,75 @@ export function useChatFileDrop(
   }, ESCAPE_PRIORITY.menu)
 
   useEffect(() => {
+    let lastEnter: EventTarget | null = null
+    let previousDragEvent: DragEvent | null = null
+    // An element removed from under the drag takes its dragleave with it, so
+    // the depth count cannot tell when the drag has gone. Every element the
+    // drag moves onto gets a dragenter, so one outside the drop target ends
+    // the drag, including after the element that took the first dragenter was
+    // replaced. A layer the target portals to <body> is outside its DOM yet
+    // React still delivers its dragenter to onDragEnter, so an outside
+    // dragenter is settled at the next window drag event, once React has had
+    // the chance to claim it: the crossing's own dragleave, or its dragover.
+    let outsideEnter: DragEvent | null = null
+    const settleOutsideEnter = () => {
+      if (outsideEnter && outsideEnter !== claimedEnterRef.current) reset()
+      outsideEnter = null
+    }
+    const onWindowDragEnter = (event: DragEvent) => {
+      settleOutsideEnter()
+      previousDragEvent = event
+      lastEnter = event.target
+      const dropTarget = dropTargetRef.current
+      if (dropTarget && event.target instanceof Node && !dropTarget.contains(event.target)) outsideEnter = event
+    }
     const onWindowBlur = () => reset()
     const onDragEnd = () => reset()
-    // A drop outside the pane can end the browser drag without delivering the
-    // matching dragleave events. Defer cleanup until React has dispatched any
+    // A drop anywhere ends the drag, including one on another target that
+    // stops propagation. Defer cleanup until React has dispatched any
     // pane-level drop handler registered through its delegated event system.
     const onWindowDrop = () => window.setTimeout(reset, 0)
-    // An element removed from under the drag takes its dragleave with it, so
-    // the depth stays above zero after the drag ends. The browser sends no
-    // pointer events while a drag is in progress, so a pointer move with no
-    // button held means the drag is over.
-    const onPointerMove = (event: PointerEvent) => {
-      if (event.buttons !== 0) return
-      if (depthRef.current > 0 || suppressedRef.current) reset()
+    // A dragleave with no related target means the drag left the window or
+    // was cancelled, unless it belongs to a crossing inside the page: WebKit
+    // builds can send a crossing's dragleave with no related target. A
+    // crossing dispatches the dragenter on the new element, then the dragleave
+    // on the element the drag was on before. A window exit or cancel leaves
+    // the element the drag last entered, even when it comes right behind a
+    // crossing, before any timer could run. WebKit builds that send no
+    // related target at all deliver a crossing inside one shadow tree to the
+    // window as a dragenter and a dragleave on the same host, back to back in
+    // one update. Browsers that set related targets name one on a crossing's
+    // dragenter, so a same-host pair counts as a crossing only when its
+    // dragenter has none.
+    const onWindowDragLeave = (event: DragEvent) => {
+      settleOutsideEnter()
+      const previous = previousDragEvent
+      previousDragEvent = event
+      const crossingWithinHost = previous?.type === 'dragenter'
+        && previous.target === event.target
+        && previous.timeStamp === event.timeStamp
+        && previous.relatedTarget == null
+      const crossing = crossingWithinHost || (lastEnter !== null && event.target !== lastEnter)
+      if (event.relatedTarget != null || crossing) return
+      reset()
+    }
+    const onWindowDragOver = (event: DragEvent) => {
+      previousDragEvent = event
+      settleOutsideEnter()
     }
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('dragend', onDragEnd, true)
-    window.addEventListener('drop', onWindowDrop)
-    window.addEventListener('pointermove', onPointerMove, true)
+    window.addEventListener('drop', onWindowDrop, true)
+    window.addEventListener('dragenter', onWindowDragEnter, true)
+    window.addEventListener('dragover', onWindowDragOver, true)
+    window.addEventListener('dragleave', onWindowDragLeave, true)
     return () => {
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('dragend', onDragEnd, true)
-      window.removeEventListener('drop', onWindowDrop)
-      window.removeEventListener('pointermove', onPointerMove, true)
+      window.removeEventListener('drop', onWindowDrop, true)
+      window.removeEventListener('dragenter', onWindowDragEnter, true)
+      window.removeEventListener('dragover', onWindowDragOver, true)
+      window.removeEventListener('dragleave', onWindowDragLeave, true)
     }
   }, [reset])
 
@@ -79,6 +128,8 @@ export function useChatFileDrop(
     event.preventDefault()
     event.stopPropagation()
     depthRef.current += 1
+    claimedEnterRef.current = event.nativeEvent
+    dropTargetRef.current = event.currentTarget
     if (!suppressedRef.current) setActive(true)
   }, [])
 

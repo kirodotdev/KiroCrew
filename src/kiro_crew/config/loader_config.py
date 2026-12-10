@@ -515,10 +515,24 @@ class KiroCrewConfig:
         default=True,
         metadata=_meta(
             "Auto Update",
-            "Where the install can apply updates, true downloads and prepares them "
-            "automatically and they take effect the next time you restart Kiro Crew; "
-            "nothing restarts by itself. False only notifies. Elsewhere it has no "
-            "effect. On those same installs a policy minimum version applies regardless.",
+            "Retired: replaced by overnight_update and no longer read. An old false "
+            "value does not turn the overnight update off; set overnight_update to false "
+            "for that.",
+            deprecated=True,
+        ),
+    )
+    #: A new key, not a rename of ``auto_update``: an install that turned the old
+    #: switch off still gets the overnight update (the maintainer's ruling), and only
+    #: a false written to this key turns it off. Parsed like the old key: absent is
+    #: ON, an unreadable value is OFF.
+    overnight_update: bool = field(
+        default=True,
+        metadata=_meta(
+            "Update overnight",
+            "When an update is ready, Kiro Crew restarts onto it shortly after midnight "
+            "in your time zone (the timezone setting, else the computer's). Chats that "
+            "were running pick up where they stopped, and every chat keeps its settings. "
+            "False only shows that an update is available.",
         ),
     )
     #: Opt-in for the Connections gallery, which is merged but held for a later
@@ -830,6 +844,7 @@ class KiroCrewConfig:
             "snapshot_dir": self.snapshot_dir,
             "timezone": self.timezone,
             "auto_update": self.auto_update,
+            "overnight_update": self.overnight_update,
             # Emitted unconditionally, like every other modelled top-level
             # value: _KNOWN_CONFIG_SECTIONS must equal the key set to_dict()
             # writes (test_known_sections_equals_emitted_sections), and a key
@@ -1084,7 +1099,6 @@ class KiroCrewConfig:
                 model = data.get("model", "")
                 if model:
                     return model
-        # Bundled defaults.json
         bundled = config_package_dir() / "defaults.json"
         if bundled.is_file():
             try:

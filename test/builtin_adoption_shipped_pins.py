@@ -907,10 +907,10 @@ SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "25fc635db029cfde73da364e747c6431296cd24e",
-        "version": "0.2.5",
-        "treeSha256": "6a842900d943c9aa9a22c30e090e3cb7ead20add06895ba71880e0f36dc37b31",
-        "archiveSha256": "7b2a49019d2f575eb0312103fe3c7a5f6cfa7cf7ddeec02d54663c5dc7708818",
+        "commit": "53f3c161225c88412d224ec29800036ce6acee24",
+        "version": "0.2.7",
+        "treeSha256": "a5b4623293b4809a85a2df738b30d792dc9faa8cd1284e4d29251e3d2eab6dcb",
+        "archiveSha256": "e02cc8418df1b52389ec5e2960b4f7965add1b01787ed3d21f129f5c92e39474",
         "minAppSdkLevel": 59,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
         # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the

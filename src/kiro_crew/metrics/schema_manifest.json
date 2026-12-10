@@ -323,6 +323,26 @@
       }
     },
     {
+      "name": "kirocrew.approval_mode.turns",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "mode": {
+          "values": [
+            "approve_for_me",
+            "normal",
+            "other",
+            "trust",
+            "trust_reads",
+            "yolo"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.artifact.created",
       "kind": "counter",
       "unit": "1",

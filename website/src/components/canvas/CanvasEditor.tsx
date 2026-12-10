@@ -24,7 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, valignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, hasText, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -636,7 +636,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const recolor = (color: Swatch) => restyle({ color, hex: undefined })
 
   /** A change to every selected shape's look, as one undo step. */
-  const restyle = (patch: Partial<Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'ink' | 'inkHex' | 'bold' | 'italic' | 'underline' | 'strike' | 'align'>>) => {
+  const restyle = (patch: Partial<Pick<Shape, 'color' | 'fill' | 'weight' | 'border' | 'borderColor' | 'hex' | 'borderHex' | 'ink' | 'inkHex' | 'bold' | 'italic' | 'underline' | 'strike' | 'align' | 'shadow'>>) => {
     const b = canvasRef.current
     commit({ ...b, shapes: b.shapes.map(s => (selected.has(s.id) ? { ...s, ...patch } : s)) })
   }
@@ -650,7 +650,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
    */
   const toggleEmphasis = (ids: Set<string>, style: EmphasisStyle) => {
     const b = canvasRef.current
-    const hit = b.shapes.filter(s => ids.has(s.id) && s.kind !== 'section')
+    const hit = b.shapes.filter(s => ids.has(s.id) && hasText(s))
     if (hit.length === 0) return
     const on = !hit.every(s => s[style])
     const next = { ...b, shapes: b.shapes.map(s => (hit.includes(s) ? { ...s, [style]: on || undefined } : s)) }
@@ -751,6 +751,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     })
   }
 
+  /** Sit the text of every selected rectangle, ellipse or diamond at the top, or back in the centre. */
+  const setTextTop = (top: boolean) => {
+    const b = canvasRef.current
+    commit({
+      ...b,
+      shapes: b.shapes.map(s => {
+        if (!selected.has(s.id)) return s
+        const { valign: _old, ...rest } = s
+        void _old
+        return { ...rest, ...valignOf(s.kind, top ? 'top' : undefined) }
+      }),
+    })
+  }
+
   /** Turn every selected shape into another kind, keeping its place, text and colour; a sticky is square. */
   const changeKind = (kind: ShapeKind) => {
     const b = canvasRef.current
@@ -758,7 +772,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       ...b,
       shapes: b.shapes.map(s => {
         if (!selected.has(s.id) || s.kind === kind || s.kind === 'image') return s
-        return kind === 'sticky' ? { ...s, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...s, kind }
+        // A top text position belongs to the three kinds that centre their text; a sticky drops it.
+        const { valign: _top, ...rest } = s
+        void _top
+        const next = { ...rest, ...valignOf(kind, s.valign) }
+        return kind === 'sticky' ? { ...next, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...next, kind }
       }),
     })
   }
@@ -1224,6 +1242,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     if (a === 'unlockAll') { if (b.shapes.some(s => s.locked)) commit(unlockAll(b)); return }
     if (!set.size) return
     if (a === 'delete') { commit(removeShapes(b, set)); setSelected(new Set()); return }
+    if (a === 'bold' || a === 'italic' || a === 'underline' || a === 'strike') { toggleEmphasis(set, a); return }
     if (a === 'lock') {
       // Mixed: lock them all, as FigJam does; all locked already: unlock them.
       const lock = !b.shapes.filter(s => set.has(s.id)).every(s => s.locked)
@@ -1482,7 +1501,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               onKind={changeKind} onWeight={weight => restyle({ weight: weight === 'medium' ? undefined : weight })}
               onBorder={border => restyle({ border: border === 'solid' ? undefined : border })} onBorderColor={borderColor => restyle({ borderColor, borderHex: undefined })}
               onHex={(hex, final, fresh) => restyleLive({ hex }, final, fresh)} onBorderHex={(borderHex, final, fresh) => restyleLive({ borderHex }, final, fresh)}
-              onAlign={setAlign} onSize={resizeText} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
+              onAlign={setAlign} onTextTop={setTextTop} onSize={resizeText} onShadow={shadow => restyle({ shadow })} onEmphasis={restyleEmphasis} onDelete={deleteSelection} />}
           </ToolbarPlace>
         )
       })()}
@@ -1502,7 +1521,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         return (
         <CanvasContextMenu x={menu.x} y={menu.y} bounds={{ w: root.current?.clientWidth ?? 9999, h: root.current?.clientHeight ?? 9999 }}
           hasSelection={menu.ids.length > 0} canEdit={menu.ids.some(id => !canvas.shapes.find(s => s.id === id)?.locked)} canPaste={!!pasteable()} anyLocked={canvas.shapes.some(s => s.locked)}
-          canSetDefault={!!menuDefaults?.canSet} canResetDefault={!!menuDefaults?.canReset}
+          canStyle={canvas.shapes.some(s => menu.ids.includes(s.id) && !s.locked && hasText(s))} canSetDefault={!!menuDefaults?.canSet} canResetDefault={!!menuDefaults?.canReset}
           onAction={a => {
             const copied = runAction(a, menu.ids, menu.at)
             // Guard immediately, including while an async clipboard write is pending.
@@ -1723,6 +1742,23 @@ function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Sh
 }
 
 /** One shape in world space, with its text editor while it is being edited. */
+
+/**
+ * The text inset of a top-aligned ellipse or diamond, in pixels from the shape's own size
+ * (CSS percentage padding is width-relative, so it would be wrong for a wide or tall shape).
+ * Sized so the first line starts where the outline is wide enough to hold it.
+ */
+function topInset(s: Shape): string | undefined {
+  if (s.valign !== 'top') return undefined
+  const [top, side] = s.kind === 'ellipse' ? [s.h * 0.15, s.w * 0.22]
+    : s.kind === 'diamond' ? [s.h * 0.26, s.w * 0.28]
+      : s.kind === 'rect' ? [14, 14] : [undefined, undefined]
+  if (top === undefined || side === undefined) return undefined
+  // On a shape too short for the inset, Top never starts the first line lower than Middle would.
+  const line = (s.fontSize ?? defaultFontSize(s.kind)) * 1.35
+  return `${Math.round(Math.min(top, Math.max(0, (s.h - line) / 2)))}px ${Math.round(side)}px`
+}
+
 function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void; onEmphasis: (style: EmphasisStyle) => void }) {
   const { t } = useTranslation()
   // A shape's text is centred both ways while it is typed, as in FigJam: the field
@@ -1745,25 +1781,25 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
     ? { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: 16 }
     : s.kind === 'text'
       ? { ...textBoxType(s), color: textInk(s), textAlign: s.align ?? defaultAlign(s.kind) }
-      : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: s.kind === 'diamond' ? '18% 22%' : 14 }
+      : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: topInset(s) ?? (s.kind === 'diamond' ? '18% 22%' : 14) }
   Object.assign(text, emphasisStyle(s))
   // Each shape is its own stacking context, so its text (raised over its own
   // paint) never shows through a shape stacked above it.
   const box: CSSProperties = { position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, display: 'flex', isolation: 'isolate' }
   // A sticker carries its white edge and lift as box-shadow; an outlined shape its border.
   const paint = (radius: number | string): CSSProperties => (look.sticker
-    ? { background: s.kind === 'sticky' ? sw.paper : look.fill, borderRadius: radius, boxShadow: stickerShadow(look.edge, look.edgeWidth) }
+    ? { background: s.kind === 'sticky' ? sw.paper : look.fill, borderRadius: radius, boxShadow: stickerShadow(look.edge, look.edgeWidth, look.shadow) }
     : { background: look.fill, border: outline, borderRadius: radius })
   // A sticky's paper is drawn by its own layers below; its box only carries the
   // lift, which follows the folded outline, and the tilt, dropped while typing.
   const shell: CSSProperties =
-    s.kind === 'sticky' ? { filter: NOTE_DROP, transform: editing ? undefined : `rotate(${noteTilt(s.id)}deg)` }
+    s.kind === 'sticky' ? { filter: s.shadow === false ? undefined : NOTE_DROP, transform: editing ? undefined : `rotate(${noteTilt(s.id)}deg)` }
       : s.kind === 'rect' ? paint(RECT_RADIUS)
         : s.kind === 'ellipse' ? paint('50%')
           : {}
   const align: CSSProperties = s.kind === 'sticky' || s.kind === 'text'
     ? { alignItems: 'flex-start', justifyContent: 'flex-start' }
-    : { alignItems: 'center', justifyContent: 'center' }
+    : { alignItems: s.valign === 'top' ? 'flex-start' : 'center', justifyContent: 'center' }
   return (
     <div data-shape-id={s.id} data-testid="canvas-shape" data-kind={s.kind} style={{ ...box, ...shell, ...align }}>
       {s.kind === 'sticky' && (
@@ -1784,7 +1820,7 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
         // A sticker diamond's white edge is a stroke twice the edge wide, painted
         // under the fill, so only its outer half shows.
         // Sized to the shape's own box, so its units are canvas units with no viewBox.
-        <svg width={s.w} height={s.h} style={{ position: 'absolute', inset: 0, overflow: 'visible', filter: look.sticker ? STICKER_DROP : undefined }} aria-hidden>
+        <svg width={s.w} height={s.h} style={{ position: 'absolute', inset: 0, overflow: 'visible', filter: look.shadow ? STICKER_DROP : undefined }} aria-hidden>
           <polygon
             points={`${s.w / 2},${look.width} ${s.w - look.width},${s.h / 2} ${s.w / 2},${s.h - look.width} ${look.width},${s.h / 2}`}
             fill={look.fill} strokeLinejoin="round"

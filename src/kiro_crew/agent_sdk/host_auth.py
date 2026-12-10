@@ -80,7 +80,11 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_KNOWN,
 )
-from kiro_crew.kiro_cli_bundle import KIRO_CLI_LOGIN_COMMAND, spawn_login_command
+from kiro_crew.kiro_cli_bundle import (
+    KIRO_CLI_LOGIN_COMMAND,
+    powershell_single_quoted,
+    spawn_login_command,
+)
 
 # ── Where a harness's entitlement comes from ──
 # Named sources rather than a free string: the doctor row, the panel and the
@@ -1279,9 +1283,11 @@ def pod_kas_login_command(environ: Mapping[str, str]) -> str:
     if environ.get("KIROCREW_POD") != "1" or not home:
         return ""
     if os.name == "nt":
-        # PowerShell needs an environment assignment, with single quotes doubled.
-        # Restore the prior home even if login fails, so later commands target the host.
-        quoted = "'" + home.replace("'", "''") + "'"
+        # PowerShell needs an environment assignment, with every single-quote
+        # character doubled: the ASCII apostrophe and U+2018 to U+201B, any of which
+        # ends a single-quoted string. Restore the prior home even if login fails, so
+        # later commands target the host.
+        quoted = powershell_single_quoted(home)
         return (
             f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME={quoted}; "
             "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"

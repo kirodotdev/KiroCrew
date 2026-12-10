@@ -20,6 +20,7 @@ from kiro_crew.dashboard.deny_override import (
     override_offer_key,
     slot_deny_waivers,
 )
+from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
 from kiro_crew.dashboard.state import DENY_CAUSE_POLICY
 from kiro_crew.deny_guidance import (
     DENY_CLASS_AWS_CREDENTIAL,
@@ -85,6 +86,7 @@ if TYPE_CHECKING:
         _reject_invalid_tool,
         _steer_policy_notice,
     )
+    from kiro_crew.dashboard.chat_turn.grant_override import _answer_override_by_grant
     from kiro_crew.dashboard.chat_turn.native_cards import _safe_native_crew_debug_title
     from kiro_crew.dashboard.chat_turn.tool_rows import _tcid_identity_key, _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
@@ -724,6 +726,7 @@ async def _pre_tool_hooks_refused(
             pre_hook_results=pre_hook_results,
             refusal_reasons=turn._refusal_reasons,
             refusal_notices=turn._refusal_notices,
+            refusal_causes=turn._refusal_causes,
         )
         return True
     return False
@@ -922,14 +925,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             _deny_title = _redact_display_text(event.title)
             _deny_msg, _ = redact_exfiltration_urls(_deny_reason)
             _deny_msg, _ = redact_credentials(_deny_msg)
-            # A deny-rules refusal in a session a person drives from the dashboard
-            # goes to the approval card instead, every approval mode included:
-            # returning here skips every auto-approve rung below, so trust and
-            # YOLO never answer it. The card's own answer decides
-            # (_on_permission_prompt); an ineligible refusal is unchanged.
-            # The offer reads governance pins from profile storage, so it runs on
-            # the tool-gate pool like the gate call above, never on the loop. A
-            # queue timeout offers nothing: the flat refusal below stands.
+            # A deny-rules refusal in a session a person drives from the dashboard is
+            # an override offer, so no auto-approve rung below answers it: a live YOLO
+            # or the chat's "Trust all tools" allows it once with no card unless the
+            # rule is held for a person (grant_override); otherwise the card decides.
+            # The offer reads governance pins off the loop; a queue timeout offers
+            # nothing, so the flat refusal below stands.
             _override_key = (
                 await run_in_tool_gate_pool(
                     override_offer_key,
@@ -947,6 +948,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     reason=_deny_msg,
                     detail=deny_key_description(_override_key),
                 )
+                if _by := override_answered_by(state, slot, turn, _override_key):
+                    return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
                 return None
             # Audit FIRST, before any wire I/O for this decision
             # (see _reject_hook_blocked): a stalled ACP reader
@@ -1144,6 +1147,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         pre_hook_results=pre_hook_results,
                         refusal_reasons=_refusal_reasons,
                         refusal_notices=_refusal_notices,
+                        refusal_causes=turn._refusal_causes,
                     )
                     return _Flow.CONTINUE
                 approval_sent = await client.approve_tool(
@@ -1231,6 +1235,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 pre_hook_results=pre_hook_results,
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
+                refusal_causes=turn._refusal_causes,
             )
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
@@ -1741,6 +1746,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             )
             return _Flow.CONTINUE
         _wt_note_approved(turn, event)
+        if (slot_trusted or yolo_active) and not afm_allows:
+            note_grant_approved_call(turn, event)
         _tool_title = _broadcast_auto_tool(state, slot, event)
         # Defense-in-depth: re-redact before the sel log (idempotent).
         _tool_title, _ = redact_exfiltration_urls(_tool_title)

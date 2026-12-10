@@ -3,8 +3,9 @@
 The update changes line 0 only. Reading the whole file, splitting it and joining
 it again held several copies of a long transcript at once, on every lease claim
 and execution binding. The chunked copy must write the same bytes, keep the
-stored message count, and hand every file it cannot copy exactly (a ``\\r`` or a
-damaged row) to the whole-file path, which behaves as before.
+stored message count, keep ``\\r\\n`` row ends as they are, and hand every file
+it cannot copy (a lone ``\\r`` or a damaged row) to the whole-file path, which
+behaves as before.
 """
 
 from __future__ import annotations
@@ -77,13 +78,82 @@ def test_stored_message_count_survives_the_update(log):
     assert stored_count(path) == 5
 
 
-def test_a_carriage_return_takes_the_whole_file_path(log, monkeypatch):
-    path = _transcript(log, [b'{"role": "user", "content": "a"}\r\n', b'{"role": "user"}\n'])
+def test_crlf_rows_are_copied_byte_for_byte_without_a_whole_file_read(log, monkeypatch):
+    # append_line writes os.linesep, so a Windows transcript's rows end in CRLF.
+    path = _transcript(log, [b'{"role": "user", "content": "a"}\r\n', b'{"role": "user"}\r\n'])
+    rows_before = path.read_bytes().split(b"\n", 1)[1]
+    reads = _whole_file_reads(monkeypatch)
+
+    assert log.update_metadata_if(KEY, {"title": "t3"}, lambda m: True)
+
+    head, rows_after = path.read_bytes().split(b"\n", 1)
+    assert rows_after == rows_before
+    assert json.loads(head)["title"] == "t3"
+    assert reads == []
+
+
+def test_a_crlf_split_across_a_chunk_boundary_is_copied(log, monkeypatch):
+    from kiro_crew import history_rewrite
+
+    row = b'{"role": "user", "content": "a"}\r\n'
+    path = _transcript(log, [row] * 3)
+    # The chunk boundary falls between the first row's "\r" and its "\n".
+    monkeypatch.setattr(history_rewrite, "_STREAM_CHUNK", len(row) - 1)
+    rows_before = path.read_bytes().split(b"\n", 1)[1]
+    reads = _whole_file_reads(monkeypatch)
+
+    assert log.update_metadata_if(KEY, {"title": "t6"}, lambda m: True)
+
+    assert path.read_bytes().split(b"\n", 1)[1] == rows_before
+    assert reads == []
+
+
+def test_a_crlf_line_zero_is_streamed(log, monkeypatch):
+    path = log._path(KEY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = b'{"role": "user", "content": "a"}\r\n' * 2
+    path.write_bytes(b'{"_type": "metadata", "created_at": "c"}\r\n' + rows)
+    reads = _whole_file_reads(monkeypatch)
+
+    assert log.update_metadata_if(KEY, {"title": "t7"}, lambda m: True)
+
+    head, rows_after = path.read_bytes().split(b"\n", 1)
+    assert rows_after == rows
+    assert json.loads(head) == {"_type": "metadata", "created_at": "c", "title": "t7"}
+    assert reads == []
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [b'{"role": "user", "content": "a"}\r{"role": "user"}\n'],
+        [b'{"role": "user", "content": "a"}\r\r\n'],
+        [b'{"role": "user", "content": "a"}\n', b'{"role": "user"}\r'],
+    ],
+    ids=["lone_cr", "doubled_cr", "trailing_cr"],
+)
+def test_a_lone_carriage_return_takes_the_whole_file_path(log, monkeypatch, rows):
+    path = _transcript(log, rows)
     reads = _whole_file_reads(monkeypatch)
 
     assert log.update_metadata_if(KEY, {"title": "t3"}, lambda m: True)
 
     assert reads  # the whole-file path ran, and folded the line ending as before
+    assert b"\r" not in path.read_bytes()
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_a_lone_carriage_return_at_a_chunk_boundary_takes_the_whole_file_path(log, monkeypatch):
+    from kiro_crew import history_rewrite
+
+    row = b'{"role": "user", "content": "a"}\r'
+    path = _transcript(log, [row, b'{"role": "user"}\n'])
+    monkeypatch.setattr(history_rewrite, "_STREAM_CHUNK", len(row))
+    reads = _whole_file_reads(monkeypatch)
+
+    assert log.update_metadata_if(KEY, {"title": "t8"}, lambda m: True)
+
+    assert reads
     assert b"\r" not in path.read_bytes()
     assert not list(path.parent.glob("*.tmp"))
 

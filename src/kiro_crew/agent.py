@@ -120,6 +120,8 @@ from kiro_crew.agent_parts.spec_build import (
     _extra_mcp_servers,
     _hook_diagnostic,
     _is_managed_prompt_pointer,
+    _json_object_or_empty,
+    _load_crew_config,
     _load_json,
     _project_dir,
     _prompt_path,
@@ -240,7 +242,12 @@ from kiro_crew.agent_parts.spec_rebuild import (
     retry_held_conductor_specs,
     sync_aim_packages,
 )
-from kiro_crew.agent_parts.spec_siblings import _install_sibling_specs, _refilter_kept_mirrors
+from kiro_crew.agent_parts.spec_siblings import (
+    _install_sibling_specs,
+    _refilter_kept_mirrors,
+    _refilter_kept_owned_specs,
+    _refilter_kept_specs,
+)
 from kiro_crew.agent_parts.spec_unreadable import (
     HELD_SIBLING_PASS_RETRY_SECS,
     _first_main_spec_warning,
@@ -1400,7 +1407,7 @@ def _refresh_dynamic_fields(
         _strip_legacy_denied_commands(config)
 
     # Merge user-defined kiro_hooks from ~/.kiro/crew/config.json (additive).
-    mc_cfg = _load_json(_mc_config_path()) or {}
+    mc_cfg = _load_crew_config(_mc_config_path())
     kiro_hooks._apply_user_kiro_hooks(config, mc_cfg)
 
     # Replace retired model names with their current equivalents.
@@ -1505,6 +1512,21 @@ def _refresh_dynamic_fields(
 
 class ForkGovernanceUnresolved(RuntimeError):
     """A fork-backed agent may not start: fork governance is not projected."""
+
+
+class CrewConfigUnreadable(Exception):
+    """The crew's ``config.json`` is there but cannot be read, and no endorsed copy stands in.
+
+    A spec built from it would be built from no settings at all: the user's
+    ``agent.kiro_hooks``, the scripts autoimported from ``agent.kiro_hooks_dir`` and the
+    operator's OAuth clients would be missing from what is written, and kiro-cli would
+    run the next session without them. Not an ``OSError``, so no handler that reads an
+    OS error as "no file" catches it on the way.
+    """
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"Kiro Crew cannot read {path}; restore its permissions")
+        self.path = str(path)
 
 
 class _AgentSpecUnreadable(Exception):

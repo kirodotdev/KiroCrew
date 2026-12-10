@@ -191,7 +191,7 @@ export interface ChatEmbedProps {
    * the draft and Send/Stop follow, so Shift+Tab from the draft reaches them.
    * For a control acting on the session (an approval-mode picker), not content
    * (`aboveComposer`). Pass a compact variant: past half the row it scrolls
-   * sideways. Omitted, the row is unchanged. A host below `APP_SDK_LEVEL` 67
+   * sideways. Omitted, the row is unchanged. A host below `APP_SDK_LEVEL` 75
    * ignores it.
    */
   composerControls?: ReactNode

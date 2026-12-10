@@ -149,6 +149,12 @@ stays the conductor's move. The decision is the message redacted through
 `safe_work_fields`, clipped to `MAX_DECISION_CHARS` with a marker, and recorded
 through the same `decide` pipeline as `work_ledger_record`. The stamp is
 best-effort: a skip or failure never fails a delivered send.
+`session_broadcast` makes the same hand-back for each target: read right before
+that target's delivery and stamped only after it succeeded, so a fleet relay after
+`done` lets each worker's next `done` wake the conductor as a `session_send` does.
+Each waits at most one per-target allowance inside the delivery budget below: a
+read leaves the delivery its whole allowance, and a stamp still writing when its
+wait ends finishes in the background.
 
 `session_broadcast` is not a second delivery path. It resolves an audience and
 then calls `send_to_target` once per target, so every bound above holds per
@@ -400,7 +406,11 @@ admitted, which waits for its turn's clean end, and a peer's kiro-cli or KAS
 steer its turn has not read yet. A steer still in its RPC is skipped, because it
 answers unavailable and its sender queues it. With the key off a hard stop drops
 every pending steer without a notice. Best-effort here too: the discard was
-already decided by the person or the stop.
+already decided by the person or the stop. An Edit of an earlier message
+(`api_chat_slot_rewind`) discards the queue with the suffix it cuts, and its
+commit reports each entry it takes off the queue with `SEND_DISCARD_QUEUE_CANCEL`,
+the card's own cause; an entry queued after the rewind began is kept and not
+reported.
 
 **The stamp names a session, not a key, and does not survive a restart.** It
 carries the sender's `_tab_id` beside its slot key and is omitted unless both are
@@ -1040,7 +1050,9 @@ the gate's: `spawn_run(backend=...)` > this pick > the Bot's own harness pin
 `spawn_run` from such a session with no `backend` of its own, and not selecting
 another Bot with `crew`, takes the pick as its own `backend` at admission, so a
 queued run replayed after a restart and a `spawn_continue` keep it. The pick is
-set only at creation; there is no verb that changes it later.
+set only at creation; there is no verb that changes it later. A fork inherits
+it: `_shape_fork_child` copies the parent's pick onto the child and publishes
+it, and `_withdraw_fork_child` takes it out of the table when the fork fails.
 
 The choice is behind the `session_harness` feature preview
 (`dashboard.feature_previews.session_harness`, default off,
@@ -1049,8 +1061,8 @@ from `session_create` and `work_dispatch`, both tools refuse a non-empty one
 before any write (`work_dispatch` before it creates the item), and the HTTP
 route refuses a body carrying one with `session_harness_preview_off` (403)
 before any other check, so nothing is created. Only creation is gated: a slot
-already carrying a pick keeps running on it and hands it to its spawns, and
-`spawn_run(backend=...)` and a Bot's own harness pin work either way.
+already carrying a pick keeps running on it and hands it to its spawns and
+forks, and `spawn_run(backend=...)` and a Bot's own harness pin work either way.
 
 `session_create` and `work_dispatch` also take an optional `skills`: up to 32
 skill keys whose triggers may fire in the new worker
@@ -1108,7 +1120,8 @@ pending-rewrite flush being the fork's own save; then the rotated-archive rebuil
 through the child's mint, message copy, save and the deleted-source rollback. The
 session-control verb calls the same two, so what an agent's fork copies and what
 it inherits — agent, model, memory store and mode bound at birth, project,
-folder, tags, sidebar color, `forked_from` — is by construction what a person's
+folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`) —
+is by construction what a person's
 fork copies and inherits, except the sidebar pin (last table row) and the folder of a
 conductor mode caller's child, which is cleared (§ `session_create`'s conductor mode
 filing rule). The human route's behaviour is unchanged by the split; the core
@@ -1337,8 +1350,10 @@ create already in flight. Revoking mid-call yields an untrusted child.
 
 Nothing about trust is persisted at birth. The birth metadata carries
 `tab_id`, `origin`, `created_at`, `workspace`, `agent`, `project`, `title`,
-`memory_mode`, and `folder_id` / `created_by` / `model` / `reasoning_effort` when
-set — no trust field — so a restart returns the child to interactive along with
+`memory_mode`, `model` (`""` when none was pinned, as every save writes it: a
+line with no `model` key restores as a legacy line, pinned to the agent spec's
+model), and `folder_id` / `created_by` / `reasoning_effort` when set — no trust
+field — so a restart returns the child to interactive along with
 its creator. A Bot's conductor chat and its workers are the exception: they
 are seeded again from the Bot's record at the start of their next turn
 (see crew-mode.md, "Conductor and worker").
@@ -2897,6 +2912,19 @@ flush would shrink the list back under it, and the next `since=next_since` read 
 skip the finished reply permanently. A read taken mid-reply therefore reports
 `streaming: true`, so an empty window while the target is composing is
 distinguishable from an empty window because nothing is happening.
+
+A Stop pressed mid-reply puts its stop card inside that tail: the card is a
+durable `system` row, but `_flush_segment` lands the finished reply before every
+stop card in the open segment (its chunk, tool-group and stop rows), so the card
+moves one place down when the segment flushes. The flush runs inside the turn,
+and a reply's text can reach it with no chunk row, so the cursor stops at the
+first stop card in that segment while the turn still runs or the segment holds a
+chunk. The card and the reply are served once the turn is over. Known limit: a
+card served after its turn ended still moves if a later turn starts with no user
+row (an agent-started turn) and streams straight after it; a `since` read that
+lands while that reply streams is refused with `cursor_unavailable`, and
+otherwise the card is served again and the reply skipped, as before. Pinned by
+`test_session_read_stop_card_cursor.py`.
 
 A stale cursor is refused, not clamped. A compacted or rewound transcript shrinks,
 so a `since` past the end answers 409 `cursor_unavailable` and the caller falls

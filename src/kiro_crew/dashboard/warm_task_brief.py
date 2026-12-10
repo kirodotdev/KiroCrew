@@ -120,7 +120,7 @@ class TaskSnapshot:
     # claim stored ("" when there was no earlier brief).
     ledger_digest: str = ""
     previous_digest: str = ""
-    previous_facts: str = ""  # the newest delivered brief's facts.facts_digest
+    previous_facts: str = ""  # the newest delivered welcome's facts.facts_digest
     # Worker sessions this thread created or revived that are running now;
     # not part of ``fingerprint``.
     running_workers: int = 0
@@ -1115,9 +1115,9 @@ async def _run_warm_task_brief(
     # welcome replaces. It marks no turn (the deferral reads ``slot.running``).
     # Its caption names what is checked; the goal is redacted whole, before the cut.
     refs = _live_refs(fresh)
-    open_items = inputs.open_item_entries(fresh.work_items, anchor, work_item_is_terminal)
+    tasks = inputs.task_count(fresh.work_items, anchor, work_item_is_terminal)
     goal = _redact(redact_whole(_goal(fresh)))
-    caption = checking_text(language, goal, len(refs), len(open_items), fresh.running_workers)
+    caption = checking_text(language, goal, len(refs), tasks, fresh.running_workers)
     indicator.enter_context(preparing_message(state, slot, caption, language))
     # Leaving now keeps the welcome: only a typed row, a reset or a close cancels it.
     opened = getattr(state, "_warm_task_brief_opened", None)

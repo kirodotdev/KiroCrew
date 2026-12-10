@@ -72,6 +72,7 @@ from kiro_crew.acp.harness import SpawnContext, SpawnPlan
 from kiro_crew.acp.harness._common import operator_mandatory_mcps
 from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
 from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch
+from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _kill_escaped_children
 from kiro_crew.acp.runtime_tree_kill import _prune_dead_descendants
 from kiro_crew.acp.session_handle import (
@@ -444,7 +445,7 @@ async def _initialize_handshake(
     names overload instead of a killed process. Any other timeout, and an
     exited process, propagate unchanged.
     """
-    if self.acp_backend == ACP_BACKEND_KAS and not self.is_cloud_sandbox:
+    if self.acp_backend == ACP_BACKEND_KAS:
         # The process default for sessions that state no policy of their own.
         client_capabilities = with_client_meta_settings(
             client_capabilities, kas_memory.memory_settings(kas_memory.MODE_DISABLED)
@@ -976,6 +977,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
                     self._pid,
                     label=f"{KIRO_CLI_BIN} acp",
                     background=self._background_qos,
+                    before_resume=functools.partial(admitted_until_resume, self),
                 ),
             )
         )

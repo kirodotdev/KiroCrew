@@ -55,7 +55,7 @@ omit the policy.
 | `publish` | adapter | `DefaultPublishRegistry` (registers the personal cloud drive under `PERSONAL_DRIVE_PROVIDER`; leaves the unnamed default unregistered) | registers enterprise artifact/publish providers |
 | `agent_runtime` | adapter | `DefaultAgentRuntime` (`run_first_run_setup`, `works_in_place`, `worker_worktree_subpath`, `prepare_worktree` and `release_worktree` wired; `managed_mcp_servers` **RESERVED**) | extra one-time first-run provisioning; repositories a Bot's worker works in place; a per-worker worktree layout and its setup and tidy-up |
 | `agent_executable` | adapter | `DefaultAgentExecutableResolver` (identity) | resolves an edition-managed launcher to its direct executable before core sandboxing |
-| `gateway_lifecycle` | adapter | `DefaultGatewayLifecycleProvider` (`restart_launcher()` → `None`) | stable absolute launcher for package-manager-owned gateway installs |
+| `gateway_lifecycle` | adapter | `DefaultGatewayLifecycleProvider` (`restart_launcher()` → `None`; `overnight_target()` and `overnight_busy()` → `""`; `overnight_supported()` → False) | stable absolute launcher for package-manager-owned gateway installs; the version its launcher reaches and the outside work the overnight update waits on (see "Gateway restart launcher") |
 | `sandbox` | settings | `DefaultSandboxPolicy` (`_STRICT_DIRS`/`_CC_DIRS`) | additional edition-specific credential dirs |
 | `credentials` | adapter | `DefaultCredentialPolicy` (the core credential redaction, `security.redact`; `exempt_exact_hosts()` and `token_param_exempt_url_prefixes()` → `frozenset()`) | internal token regexes + trusted-tenant exempt hosts |
 | `security` | **concrete** | `PolicyAuthority()` (baseline only) | `PolicyAuthority(overlay=…)` ADD-only |
@@ -753,6 +753,30 @@ an updater must keep the stable launcher usable through handoff. The core does
 not retry a failed explicit launcher with the old Python bundle. When it is the
 *interpreter* an update retires, the guard below is what keeps the gateway
 serving.
+
+### The overnight update's two questions
+
+`GatewayLifecycleProvider` carries two v1 methods the overnight update
+(`kiro_crew.update_overnight`, [slack-gateway](slack-gateway.md)) asks off the
+event loop, through `safe_context_call` (an older companion without them, or one
+that raises, answers `""`; `PlatformCompositionError` propagates):
+
+- `overnight_target() -> str`: a version a restart now would bring in through
+  this edition's `restart_launcher()`, or `""` to leave it to the core (a staged
+  managed-venv build). It never installs anything, and answers a version only
+  when the launcher really starts it: the cycle restarts for it, once a night.
+- `overnight_supported() -> bool`: True when this edition's restart path can
+  bring an update in overnight on this install. `update_overnight.applies()`
+  reads it for `overnight_update_applies` on `GET /api/update/auto` and
+  `GET /api/update/check`, so Settings > About keeps the Update overnight switch
+  usable where the core's own effect only notifies (a policy provider). Cheap,
+  installs nothing; an error or an older companion answers False.
+- `overnight_busy() -> str`: a reason, while work the core census cannot see
+  runs (a terminal chat outside the gateway, say). It only keeps the cycle's
+  60-second grace going; the restart runs when the grace ends.
+
+Defaults `""` for the strings and False for `overnight_supported`, so a
+standalone process behaves as before the seam.
 
 ### The pruned-interpreter guard
 
@@ -1464,7 +1488,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `<Bot worktrees>/workers/<worker>/<names...>` on
   `<prefix><slug>/<worker>/<repo>`, removed when its session is closed
   (crew-mode.md). Any other answer is `None` with a warning; read through
-  `safe_context_call` like `works_in_place`.
+  `safe_context_call` like `works_in_place`. `spawn_run`'s `isolate: "worktree"`
+  (`make_run_worktree`) asks it too and refuses a repository it gives a layout
+  for, since the run's folder beside the checkout has none (subagent.md).
 - `AgentRuntime.prepare_worktree(repo: str, path: str) -> None`: called by
   `crewmate_worktree.ensure` once, right after a `git worktree add` it made
   succeeds, in either layout. A raise undoes the add (folder, registration, and
@@ -2043,13 +2069,13 @@ representative rather than exhaustive.
   identifier that changes per launch never enters the record. The public core
   registers none.
 - `config.overlay_owners.register_overlay_owner(key_path, owner)`: claims a
-  `config.local.json` key the edition enforces, such as an `auto_update` value it
+  `config.local.json` key the edition enforces, such as an `overnight_update` value it
   writes back on every boot. When the overlay sets the key, `overlay_pin(*key_path)`
   asks the owner with the value it holds; a mapping with a non-empty `label` (and an
   optional `detail`) makes the pin `overlay_source: "policy"` with that
   `overlay_policy`, and `None` leaves it the person's own (`"user"`). A surface that
   reports the pin then names the policy instead of advising a removal the edition
-  undoes ([cli](cli.md), the `auto_update` paragraph). An owner changes only what a
+  undoes ([cli](cli.md), the `overnight_update` paragraph). An owner changes only what a
   surface says, never the overlay or the merged value; one that raises or answers
   without a usable label counts as no policy, and label and detail are cut to 120
   and 400 characters. Asked off the event loop on each pin read, so it may read a

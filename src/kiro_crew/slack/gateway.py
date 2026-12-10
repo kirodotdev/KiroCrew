@@ -154,6 +154,7 @@ from kiro_crew.context_management import kept_answer, summarize_result
 from kiro_crew.cron import (
     _AUTO_PAUSE_THRESHOLD,
     _SUBPROC_CLEANUP_ALLOWANCE_SECS,
+    _TIMER_POLL_SECS,
     CronJob,
     CronService,
     CronStoreBusy,
@@ -171,6 +172,7 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     effective_job_approval_mode,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
+from kiro_crew.cron_service.schedule import jitter_bound
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.dashboard import cautious_boot, start_dashboard, token_secret
 from kiro_crew.dashboard.bind_refresh import bind_refused_exit_code
@@ -558,6 +560,8 @@ from kiro_crew.slack.gateway_runtime.cron_failure import (
     _log_held_alert,
     _no_sound_bell,
     _scrubbed,
+    _sign_in_wait_slack,
+    _threshold_reached_note,
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
@@ -1238,6 +1242,7 @@ class GatewayOrchestrator:
     _finish_auto_update_apply = _upd_sched._finish_auto_update_apply
     _wheel_apply_module = staticmethod(_upd_sched._wheel_apply_module)
     _settle_update_work = _upd_sched._settle_update_work
+    _unresumable_work = _upd_sched._unresumable_work
     _run_update_checks = _upd_sched._run_update_checks
     _check_for_updates = _upd_sched._check_for_updates
     _auto_update_effect = _upd_sched._auto_update_effect

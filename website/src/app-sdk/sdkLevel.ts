@@ -229,7 +229,29 @@
  * unless its `hide` names `thinking`.
  * Level 66 adds the backend's `ctx.seams.register`, which fills a seam core declares from
  * the app's own context; a page gains nothing at that level.
- * Level 67 adds `ChatEmbed`'s `composerControls`, host controls drawn on the left of the
+ * Level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
+ * `attachments=True` on the backend's `ctx.host_exports.sessions`, which adds the chat's
+ * pictures to the sessions copy: a raster image's bytes as they are, a picture that is
+ * text redacted, and anything else left out; a page gains nothing at that level.
+ * Level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
+ * `submit` never waits on a thread start; a page gains nothing at that level.
+ * Level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn mode the gateway
+ * resolves to the install's own sandbox tier; a page gains nothing at that level.
+ * Level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
+ * the git the hook listing runs; a page gains nothing at that level.
+ * Level 71 adds the backend SDK's `hide_data_home` on its spawn names, which hides the
+ * whole data home from a sandboxed child but the governance ceilings and a working
+ * directory inside the app's own data directory; a page gains nothing at that level.
+ * Level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
+ * `refresh=` on its `node_bin_dirs`, for a backend that drives the install it runs under;
+ * a page gains nothing at that level.
+ * Level 73 adds `backend_present` to `pod status --json`, the orphaned pod homes to
+ * `pod ls --json --orphans` and `--checkout` on `pod up`, which pins the checkout's real
+ * path under the pod's lock; a page gains nothing at that level.
+ * Level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
+ * which only the owner's own yes writes an older install's missing host-exec grant; a
+ * page gains nothing at that level.
+ * Level 75 adds `ChatEmbed`'s `composerControls`, host controls drawn on the left of the
  * embed's composer row; the backend gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 67
+export const APP_SDK_LEVEL = 75

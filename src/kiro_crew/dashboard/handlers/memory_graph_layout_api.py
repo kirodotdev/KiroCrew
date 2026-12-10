@@ -4,7 +4,8 @@
 the ``revision`` its node pages were read at, or ``{"status": "building"}``
 while the first build runs, with ``progress``, how far that build is from 0
 to below 1, and its ``phase``, ``rows`` and, in a counted phase,
-``done``/``total``, once it wrote its status.
+``done``/``total``, once it wrote its status; ``{"status": "failed"}`` when that
+build failed and no new one runs.
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list lists for the same words and ``mode`` (words or meaning).

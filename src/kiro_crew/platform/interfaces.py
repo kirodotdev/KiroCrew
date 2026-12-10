@@ -157,6 +157,34 @@ class GatewayLifecycleProvider(Protocol):
         """
         ...
 
+    def overnight_target(self) -> str:
+        """The version a restart now would bring in through this edition's launcher, or "".
+
+        Read by the overnight update (``kiro_crew.update_overnight``) off the event
+        loop. Answer a version only when ``restart_launcher()`` really starts it;
+        never install anything here. "" leaves the decision to the core (a staged
+        managed venv build). An error reads as "".
+        """
+        ...
+
+    def overnight_supported(self) -> bool:
+        """True when this edition's own restart path can bring an update in overnight here.
+
+        Read off the event loop for the Update overnight switch: where it is
+        True the switch stays usable even when the core's own effect is only to
+        notify (a policy provider). Cheap; installs nothing. An error reads as False.
+        """
+        ...
+
+    def overnight_busy(self) -> str:
+        """A reason the gateway is not idle that its own census cannot see, or "".
+
+        For work outside the gateway (a terminal chat, say); while it is non-empty
+        the overnight update keeps its short grace going, then restarts anyway.
+        An error reads as "". It is called on the event loop, so it must not block.
+        """
+        ...
+
 
 class AgentRuntime(Protocol):
     """The agent runtime: managed MCP servers, first-run setup, repositories worked in place."""
@@ -218,7 +246,10 @@ class AgentRuntime(Protocol):
         branch ``<prefix><slug>/<worker>/<repo>``, removed when that worker's
         session is closed. The folders above the last name are made for it and
         belong to the edition's layout (a build workspace root, for example). Any
-        other answer is ``None`` with a warning. Asked off the event loop. Read
+        other answer is ``None`` with a warning. ``make_run_worktree``
+        (``spawn_run`` ``isolate: "worktree"``) asks it too and refuses a
+        repository it lays out, since the run's folder beside the checkout has no
+        such layout. Asked off the event loop. Read
         through ``safe_context_call``: a runtime without it, or one that raises,
         answers ``None``. v1 addition (no ``CONTRACT_VERSION`` bump).
         """

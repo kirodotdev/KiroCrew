@@ -58,7 +58,14 @@ const cosmos = vi.hoisted(() => {
 type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn() } }))
-vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }))
+const motion = vi.hoisted(() => ({ reduced: false }))
+vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
+// jsdom reads every theme as dark; a test that needs the light canvas sets this.
+const theme = vi.hoisted(() => ({ dark: true }))
+vi.mock('../pages/overview/memoryGraph/graphColors', async importOriginal => {
+  const real = await importOriginal<typeof import('../pages/overview/memoryGraph/graphColors')>()
+  return { ...real, readGraphColors: () => ({ ...real.readGraphColors(), dark: theme.dark }) }
+})
 
 import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
@@ -68,7 +75,8 @@ import { captureMockDefaults } from './mockDefaults'
 beforeEach(() => { restoreApi() })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
-import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { DARK_PEAK_INK, dotPxAt, fitBox, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { STRETCH_LIMIT, WHEEL_RELEASE_MS } from '../pages/overview/memoryGraph/zoomFloor'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -80,8 +88,9 @@ const NODES = [node('aa', 'fact', -50, 0), node('bb', 'lesson', 50, 0), node('cc
 const overview = (count: number, r = 60) => ({ status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r, count, label: 'topic' }], totals: { fact: count }, bounds: BOUNDS })
 /** The dot size and ink at camera scale `k` on the test canvas (800 by 420). */
 const scaleAt = (k: number, r: number, count: number) => {
-  const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, BOUNDS as never))
-  return { px, ink: viewInk([{ r, count }], px, k) }
+  const zoom = zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, BOUNDS as never)
+  const px = dotPxAt(zoom)
+  return { px, ink: viewInk([{ r, count }], px, k, k / zoom) }
 }
 const inkOf = (g: FakeGraph) => (g.config.kcActivity as { ink: number }).ink
 
@@ -107,14 +116,30 @@ beforeEach(() => {
   vi.clearAllMocks()
   cosmos.instances.length = 0
   cosmos.state.patched = true
+  motion.reduced = false
+  theme.dark = true
   vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null } as never)
   vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [], total: 0 } as never)
 })
 
 describe('one frame of a zoom', () => {
+  it.each([true, false])('inks the dots for the canvas the theme draws on (dark %s)', async dark => {
+    theme.dark = dark
+    // Piled 2.5 deep at the fit; three steps in, the dots stand apart, where the two canvases differ.
+    const r = Math.sqrt(0.3)
+    const { g, frame, press } = await open(3, r, 3)
+    for (let n = 0; n < 3; n++) { press('Zoom in'); for (let i = 0; i < 20; i++) await frame() }
+    const zoom = zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, BOUNDS as never)
+    const px = dotPxAt(zoom), fitK = g.view.k / zoom
+    expect(zoom).toBeGreaterThan(3)
+    expect(inkOf(g)).toBe(viewInk([{ r, count: 3 }], px, g.view.k, fitK, dark))
+    expect(inkOf(g)).not.toBe(viewInk([{ r, count: 3 }], px, g.view.k, fitK, !dark))
+  })
+
   it('inks from every topic of the overview, so a pan that changes the topics in view leaves the ink alone', async () => {
     // Three topics at the store's edges; the left one has more memories for its round than the others.
-    const TOPICS = [{ id: 0, x: -50, y: 0, r: Math.sqrt(0.03), count: 3, label: 'a' }, { id: 1, x: 50, y: 0, r: Math.sqrt(0.03), count: 1, label: 'b' }, { id: 2, x: 0, y: 40, r: Math.sqrt(0.03), count: 1, label: 'c' }]
+    // Rounds wide enough that the fit view's ink sits over the floor for the shared ink and on it for the left topic alone.
+    const TOPICS = [{ id: 0, x: -50, y: 0, r: Math.sqrt(0.08), count: 3, label: 'a' }, { id: 1, x: 50, y: 0, r: Math.sqrt(0.08), count: 1, label: 'b' }, { id: 2, x: 0, y: 40, r: Math.sqrt(0.08), count: 1, label: 'c' }]
     // Each dot on its own topic's centre (dd in none), so no disc reaches past its round.
     const dots = [...NODES, node('dd', 'fact', 0, -40)].map((n, i) => ({ ...n, cluster: [0, 1, 2, 9][i] }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
@@ -129,11 +154,12 @@ describe('one frame of a zoom', () => {
     press('Zoom in')
     for (let i = 0; i < 20; i++) {
       await frame()
-      const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, BOUNDS as never))
-      expect(inkOf(g)).toBe(viewInk(TOPICS, px, g.view.k))
-      expect(inkOf(g)).toBeLessThan(1)
+      const zoom = zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, BOUNDS as never)
+      const px = dotPxAt(zoom)
+      expect(inkOf(g)).toBe(viewInk(TOPICS, px, g.view.k, g.view.k / zoom))
+      expect(inkOf(g)).toBeLessThan(DARK_PEAK_INK)
       expect(inkOf(g)).toBeGreaterThan(0.18)
-      expect(inkOf(g)).not.toBe(viewInk([TOPICS[0]], px, g.view.k))
+      expect(inkOf(g)).not.toBe(viewInk([TOPICS[0]], px, g.view.k, g.view.k / zoom))
     }
   })
 
@@ -151,11 +177,19 @@ describe('one frame of a zoom', () => {
   })
 
   it('leaves the config alone on a frame whose dot size and ink do not change', async () => {
-    // Out past the whole store in view the dots stay at their smallest, and a sparse topic at full ink.
-    const { g, frame, press } = await open(3, 600, 3)
+    // A pinch out past the whole store in view: the dots stay at their smallest, and a sparse topic at full ink.
+    const { g, frame, canvas } = await open(3, 600, 3)
+    const k = g.view.k
+    const pinch = async () => {
+      const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 8, clientX: 400, clientY: 210 })
+      Object.defineProperty(event, 'ctrlKey', { value: true })
+      act(() => { canvas.dispatchEvent(event) }); await frame()
+    }
+    // A hand's first zoom frame hands the canvas its pick, at any zoom; the frames after it are zoom frames only.
+    await pinch()
     g.calls.length = 0
-    press('Zoom out')
-    for (let i = 0; i < 15; i++) await frame()
+    for (let i = 0; i < 10; i++) await pinch()
+    expect(g.view.k).toBeLessThan(k)
     expect(g.calls.filter(c => c === 'scale' || c.startsWith('render'))).toEqual([])
     expect(g.calls).toContain('linksNow')
   })
@@ -180,5 +214,136 @@ describe('one frame of a zoom', () => {
     g.calls.length = 0
     for (let i = 0; i < 10; i++) await frame(50)
     expect(g.calls).toContain('render 0')
+  })
+})
+
+describe('the fit view is the farthest the camera rests', () => {
+  const FIT = fitBox(BOUNDS as never, { width: 800, height: 420 })
+  /** One trackpad pinch step (a wheel with ctrl) at the canvas centre; above 0 zooms out. */
+  const pinchStep = (canvas: HTMLElement, deltaY: number) => {
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY, clientX: 300, clientY: 150 })
+    Object.defineProperty(event, 'ctrlKey', { value: true })
+    act(() => { canvas.dispatchEvent(event) })
+  }
+  const zoomOut = () => screen.getByRole('button', { name: 'Zoom out' })
+
+  it('stretches a pinch past it down to no less than STRETCH_LIMIT, and flies back to exactly it once the wheel goes quiet', async () => {
+    const { g, frame, canvas } = await open(3, Math.sqrt(0.75), 3)
+    expect(g.view.k).toBe(FIT.k)
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    const held = g.view.k / FIT.k
+    expect(held).toBeLessThan(0.75)
+    expect(held).toBeGreaterThan(STRETCH_LIMIT)
+    // Still held while the quiet has not run out.
+    await frame(WHEEL_RELEASE_MS - 40)
+    expect(g.view.k / FIT.k).toBe(held)
+    for (let i = 0; i < 30; i++) await frame()
+    expect(g.view.k).toBe(FIT.k)
+    pinchStep(canvas, -100); await frame(); for (let i = 0; i < 30; i++) await frame()
+    const inK = g.view.k
+    expect(inK).toBeGreaterThan(FIT.k)
+    // A zoom in is never pulled back.
+    expect(g.view.k).toBe(inK)
+  })
+
+  it('lands on the same view as the fit button', async () => {
+    const { g, frame, canvas, press } = await open(3, Math.sqrt(0.75), 3)
+    press('Zoom in'); for (let i = 0; i < 30; i++) await frame()
+    press('Fit to view'); for (let i = 0; i < 30; i++) await frame()
+    const fitted = { ...g.view }
+    for (let i = 0; i < 6; i++) { pinchStep(canvas, 60); await frame() }
+    for (let i = 0; i < 40; i++) await frame()
+    expect(g.view).toEqual(fitted)
+  })
+
+  it('gives the camera back to a hand that pinches again during the fly back', async () => {
+    const { g, frame, canvas } = await open(3, Math.sqrt(0.75), 3)
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    await frame(WHEEL_RELEASE_MS)
+    await frame(); await frame()
+    const mid = g.view.k
+    expect(mid).toBeLessThan(FIT.k)
+    pinchStep(canvas, 4)
+    const taken = g.view.k
+    await frame(); await frame()
+    // No flight moves it on: the hand has it, stretched from where the flight was.
+    expect(g.view.k).toBe(taken)
+    expect(taken).toBeLessThan(mid)
+  })
+
+  it('stops the Zoom out button and the - key on it, with the button drawn disabled and still focusable', async () => {
+    const { g, frame, press, canvas } = await open(3, Math.sqrt(0.75), 3)
+    expect(zoomOut().getAttribute('aria-disabled')).toBe('true')
+    expect(zoomOut().hasAttribute('disabled')).toBe(false)
+    press('Zoom out'); for (let i = 0; i < 30; i++) await frame()
+    fireEvent.keyDown(canvas, { key: '-' }); for (let i = 0; i < 30; i++) await frame()
+    expect(g.view.k).toBe(FIT.k)
+    press('Zoom in'); for (let i = 0; i < 30; i++) await frame()
+    expect(zoomOut().hasAttribute('aria-disabled')).toBe(false)
+    // From a little in from the fit view, one step out would pass it: it lands on it.
+    press('Fit to view'); for (let i = 0; i < 30; i++) await frame()
+    pinchStep(canvas, -10); await frame(WHEEL_RELEASE_MS + 10)
+    expect(g.view.k / FIT.k).toBeGreaterThan(1.05)
+    expect(g.view.k / FIT.k).toBeLessThan(1.6)
+    press('Zoom out'); for (let i = 0; i < 30; i++) await frame()
+    expect(g.view.k).toBe(FIT.k)
+    expect(zoomOut().getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('still flies back to the fit view when a wheel pan or a mouse drag stops the fly back', async () => {
+    const { g, frame, canvas } = await open(3, Math.sqrt(0.75), 3)
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    await frame(WHEEL_RELEASE_MS); await frame(); await frame()
+    const pan = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 20, clientX: 300, clientY: 150 })
+    act(() => { canvas.dispatchEvent(pan) })
+    expect(g.view.k).toBeLessThan(FIT.k)
+    for (let i = 0; i < 40; i++) await frame()
+    expect(g.view.k).toBe(FIT.k)
+    // A mouse drag that starts during the stretch: the fly back waits for its lift.
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    const at = (type: string, target: EventTarget, x: number) => { const e = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 150 }); Object.assign(e, { pointerId: 1, pointerType: 'mouse' }); act(() => { target.dispatchEvent(e) }) }
+    at('pointerdown', canvas, 300); at('pointermove', window, 280)
+    for (let i = 0; i < 30; i++) await frame()
+    const held = g.view.k
+    expect(held).toBeLessThan(FIT.k)
+    at('pointermove', window, 260); await frame()
+    expect(g.view.k).toBe(held)
+    at('pointerup', window, 260)
+    for (let i = 0; i < 40; i++) await frame()
+    expect(g.view.k).toBe(FIT.k)
+  })
+
+  it('keeps a + pressed during the wheel quiet: the pending release does not undo it', async () => {
+    const { g, frame, canvas } = await open(3, Math.sqrt(0.75), 3)
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    expect(g.view.k).toBeLessThan(FIT.k)
+    await frame(WHEEL_RELEASE_MS - 40)
+    fireEvent.keyDown(canvas, { key: '+' })
+    // The pending release fires during the + flight; the flight runs to its end.
+    for (let i = 0; i < 30; i++) await frame()
+    expect(g.view.k / FIT.k).toBeGreaterThan(1.05)
+  })
+
+  it('stops the fly back under a finger that lands and holds still, and flies back again on its lift', async () => {
+    const { g, frame, canvas } = await open(3, Math.sqrt(0.75), 3)
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    await frame(WHEEL_RELEASE_MS); await frame(); await frame()
+    expect(g.view.k).toBeLessThan(FIT.k)
+    const finger = (type: string, target: EventTarget) => { const e = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 300, clientY: 150 }); Object.assign(e, { pointerId: 5, pointerType: 'touch' }); act(() => { target.dispatchEvent(e) }) }
+    finger('pointerdown', canvas)
+    const held = g.view.k
+    for (let i = 0; i < 30; i++) await frame()
+    expect(g.view.k).toBe(held)
+    expect(held).toBeLessThan(FIT.k)
+    finger('pointerup', window)
+    for (let i = 0; i < 30; i++) await frame()
+    expect(g.view.k).toBe(FIT.k)
+  })
+
+  it('does not stretch under reduced motion: a pinch out stops on the fit view', async () => {
+    motion.reduced = true
+    const { g, frame, canvas } = await open(3, Math.sqrt(0.75), 3)
+    for (let i = 0; i < 8; i++) { pinchStep(canvas, 100); await frame() }
+    expect(g.view.k).toBe(FIT.k)
   })
 })

@@ -680,6 +680,14 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            # Hold the key from the release below until the retry is done. A sub-agent
+            # completion waiting on it would otherwise claim it after the reset, find
+            # no session, start one with none of the job's agent, folder, model or
+            # env, and leave its result to the bell. The retry runs in this task, so
+            # its own claims pass the gap; every other claim waits for it.
+            _open_gap = getattr(self.sessions, "open_replay_gap", None)
+            if callable(_open_gap):
+                _open_gap(session_key)
             try:
                 if _acquired:
                     self.sessions.release(session_key)
@@ -722,6 +730,9 @@ async def _cron_run_single(
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                _close_gap = getattr(self.sessions, "close_replay_gap", None)
+                if callable(_close_gap):
+                    _close_gap(session_key)
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt

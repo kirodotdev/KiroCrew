@@ -405,8 +405,98 @@ another holder (another app, or the app's own wheel copy or adopted tree), and o
 the load the context was built for: the unload of a disable, an update or an uninstall
 removes it. It adds no permission, route or backend SDK name.
 
-Level 67 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
+Level 67 adds the ``permissions.hostData`` entry ``export.sessions.attachments`` (shown at
+install on its own line, held on an update that adds it, declarable only beside
+``export.sessions``) and ``attachments=True`` on ``ctx.host_exports.sessions``: the pictures
+under each ``sessions/<stem>.attachments/`` folder: a PNG, JPEG, GIF, WebP or BMP image
+byte for byte (left out when its bytes also read as text the redactor would change), a
+file that decodes as UTF-8 text (such as an SVG) redacted like a transcript, and anything
+else left out and counted as not an image, for
+exactly the sessions whose transcript the same call archived and whose header the person's
+own export lets travel, each read no-follow and within a per-picture and a per-archive
+bound. A call that asks without the grant is refused with a denial row and writes nothing;
+without it the pictures are left out and counted. It adds no backend SDK name.
+
+Level 68 adds one backend SDK name, not gated: ``blocking_pool(max_workers,
+thread_name_prefix)``, a new thread pool of the caller's own of the class behind the
+gateway's shared pools, ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues and
+never waits on the stdlib's process-wide shutdown lock or a thread start, so an app that
+hands blocking calls to it from the gateway's event loop cannot stall the loop on a slow
+worker start. Each call builds a new pool, never one of the gateway's shared pools, and
+the caller shuts it down. It runs only the caller's own callables.
+
+Level 69 adds one backend SDK name, not gated: ``INSTALL_SANDBOX_MODE``, a ``mode`` the
+spawn names (``sandboxed_argv``, ``run_sandboxed``, their async forms,
+``start_sandboxed_child`` and ``ctx.start_sandboxed_child``, and ``git_hook_disable_args``
+and its async form) take besides ``standard`` and ``strict``. It names no tier: on each
+spawn the gateway resolves the install's own one from what it reads itself, the
+operator's ``agent.sandbox`` clamped up to the governed ``sandbox.min_level`` floor, then
+raised to ``standard`` when looser (``off``), so the child is never outside the sandbox and
+never looser than the install's tier. The hidden-path checks, the environment scrub and
+the chokepoint are the ones a named tier goes through. A spawned backend already runs in
+a sandbox, and a child it starts runs in that one (the nested passthrough, which adds only
+the requested tier's environment scrub, never the ``.aws`` or ``.kube`` masks): where the
+enclosing sandbox's tier is looser than the install's, or is not known while the
+install's is above ``standard``, the spawn is refused with ``SandboxUnavailableError``.
+It adds no reach: the tier it resolves to is never looser than ``standard``, which an app
+can already name.
+
+Level 70 adds one keyword, not gated: ``git=`` on ``git_hook_disable_args`` and its async
+form, the absolute path of the git the app's real call runs, so the listing runs that same
+program. It must name an existing regular executable file, or the call raises
+``ValueError`` before a git starts, and the listing still runs inside the sandbox at the
+caller's ``mode`` and ``env`` through the same chokepoint. A listing the sandbox launcher
+did not start, or whose git cannot be started where no launcher wraps it, now raises
+``GitHookScanError`` instead of reading as no hooks. It adds no reach: it picks only which
+program the sandboxed listing runs.
+
+Level 71 adds ``hide_data_home`` on the backend SDK's four spawn names and on
+``start_sandboxed_child`` (``True``, or the app's own ``ctx``): the child's sandbox hides
+the whole data home at every root it is reached at, and everything
+``hide_data_home_secrets`` hides. Only the four governance ceilings stay readable, never
+writable, and the child's working directory stays open, read and write, when it resolves
+strictly inside the calling app's own ``data_dir``; its ancestors and siblings stay
+hidden. A working directory anywhere else in the data home, one that holds ``..``, leaves
+``data_dir`` through a link, or holds or sits in a hidden or read-only leaf, and a host
+that cannot carry the mask, refuse the spawn before anything starts. It adds no backend
+SDK name and no permission.
+
+Level 72 adds two backend SDK names and one keyword, not gated, for an app that drives
+the install it runs under: ``frontend_build_argv(repo, *, npm, git)``, the argv of a child
+that runs the gateway's ``frontend.build_and_stage`` on a checkout under its staging lock;
+``running_package_dir()``, the resolved directory of the ``kiro_crew`` package this process
+loaded; and ``refresh=`` on ``node_bin_dirs``, which walks the Node search again after a
+Node install instead of keeping the first answer for the process. The argv is a list the
+caller runs through its own sandboxed spawn with the environment it builds; it carries no
+environment, and none of the three starts anything. They add no reach: the caller's own
+child could already run the same interpreter and import the same functions. The argv of
+the gateway's own CLI is ``isolated_python_argv("-P", "-m", "kiro_crew", *args)``, level 22.
+
+Level 73 adds three pod CLI surfaces for an app that drives the CLI. ``pod status --json``
+names ``backend_present``, ``false`` only when the backend gate proves no pod can be
+started on this host; the pod's status is still read, so one already running reads
+``up``, and a gate that could not answer still refuses. ``pod ls --json --orphans``
+prints ``{pods, orphans}``, the usual rows and every pod home left with no pod, each with
+its ``age`` in seconds and whether it is ``unused``; the bare ``pod ls --json`` array is
+unchanged. ``pod up --checkout PATH`` boots that checkout, resolved once to its real
+path, and pins it under the pod's lock; a path that does not resolve to a directory, or a
+pod already pinned to another checkout or whose pin cannot be read, refuses with nothing
+started.
+
+Level 74 adds ``ctx.lifecycle.request_host_exec_grant(request, *, text, purpose,
+wait_secs=20)``, for an install that turned an app on before its host-exec grant
+existed: the record says on and no grant stands. Under the app's own name only, the
+gateway raises one person-only card per app in the calling session's dashboard tab,
+while the record says on and governance permits activating the app, and writes the grant
+only on an answer the shared-decision record names the owner as giving, after reading
+both again under the record lock ``disable_app`` holds. The answer is ``"granted"``,
+``"asked"`` while the card waits past ``wait_secs`` (at most 30), or ``""``; the owner's
+no is kept until the gateway restarts, and every decision is a Security Event Log row
+attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
+the owner's enable of the app grants and nothing else.
+
+Level 75 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
 embed's composer row. The backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 67
+APP_SDK_LEVEL = 75

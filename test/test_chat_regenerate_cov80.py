@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -979,7 +979,9 @@ async def test_edit_resend_rejects_when_the_sid_flush_fails(state) -> None:
             await asyncio.sleep(0)
 
     assert slot.messages == original_messages
-    state.sessions.discard_conversation.assert_awaited_once_with("dashboard:s1", skip_if_busy=True)
+    state.sessions.discard_conversation.assert_awaited_once_with(
+        "dashboard:s1", skip_if_busy=True, refuse_if=ANY
+    )
     state.sessions.aflush.assert_awaited_once()
     save.assert_not_called()
     run.assert_not_awaited()
@@ -1011,7 +1013,9 @@ async def test_edit_resend_refuses_a_busy_session_with_409(state) -> None:
             await asyncio.sleep(0)
 
     assert slot.messages == original_messages
-    state.sessions.discard_conversation.assert_awaited_once_with("dashboard:s1", skip_if_busy=True)
+    state.sessions.discard_conversation.assert_awaited_once_with(
+        "dashboard:s1", skip_if_busy=True, refuse_if=ANY
+    )
     state.sessions.aflush.assert_not_awaited()
     save.assert_not_called()
     run.assert_not_awaited()
@@ -1052,7 +1056,9 @@ async def test_edit_resend_discards_the_native_conversation_before_persisting(st
             await asyncio.sleep(0)
 
     # Discard the native conversation (exactly once) before persistence.
-    state.sessions.discard_conversation.assert_awaited_once_with("dashboard:s1", skip_if_busy=True)
+    state.sessions.discard_conversation.assert_awaited_once_with(
+        "dashboard:s1", skip_if_busy=True, refuse_if=ANY
+    )
     assert order == ["discard:dashboard:s1:True", "save"]
     # The live slot only adopts the edit after the boundaries commit.
     assert [m["content"] for m in slot.messages] == ["edited"]

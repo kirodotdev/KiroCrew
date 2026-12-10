@@ -1,4 +1,5 @@
 import { isChatPageSurface } from '../utils/channelOrigin'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * The sessions this tab closed, newest last — what ⌘⇧T / Ctrl+Shift+T
@@ -145,3 +146,4 @@ export function forgetClosedSessionRef(ref: ClosedSessionRef | null): void {
 export function resetRecentlyClosedSessions(): void {
   closed = []
 }
+registerModuleStateReset(resetRecentlyClosedSessions)

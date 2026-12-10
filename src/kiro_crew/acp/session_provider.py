@@ -630,10 +630,6 @@ class AcpSessionProvider(LLMProvider):
     # teardown that leaves the process (``acp/session_provider_shared.py``).
     _shutdown_shared = _sp_shared.shutdown_shared
 
-    @property
-    def turn_survives_disconnect(self) -> bool:
-        return self._runtime.is_cloud_sandbox is True
-
     async def shutdown(self) -> None:
         """Destroy the session and optionally kill the runtime.
 
@@ -741,7 +737,7 @@ class AcpSessionProvider(LLMProvider):
             self._runtime.subagent_departed = True
             try:
                 try:
-                    if self._handle.is_turn_active and not self.turn_survives_disconnect:
+                    if self._handle.is_turn_active:
                         try:
                             await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
                         except Exception:

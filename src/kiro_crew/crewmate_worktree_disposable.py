@@ -53,7 +53,7 @@ _GITLINK_MODE = "160000"
 
 
 def is_provably_disposable(
-    wt, repo: str, dest: str, own_branch: str | None, *, own_lock: str | None = None
+    wt, repo: str, dest: str, own_branch: str | None, *, own_locks: tuple[str, ...] = ()
 ) -> tuple[bool, str]:
     """Whether removing the worktree *dest* of *repo* provably loses nothing, and if not, why.
 
@@ -75,24 +75,24 @@ def is_provably_disposable(
     (:func:`_worktree_settings_keep_reason`). Ignored files keep it: a ``.env`` or a notes file
     is ignored as often as build output is, and only a person can tell them apart.
     Anything else, a read that fails or times out included, is a reason to keep
-    it. A lock whose reason is *own_lock* (the gateway's own, which it lays and lifts
-    itself) is no reason to keep it, nor is the ``locked`` file it writes in the git
+    it. A lock whose reason is one of *own_locks* (the gateway's own, which it lays
+    and lifts itself) is no reason to keep it, nor is the ``locked`` file it writes in the git
     folder. Never raises.
     """
     try:
-        why = _keep_reason(wt, repo, dest, own_branch, own_lock)
+        why = _keep_reason(wt, repo, dest, own_branch, own_locks)
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves nothing
         why = f"it could not be checked ({type(exc).__name__})"
     return not why, why
 
 
 def _keep_reason(
-    wt, repo: str, dest: str, own_branch: str | None, own_lock: str | None = None
+    wt, repo: str, dest: str, own_branch: str | None, own_locks: tuple[str, ...] = ()
 ) -> str:
     entry = _worktree_entry(wt, repo, dest)
     if entry is None:
         return "git does not list it as a worktree of its repository"
-    if "locked" in entry and (own_lock is None or entry["locked"] != own_lock):
+    if "locked" in entry and entry["locked"] not in own_locks:
         return "it is locked"
     branch = entry.get("branch", "").removeprefix("refs/heads/")
     if not branch:

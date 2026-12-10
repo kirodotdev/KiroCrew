@@ -1376,6 +1376,13 @@ _RUNTIME_PATH_MODULES = tuple(
 #: :func:`test_every_runtime_path_identity_test_is_declared`.
 _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     (
+        "src/kiro_crew/acp/runtime_session_setup.py",
+        "registry_record_waits",
+    ): "codex is the one array harness whose own config's MCP servers Crew switches "
+    "off (``acp.harness.codex``), so nothing but the session array can start a "
+    "withheld server there and a registry withhold need not wait for a host frame; "
+    "no capability table records which harness ignores its own MCP config",
+    (
         "src/kiro_crew/acp/session_handle_tool_silence.py",
         "note_kas_subtask_frame",
     ): "Positive KAS gate (H5): only KAS streams a native sub-agent on its parent's own "
@@ -1387,8 +1394,8 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     ): "the KAS engine that registered a member's agent loads the operator's global "
     "~/.kiro/steering tree itself, with no switch for it "
     "(kas_steering.inheritance_off_notice), so that session records the load as "
-    "native; kiro-cli's launch record already carries it, a Kiro Cloud sandbox "
-    "registers no agent, and no other harness reads that tree",
+    "native; kiro-cli's launch record already carries it, and no other harness "
+    "reads that tree",
     (
         "src/kiro_crew/acp/runtime_session_create.py",
         "_finish_create_session",
@@ -1658,7 +1665,9 @@ def test_the_model_select_fold_matches_the_advertised_selection_table(backend):
 
 
 @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_KNOWN))
-def test_the_session_mcp_array_is_mirror_built_for_exactly_the_mirrored_hosts(backend):
+def test_the_session_mcp_array_is_mirror_built_for_exactly_the_mirrored_hosts(
+    backend, tmp_path, monkeypatch
+):
     """H6: the runtime builds its array through a projection iff the host has a mirror.
 
     Read from the mirror registry rather than from a backend name, so a host added to
@@ -1685,6 +1694,7 @@ def test_the_session_mcp_array_is_mirror_built_for_exactly_the_mirrored_hosts(ba
             projected.append(kwargs)
             return SessionProjection(params={"mcpServers": [{"name": "projected"}]})
 
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))  # codex reads its config.toml here
     rt = _runtime_for(backend)
     with (
         patch.object(

@@ -204,6 +204,17 @@ def _queue_recovery(
             for _key in _address_keys:
                 if _key in _row_meta:
                     _recovery_meta[_key] = _row_meta[_key]
+    # The Slack sender line names whose request the turn ran, so only a retry of
+    # that request keeps it: the message the turn was given, or the row's own text
+    # (which shows a secret redacted). Runner-written text queued after it names nobody.
+    from kiro_crew.slack.sender_label import SENDER_META_KEY, label_of
+
+    _recovery_meta.pop(SENDER_META_KEY, None)
+    _slack_sender = label_of(_current_replay_message)
+    if _slack_sender and (
+        _replays_this_turn or content == (_current_replay_message or {}).get("content")
+    ):
+        _recovery_meta[SENDER_META_KEY] = _slack_sender
     if _commands_off:
         # A recovery is a second turn of the SAME message: a channel entry that
         # arrived as turn content stays turn content when its retry drains, or

@@ -862,9 +862,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "reason": reason,
         "superseded": superseded,
     }
-    # The row the lesson landed on, so pinned memory can pin it by the id it has.
-    if stored and saved_key:
-        response["key"] = saved_key
+    # The row the lesson landed on, or the one holding an exact repeat, for pinned memory.
+    if stored and (saved_key or matched_key):
+        response["key"] = saved_key or matched_key
     # What the auto-pin of a lesson a person taught did; absent when none was asked.
     if auto_pin:
         response["pin"] = auto_pin
@@ -1518,12 +1518,13 @@ async def api_lessons(request: web.Request) -> web.Response:
     vs = _lesson_mem.vector_store
     # Bounded in SQL rather than sliced afterwards. ``get_lessons()`` orders
     # ``updated_at DESC``, so the tail-slice idiom the JSONL branch below uses --
-    # correct there, because ``load_all()`` returns file append order -- selected
-    # the OLDEST rows here and hid every recent lesson: a lesson saved through
-    # ``learn_add`` was absent from the very next ``learn_list``, which reads as a
-    # silently failed write. Passing the window to the store keeps the ordering
-    # and the bound in one place and stops the read from materializing every
-    # lesson row (embedding blobs included) to discard all but one page.
+    # correct there, because ``load_all()`` returns file append order -- would
+    # select the OLDEST rows here and hide every recent lesson: a lesson saved
+    # through ``learn_add`` would be absent from the very next ``learn_list``,
+    # which reads as a silently failed write. Passing the window to the store
+    # keeps the ordering and the bound in one place and keeps the read from
+    # materializing every lesson row (embedding blobs included) to discard all
+    # but one page.
     vs_lessons: list[dict] = await asyncio.to_thread(vs.get_lessons, limit, offset) if vs else []
     # ``count_lessons()`` is the raw row count; it sizes ``total`` and nothing
     # else. The tier fallback below is keyed on the vector POPULATION, not on

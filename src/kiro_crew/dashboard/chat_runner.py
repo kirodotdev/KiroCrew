@@ -242,6 +242,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     _recipient_principal,
     _resolve_channel_target,
     _resolve_mirror_target,
+    _session_principal,
 )
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
@@ -252,7 +253,8 @@ from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
     RegenerateTarget,
     release_regenerate_on_done,
 )
-from kiro_crew.dashboard.chat_turn.segment_flush import (
+from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
+    _TOOL_GROUP_ROLES,
     _commit_reveals,
     _flush_segment,
     _redact_segment_text,
@@ -406,7 +408,7 @@ from kiro_crew.dashboard.handlers.usage import (
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
-from kiro_crew.dashboard.prompt_handoff import prompt_handed_off
+from kiro_crew.dashboard.prompt_handoff import prompt_answered, prompt_handed_off
 from kiro_crew.dashboard.recovery_replays import SESSION_NOT_FOUND_CANCELLED_TEXT  # noqa: F401
 from kiro_crew.dashboard.recovery_replays import ReplayFamily
 
@@ -1305,6 +1307,7 @@ async def _run_chat(
             if _timed:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
+            prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
             # each event is the chance to show it while the turn runs.
@@ -1428,8 +1431,9 @@ async def _run_chat(
                     continue
             elif event.kind == EVENT_ELICITATION_REQUEST:
                 # An MCP server's own human-in-the-loop ask, put to the person
-                # as a card. No trust tier answers it: the server declared the
-                # requirement, so only a person (or the window running out) does.
+                # as a card. A person answers it, or the window runs out; a live
+                # YOLO or "Trust all tools" accepts only a confirm-only ask for a
+                # call of the agent's own that it approved (grant_answers).
                 await _on_elicitation_request(turn, event)
                 continue
             elif event.kind == EVENT_STEER_CONSUMED:

@@ -75,8 +75,13 @@ after activity. A plain 5xx or a dropped connection after activity keeps the one
 continue and then fails. On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
-sub-agent counts activity across the whole run, so its continue always takes the
-post-activity branch. `stream_and_collect` does not swap after activity: its
+sub-agent counts activity across the whole run, so its continue takes the
+post-activity branch. One case is sent again instead: on a run that applied no
+candidate, a continue that a throttle or capacity error refused before any event,
+with no candidate taking the error, waits on the dependency scope and is sent
+again when the coordinator holds the run, at most `TRANSIENT_RETRIES` times
+([subagent.md](subagent.md)).
+`stream_and_collect` does not swap after activity: its
 retry replays the original prompt, which could repeat a tool's side effect.
 
 `llm_helpers.advance_fallback_candidate` owns candidate selection for all three
