@@ -8764,8 +8764,10 @@ through any installed app whose approved entries cover them. A record that reads
 enabled without the marker therefore holds nothing. The order of the reads is the
 manifest, then `enabled`, then the marker, then the approved set, every one fresh on
 every call, as the token check re-reads the marker on every request. Only an owner
-action writes the marker (`enable_app`, including its "already enabled" branch, and
-`register_external_app`), and every disabling write and uninstall removes it; a marker
+action writes the marker (`enable_app`, including its "already enabled" branch,
+`register_external_app`, and the owner's own yes on the card an app raises through
+`ctx.lifecycle.request_host_exec_grant`, §40), and every disabling write and uninstall
+removes it; a marker
 left on a disabled record holds nothing either, because `enabled` is read first.
 The same folder holds each app's sealed `<app>.record.json`, so `host_exec_granted`,
 `grant_host_exec` and `revoke_host_exec` each check the name with `_is_app_name` (a
@@ -9271,7 +9273,9 @@ level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`,
 argv of a locked frontend build, the running package's directory, and a Node search walked
 again after a Node install (§40);
 level 73 adds `backend_present` on `pod status --json`, `pod ls --json --orphans` and
-`--checkout` on `pod up` (§40).
+`--checkout` on `pod up` (§40);
+level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
+which only the owner's own yes writes the app's missing host-exec grant (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61 and 72, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
@@ -9887,6 +9891,10 @@ external copy still reaches that pair by private name through its `_host`).
   the source the pod gate, the app-token exchange and `ctx.refresh_agents` (§40) read,
   never `installed.json`, which in-sandbox code can forge. Blocking (a stat), read-only;
   a missing marker, an answer that is not a plain `True` and any error read `False`.
+- `request_host_exec_grant(request, *, text, purpose, wait_secs=20)` (level 74) is the
+  member's one writer: for a record that says on with no marker, a person-only card on
+  which only the owner's own yes writes `ctx.name`'s marker, and only on a
+  `ctx.lifecycle` the gateway built (§40, **Host-exec grant card**).
 
 Scope is identity, not a manifest grant: no member takes an app name, so the SDK
 reads only its own record and contends only on its own lock, and the lock itself
@@ -13391,6 +13399,8 @@ keyword `refresh` on `node_bin_dirs`, which
 (a page or a list it refreshes), so listing it would pin each of them at 72. An app that
 passes `refresh=` checks `SDK_LEVEL >= 72` itself; an older gateway refuses the keyword
 with `TypeError`.
+Level 74 adds the context method `ctx.lifecycle.request_host_exec_grant`
+(`_CONTEXT_SEAM_METHODS`) and no backend SDK name.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13421,6 +13431,86 @@ test among the sites that also require `internal_auth`. It is not
 gated by a permission, since it only refuses, and it has no backend SDK name: a spawned
 backend holds the reverse proxy's request, not the one the middleware judged. Pinned by
 `test/test_app_local_internal_caller.py`.
+
+**Host-exec grant card** (level 74, ruling R1 A on #26967: keep the grant card #49181
+shipped in a built-in, moved into core and bound to the asking app's own name). An install
+that turned an app on before its host-exec marker existed (#30816) reads enabled in
+`installed.json` with no marker, so every reader of the owner's enable refuses the app
+until the owner turns it off and on again. An in-process route asks
+`await ctx.lifecycle.request_host_exec_grant(request, *, text, purpose, wait_secs=20)`
+(`apps/host_exec_grant_card.request_grant`) with the aiohttp request it is answering. The
+answer is `"granted"` when the marker stands now, `"asked"` when the card is still open
+after `wait_secs` (clamped to 30; a bool, a non-number, a negative or NaN waits 20, and 0
+raises the card and answers at once), and `""` when nobody is asked or the owner did not
+allow it. What it holds:
+
+- **The app's own name only.** No argument names an app. `build_app_context` builds
+  `ctx.lifecycle` with `named_by_gateway=True`, and an `AppLifecycleSDK` an app builds
+  itself, for any name, raises `LookupError` before anything is read, the rule
+  `ctx.audit.record_or_raise` follows. A name that is not kebab case
+  (`host_exec_grants._is_app_name`) gets a denial row and no card. The owner's yes on one
+  app's card writes that app's marker and no other.
+- **Asked only while the record says on and governance permits it.** Before a card,
+  `manager.is_app_enabled(app)` and `manager._app_activation_denied(app) is None`, the
+  governance check `enable_app` applies; a refusal, or a check that raises, asks nobody.
+  After the owner's yes both are read again under `app_record_lock(app)`, which
+  `disable_app` holds while it writes the record and revokes the marker, and the marker is
+  written inside that hold, so a disable or a denying policy that lands while the card is
+  open wins. The record is only the reason to ask: a forged `enabled: true` raises the
+  card at most.
+- **One person-only card per app, in the caller's tab.** The card is a state-level
+  approval (`DashboardState.request_approval(..., person_only=True)`), shown in the
+  dashboard tab of the request's `X-Session-Key` (`dashboard_slot_key`: where it shows,
+  nothing more), with the id `host-exec-grant-<app>-<hex>` and the app's name as its
+  source. One card per app is open at a time; a call made while it is open waits on that
+  card. The app writes the question (`text`, the card's input) and the detail line
+  (`purpose`), each a non-empty `str` of at most 2,000 characters (`TypeError` or
+  `ValueError` before anything is read). The gateway writes the title, which names the
+  access, `<app>: allow it to run its work on this machine` (a chat's approval bar shows
+  the title alone), and appends to the detail line "Allow does the same as turning
+  `<app>` on in the App Store. If you never turned `<app>` on, reject.", so no app's
+  wording drops the sentence #49181's design review named as the guard against a
+  habitual approve from the surfaces that show the detail line (the Command Center card,
+  where it wraps as a paragraph above the question's block, and the notification feed).
+  The coordinator redacts and bounds both, as it does for every approval card.
+- **The owner's own yes only.** After the card settles as approved, its shared-decision
+  record (`decisions_for(state)` at `state_approval_decision_id`) must be `RESOLVED` and
+  `approved`, with a responder `is_owner_principal` accepts. A Trust or YOLO sweep leaves
+  a person-only card open; an app token never resolves a state-level approval
+  (`_resolve_app_approval` answers 404); a bare resolve (a channel button, the bulk path)
+  records no responder; a teammate and an internal-secret caller (the system principal)
+  are not the owner. None of them writes the marker.
+- **The owner's no is kept for the process.** A rejection the decision record names the
+  owner as giving is kept for that app until the gateway restarts, read before a card and
+  again after the checks' awaits, so a looping caller raises no second card; the App
+  Store toggle stays the way back. A teammate's no, an expiry and a bare resolve keep
+  nothing, so a later call may ask again.
+- **Every decision is a row**, written as `ctx.audit` writes its own: caller `app:<app>`,
+  operation `<app>.host_exec_grant`, source `app`, each field redacted by
+  `log_api_access`. `asked` (resources `approval=<id> slot=<slot>`, or `approval=<id>`
+  with no tab) when a card is raised. `allowed` (resources `approval=<id>`), written
+  fail-closed (`record_or_raise`) under the record lock before the marker, so a grant
+  whose row did not land is not written. `denied`, with the error naming why:
+  `not an app name`, `the app is not turned on`,
+  `governance does not permit activating the app`,
+  `the app's record or policy could not be read`, `no dashboard to ask`,
+  `the owner already declined`, `the owner declined`, `no answer from the owner` and
+  `the answer was not the owner's own`. `failed`, with
+  `the grant could not be recorded in the security event log`,
+  `the grant could not be written` or `the card failed`. A grant that already stands
+  answers `"granted"` with no row.
+
+It grants what the owner's re-enable of the app grants and nothing else: `enable_app`'s
+"already enabled" branch re-mints the same marker on the owner's own act, and this writes
+it on the owner's own yes, only for an app whose record says on and whose activation
+governance permits; an app whose in-process code runs at all has already passed the
+execution policy at load (`module_loader`). No permission gates it, as none gates the
+owner's re-enable. It adds no route, since the card is answered on the existing decide
+route, and no backend SDK name, since a spawned backend holds no dashboard request.
+`scripts/adoption_pin.py` counts `ctx.lifecycle.request_host_exec_grant` at level 74
+(`_CONTEXT_SEAM_METHODS`). The Dev Fleet copy's own card
+(`apps/builtins/dev_fleet/grant_card.py`) is unchanged and leaves with the copy. Pinned by
+`test/test_app_host_exec_grant_card.py`.
 
 **Pod CLI read JSON** (levels 31, 49, 56 and 73, ruling D9 A on #26967: drive the public
 `kirocrew pod` CLI with a JSON mode on its read verbs, and no pod SDK). An app that runs pods
@@ -13665,13 +13755,13 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `ctx.refresh_agents`, `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster`,
 `ctx.entry_point_admission`, `ctx.start_sandboxed_child`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
 `apps/host_lists_sdk.py`, `apps/entry_point_admission_sdk.py`, `apps/lifecycle_sdk.py`
-(`host_exec_granted`),
+(`host_exec_granted`, `request_host_exec_grant`), `apps/host_exec_grant_card.py`,
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/backend_settings_env.py` and `apps/backend.py` (the settings forwarded to a spawned
 backend), `provider_check_settings.py` (`provider_check_env`, `qualify_path`,
 `is_fully_qualified`),
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
-`scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
+`scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`, `_CONTEXT_SEAM_METHODS`,
 `_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`), `pod/read_json.py` and `pod/cli.py`
 (the pod CLI read JSON).
 Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.py`,
@@ -13698,7 +13788,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
 `test/test_app_sandboxed_child_handle.py`, `test/test_app_sandboxed_child_windows.py`,
-`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`, `test/test_pod_read_json.py` and `test/test_builtin_adoption_pins.py`.
+`test/test_process_group_supervisor_control.py`, `test/test_audit_sdk.py`, `test/test_pod_read_json.py`,
+`test/test_app_host_exec_grant_card.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)
