@@ -25,14 +25,11 @@ const SEAM = /^__reset\w*ForTests$/
 /**
  * Seams left to the tests that call them themselves: one that takes a module away
  * from the state it reaches at load, so running it before every test would break the
- * tests that rely on that state, or one in an adopted app's copy.
+ * tests that rely on that state.
  */
 const NOT_RUN_BEFORE_EACH_TEST: ReadonlyMap<string, string> = new Map([
   ['api/staleOwnerSignal.ts: __resetStaleOwnerHandlerForTests',
     'detaches the re-auth handler api/client installs when it loads'],
-  // An adopted app's copy changes only after its app repository does (PR Hygiene).
-  ['apps/dev-fleet/DevFleetPage.tsx: __resetDevFleetNoticesForTests',
-    'adopted app: register it in its app repository first'],
 ])
 
 function sourceFiles(dir: string): string[] {

@@ -404,12 +404,23 @@ async def label_enforce_kinds(result: dict, fenced: dict, ask: LabelCall) -> dic
     }
 
 
-def without_routed(result: dict) -> dict:
-    """*result* with its routed items left out, for a pass that cannot label them."""
+def without_routed(
+    result: dict, fenced: dict, routed: Callable[[object], object] = is_routed
+) -> dict:
+    """Leave out *routed* items and overflow when a pass cannot label its write window.
+
+    *fenced* is the same answer after ``_withhold_unseen_deletes``. Its items past
+    the first ``_MAX_SEMANTIC_PER_CONSOLIDATION`` are left out by identity, so
+    dropping a routed item never moves an unlabelled one into the writers' window.
+    """
     items = result.get("semantic")
     if not isinstance(items, list):
         return result
-    return {**result, "semantic": [item for item in items if not is_routed(item)]}
+    overflow = {id(item) for item in fenced["semantic"][_MAX_SEMANTIC_PER_CONSOLIDATION:]}
+    return {
+        **result,
+        "semantic": [item for item in items if id(item) not in overflow and not routed(item)],
+    }
 
 
 def _sibling_base(key: str) -> str | None:

@@ -1126,7 +1126,12 @@ channel-first ladder above and keep Slack as the fallback:
   runtime after a process death or a lost session; an error frame or an error its
   raise site ruled not transient is no process death, whatever its text says) and `_cron_turn_backs_off` (a
   transient error before the prompt, within the run's `_CRON_TRANSIENT_RETRIES`).
-  A single-agent run re-enters the whole callback; a sequence re-runs only the
+  A single-agent run re-enters the whole callback; its `_cron_turn_reloads` re-run
+  holds the key in a replay gap (`SessionManager.open_replay_gap`) from before its
+  release until the re-run is done, so a sub-agent completion waiting on the key
+  is injected into the re-run's session instead of starting a bare one, and the
+  cron route waits out an open gap before it reads the parent as gone
+  (`test/test_cron_retry_waiting_completion.py`). A sequence re-runs only the
   step that failed, since the steps before it may have used tools, and its
   backoff releases the step's session without a reset, as the single-agent
   transient arm does. A failed re-run is reported by the error that caused it and
@@ -4965,7 +4970,12 @@ cost opt-in was ever enabled. Later toggles
 retain the same instance and budgets, and disabling the model path does not discard a
 derived card. Cleanup disables and awaits its worker.
 Enabling queues eligible open sessions, and post-restore startup does the same
-when enabled. Only a ROOT session is eligible for a MODEL card (`is_root_session`: no
+when enabled. That seed is the only event a restored idle session gets, so while the
+session tree is not yet seeded (or holds a failed seed's empty stand-in) the seed is owed:
+it asks the dashboard's one seeder for the tree and queues, once, when the tree announces
+itself seeded, skipping a session a live event already queued. A live event that meets an
+unseeded tree is still refused and asks for a seed, because its next event comes.
+Only a ROOT session is eligible for a MODEL card (`is_root_session`: no
 `created_by` and no session-tree parent, so an adopted worker is excluded too): every
 attempt comes from the one shared hourly budget, so a fan-out would otherwise spend it on
 workers and starve the session a person follows. A worker's MODEL card read answers
@@ -4975,8 +4985,10 @@ may carry. The privacy and remoteness exclusions apply to both, and a derived ca
 them on every read rather than at publish alone, evicting one whose slot has since turned
 incognito or remote -- a stored card must not outlive the condition that permitted it. The
 MODEL card's numbers are folded from the session's crew log and re-bound on each later
-crew-log event without a model call; the model writes only the layout and three sentences,
-and a card whose model part carries a digit is refused (see [artifacts](artifacts.md)). A
+crew-log event without a model call, and once more after each generation's publish, whose
+own numbers can predate growth that landed during it; the model writes only the layout and
+three sentences, and a card whose model part carries a digit is refused (see
+[artifacts](artifacts.md)). A
 derived write carries the source record's publish stamp and an older one cannot overwrite a
 newer card, so a delayed read cannot republish a stale board as current. At an EQUAL stamp
 only the publish route wins, with one exception: a pipeline board's numbers come from the

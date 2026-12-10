@@ -826,6 +826,7 @@ from kiro_crew.session_agent_selection import (  # noqa: F401
 from kiro_crew.session_directive import default_row_cls  # noqa: F401
 from kiro_crew.session_lifecycle import compaction_in_flight  # noqa: F401
 from kiro_crew.session_summary import count_user_turns_in_records  # noqa: F401
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.start_priority import person_priority  # noqa: F401
 from kiro_crew.trust_patterns import (  # noqa: F401
     GrantDeadline,
@@ -884,6 +885,9 @@ _SESSION_RELOAD_NOTICE = (
 #: ``slack_sender`` names the Slack person a code channel's row came from
 #: (``slack.code_channels.creation.slack_sender``); only the Slack routing writes
 #: it, so a dashboard send cannot pass a row off as a Slack user's.
+#: ``SENDER_META_KEY`` is the Slack route's stamp of who sent a row, which the turn
+#: tells the agent (``slack.sender_label``); a caller-supplied one would have a
+#: dashboard send read to the agent as the Slack owner's or another person's.
 #: ``slack_request`` names the Slack message a code channel's first turn delivered
 #: (``slack.code_channels.routing.REQUEST_META_KEY``); a caller-supplied one would
 #: mark a request delivered that never reached the session.
@@ -916,6 +920,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         # Server-only sound provenance: a client must not mark its own send quiet.
         SOUND_AUTOMATION_META_KEY,
         "slack_sender",
+        SENDER_META_KEY,
         "slack_request",
         CHAT_BANNER_META_KEY,
         "relay",

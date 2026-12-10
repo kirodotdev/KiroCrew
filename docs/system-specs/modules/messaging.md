@@ -2263,13 +2263,20 @@ The remaining channels (WeCom, Weixin, Feishu) implement `_handle_busy` as
 one-shot notice, or ask the user to resend when steer is unavailable. They have
 no receipt and no drain because their reply is bound to the inbound request, so a
 hold-then-deliver follow-up turn could not be acknowledged and delivered reliably
-later.
+later. Feishu never steers into a compaction, whose prompt answers nothing a steer
+could join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep
+the key in `_compacting` until they end, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, a message gets the resend reply.
 
 WeCom keeps that posture even though it CAN now push proactively: a held message
 would still have to be answered against a request that was already answered, so a
 `/queue` directive there is refused with a resend prompt rather than silently
 steered — merging text the user asked to keep separate is the one outcome worse
-than refusing.
+than refusing. WeCom also never steers into a compaction, whose prompt answers
+nothing a steer could join: `_handle_compact` and `_maybe_notice`'s hard-threshold
+compaction keep the key in `_compacting` until they end, and `compaction_in_flight`
+reports Crew's automatic compaction; while either holds the key, a message gets the
+resend reply.
 
 ### `steer` (the default): fold into the running turn
 
@@ -2362,6 +2369,11 @@ whether its turn is still answering (its renderer started and not finished; Feis
 renderer records no start, so its token is only "not finished"); once it is not,
 the record counts as none, and another channel's turn that took the key in between
 is not steered into from the old place.
+
+Webex never steers into a compaction either. `_compact_provider`, which runs both its
+`/compact` and the hard-threshold compaction in `_maybe_notice`, keeps the key in
+`_compacting` until the compaction ends, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, `_handle_busy` takes the queue path.
 
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;
@@ -7207,6 +7219,11 @@ text=...)` check runs after callback admission and receives the text only when
 that parser reads it as `stop`, so a bare `/stop` keeps the pure-cancel exemption
 on a channel governance has denied.
 
+iMessage never steers into a compaction, whose prompt answers nothing a steer could
+join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep the key
+in `_compacting` until they end, and `compaction_in_flight` reports Crew's automatic
+compaction; while either holds the key, a message gets the resend reply.
+
 **Topology: v1 requires the gateway to run ON the Messages host,** and refuses
 to start elsewhere. A gateway running remotely could point `cli_path` at a
 transparent stdio wrapper and would appear to work — it can read chats and
@@ -7821,6 +7838,13 @@ silence, and a muted conversation is one the operator switched off. The
 awaiting-compact flag records that the nudge WAS SENT, so it is set only when one
 goes out: setting it while suppressed would spend the single nudge a conversation
 gets on a message nobody read. `/compact` and a fresh generation both clear it.
+
+WhatsApp never steers into a compaction, whose prompt answers nothing a steer could
+join. `_compacting` holds the session key while `_handle_compact` holds the session
+and while the hard-threshold compaction in `_maybe_notice` runs, and
+`compaction_in_flight` reports Crew's automatic compaction; while either holds the
+key, a follow-up gets `BUSY_NOTE` and is sent again, because this channel queues
+nothing.
 
 **`/compact` compacts, and its receipt describes what already happened.** It runs
 in place under atomic `try_acquire` (compacting while a turn is mutating the same

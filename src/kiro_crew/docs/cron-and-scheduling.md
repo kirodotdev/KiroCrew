@@ -109,6 +109,8 @@ The stamp is rendered ONCE, when the result is recorded, and stored with it — 
 
 Each row's header also carries an invisible identity marker, `<!-- cron-run:<job-id>:<epoch> -->`, holding the run's timestamp at full precision. It does not render, and it is what keeps two runs distinct: the visible stamp is written for a person to read, so its resolution must not decide whether two fast runs collapse into one row. It sits ahead of the body rather than after it because a prompt or result can end inside an unclosed code fence, and everything after such a fence renders as code — which would print the marker instead of hiding it.
 
+`POST /api/crons` also takes an optional `session_key` naming an open dashboard chat. The job keeps its own tab, and after each run its result (never the prompt) is also posted into that chat as a note. A chat in another namespace, one that is not open, one owned by another member, and a job with `hide_in_chat` are refused with 400. No dashboard control sets it yet.
+
 ### A repeated instruction is referenced, not stored again
 
 A persistent job runs the same `message` every time, and each row carries a per-run marker that deliberately stops runs collapsing — so writing the instruction verbatim on every run would store one unchanged text once per run. For a job with a large prompt that is self-defeating: the transcript rotates (10MB, ~200 lines) and the replay a follow-up turn reads is character-budgeted, so copies of one instruction crowd out the distinct runs the pair exists to separate.
@@ -264,7 +266,7 @@ The reaper tracks per-run session keys so it can still SIGKILL stuck ephemeral s
 
 ### A Reminder Only (`notify_only`)
 
-A job's `message` is a prompt: at each run an agent reads it and acts on it, with its tools. For "remind me to X", set `notify_only: true`. Each run then delivers the message to you as written (the dashboard bell, plus the job's channel or Slack) and starts no agent turn, so no tool runs. It cannot be combined with `command` or `script`.
+A job's `message` is a prompt: at each run an agent reads it and acts on it, with its tools. For "remind me to X", set `notify_only: true`. Each run then delivers the message to you as written (the dashboard bell, plus the job's channel or Slack) and starts no agent turn, so no tool runs. It cannot be combined with `command`, `script` or `silent`: a silent reminder would reach nobody, so it is refused when the job is created or updated.
 
 ### A New Chat per Run (`new_chat_per_run`)
 

@@ -243,7 +243,7 @@ DECLARED_SITES = frozenset(
         ("pod/runtime_home.py", "_seeded_scenario_in_dir"),
         ("pod/runtime_home.py", "_stage_runtime_auth_store_windows"),
         ("pod/runtime_home.py", "cleanup_home"),
-        ("pod/runtime_home.py", "orphan_homes"),
+        ("pod/runtime_home.py", "left_behind_homes"),
         ("pod/runtime_home.py", "write_pod_config"),
         ("portability.py", "_stage_workspace_dir_verdict"),
         ("portability.py", "apply_import_zip"),

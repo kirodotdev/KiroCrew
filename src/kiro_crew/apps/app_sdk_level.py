@@ -471,6 +471,17 @@ caller runs through its own sandboxed spawn with the environment it builds; it c
 environment, and none of the three starts anything. They add no reach: the caller's own
 child could already run the same interpreter and import the same functions. The argv of
 the gateway's own CLI is ``isolated_python_argv("-P", "-m", "kiro_crew", *args)``, level 22.
+
+Level 73 adds three pod CLI surfaces for an app that drives the CLI. ``pod status --json``
+names ``backend_present``, ``false`` only when the backend gate proves no pod can be
+started on this host; the pod's status is still read, so one already running reads
+``up``, and a gate that could not answer still refuses. ``pod ls --json --orphans``
+prints ``{pods, orphans}``, the usual rows and every pod home left with no pod, each with
+its ``age`` in seconds and whether it is ``unused``; the bare ``pod ls --json`` array is
+unchanged. ``pod up --checkout PATH`` boots that checkout, resolved once to its real
+path, and pins it under the pod's lock; a path that does not resolve to a directory, or a
+pod already pinned to another checkout or whose pin cannot be read, refuses with nothing
+started.
 """
 
-APP_SDK_LEVEL = 72
+APP_SDK_LEVEL = 73
