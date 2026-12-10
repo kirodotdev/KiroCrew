@@ -265,8 +265,10 @@ def deleted_copy_baseline(document: dict[str, Any]) -> GrantBaseline:
     """The baseline a ``deletedCopy`` object stands for: the record its copy registered.
 
     ``permissions`` parses as a record copy's does, and ``approved`` is what
-    ``register_builtin_apps`` stores from that copy, so the adoption ends with the
-    grants the wheel-rewrite path would have carried, no more.
+    ``register_builtin_apps`` stores from that copy for a first record, so the adoption
+    ends with the grants the wheel-rewrite path would have carried, no more. No stored
+    set is passed, so an unattended grant is held: the owner approves it again on the
+    adopted app's page.
     """
     from kiro_crew.apps.manager import builtin_approved_grants
     from kiro_crew.apps.manifest import Permissions

@@ -8784,10 +8784,10 @@ kebab-case string, the grammar only, not the reserved names) before building a p
 dotted name is no grant (`False`), is not granted (`False`, logged, nothing written),
 and revokes as the no-grant no-op (`True`, nothing removed).
 
-A built-in approves what it ships (`register_builtin_apps`, every start), and an
-adopted copy keeps the record's approved set and its `enabled` flag; the marker is
-per-name under `host-exec-grants/`, outside the app's tree, so the swap leaves it in
-place. Create Folders From Project, the app these routes are for, declares
+A built-in approves what it ships (`register_builtin_apps`, every start; an unattended
+grant is the one exception, "Unattended tasks (level 44)"), and an adopted copy keeps
+the record's approved set and its `enabled` flag; the marker is per-name under
+`host-exec-grants/`, outside the app's tree, so the swap leaves it in place. Create Folders From Project, the app these routes are for, declares
 `/api/project-scaffold` in its pinned repository and in its pin row's `deletedCopy`
 alike and ships `defaultEnabled: false`, so the owner turns it on through `enable_app`,
 which writes the marker: the routes answer exactly while it is enabled and its enable is
@@ -9763,6 +9763,20 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   an added one with the other held-back grants; an adopted copy may declare it only where
   the wheel copy does (E9, `builtin_adoption_checks.widening_refusal`), and the pin tool
   counts it at level 44.
+* **Never approved by a wheel copy.** A built-in approves what its copy ships at every
+  start (`manager_builtins.builtin_approved_grants`), except this family: it keeps only
+  the entries the record's stored set already holds and the copy still declares, and only
+  the owner's approval on the app's page (`enable_app`'s `grants_consent`) adds one. A
+  first record, an unreadable set and a call that passes no set approve none, and so does
+  a deleted copy's baseline (`builtin_adoption_baseline.deleted_copy_baseline`), so after
+  that adoption the owner approves it again. An approval leaves the set when a copy stops
+  declaring the flag, and a later copy that declares it again waits for the owner. E9
+  passes a pinned tree that declares it where the copy does, and the swap carries the
+  entry as held (`_approved_grants_after_manifest_change` keeps only approved entries), so
+  the adopted app's unattended tasks are refused (`not_approved`) until the owner approves
+  them. Only this family is held: a built-in still approves its other explicit-only
+  families by shipping, `members` and `slack` included, so on a built-in their approval is
+  the copy's, not the owner's. Pinned by `test/test_builtin_unattended_held.py`.
 * **Backed before it starts.** An unattended task must name its agent, whose spec must
   approve no call itself (`preapproves`, as for an allowlist, judged again of the spec the
   turn launches); it needs the gateway's hook manager (none refuses the call) and names
@@ -10943,8 +10957,9 @@ on hold, never "until then".
 
 **Permission parity of the wheel copies.** E9 compares the pinned tree's grants with
 what the built-in record approved, and a built-in approves what its wheel copy ships
-(`register_builtin_apps` stores that set at every start); once the copy is deleted, it
-compares with the copy the pin row froze ("The row freezes the deleted copy for E9"),
+(`register_builtin_apps` stores that set at every start), an unattended grant excepted
+("Unattended tasks (level 44)"); once the copy is deleted, it compares with the copy
+the pin row froze ("The row freezes the deleted copy for E9"),
 so the parity a deletion PR leaves is the parity its last copy had. The compiled built-in page
 calls the host as dashboard code, while the adopted bundle calls it through the scoped
 client, which refuses a path its `permissions.api` does not declare. So, under the

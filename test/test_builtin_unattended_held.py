@@ -1,0 +1,173 @@
+"""A built-in's wheel copy never approves ``permissions.unattended`` for the owner.
+
+A built-in approves what its copy ships at every start (``register_builtin_apps``), with
+one exception: an unattended grant lets the app's own agents run tasks no one watches, so
+``manager_builtins.builtin_approved_grants`` keeps that family only where the record's
+stored set, the owner's own approval, holds it. Pinned here on the Auto-Improvement wheel
+copy with ``unattended`` declared:
+
+- a first start holds it (``not_approved``) with the owner's enable standing, and stores
+  every other family exactly as the copy ships it, ``members`` included;
+- the owner's approval on the app's page (``enable_app``'s ``grants_consent``) approves it,
+  and a restart keeps it;
+- a copy that stops declaring it drops the approval, and one that declares it again waits
+  for the owner;
+- E9 passes a tree that declares it where the copy does, and the adoption swap's set
+  carries it held, from the record or from a deleted copy's baseline;
+- a call that passes no stored set, or an unreadable one, approves none of it.
+
+Owning spec: docs/system-specs/modules/app-kit-platform.md, "Unattended tasks (level 44)".
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kiro_crew.apps import builtin_adoption_checks as checks
+from kiro_crew.apps import flag_grant, manager, unattended_grant
+from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline, freeze_grant_inputs
+from kiro_crew.apps.manifest import AppManifest
+from kiro_crew.apps.point_grants import grant_source
+from kiro_crew.config.resolution import reset_degraded_observations
+
+NAME = "auto-improvement"
+ROOT = Path(__file__).resolve().parents[1]
+SHIPPED = ROOT / "src" / "kiro_crew" / "apps" / "builtins" / "auto_improvement" / "app.json"
+FAMILY = unattended_grant.GRANT_FAMILY
+ENTRY = unattended_grant.GRANT_ENTRY
+UNATTENDED = unattended_grant.UNATTENDED
+#: What the app's page sends when the owner approves the held unattended grant.
+CONSENT = {FAMILY: [ENTRY]}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, monkeypatch, sel_private_root):
+    """Every test writes into its own data home and SEL root."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    reset_degraded_observations()
+    yield
+    reset_degraded_observations()
+
+
+@pytest.fixture
+def start(monkeypatch):
+    """One gateway start that registers *data* as the app's built-in record."""
+    monkeypatch.setattr(manager, "_BUILTIN_APPS", [])
+    monkeypatch.setattr(manager, "_edition_builtin_apps", lambda: [])
+
+    def run(data: dict[str, Any]) -> None:
+        monkeypatch.setattr(manager, "discover_builtin_apps", lambda *a, **k: [data])
+        manager.register_builtin_apps()
+
+    return run
+
+
+def _copy(*, declare: bool) -> dict[str, Any]:
+    """The real wheel copy, declaring ``permissions.unattended`` or not."""
+    data = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    if declare:
+        data["permissions"][FAMILY] = True
+    else:
+        data["permissions"].pop(FAMILY, None)
+    return data
+
+
+def _ships(data: dict[str, Any]) -> dict[str, list[str]]:
+    """Everything *data* declares, which a start approves for every other family."""
+    return manager._declared_grant_entries(grant_source(data))
+
+
+def _row() -> dict[str, Any]:
+    return unattended_grant.unattended_grant_row(NAME, manager.get_app_manifest(NAME))
+
+
+def test_a_first_start_holds_it_and_approves_everything_else_the_copy_ships(start):
+    data = _copy(declare=True)
+    start(data)
+    # The owner's enable mints the sealed marker, so approval is all that is missing.
+    enabled = manager.enable_app(NAME)
+    assert enabled.ok, enabled.error
+
+    ships = _ships(data)
+    assert ships[FAMILY] == [ENTRY]
+    assert ships["members"], "the copy's members grant is one the start approves"
+    assert manager._read_approved_grants(NAME) == {**ships, FAMILY: []}
+    assert UNATTENDED.refusal(NAME) == flag_grant.NOT_APPROVED
+    assert _row() == {"unattendedGrant": {"approved": False, "staged": True}}
+
+
+def test_the_owners_approval_survives_a_restart_until_the_copy_drops_the_flag(start):
+    data = _copy(declare=True)
+    start(data)
+    approved = manager.enable_app(NAME, grants_consent=CONSENT)
+    assert approved.ok, approved.error
+    assert UNATTENDED.refusal(NAME) == ""
+    assert _row() == {"unattendedGrant": {"approved": True, "staged": False}}
+
+    start(data)
+    assert manager._read_approved_grants(NAME)[FAMILY] == [ENTRY]
+    assert UNATTENDED.refusal(NAME) == ""
+
+    # No route takes one flag grant back; the approval leaves the set with the flag.
+    start(_copy(declare=False))
+    assert manager._read_approved_grants(NAME)[FAMILY] == []
+    assert UNATTENDED.refusal(NAME) == flag_grant.NOT_DECLARED
+
+    # A copy that declares it again finds no approval to carry: it waits for the owner.
+    start(data)
+    assert manager._read_approved_grants(NAME)[FAMILY] == []
+    assert UNATTENDED.refusal(NAME) == flag_grant.NOT_APPROVED
+
+
+def test_adoption_passes_e9_and_the_swap_carries_it_held(start):
+    data = _copy(declare=True)
+    start(data)
+    assert manager.enable_app(NAME).ok
+    tree = AppManifest.from_dict(data)
+    assert checks.permission_refusal(NAME, tree) is None
+
+    # ``update_app``'s computation for an adoption while the wheel copy ships.
+    carried = manager._approved_grants_after_manifest_change(
+        existing_approved=manager._effective_approved_grants(NAME, None),
+        old_permissions=grant_source(manager.get_app_manifest(NAME)),
+        new_permissions=grant_source(tree),
+    )
+    assert ENTRY not in carried[FAMILY]
+    assert carried == {**_ships(data), FAMILY: []}
+
+
+def test_a_deleted_copys_baseline_holds_it_through_e9_and_the_swap():
+    data = _copy(declare=True)
+    baseline = deleted_copy_baseline(freeze_grant_inputs(data))
+    assert baseline.grants is not None and baseline.grants[FAMILY] == [ENTRY]
+    assert baseline.approved == {**_ships(data), FAMILY: []}
+
+    tree = AppManifest.from_dict(data)
+    assert checks.widening_refusal(tree, baseline) is None
+    # ``update_app``'s computation for an adoption once the wheel copy is gone.
+    carried = manager._approved_grants_after_manifest_change(
+        existing_approved=baseline.approved,
+        old_permissions=baseline.grants,
+        new_permissions=grant_source(tree),
+    )
+    assert ENTRY not in carried[FAMILY]
+
+
+def test_only_a_stored_approval_the_copy_still_declares_is_carried():
+    grants = grant_source(_copy(declare=True))
+    held = {**_ships(_copy(declare=True)), FAMILY: []}
+    # A caller that passes no set approves none of it.
+    assert manager.builtin_approved_grants(grants) == held
+    for unreadable in (None, {}, {FAMILY: None}, {FAMILY: ENTRY}, {FAMILY: [7]}, {"api": [ENTRY]}):
+        assert manager.builtin_approved_grants(grants, unreadable) == held, unreadable
+    assert manager.builtin_approved_grants(grants, CONSENT)[FAMILY] == [ENTRY]
+    assert manager.builtin_approved_grants(grants, {FAMILY: [ENTRY, "other"]})[FAMILY] == [ENTRY]
+    undeclared = grant_source(_copy(declare=False))
+    assert manager.builtin_approved_grants(undeclared, CONSENT)[FAMILY] == []
