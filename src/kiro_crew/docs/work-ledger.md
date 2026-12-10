@@ -243,7 +243,7 @@ runs, because the wait it declared leans on a loop that wakes nobody. A `wake_at
 that does not parse with a zone, is in the past or is more than a day ahead is
 refused (`wake_at_invalid`, `wake_at_in_past`, `wake_at_too_far`), and so is one
 on any other status (`wake_at_requires_progress`): a longer wait is a `blocked`
-report. Every report replaces it. Nothing wakes the conductor at that time yet; a
+report. Every report replaces it, and binding the item to a new worker clears it. Nothing wakes the conductor at that time yet; a
 worker still idle one window after it is flagged `stale` like any other. A
 remote-dispatch report does not carry it to the hub's board yet.
 
@@ -406,7 +406,8 @@ With none set it is 32, the store's own open bound, which refuses first with
 `item_cap_exceeded`. A `create` past a lower cap is refused
 `goal_concurrency_cap_reached`, and the board writes nothing. That is not a
 stop: the next item that lands frees a seat, and the conductor waits for it
-rather than asking to raise the cap. Closed items never count toward it.
+(or merges two lines that stopped being two) rather than asking to raise the
+cap; both refusals say so. Closed items never count toward it.
 
 The total has no cap. The read returns the goal's item count, closed items and
 every round's re-plans included, as `goal_items_used` on the `conductor` block,

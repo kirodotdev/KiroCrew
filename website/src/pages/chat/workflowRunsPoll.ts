@@ -21,10 +21,15 @@ interface RunLike {
   session_key?: string
 }
 
-/** Whether any of these runs' session keys names chat `slot`. Takes keys so the
- *  run list (`session_key`) and the live rows (`sessionKey`) share one rule. */
-export function slotHasWorkflowRun(sessionKeys: readonly (string | undefined)[], slot: string | null | undefined): boolean {
-  return sessionKeys.some(k => runBelongsToSlot(k, slot))
+/** Whether any of these runs' session keys names chat `slot`, or the session the
+ *  slot is linked to (`runBelongsToSlot`). Takes keys so the run list
+ *  (`session_key`) and the live rows (`sessionKey`) share one rule. */
+export function slotHasWorkflowRun(
+  sessionKeys: readonly (string | undefined)[],
+  slot: string | null | undefined,
+  linkedSessionKey?: string | null,
+): boolean {
+  return sessionKeys.some(k => runBelongsToSlot(k, slot, linkedSessionKey))
 }
 
 /** Interval for the list poll given the shown side-panel view, the last list
@@ -33,8 +38,9 @@ export function workflowRunsPollInterval(
   shownView: string | undefined,
   runs: readonly RunLike[] | undefined,
   slot: string | undefined | null,
+  linkedSessionKey?: string | null,
 ): number {
   if (shownView === 'workflows') return WORKFLOW_RUNS_FAST_POLL_MS
-  const running = (runs ?? []).some(r => r.status === 'running' && runBelongsToSlot(r.session_key, slot))
+  const running = (runs ?? []).some(r => r.status === 'running' && runBelongsToSlot(r.session_key, slot, linkedSessionKey))
   return running ? WORKFLOW_RUNS_FAST_POLL_MS : WORKFLOW_RUNS_HEAL_POLL_MS
 }

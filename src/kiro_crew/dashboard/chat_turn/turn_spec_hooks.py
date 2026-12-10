@@ -1234,8 +1234,11 @@ async def _fire(
                 # A policy refused the hook, so it never ran: a gate with no
                 # verdict, which blocks, a spec hook's as much as a Hooks-page
                 # hook's. Log the refusal itself, so it does not read like a hook
-                # that asked to block.
-                injected.append(f"BLOCKED:{r.hook_name}:{r.failure_detail}")
+                # that asked to block. A PreToolUse marker names the gateway (``system``):
+                # the policy is the cause, so the notice names the rule and keeps its
+                # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
+                who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
+                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,

@@ -398,9 +398,9 @@ every wheel apply checks the pin again under the update lock before downloading
   authority's channel, else the subordinate's. The `cli.sh` installer still
   reads the file directly.
 - **`min_version`**: the minimum version the fleet may run. A host below it
-  gets a **mandatory** update notice, overriding the user's `auto_update=false`
-  (user config sits under the enterprise ceiling): the update prompt cannot be
-  dismissed. It never refuses to *boot*: bricking a fleet on a policy typo would
+  gets a **mandatory** update, overriding the user's `overnight_update=false`
+  (user config sits under the enterprise ceiling): the update button shows
+  even with "Remind me about updates" off. It never refuses to *boot*: bricking a fleet on a policy typo would
   remove the surface an admin needs to fix it. An unparseable floor imposes none,
   for the same reason. For the mandatory verdict (`UpdatePins.meets_min_version`)
   a prerelease, nightly or post stamp, on the floor or on the running build,
@@ -492,7 +492,7 @@ every wheel apply checks the pin again under the update lock before downloading
   checks or applies.
 - **`unattended_apply`** — a JSON boolean; absent or `null` reads `true`. `false`
   stops the gateway preparing an update by itself on every install shape,
-  whatever the user's `auto_update` says: the check still runs, the badge still
+  whatever the user's `overnight_update` says: the check still runs, the badge still
   lights, and a person's Update applies it. `auto_update_effect` answers `notify`
   but keeps the route, so the provider path still reads `can_apply` off it, the
   status frame's `update_auto_manual_only` is true, and About shows its "use
@@ -3424,22 +3424,10 @@ Jev decision seam's paid external egress — the consent PUT plus the gate's own
 keystone read, every layer honoured; see below), and
 `capabilities.decisions_local` (a local decision-model preset, which only narrows
 `capabilities.decisions`; see [the Jev decision seam](#the-jev-decision-seam--capabilitiesdecisions)), and
-`capabilities.kiro_cloud_sessions` (opt-in, `capability_default=False`: a session
-on Kiro Agent's Kiro Cloud Sessions feature runs its agent and tools in Kiro's cloud, outside every scope of
-this ceiling. `coder.session_launch.kiro_cloud_governance_refusal` refuses
-the start with `SessionEnvironmentUnavailable` when the policy or the session's
-profile governs any scope other than this row (no second scope list, so a
-scope added to the catalog later is covered), unless the POLICY enables this
-row and no profile withdraws it; a profile alone
-cannot grant it. Resolution receives the provider's execution agent and the
-app that owns the chat (the chat slot's own `slot._app`, the one the tool gate
-passes, carried by session allocation onto the provider as `owning_app`; never
-read from transcript metadata), so an app-bound profile applies first, then
-an agent-bound task profile, then the surface binding. A policy or profile
-denial of this capability refuses even on an otherwise ungoverned host, and
-an unreadable ceiling or profile fails closed. Every grant, denial and evaluation
-error is emitted through `sel().log_governance_decision`, including the session,
-agent, capability and reason; audit failures never change the permission result),
+`capabilities.kiro_cloud_sessions` (retired: the Kiro Cloud Sessions provider it
+gated was removed, so nothing reads it. The catalog and baseline rows stay as
+inert data so a policy that names it still parses, since an unknown governed key
+fails the whole policy closed and the row has no `RETIRED_SCOPES` successor),
 and `capabilities.credential_redaction_off` (opt-in, `capability_default=False`; it is the one
 credential-redaction row, whatever path the setting reaches: on a host whose policy governs any
 scope, credential redaction is ON, whatever the owner stored and whatever the default, unless the
@@ -4464,10 +4452,27 @@ On a KAS chat a person drives from the dashboard, the picker can also offer
 `POST /api/chat/slots/{slot}/approve-for-me`), where the engine judges each call
 (see [security.md](security.md), "KAS approve-for-me"). It is no rung of the
 trust ladder and not in `KNOWN_APPROVAL_MODES`; it has a verdict of its own
-(`approval_mode_policy.APPROVE_FOR_ME_MODE`) that is denied by default. Only an
-installed `approval_modes` rule whose `allow` list names `approve_for_me`, in
-either tier of a composed rule, permits it; allowing `trust`, or a deny-mode
-rule that leaves it out, does not, and a rule that cannot be read denies it.
+(`approval_mode_policy.APPROVE_FOR_ME_MODE`), and its default follows the
+edition (`edition.is_lts()`, fixed at build time; no config key changes it).
+Every build not stamped LTS reports `oss`, source checkouts and downstream
+builds of this core included, and gets the `oss` column on purpose
+([decision](../../decisions/2026-12-08-approve-for-me-is-on-by-default-where-no-approval-modes-rule-refuses-it.md)):
+
+| Installed `approval_modes` rule | `oss` | `lts` |
+|---|---|---|
+| none (no policy, or a policy with no `approval_modes` rule) | permitted | denied |
+| `allow` list names `approve_for_me` | permitted | permitted |
+| `allow` list omits it (even if it allows `trust`) | denied | denied |
+| deny-mode rule that names it | denied | denied |
+| deny-mode rule that leaves it out | permitted | denied |
+| cannot be read | denied | denied |
+
+On `oss` the rule answers it as it answers any mode (`_query_level`), so a
+composed rule is still the AND of its tiers and a lower tier can only take it
+away. On `lts` only an `allow` list that names it, in either tier of a composed
+rule, opts in, and the whole composed rule must still permit it. An `lts`
+build's installed ceiling always carries the baseline `approval_modes` row,
+whose `allow` list omits it, so it stays off until a deployer lists it.
 
 **The scope governs `trust_reads`, `trust` and `yolo`; `normal` is the floor**
 ([RFC D9](../../request-for-change/rfc-crew-lts-edition.md)). The KGL term is

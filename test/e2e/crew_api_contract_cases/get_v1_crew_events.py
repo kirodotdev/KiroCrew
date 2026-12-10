@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from e2e.crew_api_contract_spec import APP, OWNER, Case
+from e2e.crew_api_contract_spec import APP, APP_WITH_BOTS, OWNER, Case
 
 
 def _is_one_turn_from_start_to_end(body: Any) -> None:
@@ -33,6 +33,10 @@ def _is_the_instance_stream(body: Any) -> None:
     for event in body["events"]:
         assert event["type"] in ("conversation.created", "conversation.deleted", "grant.revoked")
         assert event["response"] is None, body
+
+
+def _is_an_empty_stream(body: Any) -> None:
+    assert (body["events"], body["latest_seq"], body["has_more"]) == ([], 0, False), body
 
 
 def _of_a_turn(**query: str) -> Any:
@@ -80,10 +84,31 @@ CASES = [
         check=_is_the_instance_stream,
     ),
     Case(
-        "an app is refused while the route serves the owner alone",
+        "an app reads the stream of a conversation its grant opened",
+        APP,
+        200,
+        query=lambda gateway: {"conversation": gateway.app_conversation(), "since": "0"},
+        check=_is_an_empty_stream,
+    ),
+    Case(
+        "the owner's conversation has no stream for an app",
+        APP,
+        404,
+        "not_found",
+        query=_of_a_turn(since="0", wait="30"),
+    ),
+    Case(
+        "an app is refused the instance stream",
         APP,
         403,
         "owner_only",
+        query={"since": "0", "wait": "30"},
+    ),
+    Case(
+        "an app without conversations:read is refused",
+        APP_WITH_BOTS,
+        403,
+        "insufficient_scope",
         query={"conversation": "conv_" + "0" * 32, "since": "0", "wait": "30"},
     ),
 ]

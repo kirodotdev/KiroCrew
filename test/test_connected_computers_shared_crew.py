@@ -26,7 +26,7 @@ def computer_config(monkeypatch):
     cfg = SimpleNamespace(
         dashboard=SimpleNamespace(feature_previews={flag.PREVIEW_NAME: True}),
         session_environments=SimpleNamespace(
-            coder_url="", profiles=[], sprites_profiles=[], boxd_profiles=[], kiro_cloud_profiles=[]
+            coder_url="", profiles=[], sprites_profiles=[], boxd_profiles=[]
         ),
     )
     monkeypatch.setattr(edition, "EDITION", "oss")

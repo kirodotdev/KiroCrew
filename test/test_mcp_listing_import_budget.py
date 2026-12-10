@@ -231,12 +231,17 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``config.integration_sections``, which the config facade imports with the other
 #: sections; the module count rose by that one file and nothing new loads. The other
 #: servers had room.
-#: Raised by 2 for every server by the ssh-to-self floor, which adds
+#: Raised by 1 for ``mcp-core`` (527 to 528): the ssh floor's nested readings take their
+#: words as written from the new owner ``security.argv_floor_ssh_written``
+#: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
+#: the rest of its owners; the module count rose by that one file and nothing new loads. The
+#: other servers had room.
+#: Raised by 2 more for every server by the ssh-to-self floor, which adds
 #: ``shell_normalizer_quote_pairs`` (the empty-quote collapse), loaded through ``_OWNERS`` when
 #: the floor is imported, before tool listing, and ``argv_floor_ssh_extglob``, the refuse-only
-#: extglob text check the floor runs first. The ceilings below are origin/main's plus those 2.
+#: extglob text check the floor runs first.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 529,
+    "mcp-core": 530,
     "mcp-cron": 389,
     "mcp-guide": 383,
     "mcp-mate": 387,

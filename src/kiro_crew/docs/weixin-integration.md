@@ -44,8 +44,15 @@ are exposed to the dashboard.
 The default is **`allowlist` with an empty list, which authorizes nobody** — a
 freshly connected bot ignores every DM until you add an id. This matches the
 other channels (Telegram/Discord are fail-closed the same way). An unrecognized
-value also denies. To collect a user ID, have the person DM the bot once and read
-the id from the security event log (`~/.kiro/crew/security_events.jsonl`): the
+value also denies.
+
+An allowed user ID is the id iLink reports for the sender, `wxid_…` or
+`<opaque>@im.wechat`. It is **not** the WeChat handle (微信号) shown in a profile,
+a nickname or a phone number: none of those ever matches a sender, so the panel
+refuses to add one (`invalid WeChat user id: …`). An entry of that kind that is
+already in the list, saved before this check existed, is left alone: it still
+matches nobody, and the panel can remove it. To collect a user ID, have
+the person DM the bot once and read the id from the security event log (`~/.kiro/crew/security_events.jsonl`): the
 refused DM is recorded as a denied `weixin_transport.authorize` event whose
 `caller` is their user id. The gateway log does not show it, because it logs a
 sender only after the message is admitted.
@@ -59,6 +66,7 @@ Dashboard delivery uses `target_id` values `user:<user-id>`. Destinations includ
 | `/new`, `新对话`, `清空` | Start a fresh session |
 | `/compact` | Compact the session context in place |
 | `/stop`, `/cancel`, `停止` | Stop the reply that is currently generating |
+| `/dashboard` | Get a dashboard login link to open within 5 minutes; the session it opens lasts 1 hour. Only senders in `allowed_user_ids` get one. The link opens your own dashboard session, chat included, only when your ID is `owner_user_id`; anyone else's link opens a session under their own ID |
 | `/help`, `帮助` | List the commands |
 
 Context length is managed automatically: at `weixin.soft_threshold_pct` (80%) the
@@ -108,6 +116,7 @@ Set under `weixin` in `config.json` (or via the Settings panel):
 | `base_url` | `https://ilinkai.weixin.qq.com` | iLink API base URL |
 | `dm_policy` | `allowlist` | `allowlist` / `open` / `disabled` (default denies until an id is added) |
 | `allowed_user_ids` | `[]` | Permitted user IDs when `allowlist` |
+| `owner_user_id` | `""` | Your own user ID; your `/dashboard` link then opens your own dashboard session. Must also be in `allowed_user_ids` |
 | `soft_threshold_pct` | `80` | Suggest compaction past this usage |
 | `hard_threshold_pct` | `95` | Force compaction past this usage |
 | `session_folder` | `""` | Folder that Weixin sessions are filed under |
@@ -122,7 +131,7 @@ credential store) and overrides `weixin.token`.
 | Status stuck on "Signed in — restart to connect" | Restart the gateway; credentials are read once at boot |
 | `errcode -14` in the log | Session expired — re-run the QR sign-in |
 | `errcode -2` | On the poller it is the iLink rate limit, and the poller backs off automatically. On a send it is a rate limit, the per-inbound send allowance used up (errmsg `prepare failed`), or a stale context token, which ages out about a day after the user last messaged the bot. A send that carried the token is retried once without it, and the log line shows iLink's `errmsg`. If it still fails, have the user send the bot one message in WeChat |
-| Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed |
+| Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed by their iLink id (see [Access control](#access-control)), not their WeChat handle |
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
 | Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set; the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |

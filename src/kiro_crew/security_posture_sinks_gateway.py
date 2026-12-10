@@ -1239,7 +1239,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "under the app's credential policy; each chat or kiro-cli session file is read as "
         "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
         "that pass would change is left out. A pass that cannot complete refuses the export, "
-        "and a refusal's message is masked the same way before the app reads it.",
+        "and a refusal's message is masked the same way before the app reads it. The one "
+        "unredacted part is the image bytes of the chat pictures an app that holds "
+        "`export.sessions.attachments` asks for: no text redactor can read an image, so it is "
+        "copied as it is, and the trust prompt says so on that entry's own line. A file among "
+        "those pictures that decodes as UTF-8 (an SVG, or text under a picture's name) is text, "
+        "and goes through `redacted_for_app` like a transcript. Only a file that opens as a "
+        "PNG, JPEG, GIF, WebP or BMP image is copied as it is, and one whose bytes also read "
+        "as text is copied only when `redacted_for_app` would change nothing in it; anything "
+        "else, UTF-16 text among it, is left out and counted.",
     ),
     (
         "An app's copy of kiro-cli's conversation tables",
@@ -1258,5 +1266,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "match, so each one passes the "
         "exfiltration-URL and credential redactors (`redact`) before it leaves the "
         "record, and a release compares the list it was sent with that same view.",
+    ),
+    (
+        "A relayed remote pane's reads",
+        "dashboard/instance_pane_body_redaction.py",
+        "Every text and JSON body the pane relay and its doc relay return from a remote "
+        "crew, on its way to the capability holder's browser. Only the credential "
+        "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
+        "the body is the remote's own read, not model output carrying a link; binary "
+        "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
 )

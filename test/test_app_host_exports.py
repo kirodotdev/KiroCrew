@@ -5,17 +5,22 @@ is written into the app's data folder"): each export needs its own declared, app
 enabled ``permissions.hostData`` entry; the snapshot is always redacted, whatever the
 operator's upload switch says, and a redaction that cannot complete writes nothing; the
 sessions walk follows no link, takes no hard link and redacts every file it archives; the
-conversation tables are carried table-scoped and redacted under core's own audit, which
-fails closed; and only the finished archive reaches ``<data_dir>/exports/``, through an
-exclusive, no-follow create.
+chat pictures (level 67) are carried byte for byte only when asked for under their own
+entry, only for a session whose transcript the same call archived and may travel, a file
+among them that reads as text redacted like a transcript, and are otherwise left out and
+counted; the conversation tables are carried table-scoped and
+redacted under core's own audit, which fails closed; and only the finished archive reaches
+``<data_dir>/exports/``, through an exclusive, no-follow create.
 """
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
 import sqlite3
+import struct
 import tarfile
 import tempfile
 from pathlib import Path
@@ -86,7 +91,12 @@ def _members(path: str) -> dict[str, bytes]:
 
 
 def test_the_context_carries_it_only_for_an_export_entry(tmp_path) -> None:
-    for entries in (["export.snapshot"], ["export.sessions"], ["export.conversations"]):
+    for entries in (
+        ["export.snapshot"],
+        ["export.sessions"],
+        ["export.conversations"],
+        ["export.sessions", "export.sessions.attachments"],
+    ):
         ctx = build_app_context(APP, tmp_path, permissions={"hostData": entries})
         assert isinstance(ctx.host_exports, ex.HostExportsSDK)
     for entries in (None, [], ["artifacts.read"], ["export.everything"]):
@@ -498,6 +508,380 @@ def test_a_platform_without_the_pinned_walk_refuses(granted, rows, homes, monkey
     _refused(rows, ex.UNSUPPORTED_PLATFORM)
 
 
+# ── the chat pictures ───────────────────────────────────────────────────────
+
+#: A picture's bytes: PNG's signature, then bytes that are not UTF-8, so no text walk reads it.
+PNG = b"\x89PNG\r\n\x1a\n\x00\xff" + bytes(range(256))
+#: A picture that is text, holding a credential: redacted like a transcript.
+SVG = f'<svg xmlns="http://www.w3.org/2000/svg"><desc>{SECRET}</desc></svg>'.encode()
+
+
+def _session(
+    homes: dict[str, Path], stem: str, pictures: dict[str, bytes], *, mode: str | None = None
+) -> Path:
+    """A transcript with a metadata header and its pictures folder, as the chat lays them out."""
+    sessions = homes["data"] / "sessions"
+    header: dict[str, Any] = {"_type": "metadata"}
+    if mode is not None:
+        header["memory_mode"] = mode
+    row = {"role": "user", "content": f"![shot](picture) key {SECRET}"}
+    (sessions / f"{stem}.jsonl").write_text(json.dumps(header) + "\n" + json.dumps(row) + "\n")
+    folder = sessions / f"{stem}.attachments"
+    folder.mkdir()
+    for name, body in pictures.items():
+        (folder / name).write_bytes(body)
+    return folder
+
+
+_PICTURES = {"0123456789abcdef-shot.png": PNG, "fedcba9876543210-chart.svg": SVG}
+
+
+@_PINNED_WALK
+def test_the_granted_export_carries_the_pictures_byte_for_byte(granted, rows, homes) -> None:
+    _session(homes, "s1", _PICTURES)
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    assert members["crew/s1.attachments/0123456789abcdef-shot.png"] == PNG
+    assert SECRET.encode() not in members["crew/s1.attachments/fedcba9876543210-chart.svg"]
+    assert SECRET.encode() not in members["crew/s1.jsonl"], "the transcript is still redacted"
+    assert result["attachments"] == 2 and result["files"] == 3 and result["leftOut"] == 0
+    assert rows[-1]["outcome"] == "allowed" and "attachments=2" in rows[-1]["resources"]
+
+
+@_PINNED_WALK
+def test_a_picture_that_is_text_is_redacted_like_a_transcript(granted, homes) -> None:
+    """A picture's type is its name, not its format, so a file that reads as text is redacted.
+
+    An SVG is XML, and a ``.png`` can hold plain text: each carries the credential only as
+    the text pass leaves it. Bytes that are not UTF-8 and open as a PNG are an image,
+    carried as they are.
+    """
+    note = f"plain text under a picture's name {SECRET}".encode()
+    _session(
+        homes,
+        "s1",
+        {
+            "fedcba9876543210-chart.svg": SVG,
+            "0123456789abcdef-note.png": note,
+            "1111111111111111-shot.png": PNG,
+        },
+    )
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    svg = members["crew/s1.attachments/fedcba9876543210-chart.svg"]
+    assert svg.startswith(b"<svg ") and SECRET.encode() not in svg
+    text = members["crew/s1.attachments/0123456789abcdef-note.png"]
+    assert text.startswith(b"plain text under a picture's name ") and SECRET.encode() not in text
+    assert members["crew/s1.attachments/1111111111111111-shot.png"] == PNG
+    with pytest.raises(UnicodeDecodeError):
+        PNG.decode("utf-8")
+    assert SECRET.encode() not in gzip.decompress(Path(result["path"]).read_bytes())
+    assert result["attachments"] == 3 and result["leftOut"] == 0
+
+
+#: Bytes that are not UTF-8, so only a format's own opening bytes let a picture go as it is.
+_NOT_UTF8 = b"\x00\xff\xfe" + bytes(range(256))
+#: A picture in each raster format the chat stores, each opening with that format's signature.
+_RASTERS = {
+    "0000000000000000-a.png": PNG,
+    "1111111111111111-b.jpg": b"\xff\xd8\xff\xe0" + _NOT_UTF8,
+    "2222222222222222-c.gif": b"GIF87a" + _NOT_UTF8,
+    "3333333333333333-d.gif": b"GIF89a" + _NOT_UTF8,
+    "4444444444444444-e.webp": b"RIFF\x24\x01\x00\x00WEBPVP8 " + _NOT_UTF8,
+    "5555555555555555-f.bmp": b"BM\x36\x01\x00\x00" + _NOT_UTF8,
+    # A tiny GIF of bytes below 0x80 is valid UTF-8 around its NULs, and still a picture.
+    "6666666666666666-g.gif": b"GIF89a\x01\x00\x01\x00\x00\x00\x00;\x00",
+}
+
+
+@_PINNED_WALK
+def test_each_raster_format_the_chat_stores_goes_byte_for_byte(granted, homes) -> None:
+    _session(homes, "s1", _RASTERS)
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    for name, body in _RASTERS.items():
+        assert members[f"crew/s1.attachments/{name}"] == body, name
+    assert result["attachments"] == len(_RASTERS) and result["leftOut"] == 0
+
+
+@_PINNED_WALK
+def test_bytes_that_are_not_an_image_are_left_out_and_counted(granted, homes) -> None:
+    """UTF-16 text, with a byte order mark or none, and bytes of no image format stay out.
+
+    The redactor reads UTF-8 alone, so carrying them would carry the credential they hold.
+    """
+    note = f"plain text under a picture's name {SECRET}"
+    _session(
+        homes,
+        "s1",
+        {
+            "0000000000000000-a.svg": SVG.decode().encode("utf-16"),
+            "1111111111111111-b.png": note.encode("utf-16-le"),
+            "2222222222222222-c.png": b"\xfe\xed\xfa\xce" + SECRET.encode() + b"\xff",
+            "3333333333333333-d.png": PNG,
+        },
+    )
+    result = _sdk(homes).sessions(attachments=True)
+    carried = sorted(n for n in _members(result["path"]) if ".attachments/" in n)
+    assert carried == ["crew/s1.attachments/3333333333333333-d.png"]
+    assert result["attachments"] == 1 and result["leftOut"] == 3
+    archive = gzip.decompress(Path(result["path"]).read_bytes())
+    for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+        assert SECRET.encode(encoding) not in archive, encoding
+
+
+def _bmp24(pixels: bytes) -> bytes:
+    """A one-row, 24-bit BMP of *pixels* (three bytes each), its header bytes all below 0x80."""
+    row = pixels + b"\x00" * (-len(pixels) % 4)
+    header = b"BM" + struct.pack("<IHHI", 54 + len(row), 0, 0, 54)
+    info = struct.pack("<IiiHHIIiiII", 40, len(pixels) // 3, 1, 1, 24, 0, len(row), 0, 0, 0, 0)
+    return header + info + row
+
+
+@_PINNED_WALK
+def test_a_picture_whose_bytes_read_as_text_goes_whole_or_not_at_all(granted, homes) -> None:
+    """A raster image that also decodes as UTF-8 is never cut short by the redactor.
+
+    It goes as it is when the redactor would change nothing in it, and is left out when it
+    would, so a credential its bytes spell never travels and no picture arrives truncated.
+    Text that opens with BMP's ``BM`` is such a file too.
+    """
+    from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
+
+    clean = _bmp24(b"\x10\x20\x30" * 14)
+    spelled = _bmp24(SECRET.encode() + b"\x01" * (-len(SECRET) % 3))
+    for bmp in (clean, spelled):
+        assert sniff_raster_mime(bmp[:SNIFF_BYTES]) == "image/bmp" and bmp.decode("utf-8")
+    _session(
+        homes,
+        "s1",
+        {
+            "0000000000000000-a.bmp": clean,
+            "1111111111111111-b.bmp": spelled,
+            "2222222222222222-c.bmp": f"BM opens this note {SECRET}".encode(),
+        },
+    )
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    carried = sorted(n for n in members if ".attachments/" in n)
+    assert carried == ["crew/s1.attachments/0000000000000000-a.bmp"]
+    assert members[carried[0]] == clean
+    assert result["attachments"] == 1 and result["leftOut"] == 2
+    assert SECRET.encode() not in gzip.decompress(Path(result["path"]).read_bytes())
+
+
+@_PINNED_WALK
+def test_pictures_not_asked_for_are_left_out_and_counted(granted, homes) -> None:
+    """Without ``attachments=True`` no entry of a pictures folder is archived, text or not."""
+    folder = _session(homes, "s1", _PICTURES)
+    (folder / "nested").mkdir()
+    result = _sdk(homes).sessions()
+    assert sorted(_members(result["path"])) == ["crew/s1.jsonl"]
+    assert result["attachments"] == 0 and result["leftOut"] == 3
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"entries": ["export.sessions"]}, grants.NOT_DECLARED),
+        ({"approved": {"export.sessions"}}, grants.NOT_APPROVED),
+    ],
+)
+def test_asking_for_the_pictures_needs_their_own_entry(
+    granted, rows, homes, change, reason
+) -> None:
+    """``export.sessions`` alone never implies the pictures; the refusal writes nothing."""
+    _session(homes, "s1", _PICTURES)
+    granted.update(change)
+    with pytest.raises(grants.HostDataRefused) as raised:
+        _sdk(homes).sessions(attachments=True)
+    assert raised.value.reason == reason
+    _refused(rows, reason)
+    assert len(rows) == 1 and rows[0]["resources"] == "entry=export.sessions.attachments"
+    assert _exports(homes) == []
+    rows.clear()
+    assert _sdk(homes).sessions()["attachments"] == 0
+    assert rows[-1]["outcome"] == "allowed"
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("value", [None, 0, ""])
+def test_no_value_an_app_passes_reads_the_pictures_as_text(granted, homes, value) -> None:
+    """A falsy *attachments* is not asking, so the pictures folder stays out, not walked.
+
+    The grant check and the walk read the same value the same way: nothing an app passes
+    skips the entry's check and still reaches the pictures, of a private chat or not.
+    """
+    _session(homes, "s1", _PICTURES)
+    _session(homes, "p1", _PICTURES, mode="incognito")
+    granted["entries"] = ["export.sessions"]
+    result = _sdk(homes).sessions(attachments=value)
+    assert not [n for n in _members(result["path"]) if ".attachments/" in n]
+    assert result["attachments"] == 0 and result["leftOut"] == 4
+
+
+def test_asking_for_the_pictures_while_disabled_is_refused(granted, rows, homes) -> None:
+    granted["enabled"] = False
+    with pytest.raises(grants.HostDataRefused) as raised:
+        _sdk(homes).sessions(attachments=True)
+    assert raised.value.reason == grants.NOT_ENABLED
+    _refused(rows, grants.NOT_ENABLED)
+    assert len(rows) == 1 and _exports(homes) == []
+
+
+def test_an_update_that_adds_the_pictures_holds_them_for_the_owner(granted, rows) -> None:
+    granted["approved"] = {"export.sessions"}
+    manifest = {"permissions": {"hostData": ["export.sessions", "export.sessions.attachments"]}}
+    assert grants.host_data_grant_row(APP, manifest) == {
+        "hostDataGrant": {
+            "approved": ["export.sessions"],
+            "staged": ["export.sessions.attachments"],
+        }
+    }
+    assert grants.grant_refusal(APP, grants.EXPORT_SESSIONS_ATTACHMENTS) == grants.NOT_APPROVED
+    granted["approved"] = {"export.sessions", "export.sessions.attachments"}
+    assert grants.grant_refusal(APP, grants.EXPORT_SESSIONS_ATTACHMENTS) == ""
+
+
+def test_the_pictures_entry_is_declared_only_beside_the_sessions_entry() -> None:
+    (error,) = grants.host_data_errors(["export.sessions.attachments"])
+    assert "'export.sessions.attachments' needs 'export.sessions'" in error
+    assert grants.host_data_errors(["export.sessions", "export.sessions.attachments"]) == []
+    assert grants.declared_host_data(["export.sessions.attachments", "export.sessions"]) == [
+        "export.sessions",
+        "export.sessions.attachments",
+    ]
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("mode", ["incognito", "temporary", "Incognito", "unknown-mode"])
+def test_a_private_sessions_pictures_stay_out(granted, homes, mode) -> None:
+    """The verdict the person's own export applies: only a persistent chat's pictures go."""
+    _session(homes, "private", _PICTURES, mode=mode)
+    _session(homes, "kept", {"0123456789abcdef-shot.png": PNG})
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    assert not any(n.startswith("crew/private.attachments/") for n in members)
+    assert members["crew/kept.attachments/0123456789abcdef-shot.png"] == PNG
+    assert result["attachments"] == 1 and result["leftOut"] == 2
+
+
+@_PINNED_WALK
+def test_pictures_go_only_with_a_transcript_the_same_call_archived(granted, homes) -> None:
+    """A folder with no transcript, or one whose transcript was left out, carries nothing."""
+    sessions = homes["data"] / "sessions"
+    _session(homes, "kept", {"0123456789abcdef-shot.png": PNG})
+    orphan = sessions / "gone.attachments"
+    orphan.mkdir()
+    (orphan / "0123456789abcdef-shot.png").write_bytes(PNG)
+    # A hard-linked transcript is left out by the text walk, and so are its pictures.
+    _session(homes, "linked", {"0123456789abcdef-shot.png": PNG})
+    os.link(sessions / "linked.jsonl", homes["data"] / "linked-copy.jsonl")
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    assert sorted(n for n in members if ".attachments/" in n) == [
+        "crew/kept.attachments/0123456789abcdef-shot.png"
+    ]
+    assert "crew/linked.jsonl" not in members
+    assert result["attachments"] == 1 and result["leftOut"] == 3
+
+
+@_PINNED_WALK
+def test_a_link_or_hard_link_among_the_pictures_is_left_out_and_counted(
+    granted, homes, tmp_path
+) -> None:
+    folder = _session(homes, "s1", {"0123456789abcdef-shot.png": PNG})
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"outside-bytes")
+    (folder / "1111111111111111-link.png").symlink_to(outside)
+    os.link(outside, folder / "2222222222222222-hard.png")
+    (folder / "3333333333333333-dir.png").symlink_to(tmp_path, target_is_directory=True)
+    result = _sdk(homes).sessions(attachments=True)
+    members = _members(result["path"])
+    assert sorted(n for n in members if ".attachments/" in n) == [
+        "crew/s1.attachments/0123456789abcdef-shot.png"
+    ]
+    assert all(b"outside-bytes" not in body for body in members.values())
+    assert result["attachments"] == 1 and result["leftOut"] == 3
+
+
+@_PINNED_WALK
+def test_a_linked_pictures_folder_carries_nothing(granted, homes, tmp_path) -> None:
+    sessions = homes["data"] / "sessions"
+    _session(homes, "s1", {})
+    (sessions / "s1.attachments").rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "0123456789abcdef-shot.png").write_bytes(PNG)
+    (sessions / "s1.attachments").symlink_to(elsewhere, target_is_directory=True)
+    result = _sdk(homes).sessions(attachments=True)
+    assert sorted(_members(result["path"])) == ["crew/s1.jsonl"]
+    assert result["attachments"] == 0 and result["leftOut"] == 1
+
+
+@_PINNED_WALK
+def test_only_the_folders_own_pictures_inside_both_bounds_are_carried(
+    granted, homes, monkeypatch
+) -> None:
+    """A file of another type, a subfolder, and a picture past either bound stay out."""
+    from kiro_crew import chat_attachments
+
+    monkeypatch.setattr(chat_attachments, "MAX_ATTACHMENT_BYTES", 300)
+    monkeypatch.setattr(ex, "MAX_ATTACHMENTS_BYTES", 2 * len(PNG) + 10)
+    folder = _session(
+        homes,
+        "s1",
+        {
+            "0000000000000000-a.png": PNG,
+            "1111111111111111-b.PNG": PNG,
+            "2222222222222222-c.png": PNG,
+            "3333333333333333-big.png": b"\x00" * 301,
+            "notes.txt": b"not a picture",
+        },
+    )
+    (folder / "4444444444444444-sub.png").mkdir()
+    result = _sdk(homes).sessions(attachments=True)
+    carried = sorted(n for n in _members(result["path"]) if ".attachments/" in n)
+    assert carried == [
+        "crew/s1.attachments/0000000000000000-a.png",
+        "crew/s1.attachments/1111111111111111-b.PNG",
+    ]
+    assert result["attachments"] == 2 and result["leftOut"] == 4
+
+
+@_PINNED_WALK
+def test_a_picture_that_grows_past_the_bound_while_read_is_left_out(
+    granted, homes, monkeypatch
+) -> None:
+    import stat as _stat
+
+    from kiro_crew import chat_attachments
+
+    monkeypatch.setattr(chat_attachments, "MAX_ATTACHMENT_BYTES", 300)
+    _session(homes, "s1", {"0000000000000000-a.png": b"\x00" * 400})
+    real_fstat = os.fstat
+
+    def _inspected_small(fd):
+        st = real_fstat(fd)
+        if _stat.S_ISREG(st.st_mode) and st.st_size == 400:
+            fields = list(st[:10])
+            fields[6] = 4
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "fstat", _inspected_small)
+    result = _sdk(homes).sessions(attachments=True)
+    assert sorted(_members(result["path"])) == ["crew/s1.jsonl"]
+    assert result["attachments"] == 0 and result["leftOut"] == 1
+
+
+def test_the_archive_bound_holds_four_sessions_at_the_chats_ceiling() -> None:
+    from kiro_crew import chat_attachments
+
+    assert ex.MAX_ATTACHMENTS_BYTES >= 4 * chat_attachments.MAX_ATTACHMENT_BYTES_PER_SESSION
+
+
 # ── the conversation store ──────────────────────────────────────────────────
 
 
@@ -790,10 +1174,20 @@ def test_a_built_file_that_is_a_link_or_hard_linked_is_refused(tmp_path, shape) 
 
 
 def test_the_install_surfaces_list_the_export_entries(monkeypatch, tmp_path) -> None:
-    entries = ["export.snapshot", "export.sessions", "export.conversations"]
+    entries = [
+        "export.snapshot",
+        "export.sessions",
+        "export.sessions.attachments",
+        "export.conversations",
+    ]
     summary = format_permissions_summary(_manifest(hostData=entries))
     assert "redacted snapshot" in summary and "chat sessions" in summary
     assert "kiro-cli's conversations" in summary
+    assert (
+        "adds the pictures shared in those chats to that copy; credentials are removed"
+        " from text, not from images"
+    ) in summary
+    assert "pictures" not in format_permissions_summary(_manifest(hostData=entries[:2]))
     disclosed = _disclosed_permissions_manifest({"permissions": {"hostData": entries}})
     assert disclosed["permissions"]["hostData"] == entries
 
@@ -804,6 +1198,9 @@ def test_the_install_surfaces_list_the_export_entries(monkeypatch, tmp_path) -> 
     perms = {**repository_manifest()["permissions"], "hostData": ["export.snapshot"]}
     tree = write_tree(tmp_path / "declared", repository_manifest(permissions=perms))
     assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 41
+    perms = {**perms, "hostData": ["export.sessions", "export.sessions.attachments"]}
+    tree = write_tree(tmp_path / "pictures", repository_manifest(permissions=perms))
+    assert tool._seam_level_uses(tree)["app.json permissions.hostData"] == 67
     source = "def f(ctx):\n    return ctx.host_exports.snapshot()\n"
     tree = write_tree(tmp_path / "seam", repository_manifest(), {"backend/hooks.py": source})
     assert tool._seam_level_uses(tree)["ctx.host_exports"] == 41

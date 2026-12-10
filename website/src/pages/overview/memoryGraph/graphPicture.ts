@@ -16,6 +16,7 @@
  * the build's frame (`discBoxes`); a tap and the read of one dot use its own place.
  */
 import { api } from '../../../api/client'
+import { i18nT } from '../../../i18n/t'
 import type { GraphBbox, GraphCatchUp, GraphCluster, GraphDiscBox, GraphDotRow, GraphKind, GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import { PAGE_ROWS, gridStep, layoutBuild, sameBuild, tilesFor } from './nodeCache'
 import { discShifts, touching } from './discPack'
@@ -481,6 +482,9 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
     if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     o = await poll(() => api.memoryGraphOverview(store), opts, wait)
   }
+  // The build failed and no new one runs: say so, rather than wait for it. Retry
+  // (a forced read) starts the next build at once.
+  if (o.status === 'failed') throw new Error(i18nT('pages.overview.memoryGraphTab.build_failed'))
   // A forced read (Refresh) takes the layout once the server's
   // pass that covers it has ended (`pass_done` >= `pass_asked`), whatever else
   // the store or other readers do, at most REFRESH_WAIT_MS; so the picture is

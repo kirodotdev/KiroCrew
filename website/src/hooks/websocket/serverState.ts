@@ -149,6 +149,9 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // value to mint a new key. This also covers external/CLI config writes.
   { queryKey: ['resolved-model'] },
   { queryKey: ['agent-resolved-model'] },
+  // A failed chat Connect card's status row follows the agent backend and the
+  // MCP sign-in by Kiro Crew preview; every refresh frame re-reads it (`ConnectionNoSignInNotice`).
+  { queryKey: ['connections-status', 'crew-sign-in-row'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -542,6 +545,9 @@ export function handleArtifactUpdate(queryClient: QueryClient, data: FrameData):
       emitArtifactDeleted(slug)
       // The folder cards' counts come from the folder list.
       queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+      // An open file panel reads its "In Artifacts" state under this key, by
+      // file path. The frame names only the slug, so re-read every path.
+      queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] })
     } else if (isArtifactEditing(slug)) {
       // A human has an unsaved buffer open on this artifact. Refetching
       // would move the editor's baseline while the buffer keeps the older

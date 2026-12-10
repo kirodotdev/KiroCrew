@@ -267,6 +267,38 @@ billing until you delete it in AWS").
 remove such a sentence, remove the matching sentence in every locale too; never
 write new translated text for it.
 
+## Error lines say what to do
+
+A person who sees an error is already annoyed, and every extra word they must
+read tires them more. An error line is short, to the point, and tells them what
+to do.
+
+**An error or failure line opens with what the reader does next**, in one
+sentence: "Turn on MCP sign-in by Kiro Crew, then press Connect again." Name a
+cause only when the reader cannot see it and needs it to choose what to do.
+
+- Do not restate what the screen already shows: nothing opened, the action
+  failed, it is not connected.
+- No "X, so Y": a cause clause, then ", so" and a result. "Gmail did not ask for
+  a sign-in, so nothing was connected." is the shape to avoid.
+- No prefix that carries nothing ("Action failed:", "Error:") in front of a line
+  that already says what to do.
+- Never raw codes, exception text, or a bare "Something went wrong".
+- A state the person fixes by turning something on (a setting that is off, a
+  step not done yet) is not a failure and does not show as a red error
+  ([rfc-error-notice-impact](../../docs/request-for-change/rfc-error-notice-impact.md),
+  see its Non-goals on states that did not fail). Where the page can know it before the press, offer the action
+  before the person fails, not after.
+
+When the reader can do nothing, one plain sentence says so; do not invent an
+action.
+
+`src/i18n/noSoErrorCopy.test.ts` fails on an English error or failure string (a
+key naming an error, a failure or something unavailable) with ", so" after a
+clause. The strings that had the shape when the test landed are listed in
+`src/i18n/noSoErrorCopy.baseline.json`; that list may only shrink. When you
+rewrite one, delete its key from the list.
+
 ## Destructive-confirm operands must be quoted
 
 A confirm string that interpolates a user-supplied name without quotes lets an

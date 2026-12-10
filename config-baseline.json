@@ -5037,7 +5037,6 @@
         "profiles": [],
         "sprites_profiles": [],
         "boxd_profiles": [],
-        "kiro_cloud_profiles": [],
         "default_profile": "",
         "stop_on_shutdown": true
       }
@@ -5198,34 +5197,6 @@
     },
     {
       "path": "session_environments.boxd_profiles.*",
-      "kind": "core",
-      "type": "object",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "*",
-      "help": "",
-      "hasChildren": true,
-      "enumValues": null,
-      "defaultValue": null
-    },
-    {
-      "path": "session_environments.kiro_cloud_profiles",
-      "kind": "core",
-      "type": "array",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Kiro Cloud Sessions Profiles",
-      "help": "Named Kiro Cloud Sessions profiles (at most 20), each {id, name, repositories}. The session runs in a Kiro Cloud Sessions sandbox through Kiro Agent, without Kiro Crew's tools, MCP servers or governance gate; the gateway's Kiro sign-in authenticates.",
-      "hasChildren": true,
-      "enumValues": null,
-      "defaultValue": []
-    },
-    {
-      "path": "session_environments.kiro_cloud_profiles.*",
       "kind": "core",
       "type": "object",
       "required": false,
@@ -6812,6 +6783,7 @@
       "defaultValue": {
         "enabled": true,
         "crew_reads_enabled": false,
+        "pane_relay": false,
         "warm_set_cap": 0,
         "default_destination": "",
         "tunnel_base_port": 7778,
@@ -6858,6 +6830,20 @@
       "tags": [],
       "label": "Agent Crew Reads",
       "help": "Let the agent read another crew's sessions with the crew= scope of search_chat_history, list_sessions and get_chat_session. Default off: a peer's transcripts enter the agent's context as untrusted text, so this is a separate opt-in on top of Enabled. Read per call; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "instances.pane_relay",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Pane Relay",
+      "help": "Open remote crew panes from a dashboard reached over an HTTPS tunnel or Tailscale Serve. On such a dashboard the pane cannot load from the crew's loopback forward port, so with this on the hub serves the pane through its own origin instead, forwarding only the routes a pane needs and never a credential-minting one. A dashboard opened on this machine (localhost) is unchanged either way. Default off.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -7328,6 +7314,7 @@
         "choice": "auto",
         "isolation": "shared",
         "report_changes": false,
+        "local_network_access": true,
         "live": {
           "enabled": true,
           "quality": "auto",
@@ -7399,6 +7386,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "browser.local_network_access",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Let the agent's browser reach your local network",
+      "help": "Kiro's Chromium lets every page it opens send requests to private-network addresses this machine can reach (such as 10.x or 192.168.x), which some internal sites need to load, including services on this machine that listen on a network address. Loopback (127.0.0.1, localhost) and the cloud metadata services (such as 169.254.169.254) stay blocked either way. Off leaves Chromium's own default: blocked when it runs with no window, a prompt when it has one. Takes effect the next time the browser starts.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "browser.live",
@@ -9882,6 +9883,7 @@
         "base_url": "https://ilinkai.weixin.qq.com",
         "dm_policy": "allowlist",
         "allowed_user_ids": [],
+        "owner_user_id": "",
         "soft_threshold_pct": 80,
         "hard_threshold_pct": 95,
         "session_folder": ""
@@ -9996,6 +9998,22 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "weixin.owner_user_id",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "weixin"
+      ],
+      "label": "Owner User ID",
+      "help": "Your own Weixin user id. A /dashboard link you request from it then opens your own dashboard session, chat included; every other allow-listed user's link stays theirs. The id must also be in Allowed User IDs. Empty = no owner here.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "weixin.soft_threshold_pct",
@@ -15325,11 +15343,25 @@
       "kind": "core",
       "type": "boolean",
       "required": false,
-      "deprecated": false,
+      "deprecated": true,
       "sensitive": false,
       "tags": [],
       "label": "Auto Update",
-      "help": "Where the install can apply updates, true downloads and prepares them automatically and they take effect the next time you restart Kiro Crew; nothing restarts by itself. False only notifies. Elsewhere it has no effect. On those same installs a policy minimum version applies regardless.",
+      "help": "Retired: replaced by overnight_update and no longer read. An old false value does not turn the overnight update off; set overnight_update to false for that.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "overnight_update",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update overnight",
+      "help": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone (the timezone setting, else the computer's). Chats that were running pick up where they stopped, and every chat keeps its settings. False only shows that an update is available.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true

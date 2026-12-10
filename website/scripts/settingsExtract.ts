@@ -161,6 +161,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelTrust.tsx': 'security',
   'SecurityPanelRedaction.tsx': 'security',
   'SecurityPanelSafetySwitches.tsx': 'security',
+  'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',

@@ -401,11 +401,18 @@ def _refusal(text: str, *, depth: int) -> str:
             continue
 
         # `script -c CMD` / `--command[=]CMD` runs CMD in a shell; the skip below eats it.
+        # getopt reads a value glued to `-c` (`-c'git push'`, `-qcCMD`), and getopt_long
+        # takes any unique prefix of a long option; `--command` is the only one of
+        # script's long options starting with `c`, so `--c`, `--comm=` count.
         if binary == "script":
             for i, w in enumerate(words[1:], start=1):
-                short_c = w.startswith("-") and not w.startswith("--") and w.endswith("c")
-                nxt = words[i + 1] if i + 1 < len(words) and (short_c or w == "--command") else None
-                cmd = w[10:] if w.startswith("--command=") else nxt
+                short_c = w.startswith("-") and not w.startswith("--") and "c" in w
+                name, eq, value = w.partition("=")
+                long_c = name.startswith("--c") and "--command".startswith(name)
+                glued = w[w.find("c") + 1 :] if short_c else ""
+                takes_next = (short_c and not glued) or (long_c and not eq)
+                nxt = words[i + 1] if i + 1 < len(words) and takes_next else None
+                cmd = value if long_c and eq else (glued or nxt)
                 if cmd is not None and (reason := _refusal(cmd, depth=depth + 1)):
                     return reason
         # A wrapper runs the command that follows it, so check that command instead.

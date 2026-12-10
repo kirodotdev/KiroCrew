@@ -137,6 +137,25 @@ class TestInventory:
         (row,) = oc.inventory([catalog_git(stargazersCount=bad)])
         assert "stargazersCount" not in row
 
+    def test_a_git_entrys_updated_at_is_carried(self):
+        """The publisher bakes ``updatedAt`` into git entries; the store's
+        "Recently updated" sort reads it. Dropping it here disables the sort."""
+        (row,) = oc.inventory([catalog_git(updatedAt="2026-10-27T21:33:03Z")])
+        assert row["updatedAt"] == "2026-10-27T21:33:03Z"
+
+    @pytest.mark.parametrize(
+        "bad",
+        [None, "", "yesterday", "2026-10-27", "2026-10-27T21:33:03+00:00", "2026-13-45T00:00:00Z",
+         "2026-10-27T21:33:03Z\n", 20261027, True, ["2026-10-27T21:33:03Z"]],
+    )
+    def test_a_malformed_updated_at_is_dropped_not_coerced(self, bad):
+        (row,) = oc.inventory([catalog_git(updatedAt=bad)])
+        assert "updatedAt" not in row
+
+    def test_an_entry_without_updated_at_publishes_no_field(self):
+        (row,) = oc.inventory([catalog_git()])
+        assert "updatedAt" not in row
+
     def test_a_builtin_entry_never_carries_a_star_count(self):
         """Stars are a git-repo fact; a builtin has no repository of its own,
         so even a document that claims one publishes no field."""
@@ -153,6 +172,25 @@ class TestInventory:
         monkeypatch.setattr(oc, "load_official_catalog", lambda: [catalog_git(stargazersCount=77)])
         (row,) = oc.list_catalog_rows()
         assert "stargazersCount" not in row
+
+    def test_list_catalog_rows_carries_a_valid_updated_at_for_git_entries_only(self, monkeypatch):
+        """The online storefront reads this projection; the date only orders a
+        sort, so unlike the star count it is safe to serve from the cache."""
+        builtin = catalog_git("builtin-app", updatedAt="2026-10-27T21:33:03Z")
+        builtin["source"] = {"type": "builtin"}
+        monkeypatch.setattr(
+            oc,
+            "load_official_catalog",
+            lambda: [
+                catalog_git(updatedAt="2026-10-27T21:33:03Z"),
+                catalog_git("bad-date", updatedAt="soon"),
+                builtin,
+            ],
+        )
+        rows = {r["name"]: r for r in oc.list_catalog_rows()}
+        assert rows["demo-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["bad-date"]
+        assert "updatedAt" not in rows["builtin-app"]
 
     def test_annotate_never_overlays_the_star_count(self):
         """``annotate`` matches by NAME, and a same-name seed row can pin a

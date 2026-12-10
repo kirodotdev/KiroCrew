@@ -87,6 +87,7 @@ logger = logging.getLogger(__name__)
 #   floors resolve a variable reference with
 #   ``argv_floor_ssh_words`` -- the separator unmask and the word helpers the git/tar floor reads
 #   ``argv_floor_ssh_options`` -- the ssh-family option grammar and option-value readers
+#   ``argv_floor_ssh_written`` -- the words as written the ssh floor gives its nested readings
 #   ``argv_floor_ssh`` -- the ssh self-target floor
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
@@ -107,6 +108,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh_words",
     "kiro_crew.security.argv_floor_ssh_options",
+    "kiro_crew.security.argv_floor_ssh_written",
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
@@ -445,6 +447,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ssh_reading_depth,
         _ssh_to_self_union,
         _ssh_verb_basename,
+        _unsubstituted,
     )
     from kiro_crew.security.argv_floor_ssh_assign import (  # noqa: F401
         _FLAT_ARG_RE,
@@ -592,6 +595,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_sq_apostrophes,
         _unmask_separators,
     )
+    from kiro_crew.security.argv_floor_ssh_written import (  # noqa: F401
+        _resolves_no_option_word,
+        _shells_read_alike,
+        _written_bodies,
+        _written_nested,
+        _written_scripts,
+    )
     from kiro_crew.security.argv_floor_tar import (  # noqa: F401
         _GLOB_WORDS,
         _RAW_COMMAND,
@@ -616,6 +626,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
+    from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
     from kiro_crew.security.call_views import (  # noqa: F401
         _CALL_VIEWS,

@@ -27,6 +27,7 @@ import re  # noqa: F401
 import shutil  # noqa: F401
 import signal  # noqa: F401
 import site  # noqa: F401
+import socket  # noqa: F401
 import stat  # noqa: F401
 import struct  # noqa: F401
 import subprocess  # noqa: F401
@@ -318,6 +319,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _OWN_START_TIME,
         _PYTHON_INTERPRETER_NAME,
         _START_TIME_PS_TIMEOUT,
+        _UCRED_FORMAT,
         _WINDOWS_EXIT_FILETIME_POLL_SECS,
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS,
         ProcessIdentitySource,
@@ -354,6 +356,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         process_owner_uid,
         process_start_id_for_source,
         process_start_time,
+        unix_socket_peer_uid,
     )
     from kiro_crew.platform_compat_kill import (  # noqa: F401
         _POST_KILL_DRAIN_SECS,
@@ -480,6 +483,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WIN_AC_OFFLINE,
         _WIN_AC_ONLINE,
         ENGINE_MALLOC_ARENA_MAX,
+        ENGINE_MALLOC_MMAP_THRESHOLD,
         GATEWAY_MALLOC_ARENA_MAX,
         HEAP_TRIM_IDLE_CPU_CORES,
         HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES,

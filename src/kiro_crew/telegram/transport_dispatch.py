@@ -425,6 +425,9 @@ class TelegramDispatcher:
         # session_key -> (chat id, provider) of the turn holding it; the mid-turn
         # steer checks both.
         self._turn_chats: dict[str, tuple[int, object]] = {}
+        # Session keys whose /compact this dispatcher is running; the mid-turn steer
+        # reads it.
+        self._compacting: set[str] = set()
         # route -> the model id the user picked with /model, applied to every
         # session this conversation starts from now on. Keyed by ROUTE, not
         # session_key, so the choice survives /new and the idle/daily rotation

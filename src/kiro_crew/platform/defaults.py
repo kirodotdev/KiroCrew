@@ -142,6 +142,15 @@ class DefaultGatewayLifecycleProvider:
     def restart_launcher(self) -> str | None:
         return None
 
+    def overnight_target(self) -> str:
+        return ""
+
+    def overnight_supported(self) -> bool:
+        return False
+
+    def overnight_busy(self) -> str:
+        return ""
+
 
 class DefaultAgentRuntime:
     """Today's managed MCP servers + first-run setup; no repository is worked in place."""

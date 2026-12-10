@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import logging
 import os
+import re
 import stat
 import uuid
 from ctypes import wintypes
@@ -31,6 +33,32 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _safe_task_name(task_id: str) -> str:
+    """``task_id`` as one ref- and path-safe component; a rewritten id gets a hash so two never share one."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", task_id).replace("..", "-").strip(".")
+    if safe.endswith(".lock"):
+        safe = safe[: -len(".lock")] + "-lock"
+    # Git for Windows refuses a $GIT_DIR past PATH_MAX - 40 (220) characters, and a linked
+    # worktree's is ``<repo>/.git/worktrees/<name>``, so there any name stays within 41 characters.
+    # shortcut: 41 fits a repo path up to about 160 characters; derive the cap from the repo path
+    # if deeper repos need worktrees on Windows.
+    if safe == task_id and not (platform_compat.IS_WINDOWS and len(safe) > 41):
+        return safe
+    # shortcut: the 200-character cap keeps prefix, hash and git's ``.lock`` under NAME_MAX (255 bytes).
+    cap = 32 if platform_compat.IS_WINDOWS else 200
+    return f"{(safe[:cap] or 'run')}-{hashlib.sha256(task_id.encode()).hexdigest()[:8]}"
+
+
+def _branch_name(task_id: str) -> str:
+    """The run's branch; a task id from a spec name (``My Spec``) is made a valid ref."""
+    return f"kirocrew/task/{_safe_task_name(task_id)}"
+
+
+def _worktree_dir(repo_root: str, task_id: str) -> str:
+    """The run's worktree directory, named from the same safe component as its branch."""
+    return str(Path(repo_root).parent / ".kirocrew-work" / _safe_task_name(task_id))
+
+
 async def init_workspace(run: Project) -> None:
     """Set up git isolation for a run when the workspace is a git repo.
 
@@ -46,7 +74,7 @@ async def init_workspace(run: Project) -> None:
       the run via ``git_enabled = False``.
     """
     orig_dir = run.work_dir
-    branch = f"kirocrew/task/{run.task_id}"
+    branch = _branch_name(run.task_id)
     # Git stays disabled until this run's own worktree exists. Both callers
     # treat an exception from here as "continue without git coordination", so
     # a failure anywhere below must leave the run unable to run git in the
@@ -63,7 +91,7 @@ async def init_workspace(run: Project) -> None:
         base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
     run.base_branch = base
     repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
-    wt_dir = str(Path(repo_root).parent / ".kirocrew-work" / run.task_id)
+    wt_dir = _worktree_dir(repo_root, run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
         # worktree and stopped before the run recorded it. A plain re-add with
@@ -798,7 +826,7 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
                 run.worktree_path,
                 doomed,
             )
-    wt_dir = run.worktree_path or str(Path(run.repo_root).parent / ".kirocrew-work" / run.task_id)
+    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
     try:
         await _git(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
     except Exception:

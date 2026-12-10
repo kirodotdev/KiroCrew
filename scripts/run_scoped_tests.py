@@ -72,9 +72,10 @@ files under ``test/`` that is millions of offers per xdist worker, minutes befor
 the first test runs. The plugin ignores every path pytest asks about, which is
 only ever a sibling no argument names, so the collected node IDs are unchanged.
 
-``--tree-scans`` adds the backend tests that guard a whole tree, which name no changed
-file, so the related set never reaches them (:func:`tree_scan_tier` says which a diff
-needs).
+``--tree-scans`` adds the tests that guard a whole tree, which name no changed file, so
+the related set never reaches them: on the backend :func:`tree_scan_tier` says which a
+diff needs, and on the frontend :func:`frontend_tree_scan_tier` adds the specs that list
+a directory.
 
 Frontend is the same shape over vitest specs, re-rooted to ``cwd=website``.
 
@@ -97,7 +98,7 @@ Usage
     SCOPED_TESTS_BASE_REF="$(git merge-base HEAD origin/main)" \
         python3 scripts/run_scoped_tests.py --surface backend [--tree-scans]
 
-    python3 scripts/run_scoped_tests.py --surface frontend --dry-run
+    python3 scripts/run_scoped_tests.py --surface frontend [--tree-scans] --dry-run
     python3 scripts/run_scoped_tests.py --test
 
 Exit codes: 0 green, 1 tests failed, 2 usage/environment error.
@@ -109,6 +110,7 @@ import argparse
 import functools
 import importlib
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -136,7 +138,12 @@ from run_scoped_tests_facades import (  # noqa: E402  (path set immediately abov
     ChangedModules,
     module_of,
 )
-from run_scoped_tests_tree_scans import scans_the_whole_tree  # noqa: E402
+from run_scoped_tests_tree_scans import (  # noqa: E402  (path set immediately above)
+    is_a_directory_listing_helper,
+    lists_a_directory,
+    module_specifiers,
+    scans_the_whole_tree,
+)
 
 # The collector's own platform ignore list, through the collector's own reader.
 # `test/conftest.py` re-exports that helper's `pytest_ignore_collect` hook, and the
@@ -240,6 +247,9 @@ _BACKEND_TEST_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py$")
 # `node --test` lane and vitest cannot collect them.
 _FRONTEND_SPEC_ROOTS = ("website/src", "website/integration")
 _FRONTEND_SPEC_NAME = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
+_FRONTEND_MODULE_NAME = re.compile(r"\.[cm]?[jt]sx?$")
+# The Electron shell's own package, which no vitest spec imports.
+_FRONTEND_HELPER_EXCLUDE = ("website/electron/",)
 _SCAN_EXCLUDE = ("node_modules", "__pycache__", "_vendor", "build", "dist", ".venv")
 
 # The canonical verdict. Pinned by the self-test and by test/test_local_gate.py so
@@ -1002,6 +1012,75 @@ def tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[str], str
     return sorted(tier), note
 
 
+def _frontend_module_key(rel: str) -> str:
+    """A ``website/`` module path as an import names it: no extension, no ``/index``."""
+    key = _FRONTEND_MODULE_NAME.sub("", rel)
+    return key[: -len("/index")] if key.endswith("/index") else key
+
+
+def _imported_frontend_modules(spec: str, text: str) -> set[str]:
+    """The checkout modules the spec at repo-relative *spec* imports, as module keys.
+
+    A relative specifier resolves against the spec's own folder and ``@/`` against
+    ``website/src`` (``vite.config.ts``'s alias). A package specifier names no file here.
+    """
+    keys: set[str] = set()
+    for specifier in module_specifiers(text):
+        if specifier.startswith(("./", "../")):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(spec), specifier))
+        elif specifier.startswith("@/"):
+            target = f"website/src/{specifier[len('@/'):]}"
+        else:
+            continue
+        keys.add(_frontend_module_key(target))
+    return keys
+
+
+def frontend_tree_scan_targets(root: Path = REPO_ROOT) -> list[str]:
+    """Frontend specs that list a directory, read from their text, relative to ``website/``.
+
+    ``settingsConfigKey.test.ts`` lists every ``.tsx`` under ``website/src`` and holds each
+    to a baseline, so a new unkeyed toggle in any panel fails it, yet it imports no panel
+    and names none, and no per-file selection reaches it. A spec joins when it lists a
+    directory itself or imports a module anywhere under ``website/`` that does
+    (``src/test/pageFamily.ts``, or ``scripts/settingsExtract.ts``, which
+    ``settingsRegistry.test.ts`` runs over every settings panel). Like
+    :func:`tree_scan_targets` the set is recomputed on every call and broad on purpose: a
+    spec that lists a fixture folder joins too.
+    """
+    modules = [
+        rel
+        for rel in _tree_files(root, ("website",), _FRONTEND_MODULE_NAME)
+        if not rel.startswith(_FRONTEND_HELPER_EXCLUDE)
+    ]
+    helpers = {
+        _frontend_module_key(rel)
+        for rel in modules
+        if not _FRONTEND_SPEC_NAME.search(rel) and is_a_directory_listing_helper(_read_text(root, rel))
+    }
+    out: list[str] = []
+    for rel in _tree_files(root, _FRONTEND_SPEC_ROOTS, _FRONTEND_SPEC_NAME):
+        text = _read_text(root, rel)
+        if lists_a_directory(text) or helpers & _imported_frontend_modules(rel, text):
+            out.append(rel[len("website/") :])
+    return out
+
+
+def frontend_tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[str], str]:
+    """The directory-listing specs a diff of *paths* needs beyond *related*, and a note.
+
+    The frontend half of the ``--tree-scans`` tier. Any change under ``website/`` brings
+    :func:`frontend_tree_scan_targets`, since such a spec reads files it never names. A
+    diff with nothing under ``website/`` brings none: CI then runs only its cross-surface
+    set on the frontend, which the related set holds.
+    """
+    if "frontend" not in {surface_bucket(path) for path in paths}:
+        return [], "frontend tree scans: no change under website/, none needed"
+    tier = set(frontend_tree_scan_targets()) - set(related)
+    note = f"frontend tree scans: {len(tier)} directory-listing spec file(s) not already related"
+    return sorted(tier), note
+
+
 def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str], str]:
     """Return (targets, verdict). Raises rather than ever answering "everything".
 
@@ -1009,7 +1088,8 @@ def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str
     or CI's selector could not be read) both mean the same thing: the gate cannot
     see what it is reducing. That fails closed at exit 2 -- run nothing, say why --
     because the old fallback of "then run everything" is the behaviour this script
-    exists to remove. *tree_scans* adds :func:`tree_scan_tier` to the related set.
+    exists to remove. *tree_scans* adds the surface's tree-scan tier to the related set
+    (:func:`tree_scan_tier` or :func:`frontend_tree_scan_tier`).
     """
     base_sha = resolve_base(base)
     paths = changed_files(base_sha)
@@ -1018,7 +1098,8 @@ def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str
     targets, verdict = related_targets(surface, paths)
     if not tree_scans:
         return targets, verdict
-    tier, note = tree_scan_tier(paths, targets)
+    tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
+    tier, note = tier_for(paths, targets)
     return [*targets, *tier], f"{verdict}; {note}"
 
 
@@ -1030,8 +1111,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--tree-scans",
         action="store_true",
-        help="with --surface backend, also run the whole-tree guards and, for a test/ "
-        "change, CI's leaf-lane gates, when anything outside website/ changed (pre-push)",
+        help="also run the tests that read a whole tree (pre-push): for backend the "
+        "whole-tree guards and, for a test/ change, CI's leaf-lane gates, when anything "
+        "outside website/ changed; for frontend the specs that list a directory, when "
+        "anything under website/ changed",
     )
     args = parser.parse_args(argv)
 
@@ -1039,8 +1122,6 @@ def main(argv: list[str]) -> int:
         return _self_test()
     if not args.surface:
         parser.error("--surface is required (or pass --test)")
-    if args.tree_scans and args.surface != "backend":
-        parser.error("--tree-scans selects backend tests; pass it with --surface backend")
 
     build = backend_argv if args.surface == "backend" else frontend_argv
 

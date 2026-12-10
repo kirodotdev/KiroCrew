@@ -325,12 +325,22 @@ it as a user alias. A `gh` verb outside gh's list is not refused yet. The repo's
 `is_sensitive_bash_command` does not cover this — it allows `gh pr merge`.
 
 **What that leaves un-confined, stated plainly.** The denylist gates the command a request
-ASKS for, not what that command then does, so it is a first barrier and not a boundary:
+ASKS for, not what that command then does, so it is a first barrier and not a boundary. It
+reads the wrappers it knows, including `script -c` and every unique prefix of `script
+--command` (`--comm=`, `--c`), but a nested interpreter (`python3 -c`, a script file), a
+command name held in a variable (`G=gh; $G …`) or `find -exec` still runs a denied command
+past it. Those are known bypasses, not gaps to close here:
 
-* **Credentials ARE confined.** Under `sandboxed_spawn_argv(mode="strict")` a NESTED process
+* **Credentials are confined only on the subprocess fallback.** Under
+  `sandboxed_spawn_argv(mode="strict")` (the `AgentRunner` fallback) a NESTED process
   sees `~/.aws`, `~/.config/gh` and `~/.docker` as empty on a host where they are populated,
   and `~/.ssh` exposes only `known_hosts` (host-key verification needs it) while `id_rsa` and
   `*.key` stay hidden. A nested `gh auth status` reports "not logged into any GitHub hosts".
+  Nothing selects that fallback. The runner runs through `SessionAgentRunner` and is
+  built only under an effective `strict` sandbox or with `acceptUnsandboxedAgentRisk`
+  (D-137). A watcher also runs through `SessionAgentRunner`, needs `gh` to read PR state,
+  and gets the owner's sandbox tier; on the default `standard` tier `~/.config/gh` is
+  visible to it, which `watcherAcceptEgressRisk` acknowledges.
 * **Network egress is NOT confined.** The sandbox never enters a network namespace —
   `CLONE_NEWNET` appears nowhere in `sandbox.py`, and its own docstring explains that agentic
   commands need reachable networking. `curl`/`wget`/`nc` are denied, but `python helper.py` is

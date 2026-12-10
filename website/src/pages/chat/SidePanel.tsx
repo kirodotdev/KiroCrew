@@ -73,6 +73,7 @@ import type { ArtifactPanelHandle } from '../../components/ArtifactPanel'
 import { AppPanelTabBody, AppPanelTabsErrorNotice, McpAppTabBody, TabBody } from './SidePanelTabBodies'
 import { useSidePanelSize } from './useSidePanelSize'
 import { slotHasWorkflowRun } from './workflowRunsPoll'
+import { slotRowByKey } from '../../store/slotIndex'
 import { crewModeRoot, crewRootOf } from '../../lib/crewMode'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
@@ -208,6 +209,11 @@ interface SidePanelProps {
    *  refused chat never writes into the session that owns the key. Unset, the
    *  panel treats `slot` as confirmed. */
   persistSlot?: string
+  /** A storage key for ONE width the host keeps whatever the slot (the Bots
+   *  page's `BOTS_SIDE_PANEL_WIDTH_KEY`). Set, the width is read from and saved
+   *  to that key alone, never per chat and never the shared seed the chats
+   *  start from. Unset, the width is remembered per chat (`sidePanelWidth.ts`). */
+  widthKey?: string
   onFileOpen?: (path: string, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; canReplace?: () => boolean }) => void
   /** Open a file's WORKING-TREE DIFF as its OWN tab (keyed `wtdiff:<path>`),
    *  coexisting with the plain file tab instead of flipping it into diff mode
@@ -353,7 +359,7 @@ interface SidePanelProps {
  * documents live as tabs instead of replacing the panel.
  */
 export default function SidePanel({
-  tabsCtl, slot, slotOwner, persistSlot, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
+  tabsCtl, slot, slotOwner, persistSlot, widthKey, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
@@ -438,10 +444,11 @@ export default function SidePanel({
   const { data: workflowRunList, isSuccess: workflowRunsRead } = useQuery({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
+  const linkedSessionKey = useAppSelector(st => slotRowByKey(st.dashboard.slots, slot)?.linked_session_key || '')
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
-    Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot))
+    Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot, linkedSessionKey))
   const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
-    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot)
+    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot, linkedSessionKey)
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /
@@ -762,7 +769,7 @@ export default function SidePanel({
   const {
     rootRef, isMobile, isBottom, setDock, effectiveWidth, effectiveHeight, dimTransition,
     resizing, slotSwitched, dimAnimating, panelResize, panelResizeV,
-  } = useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth })
+  } = useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth })
 
   return (
     <SidePanelDockHost value={canDockBottom}>

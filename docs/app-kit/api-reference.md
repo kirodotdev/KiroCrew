@@ -3072,7 +3072,8 @@ leaves the machine.
 
 Level 41. Redacted copies of the person's data, made by the Gateway and written into your
 app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
-`"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
+`"export.sessions"`, for kiro-cli's conversations `"export.conversations"` and, from level
+67, for the pictures shared in chat `"export.sessions.attachments"` in
 [`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.
 You name no path: the Gateway builds each archive in its own masked staging folder, redacts
 it with the same credential pass every text your app is handed goes through (a credential
@@ -3082,7 +3083,7 @@ call it through `asyncio.to_thread`.
 | Member | Description |
 |---|---|
 | `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
-| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
+| `sessions(cli=False, conversations=False, attachments=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. A chat's pictures folder (`crew/<session>.attachments/`) is never read as text: without *attachments* every file in it is left out and counted. With *attachments* (level 67, which needs `export.sessions.attachments`) a picture that opens as a PNG, JPEG, GIF, WebP or BMP image is carried byte for byte and its image data is **not redacted** (one whose bytes also read as UTF-8 text goes only when redaction would change nothing in it, and is left out otherwise, so no picture arrives cut short), a file among them that reads as UTF-8 text (such as an SVG) is redacted like a transcript, and anything else (text in another encoding such as UTF-16, or bytes of no image format) is left out and counted; all of this only for a session whose transcript this archive carries and whose chat is not incognito or temporary, only the folder's own picture files (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.svg`), and each at most 25 MiB with 4 GiB in all; a link, a hard link, a subfolder, another file type and a picture past either bound are left out and counted. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "attachments", "conversationRows", "conversationsSkipped"}`, where `attachments` counts the pictures carried. Needs `export.sessions` |
 
 A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
 `not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since
@@ -4248,6 +4249,8 @@ and level 65 adds the running turn's reasoning to the slot read, which
 [`ChatEmbed`](#embedded-chat) and `ChatMessageList` draw;
 and level 66 adds [`ctx.seams`](#core-seams-ctxseams), your provider for a seam core
 declares;
+and level 67 adds the `export.sessions.attachments` entry and `attachments=True` on the
+[host exports](#host-exports-ctxhost_exports)' `sessions`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4744,7 +4747,7 @@ Silent background context for LLM — content appears in the next user-initiated
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `inject_context(slot_id, content, *, source=None, ephemeral=True, max_age=None)` | `—` (no body) | Inject context (`slot_id=None` = buffer locally) |
-| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
+| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised. An entry buffered with `max_age` is sent with the life it has left (the Gateway counts `maxAge` from the POST), and one whose life has run out is not sent |
 | `set_default_slot(slot_id)` | `None` | Auto-flush pending context on `send_message` |
 | `pending_context_count` | `int` | Number of buffered context entries |
 

@@ -436,8 +436,8 @@ async def _jira_get_json(
     Redirects are not followed, so the credential is only ever sent to *host*.
     """
     timeout = aiohttp.ClientTimeout(total=_JIRA_FETCH_TIMEOUT)
-    proxy = await asyncio.to_thread(resolve_proxy, url)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
             async with session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status == 401:
@@ -511,10 +511,14 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     issue_key = f"{ref.owner}-{ref.number}" if ref.owner else f"{ref.repo}-{ref.number}"
     # Preserve the context path prefix from the validated URL (e.g. /jira in
     # https://corp.example/jira/browse/PROJ-123) so Server/DC instances
-    # behind a reverse proxy reach the correct REST endpoint.
+    # behind a reverse proxy reach the correct REST endpoint. Jira Cloud has
+    # no context path: its REST API lives at the site root even when a link
+    # was copied as https://acme.atlassian.net/jira/browse/PROJ-123, where
+    # /jira is a web-app route, so a Cloud prefix is dropped rather than
+    # sent to a URL that answers with the HTML app.
     parsed = urlparse(ref.url)
     browse_idx = parsed.path.find("/browse/")
-    context_path = parsed.path[:browse_idx] if browse_idx > 0 else ""
+    context_path = parsed.path[:browse_idx] if not is_cloud and browse_idx > 0 else ""
     base_url = f"https://{ref.host}{context_path}"
     # `*all` adds every field, custom ones included; `expand=names,schema` maps
     # each field id to the display name the panel shows and to its type.

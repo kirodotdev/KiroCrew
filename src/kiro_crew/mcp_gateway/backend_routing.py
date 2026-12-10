@@ -459,7 +459,8 @@ async def _settle(
     release waiters, the forwarding stub) is answered the same way.
     ``verdict_unknown`` marks that synthetic error: its ``error`` is not
     the server's refusal, so a subscribe arm treats it like a malformed
-    verdict and releases a lease nobody routes.
+    verdict and releases a lease nobody routes, and an initialize line
+    logs it as ``reason=unknown`` with no ``error_code``.
     """
     from kiro_crew.mcp_gateway import (
         backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
@@ -470,17 +471,19 @@ async def _settle(
         # never delivered to a stub.
         if "error" in msg:
             logger.warning(
-                "backend pid=%s refused the re-sent initialize: %s %s",
+                "backend pid=%s pool=%s refused the re-sent initialize: %s %s%s",
                 self.pid,
+                self.pool_key.human_readable(),
                 _tool_call_error_text(msg),
                 # Another re-handshake may have minted a newer attempt
                 # since this initialize went out, so name its own.
                 lifecycle_log.lifecycle_fields(
                     "initialize_failed",
-                    "unknown",
+                    "unknown" if verdict_unknown else "error_response",
                     generation=self.backend_generation_id,
                     attempt=pending.attempt_id or self.attempt_id,
                 ),
+                "" if verdict_unknown else lifecycle_log.error_code_field(msg["error"]),
             )
         return
     if pending.t_start_ms:
@@ -522,7 +525,7 @@ async def _settle(
     if pending.method == "tools/list":
         _scope_hooks.note_tools_list(self, pending, msg)
     if pending.stub_uuid == "__init__":
-        await self._on_upstream_initialize(msg)
+        await self._on_upstream_initialize(msg, verdict_unknown=verdict_unknown)
         return
     if pending.stub_uuid == _APPS_STUB_SENTINEL:
         # Gateway-originated resources/read reply for an MCP Apps

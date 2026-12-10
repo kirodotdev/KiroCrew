@@ -412,6 +412,10 @@ _HOST_DATA_WORDS: dict[str, str] = {
         "copies your chat sessions, and kiro-cli's session files on request, redacted,"
         " into its folder"
     ),
+    host_data_grants.EXPORT_SESSIONS_ATTACHMENTS: (
+        "adds the pictures shared in those chats to that copy; credentials are removed"
+        " from text, not from images"
+    ),
     host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
 }
 

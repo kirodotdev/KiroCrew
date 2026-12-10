@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import _facade_mirror
 from kiro_crew.crew_log.store_cuts import (  # noqa: F401
     _CUTS_FILE,
+    _adopt_cuts,
     _close_cut,
     _cuts_dir_forced,
     _cuts_path,

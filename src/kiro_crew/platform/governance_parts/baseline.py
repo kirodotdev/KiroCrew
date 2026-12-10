@@ -90,7 +90,7 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     "capabilities.extension_install": _CAPABILITY_OFF,
     # Kept off by the owner (D3), with ``app_versions``.
     "capabilities.app_dev_mode": _CAPABILITY_OFF,
-    # The session's agent and tools run in Kiro's cloud, outside this ceiling.
+    # Kiro Cloud Sessions was removed; the row stays so existing policies parse.
     "capabilities.kiro_cloud_sessions": _CAPABILITY_OFF,
     # Credential redaction stays on, on every path the owner's setting reaches.
     "capabilities.credential_redaction_off": _CAPABILITY_OFF,

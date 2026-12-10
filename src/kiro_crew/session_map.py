@@ -770,6 +770,17 @@ class SessionMap:
         """
         return self._resolve_alias(key)[1] is not None
 
+    def has_sid(self, key: str) -> bool:
+        """Read-only, in-memory probe: does *key*'s entry hold a ``sid``?
+
+        Unlike :meth:`has_hint`, an entry alone does not count, and unlike
+        :meth:`mapped_sid`, a ``discarded_sid`` does not either: a discarded
+        conversation keeps its entry and names the dropped id. No disk and no
+        prune, so it is safe inside a lock hold on the event loop.
+        """
+        entry = self._resolve_alias(key)[1]
+        return bool(entry and entry.get("sid"))
+
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
 

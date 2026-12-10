@@ -234,8 +234,10 @@ attribution, **not** as an authorization input: an unresolved key does not refus
 call, because there is no per-surface ceiling left for it to select.
 
 That is enforced in the SHIM as well as the gateway, and it has to be: neither
-accepted source exists for a GUI-launched kiro-cli on **macOS**, the only platform
-with a driver. `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
+accepted source exists for a GUI-launched kiro-cli on **macOS** or **Windows**, the
+two platforms with a native driver (`select_default_backend` builds `MacOSBackend` and
+`WindowsBackend`; Linux runs the upstream backend unless `driver: native` picks the
+`linux_driver.py` refusal). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
 already knows which session it is spawning for — the ACP spawn path
 (`acp/client.py`) and the script-cron launcher (`cron_script.py`, which spawns one
 process per job under `cron:<job id>`) — and `KIROCREW_HOST_PID` only from the Linux
@@ -354,8 +356,8 @@ also takes the keyword `budget`, the `SnapshotRequest` the cached snapshot was
 walked at (`None` when the caller has none, and the driver picks its own; see
 [Index lifecycle](#index-lifecycle-and-its-honest-limit)). `UnsupportedBackend` is a concrete shared base whose every method
 returns the same typed refusal, so a new unsupported platform is ~10 lines and
-cannot accidentally implement half a driver (`windows_driver.py`,
-`linux_driver.py`).
+cannot accidentally implement half a driver (`linux_driver.py`'s `LinuxBackend`, the
+`driver: native` refusal on Linux).
 
 **The seam carries data only.** Every argument and every result of a
 `ComputerUseBackend` member is a scalar, a tuple, or a frozen dataclass from
@@ -2961,6 +2963,56 @@ the title tier the already-running check never fires (the model opens a second c
 the post-launch poll burns its whole timeout reporting "no window appeared" for a window
 that is on screen.
 
+### The D-Bus client
+
+`dbus_wire` is a D-Bus codec and `dbus_client` a blocking client over a unix-domain
+socket, both plain Python over `struct` and sockets (no ctypes, no libdbus). They
+are the bus layer the native Linux driver's AT-SPI reads are built on, and nothing
+calls them until that driver lands: `driver: native` on Linux is still
+`LinuxBackend`'s typed refusal. What they guarantee to that caller:
+
+- **Nothing starts or is reached that the operator did not set up.** An address
+  yields only its `unix:path=` and `unix:abstract=` entries; `autolaunch`, `tcp`
+  and every other transport are skipped, so connecting never spawns a bus or
+  touches the network. Authentication is SASL EXTERNAL then `Hello`, with no unix
+  fd negotiation. Every call carries `NO_AUTO_START`. `Properties.GetAll` is never
+  sent and `org.a11y.Status` is never written, and a call with an empty interface,
+  which the application would run on whichever interface has that member, raises
+  `ValueError` before anything is sent, so neither refusal can be stepped around.
+- **Another user's bus socket is not spoken to.** Any local user can bind an
+  abstract name, so on Linux `dbus_client.connect` reads the listener's uid
+  (`platform_compat.unix_socket_peer_uid`) and refuses a bus socket of another
+  user, neither this uid nor root, before its SASL line, failing that address
+  rather than trying its next entry. A socket whose uid cannot be read is kept.
+- **Every wait is bounded and nothing is sent twice.** Each connect, send and
+  receive waits at most until `min(deadline, now + call_timeout)`, and a bound
+  already past raises `DBusTimeout` before anything is sent. A unix-socket connect
+  does not wait on Linux or macOS: a bus whose accept queue is full answers at
+  once. Linux answers `EAGAIN`, and when no later address entry connects that is
+  `DBusTimeout`, because the bus is there; macOS refuses a full queue exactly as
+  it refuses a socket file nobody listens on, so there both are
+  `DBusConnectError`. After a timeout the connection stays usable and a late
+  reply is dropped by its serial. A dropped connection, a 16-byte fixed header
+  that does not parse, or a reply body that does not decode closes the
+  connection for good. The fixed header alone sizes a message, so one whose
+  header fields do not decode is dropped whole and the stream stays in step.
+- **A reply is bounded before it is built.** Every bus peer is some app of the
+  operator's, so a header over 64 KiB is not read, a header decodes at most 1,024
+  values, the body of a message over 1 MiB is discarded unread, a body decodes at
+  most 16,384 values, one `call_many` batch at most 262,144 in all, and a message
+  no pending call waits for is discarded without its body being decoded. A reply
+  over the size cap or its body's element budget fails only its own call
+  (`DBusReplyTooLarge`). A reply whose header is over either header cap, or does
+  not decode, cannot be matched to a call, so it is dropped and that call times
+  out (`DBusTimeout`).
+  Either way the connection stays open. The one piece of a message body kept is
+  an ERROR reply's first string, on `DBusRemoteError.text` and clipped to 200
+  characters; no log line, exception message, exception argument or chained
+  exception carries any. A string that is not UTF-8, in a reply or in a call's
+  arguments, is refused with a `DBusWireError` raised outside the codec's own
+  handler, because a chained `UnicodeError` would keep the whole string on its
+  `object`.
+
 ### Setup: the setup document and the first-use dialog
 
 `GET /api/computer-use/setup` returns the setup document; `POST` with
@@ -3546,6 +3598,8 @@ computer use.
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
 | `computer_use/linux_driver.py` | Typed refusal for `driver: native` on Linux |
+| `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
+| `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
 | `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend, and the self-window rule the drivers apply per process |
 | `computer_use/setup.py` | The setup state machine: `get_setup_status()` / `run_setup_action()` over install, session and the non-destructive check |
 | `computer_use/driver_runtime/pin.py` | The upstream driver pin: version, archive and binary digests per (os, arch) |

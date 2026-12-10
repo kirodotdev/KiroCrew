@@ -28,8 +28,10 @@ from .argv_floor_ssh import (
     _resolve_line_assignments,
     _splice_static_substitutions,
     _ssh_reading_depth,
+    _unsubstituted,
 )
 from .argv_floor_ssh_extglob import extglob_could_name_ssh_verb
+from .argv_floor_ssh_written import _written_scripts
 from .call_views import _CALL_VIEWS, once_per_call, sharing_views
 from .shell_commands import (
     SUBST,
@@ -1274,8 +1276,13 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     if _CALL_VIEWS.get() is None:  # one memo for both legs, also outside a gate call
         return sharing_views(_reaches_self_over_ssh)(text_lower, raw_text)
     scripts = _quoted_assignment_scripts(text_lower)
+    # Each script is judged with its words as written where the written line yields it and
+    # _unsubstituted keeps it. A kept script holds no substitution body (each is a payload
+    # source, which _written_nested refuses), so one check serves every reading below.
+    written = map(_unsubstituted, _written_scripts(text_lower, raw_text, scripts))
+    pairs = list(zip(scripts, written))
     if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
-        map(_is_ssh_to_self, scripts)
+        _is_ssh_to_self(script, raw_text=written) for script, written in pairs
     ):
         return True
     # Belt by construction: origin/main's own substitution reading, unedited except that its
@@ -1310,7 +1317,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
         token = _HEREDOC_RESET.set(True)
         try:
             if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
-                map(_is_ssh_to_self, scripts)
+                _is_ssh_to_self(script, raw_text=written) for script, written in pairs
             ):
                 return True
         finally:
@@ -1370,7 +1377,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     token = _MAIN_READING.set(True)
     try:
         if _is_ssh_to_self(text_lower, own_line=True, raw_text=raw_text) or any(
-            map(_is_ssh_to_self, scripts)
+            _is_ssh_to_self(script, raw_text=written) for script, written in pairs
         ):
             return True
     finally:
