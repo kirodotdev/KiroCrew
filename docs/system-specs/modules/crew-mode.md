@@ -6178,7 +6178,9 @@ things here and leaves every other git step to the worker's prompt
    Only the transcripts the session listing marks as a worker of this Bot are read:
    the worker agent, created by this Bot's thread or by a key that names no Bot's
    thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
-   and keeps every shared worktree a saved project names, moving none. The facts are
+   and keeps every shared worktree a saved project names, moving none. A saved
+   project holding a NUL byte names no folder: it is logged and keeps nothing, so
+   one such transcript never stops the sweep. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository
