@@ -23,13 +23,7 @@
     ]
   },
   "skills": ["skills/ai-discover", "skills/metric-design"],
-  "agents": [
-    "agents/discovery.json",
-    "agents/pr-author.json",
-    "agents/scout.json",
-    "agents/engineer.json",
-    "agents/pr-fixer.json"
-  ],
+  "agents": ["agents/discovery.json", "agents/pr-author.json", "agents/scout.json", "agents/engineer.json"],
   "backend": {
     "routes": "backend.routes:register_routes",
     "hooks": {
@@ -67,7 +61,6 @@
     "network": true,
     "storage": true,
     "members": true,
-    "agentTurns": true,
     "unattended": true
   },
   "dependencies": {
