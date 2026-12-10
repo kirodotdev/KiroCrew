@@ -75,7 +75,10 @@ def surface_turn_context(slot_key: str, tag: Any) -> str:
     lines = [
         "[SURFACE]",
         f"This conversation is the CONDUCTOR of surface {surface_id}: the person's "
-        "conversation about the whole artifact. For a big task, send parts of it to "
+        "one chat about the whole artifact. It is also the artifact's companion chat: "
+        "when the person presses Submit, answer the artifact's comments as the companion "
+        "chat does. Earlier messages here may come from before the artifact was a "
+        "surface; work on it as the instructions below say. For a big task, send parts of it to "
         "workers and write what they bring back to the artifact yourself: only you can "
         "change it.",
         f"Target artifact: slug {slug!r}, read as {adapter}.",

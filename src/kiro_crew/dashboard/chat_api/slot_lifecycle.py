@@ -1375,6 +1375,12 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
     if state._slots.get(name) is not slot:
         # The creator read awaits: the slot it judged is the one closed below.
         return slot_not_found()
+    # A board's chat stays open while its surface names it; the page only hides it.
+    from kiro_crew.surfaces.ownership import surface_chat_refusal
+
+    board_chat = surface_chat_refusal(name, slot)
+    if board_chat is not None:
+        return board_chat
 
     # Read while the slot is still live, with no await before the close: its stamps
     # need it in the slot table, and the tree membership must be the one it closes.

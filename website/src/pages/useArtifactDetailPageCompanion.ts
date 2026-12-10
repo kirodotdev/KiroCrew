@@ -309,6 +309,9 @@ export function useArtifactDetailPageCompanion({
    *  that the session is empty and refuses otherwise. */
   const discardIfUntouched = useCallback((slotKey: string) => {
     if (!isUntouchedSession(appStore.getState(), slotKey)) return
+    // A board's chat is kept even untouched: its surface names it.
+    const held = (appStore.getState().dashboard.slots ?? []).find(x => x.key === slotKey)
+    if (held?.surface_tag) return
     dispatch(deleteSlot({ key: slotKey, discard: true })).unwrap().catch(() => {})
   }, [appStore, dispatch])
 

@@ -9,10 +9,11 @@
  * status agents write shows without a reload. Every write answers with the new
  * record, which replaces the cached one at once.
  *
- * The conductor is two writes: a conversation created with the
- * surface's tag, then the entry that names it on the surface. Neither half grants
- * anything alone, so a failure between them leaves a plain conversation behind
- * and nothing on the surface.
+ * The conductor is the artifact's companion chat, adopted: the gateway tags that
+ * chat for the surface and names it as the conductor in one person request
+ * (`adopt`). A surface that already exists (a section was protected first) adopts
+ * through the conductor entry instead. A surface whose conductor is some other
+ * chat is pointed at the companion chat, so the board has one chat.
  */
 
 import { useCallback, useRef, useState } from 'react'
@@ -71,18 +72,27 @@ export function useCanvasSurface(slug: string, enabled: boolean) {
     return created
   }, [slug, keep])
 
-  /** The conductor's conversation, created with the surface the first time. */
-  const conductor = useCallback((title: string) => run(async () => {
-    const s = await ensure()
-    if (s.conductor) return s.conductor.conversation
-    const slot = await api.createSurfaceSlot({ id: s.id }, title)
-    const { surface: next } = await api.appendSurfaceEntry(s.id, {
-      type: 'surface/conductor_set',
-      data: { conversation: slot.key, agent: slot.agent || 'kirocrew' },
-    })
-    keep(next)
-    return slot.key
-  }), [run, ensure, keep])
+  // One adopt at a time: two quick sends must not adopt twice.
+  const adopting = useRef<Promise<string | null> | null>(null)
+  /** Makes the companion chat *slotKey* the board's conductor, creating the surface the
+   *  first time; resolves to *slotKey*, or null when it failed. */
+  const adopt = useCallback((slotKey: string): Promise<string | null> => {
+    const s = current.current
+    if (s?.conductor?.conversation === slotKey) return Promise.resolve(slotKey)
+    if (adopting.current) return adopting.current
+    const op = run(async () => {
+      const now = current.current
+      const next = now
+        ? (await api.appendSurfaceEntry(now.id, {
+          type: 'surface/conductor_set', data: { conversation: slotKey, agent: 'kirocrew' }, adopt: true,
+        })).surface
+        : (await api.createSurface(slug, { adopt: slotKey })).surface
+      keep(next)
+      return slotKey
+    }).finally(() => { adopting.current = null })
+    adopting.current = op
+    return op
+  }, [run, slug, keep])
 
   const setProtected = useCallback((sectionId: string, protect: boolean) => run(async () => {
     const s = await ensure()
@@ -94,5 +104,5 @@ export function useCanvasSurface(slug: string, enabled: boolean) {
     return next
   }), [run, ensure, keep])
 
-  return { surface, loading: query.isLoading, busy, error, clearError: () => setError(null), conductor, setProtected }
+  return { surface, loading: query.isLoading, busy, error, clearError: () => setError(null), adopt, setProtected }
 }

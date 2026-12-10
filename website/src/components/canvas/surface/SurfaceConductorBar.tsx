@@ -36,6 +36,7 @@ interface Props {
   conversation: string | null
   /** The conductor's conversation, creating the surface and conductor when needed. */
   ensure: () => Promise<string | null>
+  /** Opens the board's chat beside the board; *conversation* is '' before the first message. */
   onOpenFull: (conversation: string) => void
   onClose: () => void
   /** Told whenever the conductor's turn starts or stops running. */
@@ -120,12 +121,10 @@ export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, 
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden />{t('components.canvasSurface.conductor_working')}
           </span>
         ) : null}
-        {conversation && (
-          <button type="button" onClick={() => onOpenFull(conversation)} title={t('components.canvasSurface.conductor_open_full')} aria-label={t('components.canvasSurface.conductor_open_full')}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-bg-hover hover:text-text">
-            <Maximize2 size={14} />
-          </button>
-        )}
+        <button type="button" onClick={() => onOpenFull(conversation ?? '')} data-testid="surface-conductor-expand" title={t('components.canvasSurface.conductor_open_full')} aria-label={t('components.canvasSurface.conductor_open_full')}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-bg-hover hover:text-text">
+          <Maximize2 size={14} />
+        </button>
         <button type="submit" disabled={!text.trim() || sending} aria-label={t('components.canvasSurface.conductor_send')} title={t('components.canvasSurface.conductor_send')}
           data-testid="surface-conductor-send"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg disabled:opacity-40">

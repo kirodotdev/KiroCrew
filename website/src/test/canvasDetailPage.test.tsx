@@ -56,6 +56,12 @@ function openMore() {
   fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' })
 }
 
+/** Opens the board's chat as a person does on a live board: the dock's ghost, then its expand. */
+async function openBoardChat() {
+  fireEvent.click(await screen.findByTestId('tool-host:conductor', undefined, BOARD_READY))
+  fireEvent.click(await screen.findByTestId('surface-conductor-expand'))
+}
+
 describe('canvas detail page', () => {
   it('fills the page edge to edge, with no header row, border or rounding', async () => {
     await renderPage(canvas)
@@ -94,14 +100,16 @@ describe('canvas detail page', () => {
     expect(screen.getByTestId('canvas-page-notices')).toContainElement(notice)
   })
 
-  it('floats Back, title, version, chat and More in one pill, and leaves the rest out', async () => {
+  it('floats Back, title, version and More in one pill, and leaves the rest out', async () => {
     await renderPage(canvas)
     const pill = within(screen.getByTestId('canvas-page-pill'))
     expect(pill.getByRole('button', { name: 'Back' })).toBeInTheDocument()
     expect(pill.getByRole('button', { name: 'Board' })).toBeInTheDocument()
     expect(pill.getByRole('button', { name: 'Version' })).toBeInTheDocument()
     expect(pill.queryByRole('button', { name: 'Star artifact' })).toBeNull()
-    expect(pill.getByRole('button', { name: 'Toggle agent chat' })).toHaveAttribute('aria-pressed', 'false')
+    // The live board's chat is reached through the ghost in its dock, not the pill.
+    expect(await screen.findByTestId('tool-host:conductor', undefined, BOARD_READY)).toHaveAttribute('aria-pressed', 'false')
+    expect(pill.queryByRole('button', { name: 'Toggle agent chat' })).toBeNull()
     expect(pill.getByRole('button', { name: 'More actions' })).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Compare with' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Add a tag' })).toBeNull()
@@ -113,9 +121,9 @@ describe('canvas detail page', () => {
     vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-new' })
     await renderPage(canvas)
     expect(screen.queryByTestId('canvas-page-chat-panel')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await openBoardChat()
     expect(await screen.findByTestId('canvas-page-chat-panel')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Toggle agent chat' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('tool-host:conductor')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('canvas-artifact')).toBeInTheDocument()
   })
 
@@ -208,7 +216,7 @@ describe('canvas detail page', () => {
     await renderPage({ ...canvas, publication: { ...publication, expires_at: '2026-11-20T12:00:00+00:00', expired: true } })
     const publish = () => within(screen.getByTestId('publication-banner')).getByRole('button', { name: 'Publish' })
     await screen.findByText(/Publication on Companion expired on/, undefined, BOARD_READY)
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await openBoardChat()
     await screen.findByTestId('canvas-page-chat-panel')
     fireEvent.click(publish())
     expect(await screen.findByTestId('canvas-page-publish')).toBeInTheDocument()
@@ -246,7 +254,7 @@ describe('canvas detail page', () => {
     }
   })
 
-  it.each(['Activity', 'Hide comments', 'Collapse comments', 'Toggle agent chat', 'Draft a prompt in chat'])(
+  it.each(['Activity', 'Hide comments', 'Collapse comments', 'the ghost', 'Draft a prompt in chat'])(
     'keeps an unsent comment mounted when choosing %s, and restores it on return', async target => {
       vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-new' })
       await renderPage(canvas, [{
@@ -263,11 +271,13 @@ describe('canvas detail page', () => {
       if (target === 'Activity' || target === 'Hide comments') {
         openMore()
         fireEvent.click(await screen.findByRole('menuitem', { name: target }))
+      } else if (target === 'the ghost') {
+        await openBoardChat()
       } else {
         fireEvent.click(screen.getByRole('button', { name: target, exact: true }))
       }
       if (target === 'Activity') await screen.findByTestId('canvas-page-activity')
-      if (target === 'Toggle agent chat' || target === 'Draft a prompt in chat') {
+      if (target === 'the ghost' || target === 'Draft a prompt in chat') {
         await screen.findByTestId('canvas-page-chat-panel')
       }
       expect(draft).toBeInTheDocument()
@@ -309,7 +319,7 @@ describe('canvas detail page', () => {
     vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-new' })
     await renderPage(canvas)
     expect(screen.getByTestId('canvas-page-board')).not.toHaveClass('hidden')
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await openBoardChat()
     await screen.findByTestId('canvas-page-chat-panel')
     const column = screen.getByTestId('canvas-page-column')
     expect(column).toHaveClass('flex-1')
@@ -321,7 +331,7 @@ describe('canvas detail page', () => {
   it('opens comments from the More menu as the right-hand column, in place of the chat', async () => {
     vi.mocked(api).createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-new' })
     await renderPage(canvas)
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await openBoardChat()
     await screen.findByTestId('canvas-page-chat-panel')
     openMore()
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Show comments' }))
@@ -465,7 +475,7 @@ describe('canvas detail page, laid out', () => {
     pageWidth = 800
     reportLayout()
     // 800px leaves 320px beside the 480px chat, too little for the pill: the chat takes the page.
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat' }))
+    await openBoardChat()
     await screen.findByTestId('canvas-page-chat-panel')
     expect(screen.getByTestId('canvas-page-column')).toHaveClass('flex-1')
     expect(screen.getByTestId('canvas-page-chat-panel')).toHaveClass('[&>aside]:w-full')

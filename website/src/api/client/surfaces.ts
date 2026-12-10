@@ -6,7 +6,6 @@
  * client never sends a `status/*` entry, and the gateway refuses one from here.
  */
 
-import type { ChatSlot } from '../../types'
 import type { ClientTransport } from './transport'
 
 /** A spot on the surface's target, in its adapter's format. A canvas uses `{ section: <section shape id> }`. */
@@ -37,7 +36,7 @@ export interface SurfaceTag { id: string }
 
 /** The entry types the person writes. */
 export type PersonEntry =
-  | { type: 'surface/conductor_set'; data: { conversation: string; agent: string } }
+  | { type: 'surface/conductor_set'; data: { conversation: string; agent: string }; adopt?: boolean }
   | { type: 'access/set'; data: { default: 'allow' | 'deny'; rules?: { anchor: SurfaceAnchor; rule: 'allow' | 'deny' }[] } }
 
 export function createSurfacesEndpoints({ get, post, del, j }: ClientTransport) {
@@ -45,16 +44,16 @@ export function createSurfacesEndpoints({ get, post, del, j }: ClientTransport) 
     /** The artifact's live surfaces; ids whose unit is gone are dropped by the read. */
     artifactSurfaces: (slug: string) =>
       get(`/api/artifacts/${encodeURIComponent(slug)}/surfaces`).then(j) as Promise<{ surfaces: SurfaceRecord[] }>,
-    createSurface: (artifact: string, name?: string) =>
-      post('/api/surfaces', { artifact, ...(name ? { name } : {}) }).then(j) as Promise<{ surface: SurfaceRecord }>,
+    /** A new surface over *artifact*. `adopt` names the artifact's companion chat: on a
+     *  canvas it becomes the surface's conductor in the same request. */
+    createSurface: (artifact: string, opts: { name?: string; adopt?: string } = {}) =>
+      post('/api/surfaces', {
+        artifact, ...(opts.name ? { name: opts.name } : {}), ...(opts.adopt ? { adopt: opts.adopt } : {}),
+      }).then(j) as Promise<{ surface: SurfaceRecord }>,
     appendSurfaceEntry: (surfaceId: string, entry: PersonEntry) =>
       post(`/api/surfaces/${encodeURIComponent(surfaceId)}/entries`, entry).then(j) as Promise<{ surface: SurfaceRecord }>,
     deleteSurface: (surfaceId: string) =>
       del(`/api/surfaces/${encodeURIComponent(surfaceId)}`).then(j) as Promise<{ ok: true }>,
-    /** A new conversation tagged for a surface. The tag alone grants nothing: the
-     *  surface must also name the conversation (`surface/conductor_set`). */
-    createSurfaceSlot: (tag: SurfaceTag, title?: string) =>
-      post('/api/chat/slots', { surface_tag: tag, ...(title ? { title } : {}) }).then(j) as Promise<ChatSlot>,
   }
   return { surfaces }
 }

@@ -1,7 +1,7 @@
 /**
  * A canvas surface on the Artifacts page: reading a record per section, the
- * stickers drawn over each section, the section menu's items, and the two-write
- * flow that starts the conductor.
+ * stickers drawn over each section, the section menu's items, and adopting the
+ * companion chat as the board's conductor.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
@@ -13,7 +13,6 @@ import type { Shape } from '../components/canvas/canvasModel'
 const artifactSurfaces = vi.fn()
 const createSurface = vi.fn()
 const appendSurfaceEntry = vi.fn()
-const createSurfaceSlot = vi.fn()
 const sendChat = vi.fn()
 const chatSlotDetail = vi.fn()
 vi.mock('../api/client', () => ({
@@ -23,7 +22,6 @@ vi.mock('../api/client', () => ({
     artifactSurfaces: (...a: unknown[]) => artifactSurfaces(...a),
     createSurface: (...a: unknown[]) => createSurface(...a),
     appendSurfaceEntry: (...a: unknown[]) => appendSurfaceEntry(...a),
-    createSurfaceSlot: (...a: unknown[]) => createSurfaceSlot(...a),
   },
 }))
 
@@ -55,7 +53,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 afterEach(() => {
   cleanup()
-  for (const m of [artifactSurfaces, createSurface, appendSurfaceEntry, createSurfaceSlot, sendChat, chatSlotDetail]) m.mockReset()
+  for (const m of [artifactSurfaces, createSurface, appendSurfaceEntry, sendChat, chatSlotDetail]) m.mockReset()
 })
 
 describe('a surface record, per section', () => {
@@ -130,42 +128,63 @@ describe('the section menu items', () => {
   })
 })
 
+const companion = (extra: Partial<{ slotKey: string | null; chatOpen: boolean }> = {}) => ({
+  slotKey: 'chat-1', chatOpen: false, create: vi.fn().mockResolvedValue('chat-new'), openChat: vi.fn(), closeChat: vi.fn(), ...extra,
+})
+
 describe('the surface flows', () => {
-  it('creates the surface with the first conductor, then the tagged conversation and the entry naming it', async () => {
+  it('creates the surface adopting the companion chat in one request', async () => {
     artifactSurfaces.mockResolvedValue({ surfaces: [] })
-    const made = record()
-    createSurface.mockResolvedValue({ surface: made })
-    createSurfaceSlot.mockResolvedValue({ key: 'slot-9', agent: 'kirocrew' })
-    appendSurfaceEntry.mockResolvedValue({ surface: record({ conductor: { conversation: 'slot-9', agent: 'kirocrew' } }) })
+    createSurface.mockResolvedValue({ surface: record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } }) })
     const { result } = renderHook(() => useCanvasSurface('board', true), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     let out: string | null = null
-    await act(async () => { out = await result.current.conductor('Conductor') })
-    expect(createSurface).toHaveBeenCalledWith('board')
-    expect(out).toBe('slot-9')
-    expect(createSurfaceSlot).toHaveBeenCalledWith({ id: made.id }, 'Conductor')
+    await act(async () => { out = await result.current.adopt('chat-1') })
+    expect(createSurface).toHaveBeenCalledWith('board', { adopt: 'chat-1' })
+    expect(out).toBe('chat-1')
+    expect(appendSurfaceEntry).not.toHaveBeenCalled()
+    expect(result.current.surface?.conductor?.conversation).toBe('chat-1')
+  })
+
+  it('adopts through the conductor entry on a surface that exists already', async () => {
+    const made = record()
+    artifactSurfaces.mockResolvedValue({ surfaces: [made] })
+    appendSurfaceEntry.mockResolvedValue({ surface: record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } }) })
+    const { result } = renderHook(() => useCanvasSurface('board', true), { wrapper })
+    await waitFor(() => expect(result.current.surface).not.toBeNull())
+    await act(async () => { await result.current.adopt('chat-1') })
     expect(appendSurfaceEntry).toHaveBeenCalledWith(made.id, {
-      type: 'surface/conductor_set',
-      data: { conversation: 'slot-9', agent: 'kirocrew' },
+      type: 'surface/conductor_set', data: { conversation: 'chat-1', agent: 'kirocrew' }, adopt: true,
     })
-    expect(result.current.surface?.conductor?.conversation).toBe('slot-9')
+    expect(createSurface).not.toHaveBeenCalled()
   })
 
-  it('offers only the conductor in the dock', async () => {
+  it('adopts once for two quick sends', async () => {
     artifactSurfaces.mockResolvedValue({ surfaces: [] })
-    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [] }), { wrapper })
-    expect(result.current.hostTools.map(t => t.id)).toEqual(['conductor'])
+    createSurface.mockResolvedValue({ surface: record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } }) })
+    const { result } = renderHook(() => useCanvasSurface('board', true), { wrapper })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await Promise.all([result.current.adopt('chat-1'), result.current.adopt('chat-1')]) })
+    expect(createSurface).toHaveBeenCalledOnce()
   })
 
-  it('reuses the conductor the surface names instead of making another', async () => {
-    artifactSurfaces.mockResolvedValue({ surfaces: [record({ conductor: { conversation: 'cond-1', agent: 'kirocrew' } })] })
+  it('writes nothing when the companion chat already conducts the board', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } })] })
     const { result } = renderHook(() => useCanvasSurface('board', true), { wrapper })
     await waitFor(() => expect(result.current.surface).not.toBeNull())
     let key: string | null = null
-    await act(async () => { key = await result.current.conductor('Conductor') })
-    expect(key).toBe('cond-1')
-    expect(createSurfaceSlot).not.toHaveBeenCalled()
+    await act(async () => { key = await result.current.adopt('chat-1') })
+    expect(key).toBe('chat-1')
     expect(createSurface).not.toHaveBeenCalled()
+    expect(appendSurfaceEntry).not.toHaveBeenCalled()
+  })
+
+  it('offers only the conductor in the dock, and nothing without a companion', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [] })
+    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [], companion: companion() }), { wrapper })
+    expect(result.current.hostTools.map(t => t.id)).toEqual(['conductor'])
+    const bare = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [] }), { wrapper })
+    expect(bare.result.current.hostTools).toEqual([])
   })
 
   it('protects a section with an access entry and reports a refused write', async () => {
@@ -227,38 +246,64 @@ describe('a waiting permission', () => {
   })
 })
 
-describe('the conductor, as a bar or a sidebar', () => {
-  type Props = { onOpenFull?: (key: string) => void; onClose?: () => void }
+describe('the board chat, as a bar or the companion column', () => {
+  type Props = { onOpenFull?: (key: string) => void; ensure?: () => Promise<string | null> }
   const propsOf = (node: ReactNode) => (node as ReactElement<Props>).props
 
-  it('hides the bar while expanded, and collapses back to it from the sidebar X', async () => {
-    artifactSurfaces.mockResolvedValue({ surfaces: [record({ conductor: { conversation: 'cond-1', agent: 'kirocrew' } })] })
-    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [] }), { wrapper })
+  it('opens the companion column from the bar, and hides the bar while it is open', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } })] })
+    const c = companion()
+    const { result, rerender } = renderHook(
+      ({ chatOpen }) => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [], companion: { ...c, chatOpen } }),
+      { wrapper, initialProps: { chatOpen: false } },
+    )
     await waitFor(() => expect(result.current.overlay).toBeDefined())
-    const ghost = () => result.current.hostTools.find(x => x.id === 'conductor')!
-    act(() => { ghost().onToggle!() })
+    act(() => { result.current.hostTools.find(x => x.id === 'conductor')!.onToggle!() })
     expect(result.current.aboveDock).not.toBeNull()
-    expect(result.current.panel).toBeNull()
-
-    act(() => { propsOf(result.current.aboveDock).onOpenFull!('cond-1') })
+    act(() => { propsOf(result.current.aboveDock).onOpenFull!('chat-1') })
+    expect(c.openChat).toHaveBeenCalledOnce()
+    rerender({ chatOpen: true })
     expect(result.current.aboveDock).toBeNull()
-    expect(result.current.panel).not.toBeNull()
-    expect(ghost().active).toBe(true)
-
-    act(() => { propsOf(result.current.panel).onClose!() })
-    expect(result.current.panel).toBeNull()
+    rerender({ chatOpen: false })
     expect(result.current.aboveDock).not.toBeNull()
   })
 
-  it('closes the sidebar too when the ghost is turned off', async () => {
-    artifactSurfaces.mockResolvedValue({ surfaces: [record({ conductor: { conversation: 'cond-1', agent: 'kirocrew' } })] })
-    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [] }), { wrapper })
+  it('lights the ghost while the chat column is open, and closes the column when turned off', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } })] })
+    const c = companion({ chatOpen: true })
+    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [], companion: c }), { wrapper })
     await waitFor(() => expect(result.current.overlay).toBeDefined())
-    const ghost = () => result.current.hostTools.find(x => x.id === 'conductor')!
-    act(() => { ghost().onToggle!() })
-    act(() => { propsOf(result.current.aboveDock).onOpenFull!('cond-1') })
-    act(() => { ghost().onToggle!() })
-    expect(result.current.panel).toBeNull()
+    const ghost = result.current.hostTools.find(x => x.id === 'conductor')!
+    expect(ghost.active).toBe(true)
+    act(() => { ghost.onToggle!() })
+    expect(c.closeChat).toHaveBeenCalledOnce()
     expect(result.current.aboveDock).toBeNull()
+  })
+
+  it('creates the companion chat on the first message when there is none, then adopts it', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [] })
+    createSurface.mockResolvedValue({ surface: record({ conductor: { conversation: 'chat-new', agent: 'kirocrew' } }) })
+    const c = companion({ slotKey: null })
+    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [], companion: c }), { wrapper })
+    await waitFor(() => expect(artifactSurfaces).toHaveBeenCalled())
+    act(() => { result.current.hostTools.find(x => x.id === 'conductor')!.onToggle!() })
+    let key: string | null = null
+    await act(async () => { key = await propsOf(result.current.aboveDock).ensure!() })
+    expect(c.create).toHaveBeenCalledOnce()
+    expect(createSurface).toHaveBeenCalledWith('board', { adopt: 'chat-new' })
+    expect(key).toBe('chat-new')
+  })
+
+  it('adopts the companion chat when it is opened on the live board', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [] })
+    createSurface.mockResolvedValue({ surface: record({ conductor: { conversation: 'chat-1', agent: 'kirocrew' } }) })
+    renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [], companion: companion({ chatOpen: true }) }), { wrapper })
+    await waitFor(() => expect(createSurface).toHaveBeenCalledWith('board', { adopt: 'chat-1' }))
+  })
+
+  it('never adopts on a past version', async () => {
+    renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: false, shapes: [], companion: companion({ chatOpen: true }) }), { wrapper })
+    await act(async () => {})
+    expect(createSurface).not.toHaveBeenCalled()
   })
 })

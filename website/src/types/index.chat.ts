@@ -471,6 +471,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * chat for. Set at slot create and persisted in the history meta line, so the
    * binding survives a gateway restart and a History-page resume. */
   artifact?: string
+  /** The surface this slot was tagged for, once. It works on the surface only while
+   *  the surface names it as its conductor. */
+  surface_tag?: { id: string } | null
   /** Metadata for kind="webapp" artifacts (deploy state, architecture, costs). */
   webapp_metadata?: WebAppMetadata
   // Board fields

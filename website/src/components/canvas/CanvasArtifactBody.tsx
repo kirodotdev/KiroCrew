@@ -23,10 +23,9 @@
  * `onStatus` and renders its notices into the page's `noticeSlot`.
  *
  * The board's surface (`useCanvasSurfaceUi`) adds the dock's Kiro tool, section
- * protection and the conductor's input above the dock. The conductor's conversation
- * opens in the page's right column through `sideSlot`:
- * the body says when it wants the column (`onSideOpen`) and closes it when the page
- * gives the column to something else (`sideOpen` turning false).
+ * protection and an input to the board's chat above the dock. The board's chat is
+ * the page's companion chat (`companion`), adopted as the surface's conductor; it
+ * opens in the page's own right column.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -47,7 +46,7 @@ import { storedImageSrc } from './canvasImages'
 import { parseCanvas, serializeCanvas, type BoardMode, type Canvas } from './canvasModel'
 import { registerCanvasPending } from './canvasPending'
 import { useCanvasPlayback, type CanvasCamera } from './playback/useCanvasPlayback'
-import { useCanvasSurfaceUi } from './surface/useCanvasSurfaceUi'
+import { useCanvasSurfaceUi, type CanvasCompanion } from './surface/useCanvasSurfaceUi'
 import BoardModePicker from './surface/BoardModePicker'
 import BoardModeChip from './BoardModeChip'
 import { usePatternMenu } from './usePatternMenu'
@@ -87,7 +86,7 @@ function maskedRefusal(err: unknown): Refusal | null {
 
 const isOwnToken = (own: ReadonlySet<string>, token: string | undefined) => !!token && own.has(token)
 
-export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noticeSlot, sideSlot, sideOpen, onSideOpen }: {
+export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noticeSlot, companion, onGhost }: {
   artifact: Artifact
   isCurrent: boolean
   /** Hands the page the save state, or why the canvas is read-only (null when there is nothing
@@ -97,13 +96,12 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   /** Where the page wants this canvas's notices (a failed or refused save, an unreadable
    *  document): under its own controls. Without it they float in the canvas's own corner. */
   noticeSlot?: HTMLElement | null
-  /** Where the page wants a surface conversation: its right column. Without it the
-   *  conversation docks at the board's own right edge. */
-  sideSlot?: HTMLElement | null
-  /** Whether the page's column is showing this body's conversation. */
-  sideOpen?: boolean
-  /** Told when this body opens or closes a conversation for the column. */
-  onSideOpen?: (open: boolean) => void
+  /** The page's companion chat, which becomes the board's chat. Without it the board
+   *  has no surface tools. */
+  companion?: CanvasCompanion
+  /** Told whether the board's dock offers the ghost, the board's way into its chat, so
+   *  the page drops its own chat button while it does. */
+  onGhost?: (shown: boolean) => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
@@ -152,17 +150,10 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   // The save loop is defined below the surface; its sends reach it through this ref.
   const flushRef = useRef<() => Promise<boolean>>(async () => true)
   const beforeSend = useCallback(() => flushRef.current(), [])
-  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [], beforeSend })
-  const surfaceOpen = !!surface.panel
-  useEffect(() => { onSideOpen?.(surfaceOpen) }, [onSideOpen, surfaceOpen])
-  useEffect(() => () => onSideOpen?.(false), [onSideOpen])
-  // The page gave its column to its own chat, comments or activity: close ours.
-  const { closePanel } = surface
-  const sideWas = useRef(sideOpen)
-  useEffect(() => {
-    if (sideWas.current && sideOpen === false && surfaceOpen) closePanel()
-    sideWas.current = sideOpen
-  }, [sideOpen, surfaceOpen, closePanel])
+  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [], companion, beforeSend })
+  const ghostShown = editable && surface.hostTools.length > 0
+  useEffect(() => { onGhost?.(ghostShown) }, [onGhost, ghostShown])
+  useEffect(() => () => onGhost?.(false), [onGhost])
   // A change that arrives while the person is talking to the board's agents plays
   // on the board step by step; any other outside change appears at once.
   const camera = useRef<CanvasCamera | null>(null)
@@ -584,9 +575,6 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
         )}
       </div>
       {/* A page that has a column passes its slot, null until the column has mounted. */}
-      {surface.panel && (sideSlot === undefined
-        ? <div className="absolute bottom-0 right-0 top-0 flex border-l border-border bg-card" style={{ zIndex: 11 }}>{surface.panel}</div>
-        : sideSlot && createPortal(surface.panel, sideSlot))}
       {noticeSlot ? placeNotices(notices) : (
         <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2" style={{ zIndex: 10 }}>
           {!onStatus && statusChip}

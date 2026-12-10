@@ -6,7 +6,9 @@ transport admitted it: the entry types this door writes (who conducts the surfac
 what agents may change) are the person's alone, and the agent half has its own door,
 :mod:`kiro_crew.dashboard.handlers.surface_agent`.
 
-* ``POST   /api/surfaces``                 ``{"artifact", "name"?}`` -> the new record
+* ``POST   /api/surfaces``                 ``{"artifact", "name"?, "adopt"?}`` -> the new record.
+  ``adopt`` names the artifact's companion chat: on a canvas it becomes the
+  surface's conductor, tagged once and named by the unit in the same request.
 * ``GET    /api/surfaces/{surface_id}``    -> the record
 * ``POST   /api/surfaces/{surface_id}/entries`` ``{"type", "data"}`` -> the record
 * ``DELETE /api/surfaces/{surface_id}``
@@ -91,11 +93,117 @@ async def api_surface_create(request: web.Request) -> web.Response:
     slug = body.get("artifact")
     if not isinstance(slug, str) or not slug:
         return _deny(400, "artifact_required", "'artifact' must name an artifact slug")
+    adopt = body.get("adopt")
+    slot: Any = None
+    if adopt is not None:
+        slot, refused = _adoptable(request, adopt, slug)
+        if refused is not None:
+            return refused
+        if await asyncio.to_thread(_adapter_of, slug) not in ADOPTING_ADAPTERS:
+            return _deny(400, "adopt_refused", "only a canvas surface adopts its companion chat")
     try:
         record = await asyncio.to_thread(surfaces.create, _store(), slug, name=body.get("name"))
     except surfaces.SurfaceError as exc:
         return _from(exc)
+    if slot is not None and isinstance(adopt, str):
+        adopted = await _adopt(request, slot, adopt, record.id)
+        if isinstance(adopted, web.Response):
+            return adopted
+        record = adopted
     return web.json_response({"ok": True, "surface": record.to_dict()}, status=201)
+
+
+#: The adapters whose surface takes over the artifact's companion chat as its
+#: conductor. Every other kind keeps the companion chat as it is.
+ADOPTING_ADAPTERS = frozenset({"canvas"})
+
+
+def _adapter_of(slug: str) -> str:
+    """The adapter a surface over *slug* would read it with; ``""`` for no such artifact."""
+    try:
+        return surfaces.adapter_for_kind(_store().get(slug).kind)
+    except Exception:
+        return ""
+
+
+def _adoptable(request: web.Request, adopt: Any, slug: str) -> "tuple[Any, web.Response | None]":
+    """The companion slot *adopt* names, or why it cannot become this artifact's conductor."""
+    if not isinstance(adopt, str) or not adopt:
+        return None, _deny(400, "adopt_refused", "'adopt' must name a conversation")
+    state = request.app.get("state")
+    slot = state.get_slot(adopt) if state is not None else None
+    if slot is None:
+        return None, _deny(400, "adopt_refused", "no such conversation")
+    if getattr(slot, "_app", None):
+        return None, _deny(400, "adopt_refused", "an app's conversation cannot conduct a surface")
+    if getattr(slot, "_artifact", "") != slug:
+        return None, _deny(400, "adopt_refused", "that conversation is not this artifact's chat")
+    if getattr(slot, "_surface_tag", None):
+        return None, _deny(409, "already_on_surface", "that conversation is already on a surface")
+    return slot, None
+
+
+async def _adopt_into(
+    request: web.Request, surface_id: str, conversation: Any
+) -> web.Response | None:
+    """Tag *conversation* for the existing surface *surface_id*, or say why not.
+
+    A slot already tagged for this same surface passes untouched, so a retry after a
+    lost answer is harmless.
+    """
+    try:
+        record = await asyncio.to_thread(surfaces.read, surface_id)
+    except surfaces.SurfaceError as exc:
+        return _from(exc)
+    target = record.target or {}
+    if target.get("adapter") not in ADOPTING_ADAPTERS:
+        return _deny(400, "adopt_refused", "only a canvas surface adopts its companion chat")
+    state = request.app.get("state")
+    slot = (
+        state.get_slot(conversation)
+        if state is not None and isinstance(conversation, str)
+        else None
+    )
+    if slot is not None and (getattr(slot, "_surface_tag", None) or {}).get("id") == surface_id:
+        return None
+    slot, refused = _adoptable(request, conversation, str(target.get("artifact") or ""))
+    if refused is not None:
+        return refused
+    _tag(request, slot, surface_id)
+    return None
+
+
+def _tag(request: web.Request, slot: Any, surface_id: str) -> None:
+    from kiro_crew.surfaces.tag import surface_tag
+
+    slot._surface_tag = surface_tag({"id": surface_id})
+    slot._dirty = True
+    state = request.app.get("state")
+    if state is not None:
+        state.push_slots_update()
+
+
+async def _adopt(
+    request: web.Request, slot: Any, slot_key: str, surface_id: str
+) -> "Any | web.Response":
+    """Tag *slot* for the surface once, then name it as the conductor.
+
+    The tag is written first: a crash before the entry leaves a tag the unit does not
+    name back, which grants nothing, and the page adopts again on its next message.
+    """
+    _tag(request, slot, surface_id)
+    data = {"conversation": slot_key, "agent": getattr(slot, "agent", "") or "kirocrew"}
+    try:
+        return await asyncio.to_thread(
+            surfaces.append,
+            surface_id,
+            SURFACE_CONDUCTOR_SET_TYPE,
+            data,
+            src="dashboard",
+            allowed=surfaces.PERSON_TYPES,
+        )
+    except surfaces.SurfaceError as exc:
+        return _from(exc)
 
 
 async def api_surface_get(request: web.Request) -> web.Response:
@@ -144,6 +252,12 @@ async def api_surface_append(request: web.Request) -> web.Response:
     entry_type, data = body.get("type"), body.get("data")
     if not isinstance(entry_type, str) or not isinstance(data, dict):
         return _deny(400, "bad_entry", "send {'type': <entry type>, 'data': {...}}")
+    if body.get("adopt") is True and entry_type == SURFACE_CONDUCTOR_SET_TYPE:
+        # A surface that exists already (a section was protected first) adopting the
+        # artifact's companion chat: the same checks and the same once-only tag.
+        adopted = await _adopt_into(request, surface_id, data.get("conversation"))
+        if adopted is not None:
+            return adopted
     refusal = _tag_refusal(request, surface_id, entry_type, data)
     if refusal:
         return _deny(409, "conversation_not_tagged", refusal)

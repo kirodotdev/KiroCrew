@@ -58,6 +58,11 @@ async def api_chat_slot_discard(request: web.Request) -> web.Response:
             {"error": "only a dashboard-owned session can be discarded", "code": "not_discardable"},
             status=409,
         )
+    from kiro_crew.surfaces.ownership import surface_chat_refusal
+
+    board_chat = surface_chat_refusal(name, slot)
+    if board_chat is not None:
+        return board_chat
 
     def refuse_unless_empty() -> None:
         if slot is None or state.get_slot(name) is not slot:
