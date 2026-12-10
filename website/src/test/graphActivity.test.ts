@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ACTIVITY_GLSL } from '../../scripts/cosmos-graph-activity.mjs'
-import { byCluster, spread, lightAt, lightEnd, flashAt, afterglow, HitQueue, SPREAD_MS, STRIKE_MS, FADE_MS, TOTAL_MS } from '../pages/overview/memoryGraph/graphActivity'
-import { ActivityRunner, type RunnerDeps } from '../pages/overview/memoryGraph/graphActivityRunner'
+import { byCluster, spread, lightAt, lightEnd, flashAt, afterglow, SPREAD_MS, STRIKE_MS, FADE_MS, TOTAL_MS } from '../pages/overview/memoryGraph/graphActivity'
+import { ActivityRunner, STEP_MARKS, type RunnerDeps } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS } from '../pages/overview/memoryGraph/graphSearchLight'
 const items = [{ id: 'a', x: 0, y: 0, cluster: 0 }, { id: 'b', x: 1, y: 0, cluster: 0 }, { id: 'c', x: 2, y: 0, cluster: 0 }, { id: 'd', x: 3, y: 0, cluster: 1 }]
 const input = { hit: 0, now: 0, items, members: byCluster(items) }
@@ -44,15 +44,93 @@ describe('one outward activation, flashed then faded together', () => {
     expect([...result.lights.values()].filter(l => l.instant)).toHaveLength(5)
     expect([...result.lights.values()].filter(l => lightAt(l, 0) > 0)).toHaveLength(5)
   })
-  it('retains the 20 hits per second bound and coalesces queued IDs', () => {
-    const queue = new HitQueue()
-    queue.push(Array.from({ length: 30 }, (_, i) => String(i)), 'recall', 0)
-    expect(queue.take(0)).toHaveLength(20)
-    queue.push(['a', 'a', 'b'], 'recall', 0)
-    expect(queue.take(0)).toHaveLength(0)
-    expect(queue.take(50)).toHaveLength(1)
-    expect(queue.take(100)).toHaveLength(1)
-    queue.clear(); expect(queue.size).toBe(0)
+  it('lights every mark of each cluster a session start names, as a recall does', () => {
+    let tick: FrameRequestCallback = () => {}
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { tick = cb; return 1 })
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const upload = vi.fn()
+    const store = [...items, { id: 'e', x: 4, y: 0, cluster: 1 }, { id: 'f', x: 9, y: 9, cluster: 2 }]
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: upload, requestRender: vi.fn() }),
+      shown: () => ({ items: store }),
+      dark: () => false, movedAt: () => -1000, now: () => 0,
+    } as unknown as RunnerDeps)
+    try {
+      runner.setRunning(true)
+      runner.push({ store: '', kind: 'session_start', ids: ['a', 'c', 'd'], ts: 0 })
+      tick(0)
+      const lit = [...upload.mock.calls[0][0]].map((at, i) => at >= 0 ? store[i].id : null).filter(Boolean)
+      expect(lit).toEqual(['a', 'b', 'c', 'd', 'e'])
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
+  })
+  it('lights a topic from the first id it draws when a kind filter hides the one named before it', () => {
+    let tick: FrameRequestCallback = () => {}
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { tick = cb; return 1 })
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const upload = vi.fn()
+    // The Facts pill is on: the read's lesson in cluster 0 is not drawn, its fact `b` is.
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: upload, requestRender: vi.fn() }),
+      shown: () => ({ items }),
+      dark: () => false, movedAt: () => -1000, now: () => 0,
+    } as unknown as RunnerDeps)
+    try {
+      runner.setRunning(true)
+      runner.push({ store: '', kind: 'recall', ids: ['hidden-lesson', 'c', 'b'], ts: 0 })
+      tick(0)
+      const at = [...upload.mock.calls[0][0]]
+      expect(at.map((t, i) => t >= 0 ? items[i].id : null).filter(Boolean)).toEqual(['a', 'b', 'c'])
+      // The first drawn id, `c`, is the origin: it lights first, and `a` (farthest) last.
+      expect(at[2]).toBe(0)
+      expect(at[1]).toBeGreaterThan(at[2])
+      expect(at[0]).toBeGreaterThan(at[1])
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
+  })
+  it('lights every cluster of a read that names more ids than the old twenty in its first step', () => {
+    let tick: FrameRequestCallback = () => {}
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { tick = cb; return 1 })
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const upload = vi.fn()
+    // 48 ids over 21 clusters of 10 marks each, the shape of a measured session start.
+    const store = Array.from({ length: 210 }, (_, i) => ({ id: `m${i}`, x: i, y: 0, cluster: Math.floor(i / 10) }))
+    const ids = Array.from({ length: 48 }, (_, i) => `m${(i % 21) * 10 + Math.floor(i / 21)}`)
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: upload, requestRender: vi.fn() }),
+      shown: () => ({ items: store }),
+      dark: () => false, movedAt: () => -1000, now: () => 0,
+    } as unknown as RunnerDeps)
+    try {
+      runner.setRunning(true)
+      runner.push({ store: '', kind: 'session_start', ids, ts: 0 })
+      runner.push({ store: '', kind: 'recall', ids: ['m0', 'm1'], ts: 0 })
+      // One waiting origin per cluster, from both reads.
+      expect((runner as unknown as { queue: { size: number } }).queue.size).toBe(21)
+      tick(0)
+      expect(upload).toHaveBeenCalledTimes(1)
+      expect([...upload.mock.calls[0][0]].filter(at => at >= 0)).toHaveLength(210)
+      expect((runner as unknown as { queue: { size: number } }).queue.size).toBe(0)
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
+  })
+  it('starts a read over every cluster of a large store over a few steps, dropping none', () => {
+    let tick: FrameRequestCallback = () => {}
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { tick = cb; return 1 })
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const upload = vi.fn()
+    const store = Array.from({ length: 30000 }, (_, i) => ({ id: `m${i}`, x: i % 100, y: 0, cluster: Math.floor(i / 1000) }))
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: upload, requestRender: vi.fn() }),
+      shown: () => ({ items: store }),
+      dark: () => false, movedAt: () => -1000, now: () => 0,
+    } as unknown as RunnerDeps)
+    const lit = (call: number) => [...upload.mock.calls[call][0]].filter(at => at >= 0).length
+    try {
+      runner.setRunning(true)
+      runner.push({ store: '', kind: 'session_start', ids: Array.from({ length: 30 }, (_, c) => `m${c * 1000}`), ts: 0 })
+      tick(0)
+      expect(lit(0)).toBe(STEP_MARKS)
+      for (let i = 0; i < 10 && (runner as unknown as { queue: { size: number } }).queue.size; i++) tick(16 * (i + 1))
+      expect(lit(upload.mock.calls.length - 1)).toBe(30000)
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
   })
   it('uploads once for 23k points and requests only one draw per active step', () => {
     let now = 0, tick: FrameRequestCallback = () => {}

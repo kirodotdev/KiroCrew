@@ -145,6 +145,7 @@ class _ChatSlot:
         "_title_task",
         "_fork_title_spent",
         "_summary_in_flight",
+        "_summary_pass_owed",
         "_summary_turn_mark",
         "_summary_turn_generation",
         "_detail_render_lock",
@@ -508,6 +509,7 @@ class _ChatSlot:
     _title_retry_pending: bool
     _fork_title_spent: bool
     _summary_in_flight: bool
+    _summary_pass_owed: bool
     _detail_render_lock: asyncio.Lock
     _live_thinking: LiveThinking
     _summary_turn_mark: int

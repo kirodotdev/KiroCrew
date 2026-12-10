@@ -145,8 +145,9 @@ QUOTE_TIMEOUT_SECS: Final = 120.0
 IDS_PER_DAY: Final = 150
 #: Bump when the policy or the quote check changes, so the log can tell ids
 #: taken under the old rules from the new ones. 2: shadow measures quotes with
-#: the quote call, and a quote must back its rule.
-RULES_VERSION: Final = 2
+#: the quote call, and a quote must back its rule. 3: a quote's words that hold a
+#: combining mark count.
+RULES_VERSION: Final = 3
 
 _META_PREFIX: Final = "memory_tier_log:"
 COUNTS_PREFIX: Final = _META_PREFIX + "counts:"
