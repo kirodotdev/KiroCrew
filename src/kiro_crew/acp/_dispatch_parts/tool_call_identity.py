@@ -21,7 +21,12 @@ from kiro_crew.acp.harness_tool_names import (
     CODEX_TOOL_IDS_BY_KIRO_TOOL,
     MAX_HARNESS_TOOL_NAME_LEN,
 )
-from kiro_crew.acp_backends import ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_AGY,
+    ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
+)
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES
 
@@ -239,6 +244,14 @@ def harness_tool_name(update: dict[str, Any], *, backend: str = "") -> str:
     (:func:`kiro_crew.acp.harness_tool_names.qualified_harness_tool_id`), so the
     title of a backend with no table is never read as a name.
     """
+    if backend == ACP_BACKEND_AGY:
+        # The agy CLI states its tool on a top-level ``name`` (``run_command``,
+        # ``read_file``, ``edit_file``, ``write_file``, ``call_mcp_tool`` on 1.5.28,
+        # ``test/fixtures/acp_frames/antigravity-cli/``), while its titles are a
+        # command line or prose (``File decoy.txt``). A claim of the harness, read at
+        # the same trust as a title, and only there: no other backend's ``name`` is
+        # read here.
+        return _bounded_harness_tool_name(update.get("name"))
     meta = update.get("_meta")
     goose = meta.get("goose") if isinstance(meta, dict) else None
     call = goose.get("toolCall") if isinstance(goose, dict) else None
@@ -607,6 +620,34 @@ def antigravity_unverifiable_params(params: object) -> dict[str, Any]:
         for key, value in params.items()
         if _antigravity_name_has(key, _ANTIGRAVITY_UNVERIFIABLE_KEPT_NAME_PARTS)
     }
+
+
+#: The keys of the agy CLI's ``call_mcp_tool`` input; ``_meta`` may sit beside them.
+_ANTIGRAVITY_CLI_MCP_ENVELOPE = frozenset({"ServerName", "ToolName", "Arguments"})
+
+
+def antigravity_cli_mcp_arguments(params: object, server: str, tool: str) -> tuple[Any, bool]:
+    """``(arguments the server receives, readable)`` for an agy CLI MCP call.
+
+    agy 1.5.28 states an MCP call as ``{ServerName, ToolName, Arguments}``
+    (``test/fixtures/acp_frames/antigravity-cli/turn-live-1.5.28-mcp.jsonl``); the
+    server receives only ``Arguments``. They are returned only when the envelope names
+    the very *server* and *tool* the trusted identity resolved to, so the gate and the
+    readers after it judge what the server receives, as for a bare MCP call. An absent
+    ``Arguments`` is the empty request. Any other input is unreadable.
+    """
+    if not isinstance(params, dict):
+        return params, False
+    keys = set(params) - {"_meta"}
+    inner = params.get("Arguments", {})
+    if (
+        not keys <= _ANTIGRAVITY_CLI_MCP_ENVELOPE
+        or mcp_identity_name(params.get("ServerName")) != server
+        or mcp_identity_name(params.get("ToolName")) != tool
+        or not isinstance(inner, dict)
+    ):
+        return params, False
+    return inner, True
 
 
 class _MetaIdentityChannel(NamedTuple):

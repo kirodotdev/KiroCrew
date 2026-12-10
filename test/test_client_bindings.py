@@ -237,6 +237,12 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_refuse_identity_drift": ("function", True, "2dfacffa6279", "client_permissions"),
     "_refuse_reused_call_id": ("function", True, "2dfacffa6279", "client_permissions"),
     "_refuse_session_config_drift": ("function", True, "b60c5fea256e", "client_permissions"),
+    "_refuse_unverified_antigravity_cli_runtime": (
+        "function",
+        True,
+        "b60c5fea256e",
+        "client_antigravity",
+    ),
     "_refuse_unverified_antigravity_version": (
         "function",
         False,

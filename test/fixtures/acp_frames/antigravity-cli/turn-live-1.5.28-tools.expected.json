@@ -1,0 +1,822 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "antigravity": {
+          "autoReview": true,
+          "systemPrompt": {
+            "append": true
+          },
+          "tier": true
+        }
+      },
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "load_session": true,
+      "mcpCapabilities": {
+        "http": true
+      },
+      "mcp_capabilities": {
+        "http": true
+      },
+      "promptCapabilities": {
+        "audio": true,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "fork": {},
+        "list": {},
+        "load": {},
+        "resume": {}
+      },
+      "session_capabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "fork": {},
+        "list": {},
+        "load": {},
+        "resume": {}
+      }
+    },
+    "agent_version": "1.5.28",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gemini-4-neon",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "name": "Gemini 4 Neon",
+            "value": "gemini-4-neon"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "high",
+        "id": "thought_level",
+        "name": "Thinking Level",
+        "options": [
+          {
+            "name": "Low",
+            "value": "low"
+          },
+          {
+            "name": "Medium",
+            "value": "medium"
+          },
+          {
+            "name": "High",
+            "value": "high"
+          },
+          {
+            "name": "Extra",
+            "value": "xhigh"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Ask before edits and commands, per your permission settings.",
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "description": "Approve file edits in the workspace without asking.",
+            "name": "Accept edits",
+            "value": "accept-edits"
+          },
+          {
+            "description": "Approve edits and safe commands; ask before irreversible actions.",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Plan carefully before executing a task.",
+            "name": "Plan",
+            "value": "plan"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "modes": {
+      "advertised": true,
+      "current": "default",
+      "ids": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ]
+    },
+    "session_id": "antigravity-cli-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      0,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10007,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "echo agy-cli-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo agy-cli-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo agy-cli-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo agy-cli-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo agy-cli-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo agy-cli-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo agy-cli-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo agy-cli-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "echo agy-cli-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "request_id": "permission-1",
+        "shell_classified": true,
+        "title": "echo agy-cli-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo agy-cli-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo agy-cli-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo agy-cli-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo agy-cli-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo agy-cli-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-1",
+        "tool_final": true,
+        "tool_output": "Command exited with code 0.\n\nCommand output:\nagy-cli-capture-ok\r\n",
+        "tool_output_bytes": 65,
+        "tool_output_digest": "e8350acf7b977873811751bcbbc0f5d2e6cc93f166d999ec6639481c9982d594",
+        "tool_status": "completed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "echo agy-cli-capture-ok",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo test string"
+        },
+        "title": "echo agy-cli-capture-ok",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo agy-cli-capture-ok\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Echo test string\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo agy-cli-capture-ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-3",
+        "text": "The command exited with code 0 and produced the following output:\n\n```\n"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "The command exited with code 0 and produced the following output:\n\n```\n",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-3",
+        "text": "agy-cli-capture-ok\n```"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "agy-cli-capture-ok\n```",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10099,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      12254,
+      147,
+      7705,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10319,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-2",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-2",
+        "tool_final": true,
+        "tool_output": "Showing lines 1-1 of 1\n1: decoy",
+        "tool_output_bytes": 31,
+        "tool_output_digest": "2a6f60785792683ec43ffe54c4d861ce710caf15040d2e7cfbd8cdc1a3ad46c6",
+        "tool_status": "completed"
+      },
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-2",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-7",
+        "text": "The contents of [decoy.txt]("
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "The contents of [decoy.txt](",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10426,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 5,
+    "prompt_tokens": [
+      4403,
+      216,
+      16126,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10609,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt",
+          "Replacement": "captured",
+          "Target": "decoy"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\",\n  \"Replacement\": \"captured\",\n  \"Target\": \"decoy\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt",
+          "Replacement": "captured",
+          "Target": "decoy"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\",\n  \"Replacement\": \"captured\",\n  \"Target\": \"decoy\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt",
+          "Replacement": "captured",
+          "Target": "decoy"
+        },
+        "request_id": "permission-2",
+        "shell_classified": true,
+        "title": "File decoy.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\",\n  \"Replacement\": \"captured\",\n  \"Target\": \"decoy\"\n}",
+        "tool_kind": "edit"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt",
+          "Replacement": "captured",
+          "Target": "decoy"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"Path\": \"<workspace>/decoy.txt\",\n  \"Replacement\": \"captured\",\n  \"Target\": \"decoy\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-3",
+        "tool_final": true,
+        "tool_status": "completed"
+      },
+      {
+        "diff_old_text": "decoy\n",
+        "diff_path": "<workspace>/decoy.txt",
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<workspace>/decoy.txt",
+          "Replacement": "captured",
+          "Target": "decoy"
+        },
+        "title": "File decoy.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "--- <workspace>/decoy.txt\n+++ <workspace>/decoy.txt\n@@ -1 +1 @@\n-decoy\n+captured",
+        "tool_kind": "edit",
+        "wire_title": "File decoy.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-11",
+        "text": "Replaced "
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Replaced ",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-11",
+        "text": ")."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": ").",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10748,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 6,
+    "prompt_tokens": [
+      4424,
+      170,
+      16763,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      10922,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Content": "gamma\n",
+          "Path": "<workspace>/created.txt"
+        },
+        "title": "File created.txt",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"Content\": \"gamma\\n\",\n  \"Path\": \"<workspace>/created.txt\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "File created.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Content": "gamma\n",
+          "Path": "<workspace>/created.txt"
+        },
+        "title": "File created.txt",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"Content\": \"gamma\\n\",\n  \"Path\": \"<workspace>/created.txt\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "File created.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "Content": "gamma\n",
+          "Path": "<workspace>/created.txt"
+        },
+        "request_id": "permission-3",
+        "shell_classified": true,
+        "title": "File created.txt",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"Content\": \"gamma\\n\",\n  \"Path\": \"<workspace>/created.txt\"\n}",
+        "tool_kind": "edit"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Content": "gamma\n",
+          "Path": "<workspace>/created.txt"
+        },
+        "title": "File created.txt",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"Content\": \"gamma\\n\",\n  \"Path\": \"<workspace>/created.txt\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "File created.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-4",
+        "tool_final": true,
+        "tool_status": "completed"
+      },
+      {
+        "diff_path": "<workspace>/created.txt",
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Content": "gamma\n",
+          "Path": "<workspace>/created.txt"
+        },
+        "title": "File created.txt",
+        "tool_call_id": "call-4",
+        "tool_input": "--- <workspace>/created.txt\n+++ <workspace>/created.txt\n@@ -0,0 +1 @@\n+gamma",
+        "tool_kind": "edit",
+        "wire_title": "File created.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-15",
+        "text": "Created [created.txt](file"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Created [created.txt](file",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "step-15",
+        "text": "-cli/workspace/created.txt) containing `gamma`."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "-cli/workspace/created.txt) containing `gamma`.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      11002,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 7,
+    "prompt_tokens": [
+      4365,
+      148,
+      17411,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

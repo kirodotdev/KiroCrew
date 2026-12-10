@@ -123,6 +123,7 @@ export function acpBackendName(backend: { id: string; policy_id?: string }): str
     case 'claude': return i18nT('pages.developer.agentBackendTab.claude_code')
     case ACP_BACKEND_KAS: return i18nT('pages.developer.agentBackendTab.kas_kiro_agent')
     case 'antigravity': return i18nT('pages.developer.agentBackendTab.antigravity')
+    case 'antigravity-cli': return i18nT('pages.developer.agentBackendTab.antigravity_cli')
     case 'codex': return i18nT('pages.developer.agentBackendTab.codex')
     case 'copilot': return i18nT('pages.developer.agentBackendTab.copilot')
     case 'deepseek': return i18nT('pages.developer.agentBackendTab.deepseek')

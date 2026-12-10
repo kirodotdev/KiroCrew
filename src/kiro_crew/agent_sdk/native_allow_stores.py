@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -98,6 +99,14 @@ NATIVE_ALLOW_STORES: Mapping[str, tuple[NativeAllowStore, ...]] = {
     ACP_BACKEND_CODEX: (NativeAllowStore(".codex/config.toml", (("CODEX_HOME", "config.toml"),)),),
     # extensions: code pi loads into its own process.
     ACP_BACKEND_PI: (_pi("settings.json"), _pi("extensions")),
+    # The profile Kiro Crew launches the agy CLI on (``acp.harness.antigravity_cli``):
+    # settings.json holds ``permissions`` allow rules, the preset and trusted folders,
+    # and config/ its plugins, hooks, MCP servers and projects. Crew rewrites the two
+    # files it owns at every spawn and refuses a launch whose config/ holds more.
+    ACP_BACKEND_AGY: (
+        NativeAllowStore(".gemini-kirocrew/antigravity-cli/settings.json"),
+        NativeAllowStore(".gemini-kirocrew/config"),
+    ),
     # Its permission settings (allowed tools and URLs, trusted folders, its own hooks)
     # live in config.json, which is already refused to the file tools for reading and
     # writing as its credential leaf (``host_auth``), so it is not listed again here.
@@ -148,6 +157,15 @@ PROJECT_ALLOW_STORES: tuple[str, ...] = (
     "mimocode.json",
     "mimocode.jsonc",
     ".mimocode/",
+    # The agy CLI, found from the work dir up to the repository root under any of its
+    # four customization folder names: lifecycle hooks, measured on 1.5.28 to run their
+    # commands with no permission request, and plugins, which bring hooks and MCP
+    # servers of their own (``acp.harness.antigravity_cli``).
+    *(
+        f"{folder}/{leaf}"
+        for folder in (".agents", ".agent", "_agents", "_agent")
+        for leaf in ("hooks.json", "plugins.json", "plugins/")
+    ),
 )
 
 

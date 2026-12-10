@@ -56,6 +56,7 @@ from kiro_crew.acp.client_timeouts import (
     _EOF_EXIT_GRACE_SECS,
     _SUPPRESSED_STDERR_SUMMARY_INTERVAL_SECS,
 )
+from kiro_crew.acp.harness.antigravity_cli import release_profile_lock
 from kiro_crew.acp.liveness import LivenessOracle, _consume_future_exception
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_process_tree import ChildRecord
@@ -731,6 +732,8 @@ def _reset_state(self: AcpClient) -> None:
             os.remove(copilot_config)
         except OSError:
             pass
+    # The agy CLI's one-session-per-profile lock goes with the process that held it.
+    release_profile_lock(self)
     # A backend that seeds a per-session settings file drops its in-memory claim
     # here; the disk half went with ``_discard_settings_seed`` before this ran.
     self._reset_settings_seed_state()

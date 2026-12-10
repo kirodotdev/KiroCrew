@@ -66,6 +66,7 @@ from pathlib import PurePosixPath
 from typing import Any, Dict, FrozenSet, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -449,6 +450,15 @@ KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard:
 #: ``ACP_BACKENDS_KNOWN`` is missing here. That is the parity gate: a harness
 #: becomes selectable by joining that set, and joining it without an auth answer
 #: is exactly how a live OAuth token stayed off the credential floor once already.
+#: The command that signs the Antigravity CLI in to the profile Kiro Crew launches it
+#: on (``acp.harness.antigravity_cli``: ``--gemini-dir ~/.gemini-kirocrew``,
+#: ``--app-data-dir antigravity-cli``). The bus is withheld so the token is written into
+#: that profile, which is where the child (whose bus Crew points at nothing) reads it.
+ANTIGRAVITY_CLI_SIGN_IN_COMMAND = (
+    "env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR agy acp --login "
+    "--gemini-dir ~/.gemini-kirocrew --app-data-dir antigravity-cli"
+)
+
 AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
     AgentAuthDeclaration(
         backend=ACP_BACKEND_KIRO,
@@ -968,6 +978,53 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
             f"Google sign-in. {HOST_TERMINAL_NOTE}"
         ),
         signed_out_signature="No authentication method selected",
+        host_logout_retires_children=False,
+        entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
+    ),
+    AgentAuthDeclaration(
+        backend=ACP_BACKEND_AGY,
+        # Google's agy CLI on the profile Crew points it at (``--gemini-dir
+        # ~/.gemini-kirocrew``, ``acp.harness.antigravity_cli``). Measured on 1.5.28:
+        # ``agy acp --login`` with no reachable session bus writes its OAuth token,
+        # refresh token included, to ``antigravity-cli/antigravity-oauth-token`` there,
+        # plus ``cache/acp-auth-state.json`` (the chosen ``methodId`` only) and
+        # ``cache/onboarding.json`` (three booleans), which hold no secret. With a bus it
+        # would use the OS keyring instead, which is why the launch withholds the bus.
+        # ``~/.config/antigravity/plugin-secrets.json`` is its plugin secret store, kept
+        # OUTSIDE the profile, so a CLI child would otherwise reach the operator's own
+        # agy plugins' secrets.
+        credential_leaves=(
+            ".gemini-kirocrew/antigravity-cli/antigravity-oauth-token",
+            ".config/antigravity/plugin-secrets.json",
+        ),
+        # The plugin store follows ``XDG_CONFIG_HOME`` (measured: the CLI logged
+        # ``<XDG_CONFIG_HOME>/antigravity/plugin-secrets.json``). The token does not move
+        # with it: its folder is the ``--gemini-dir`` Crew passes, so its relocated
+        # spelling fences a path the CLI never writes, which refuses nothing anyone
+        # reads (goose's declaration does the same).
+        home_override_env_vars=("XDG_CONFIG_HOME",),
+        override_relative_leaves=("antigravity-oauth-token", "antigravity/plugin-secrets.json"),
+        # The token is what the child authenticates with; the plugin store is not
+        # spared, so it stays masked for the whole process tree (Crew turns the CLI's
+        # plugins off).
+        adapter_own_leaves=(".gemini-kirocrew/antigravity-cli/antigravity-oauth-token",),
+        # Prose: the panel renders this as plain text, so the command itself, with its
+        # flags, is in ``signed_out_message``, which the terminal row and chat card show.
+        sign_in_remedy=(
+            "The Google Antigravity CLI signs in on its own, to a profile Kiro Crew keeps "
+            "apart from your own agy profile, in ~/.gemini-kirocrew. In a terminal on the "
+            "gateway host, run agy's ACP login against that profile with no desktop "
+            "session bus, open the Google link it prints and paste the code back, then "
+            f"start a new chat. {HOST_TERMINAL_NOTE}"
+        ),
+        signed_out_message=(
+            "The Google Antigravity CLI is not signed in to Kiro Crew's profile. In a "
+            f"terminal on the gateway host, run `{ANTIGRAVITY_CLI_SIGN_IN_COMMAND}` and "
+            f"complete Google sign-in, then start a new chat. {HOST_TERMINAL_NOTE}"
+        ),
+        # agy 1.5.28 signed out answers ``session/new`` with -32000 and exactly this
+        # message (``test/fixtures/acp_frames/antigravity-cli/handshake-noauth-live``).
+        signed_out_signature="Authentication required",
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
     ),
