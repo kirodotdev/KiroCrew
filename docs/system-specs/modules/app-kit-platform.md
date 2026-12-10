@@ -7602,9 +7602,27 @@ transaction opens, naming both paths, with an SEL `data_in_two_places` record: n
 deletes either copy, and the user moves what they need back into `data/`. With no
 `data/`, the copy is what the install or update puts back.
 
+**An app directory that is a git checkout.** The copy never carries a `.git` entry,
+so one of any shape at the app directory's root was put there after the install: the
+directory is someone's git checkout, and an update's swap would retire it with the
+files it tracks. An update refuses it with code `app_update_git_checkout`, not
+retryable, and a sentence that names the folder, says nothing was changed and gives
+both ways on: keep the folder's version (copy it elsewhere, remove the `.git` entry,
+`kirocrew app update <name> --source <the copy>`) or replace it (remove the `.git`
+entry, update again) (`git_checkout_obstruction`). Each update entry asks before it
+changes anything: the update route in `_locked_preflight` (`409`), so Sync from the
+recorded folder, Update All and the automatic updater refuse before a startup hook, the
+backend or a registration is stopped; `install_from_registry` beside its
+marketplace refusal, before any clone or take-down, for the detail page's Update and
+Discover over an installed app. `update_app` asks again before its transaction opens,
+for every caller that reaches the swap; a caller that passes its result through
+answers `400`.
+
 Writers: `apps/manager_install.py::install_app`, `update_app`, `apps/manager_uninstall.py::uninstall_app`,
 `apps/manager_tree.py::copy_app_tree_as_installed`, `_remove_any_shape`, `gateway_data_dir_obstruction`,
-`_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`, `_restore_old_entries`;
+`git_checkout_obstruction`, `_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`,
+`_restore_old_entries`; `apps/routes_install.py::_locked_preflight`;
+`apps/registry_pipeline/install.py::install_from_registry` (the git-checkout refusal);
 `apps/manager_adopt.py::recover_interrupted_adoption`, `_sweep_dead_leftovers`;
 `apps/registry.py::_run_app_build`,
 `apps/registry_pipeline/install.py::install_from_registry` (the refusal's two
@@ -7624,7 +7642,10 @@ sandbox keeps its seal and mask across an update; the rollback at each swap step
 a hard kill at every forward and restore step settling whole; the taken-name stop;
 the no-record sweep; the earlier-shape recovery; the case-folded `Data/`),
 `test/test_app_update_swap_leftovers.py`,
-`test/test_app_data_moves_by_rename.py`.
+`test/test_app_data_moves_by_rename.py`,
+`test/test_app_manager_copy_tree.py::TestCopyAppTree::test_an_app_folder_that_is_a_git_checkout_refuses_the_update_before_the_transaction`,
+`test/test_apps_routes_coverage_update_uninstall.py::TestUpdateApp` (Sync and the registry
+install routes over a git checkout refused before anything stops or is cloned).
 
 
 
@@ -16405,7 +16426,7 @@ startup hooks and the cron service's run claims are read after them, in the loop
 step that returns the answer, so work that starts on the loop while the off-loop
 reads run is still seen. Then it
 calls `routes_install.apply_app_update`, the sequence `handle_update_app` runs for the
-Update endpoint: lifecycle lock, startup-hook preflight, then for a registry app
+Update endpoint: lifecycle lock, git-checkout and startup-hook preflight, then for a registry app
 `_reinstall_from_registry`, which runs `install_from_registry` (provenance pin,
 admission, clone, build) and takes the app down, backend stop and deregistration,
 only right before `update_app` copies the new files with `data/` kept, restoring it
