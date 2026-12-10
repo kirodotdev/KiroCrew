@@ -205,6 +205,8 @@ _WITHHELD_HOW = {
     "insecure_url": "its url is not https",
     "stub_withdrawn": "removed by the worker's latest settings",
     "feature_off": "its feature is off",
+    "no_transport": "it has no command or url",
+    "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
 }
 #: The ``states`` of a report that the host or the owner decided, and how each is named.
 _STATE_HOW = (
@@ -221,6 +223,8 @@ _FIX_AT = {
     "its url is not https": "mcp",
     "removed by the worker's latest settings": "mcp",
     "switched off": "mcp",
+    "it has no command or url": "mcp",
+    "one of its tools is switched off, and this harness cannot switch off one tool": "mcp",
 }
 
 
@@ -256,24 +260,29 @@ SPEC_KEY = "worker kit"
 
 
 def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
-    """``{server: how}`` for each server a KAS worker session of *member* on *spec* will not get.
+    """``{server: how}`` for each server a worker session of *member* on *spec* will not get.
 
-    Decided from the spec before any session starts, by the KAS start's own rule
-    (``kas_spec_projection.spec_withheld``), so the hand-off line, ``find_capabilities``
-    and ``request_capabilities`` say it on a worker that has not run yet, between its
-    turns and after it closed. Empty unless *member*'s workers run on KAS
-    (``mate_worker.crewmate_worker_backend``): another harness mounts by its own rule.
-    A live session's report adds what only a start learns (:func:`session_unusable`).
+    Decided from the spec before any session starts, by the start's own rule for the
+    harness *member*'s workers run on (``mate_worker.crewmate_worker_backend``): KAS
+    (``kas_spec_projection.spec_withheld``), or claude and codex, which are handed a
+    session array (``session_mcp_withheld.spec_withheld``). So the hand-off line,
+    ``find_capabilities`` and ``request_capabilities`` say it on a worker that has not
+    run yet, between its turns and after it closed. Empty on any other harness. A live
+    session's report adds what only a start learns (:func:`session_unusable`).
     Blocking (reads the config and the MCP config scopes).
     """
+    from kiro_crew.agent_sdk.array_withheld import array_spec_withheld
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk.kas_withheld import spec_withheld
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mate_worker import MATE_WORKER_AGENT, crewmate_worker_backend
 
     try:
-        on_kas = crewmate_worker_backend(KiroCrewConfig.load(), member) == ACP_BACKEND_KAS
-        held = spec_withheld(MATE_WORKER_AGENT, spec) if on_kas else ()
+        backend = crewmate_worker_backend(KiroCrewConfig.load(), member)
+        if backend == ACP_BACKEND_KAS:
+            held = spec_withheld(MATE_WORKER_AGENT, spec)
+        else:
+            held = array_spec_withheld(MATE_WORKER_AGENT, spec, backend)
     except Exception:  # noqa: BLE001 - an unreadable config leaves the live reports to say it
         logger.warning("could not read what the worker spec withholds", exc_info=True)
         return {}

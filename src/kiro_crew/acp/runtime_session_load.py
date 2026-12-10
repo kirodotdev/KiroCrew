@@ -72,6 +72,7 @@ from kiro_crew.acp.runtime_session_setup import (
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
+    registry_record_waits,
 )
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue, set_parked
 from kiro_crew.acp.session_handle import (
@@ -795,7 +796,12 @@ async def load_session(
         pruned.omitted if pruned is not None else 0,
     )
     # Mirrors create_session: what the projection decided not to hand this session.
-    report.record_withheld(withheld)
+    if mirrored is not None:
+        withheld = mirrored.withheld
+    report.record_withheld(
+        withheld,
+        wait_for_host=mirrored is None or registry_record_waits(self.acp_backend, session_key),
+    )
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (

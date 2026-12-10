@@ -11,7 +11,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_path``,
 ``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_mount_opened_at``,
 ``_mcp_mount_servers``, ``_mcp_pruned``, ``_mcp_pruned_names``, ``_mcp_pruned_omitted``,
-``_mcp_report_frame_floor``, ``_member_dispatch_mounted``, ``_member_stub_allowlist``,
+``_mcp_report_frame_floor``, ``_mcp_withheld``, ``_member_dispatch_mounted``,
+``_member_stub_allowlist``,
 ``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_worker_stub_names``,
 ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_mcp_cache``, ``_session_mcp_excludes_local``,
 ``_session_mcp_inline_settings``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
@@ -402,6 +403,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
             exc_info=True,
         )
         stubbed = frozenset()
+    # What this array leaves out of the spec, for the report (:meth:`_begin_session_report`):
+    # set only by the mirror arm below, so every other return records nothing.
+    self._mcp_withheld = ()
     mirror = mirror_for(self.backend)
     if mirror is None:
         if self.backend == ACP_BACKEND_PI:
@@ -495,15 +499,22 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     self._session_agent_spec = projection.agent_spec
     servers = projection.params.get("mcpServers") or []
     out = list(servers) if isinstance(servers, list) else []
+    withdrawn: frozenset[str] = frozenset()
     if worker_stubbed is not None:
         # The projection read the worker spec after its stubs were picked, so a
         # server dropped, muted or retyped in between loses its stub, as on KAS.
         from kiro_crew.acp.harness.kas import withdrawn_worker_stubs
         from kiro_crew.acp.runtime_session_setup import _drop_withdrawn_stubs
 
-        out = _drop_withdrawn_stubs(
-            out, withdrawn_worker_stubs(projection.agent_spec or {}, worker_stubbed)
-        )
+        withdrawn = withdrawn_worker_stubs(projection.agent_spec or {}, worker_stubbed)
+        out = _drop_withdrawn_stubs(out, withdrawn)
+    from kiro_crew.acp.runtime_session_setup import withheld_not_delivered
+
+    # Before the bridge and seed-lag steps below, which withhold for reasons of their
+    # own that this record does not name.
+    self._mcp_withheld = withheld_not_delivered(
+        getattr(projection, "withheld_servers", ()), projection.agent_spec, withdrawn, out
+    )
     if self.backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
         from kiro_crew.acp import kas_env_launch
 
@@ -1641,6 +1652,14 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # Only a server the report admitted counts as configured for the ref guard:
     # a name the failed bucket refused must get no row anywhere.
     self._mcp_pruned_names = record_pruned(self._mcp_report, pruned, omitted)
+    # What the array build left out of the spec, with why. Read, not consumed, like
+    # the spec writer's drops: a load that falls back to new keeps the same array.
+    from kiro_crew.acp.runtime_session_setup import registry_record_waits
+
+    self._mcp_report.record_withheld(
+        getattr(self, "_mcp_withheld", ()),
+        wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
+    )
 
 
 async def _prune_unstartable_mcp(self: AcpClient, servers: list[Any]) -> list[Any]:
