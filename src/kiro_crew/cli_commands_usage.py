@@ -3,7 +3,9 @@
 ``_usage_report`` reads the same per-turn rows as the Usage tab's "Spend over time"
 chart (``usage_series.load_rows``), aggregates them with the pure
 ``usage_series.build_report`` and prints a plain table, or with ``--json`` one JSON
-document. It needs no running gateway and writes nothing.
+document. It needs no running gateway and writes nothing. The ``models`` view
+(``kirocrew usage models``) prints ``usage_model_outcomes.print_view`` instead: the
+window's sub-agent runs per model.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -87,6 +89,12 @@ def _usage_report(args: argparse.Namespace) -> None:
 
     today = datetime.now().astimezone().date()
     days = _window_days(args, today, usage_series.WINDOW_DAYS)
+    if getattr(args, "usage_view", None) == "models":
+        # Here too: the view's module loads only when the view runs.
+        from kiro_crew import usage_model_outcomes
+
+        usage_model_outcomes.print_view(days, today, as_json=args.json)
+        return
     scan = usage_series.load_rows()
     report = usage_series.build_report(
         scan.rows,

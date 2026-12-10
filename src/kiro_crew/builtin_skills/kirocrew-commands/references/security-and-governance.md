@@ -66,6 +66,7 @@ already-running app record -- restart it.
 | `kirocrew bench session-recall` | Measure session search recall/MRR against a golden set (deterministic) |
 | `kirocrew bench compare A B` | Diff two saved JSON reports; refuses to attribute a delta when the runs disagree on corpus |
 | `kirocrew acceptance-check --json CHECK REF` | Answer a goal acceptance check that an installed edition provides; prints the report as one JSON object (`CHECK` names the edition's check, `REF` the item it is about) |
+| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time |
 
 ## Governance Policy
 
