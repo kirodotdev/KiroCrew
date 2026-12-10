@@ -236,8 +236,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
 #: the rest of its owners; the module count rose by that one file and nothing new loads. The
 #: other servers had room.
+#: Raised by 1 for ``mcp-core`` (528 to 529): the wrapper payload reader
+#: ``security.shell_normalizer_wrappers`` is a new owner the shell reader and
+#: ``security.argv_rules`` import at load; the module count rose by that one file
+#: and nothing new loads. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 528,
+    "mcp-core": 529,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

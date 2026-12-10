@@ -1,0 +1,4 @@
++376
+The nested-payload walk reads the command line that cmd /c, PowerShell -Command and
+Start-Process, and script -c run (#50228), in its own owner module, so every
+self-protection floor verb is refused through those wrappers as it is typed bare.
