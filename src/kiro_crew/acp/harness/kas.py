@@ -104,7 +104,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     include_mcp_json,
     stamp_settings_mcp,
 )
-from kiro_crew.acp.kas_shell_refused import shell_refused_notice
+from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
 from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
@@ -1043,6 +1043,8 @@ class KasHarness(MembershipHarness):
                 from kiro_crew.template_mcp_additions import merge_at_spawn
 
                 spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
+                # No file to name: the app's line names the app instead.
+                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
                 read_from: list[Path] = []
@@ -1095,6 +1097,9 @@ class KasHarness(MembershipHarness):
                     # Refused, never the bare base: what could not be read may
                     # hold the crewmate's own limits.
                     raise AcpAgentUnavailable(str(exc), agent=agent) from exc
+                spec_notices.extend(
+                    n for n in (worker_shell_refused_notice(spec, session_key),) if n
+                )
             else:
                 from kiro_crew.bot_chat_app_tools import carries_app_tools
 
