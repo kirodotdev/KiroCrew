@@ -23,7 +23,7 @@ from kiro_crew import sandbox
 from kiro_crew.acp import kas_agents
 from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.hook_runtime.hook_dispatch import pre_tool_match_names
-from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHookStore
+from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, ScriptHookStore
 
 #: AWS AI-DLC's two regex matchers, as its Kiro hook files ship them.
 GUARD = (
@@ -157,26 +157,27 @@ def test_the_fire_path_runs_the_hook_for_a_write_and_not_for_a_read():
     assert asyncio.run(run()) == {"fs_write": True, "read_file": False}
 
 
-def _count_children(monkeypatch, *, stall: bool = False) -> list[int]:
-    """Count the regex children started; with *stall*, each one times out."""
-    import subprocess
+def _count_children(monkeypatch, *, stall: bool = False) -> list[tuple[str, str]]:
+    """Record each bounded match started; with *stall*, each one does not complete."""
+    started: list[tuple[str, str]] = []
+    real = hooks_mod._bounded_pattern_search
 
-    started: list[int] = []
-    real_run = subprocess.run
+    def search(pattern: str, value: str):
+        started.append((pattern, value))
+        return None if stall else real(pattern, value)
 
-    def run(argv, *a, **k):
-        if argv[-1] == hooks_mod._TOOL_REGEX_CHILD_SRC:
-            started.append(1)
-            if stall:
-                raise subprocess.TimeoutExpired(argv, k.get("timeout", 0))
-        return real_run(argv, *a, **k)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(hooks_mod, "_bounded_pattern_search", search)
     monkeypatch.setattr(hooks_mod, "_tool_regex_cache", OrderedDict())
     return started
 
 
-def test_a_repeated_pattern_and_names_start_one_child(monkeypatch):
+def test_the_match_runs_in_the_shared_bounded_child(monkeypatch):
+    started = _count_children(monkeypatch)
+    assert _regex_matches(GUARD, ("fs_write",))
+    assert started == [(GUARD, "fs_write")]
+
+
+def test_a_repeated_pattern_and_name_start_one_child(monkeypatch):
     started = _count_children(monkeypatch)
     for _ in range(3):
         assert _regex_matches(GUARD, ("fs_write",))
@@ -184,7 +185,7 @@ def test_a_repeated_pattern_and_names_start_one_child(monkeypatch):
     assert len(started) == 2
 
 
-def test_a_timeout_is_not_cached(monkeypatch):
+def test_a_match_that_does_not_complete_is_not_cached(monkeypatch):
     started = _count_children(monkeypatch, stall=True)
     assert not _regex_matches(GUARD, ("fs_write",))
     assert not _regex_matches(GUARD, ("fs_write",))
@@ -204,7 +205,63 @@ def test_the_cache_keeps_the_most_recent_entries(monkeypatch):
     monkeypatch.setattr(hooks_mod, "_TOOL_REGEX_CACHE_MAX", 2)
     for name in ("tool_a", "tool_b", "tool_c"):
         assert _regex_matches(GUARD, (name,))
-    assert list(hooks_mod._tool_regex_cache) == [
-        (GUARD, ("tool_b",)),
-        (GUARD, ("tool_c",)),
-    ]
+    assert list(hooks_mod._tool_regex_cache) == [(GUARD, "tool_b"), (GUARD, "tool_c")]
+
+
+def test_a_bare_tool_tag_does_not_satisfy_a_negative_pattern():
+    # ``web_fetch`` also answers to the tag ``web``, and ``grep`` to ``read``; only
+    # the tool's own names are tried, so excluding the tool excludes the call.
+    assert "web" in _spec_names("web_fetch")
+    assert not _regex_matches("^(?!web_fetch$)", _spec_names("web_fetch"))
+    assert not _regex_matches(GUARD, _spec_names("web_fetch"))
+    assert not _regex_matches("^(?!grep$)", _spec_names("grep"))
+
+
+def test_a_tag_that_is_the_tools_kiro_cli_name_is_still_tried():
+    assert _regex_matches("^shell$", _spec_names("execute_bash"))
+    assert _regex_matches("^read$", _spec_names("fs_read"))
+
+
+def _stored_regex_hook(matcher: str, command: str = "true") -> ScriptHook:
+    return ScriptHook(
+        id="stored-1",
+        name="stored",
+        event=HOOK_EVENT_PRE_TOOL_USE,
+        matcher=matcher,
+        matcher_mode="regex",
+        command=command,
+    )
+
+
+def test_a_hooks_page_hook_projects_its_glob_whatever_its_mode(monkeypatch):
+    stored = _stored_regex_hook("execute_bash")
+    monkeypatch.setattr(kas_agents, "spec_script_hooks", lambda agent_id, spec: [])
+    monkeypatch.setattr(kas_agents, "user_hook_files", lambda: [])
+    monkeypatch.setattr(kas_agents, "project_hook_files_for_gating", lambda checkout: [])
+
+    class _Store:
+        def list_all(self):
+            return [stored]
+
+    monkeypatch.setattr(kas_agents, "get_global_hook_store", lambda: _Store())
+    assert kas_agents.pre_tool_hook_matchers("t", {}) == ("execute_bash",)
+
+
+def test_a_hooks_page_hook_fires_on_its_glob_whatever_its_mode(monkeypatch):
+    started = _count_children(monkeypatch)
+
+    async def run() -> dict[str, bool]:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ran.txt"
+            store = ScriptHookStore(Path(tmp) / "hooks.json")
+            store._hooks = {"stored-1": _stored_regex_hook("execute_*", f"echo run >> {marker}")}
+            ran: dict[str, bool] = {}
+            for tool_id in ("execute_bash", "fs_write"):
+                before = marker.read_text().count("run") if marker.exists() else 0
+                await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name=tool_id, tool_input={})
+                after = marker.read_text().count("run") if marker.exists() else 0
+                ran[tool_id] = after > before
+            return ran
+
+    assert asyncio.run(run()) == {"execute_bash": True, "fs_write": False}
+    assert started == []

@@ -1233,14 +1233,18 @@ class ScriptHookStore:
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
                     if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
-                        if getattr(hook, "matcher_mode", "glob") == "regex":
-                            # A regex tool matcher (a hook file's ``^(?!...)``): tried
+                        if (
+                            id(hook) in extra_ids
+                            and getattr(hook, "matcher_mode", "glob") == "regex"
+                        ):
+                            # A hook file's regex tool matcher (``^(?!...)``): tried
                             # against the call's tool names in a bounded child, off the
                             # event loop. A pattern that cannot be evaluated does not run
-                            # the hook.
+                            # the hook. A Hooks-page hook never takes this branch: its
+                            # tool matcher is a glob whatever its ``matcher_mode``.
                             regex_names = (
                                 extra_hooks_tool_names
-                                if extra_hooks_tool_names is not None and id(hook) in extra_ids
+                                if extra_hooks_tool_names is not None
                                 else (tool_match_names or (tool_name,))
                             )
                             matched = await timing.hop(

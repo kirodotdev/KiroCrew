@@ -1456,12 +1456,10 @@ def pre_tool_hook_matchers(
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [
-            *spec_script_hooks(agent_id, spec),
-            *store.list_all(),
-            *user_hook_files(),
-            *project_hook_files_for_gating(checkout),
-        ]
+        agent_hooks = list(spec_script_hooks(agent_id, spec))
+        stored = list(store.list_all())
+        file_hooks = [*agent_hooks, *user_hook_files(), *project_hook_files_for_gating(checkout)]
+        hooks = [*agent_hooks, *stored, *file_hooks[len(agent_hooks) :]]
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1471,11 +1469,13 @@ def pre_tool_hook_matchers(
         return ("*",)
     key = str(session_key or "")
     scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
-    # A regex matcher (``matcher_mode == "regex"``) is not a glob the projection can
-    # read, so it counts as covering every call: withholding costs a permission
-    # request, and the gate then fires the hook with its regex.
+    # A hook file's regex matcher (``matcher_mode == "regex"``) is not a glob the
+    # projection can read, so it counts as covering every call: withholding costs a
+    # permission request, and the gate then fires the hook with its regex. A
+    # Hooks-page hook's tool matcher is a glob whatever its mode, as the gate reads it.
+    regex_ids = {id(h) for h in file_hooks if getattr(h, "matcher_mode", "glob") == "regex"}
     return tuple(
-        "*" if getattr(h, "matcher_mode", "glob") == "regex" else h.matcher
+        "*" if id(h) in regex_ids else h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE

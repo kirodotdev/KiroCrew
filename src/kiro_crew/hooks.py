@@ -255,7 +255,6 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _note_title_only_grant_pattern,
     _plain_str,
     _regex_tool_match_names,
-    _run_tool_regex_child,
     _search_root_anchored,
     _tool_matches,
     event_is_spawn_run,
@@ -341,7 +340,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read t
 )
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _PATTERN_MAX_LEN, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -853,37 +852,20 @@ _TITLE_ONLY_GRANT_NOTED: set[tuple[str, str]] = set()
 _TITLE_ONLY_GRANT_NOTED_CAP = 512
 
 
-#: Bounds for a regex tool matcher (``matcher_mode == "regex"`` on a PreToolUse /
-#: PostToolUse hook). The pattern comes from a hook file in a checkout the owner
-#: turned on, so it is treated as untrusted: it is length-capped, and the match
-#: runs in a short-lived child that is killed at the deadline, the way
-#: :func:`_context_matches` bounds a message regex.
-_TOOL_REGEX_MAX_LEN = 512
+#: Most tool names a regex tool matcher is tried against for one call; each name
+#: not yet in the cache costs one :func:`_bounded_pattern_search` child.
 _TOOL_REGEX_MAX_NAMES = 32
-_TOOL_REGEX_NAME_MAX_LEN = 512
-_TOOL_REGEX_TIMEOUT_SECS = 2.0
 
-#: Results the child produced, keyed by ``(pattern, candidate names)``. The answer
-#: for a pair never changes, and AI-DLC's guard matches every tool but the reads,
-#: so without this each such call would start a child. Only a completed match or
-#: no-match is kept: a timeout or a child that could not run may be load, not the
-#: pattern, and caching it would keep the hook off until a restart. An edited hook
-#: file brings a new pattern and so a new key. Least recently used goes first.
+#: Completed :func:`_bounded_pattern_search` answers for a regex tool matcher,
+#: keyed by ``(pattern, tool name)``. The answer for a pair never changes, and
+#: AI-DLC's guard matches every tool but the reads, so without this each such call
+#: would start a child. Only a completed match or no-match is kept: a timeout or a
+#: child that could not run may be load, not the pattern, and caching it would keep
+#: the hook off until a restart. An edited hook file brings a new pattern and so a
+#: new key. Least recently used goes first.
 _TOOL_REGEX_CACHE_MAX = 1024
-_tool_regex_cache: OrderedDict[tuple[str, tuple[str, ...]], bool] = OrderedDict()
+_tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
 _tool_regex_cache_lock = threading.Lock()
-
-#: Child source: exit 0 when the pattern finds a match in any name, 1 when it
-#: finds none, 3 for an invalid pattern.
-_TOOL_REGEX_CHILD_SRC = (
-    "import json,re,sys\n"
-    "d=json.load(sys.stdin)\n"
-    "try:\n"
-    "    p=re.compile(d['p'])\n"
-    "except re.error:\n"
-    "    sys.exit(3)\n"
-    "sys.exit(0 if any(p.search(n) for n in d['n']) else 1)\n"
-)
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None

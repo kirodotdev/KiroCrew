@@ -109,6 +109,7 @@ from kiro_crew.agent_sdk.spec_hooks_tool_names import (  # noqa: E402,F401
 from kiro_crew.hook_event_governance import with_stable_names
 from kiro_crew.hooks import (
     _HOOK_STREAM_CAP_BYTES,
+    _PATTERN_MAX_LEN,
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_PRE_TOOL_USE,
@@ -269,10 +270,6 @@ def _matcher_ok(matcher: object) -> bool:
     )
 
 
-#: Bound on a regex tool matcher's length; the match itself is bounded at fire time
-#: (``hook_runtime.tool_identity._hook_tool_regex_matches``).
-_MAX_REGEX_MATCHER_LEN = 512
-
 #: Characters that only a regular expression uses. A document matcher with none of
 #: them that the name/glob rule refuses (``sh;rm``, ``@github/create;issue``) is a
 #: malformed name, not a regex, and stays dropped.
@@ -284,10 +281,12 @@ def _regex_matcher_ok(matcher: object) -> bool:
 
     Kiro reads a hook document's ``matcher`` as a regex (AWS AI-DLC's guard is
     ``^(?!(?:read|fs_read|...)$)``, "every tool but the reads"). One that uses
-    regex syntax, compiles, is a single line and is within the length cap is kept
-    and matched in regex mode; dropping it would retire a guard Kiro runs.
+    regex syntax, compiles, is a single line and is within the cap of the bounded
+    match that runs it at fire time (``_PATTERN_MAX_LEN``) is kept and matched in
+    regex mode; dropping it would retire a guard Kiro runs. A longer one could never
+    match there, so it is dropped here, where the drop is reported.
     """
-    if not isinstance(matcher, str) or not matcher or len(matcher) > _MAX_REGEX_MATCHER_LEN:
+    if not isinstance(matcher, str) or not matcher or len(matcher) > _PATTERN_MAX_LEN:
         return False
     if any(ch in matcher for ch in "\n\r\x00") or not _REGEX_SYNTAX.intersection(matcher):
         return False
