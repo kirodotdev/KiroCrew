@@ -8,8 +8,8 @@ out, which recovery path brings that rule back.
 
 The store is a throwaway ``VectorMemoryStore`` filled through ``write_lesson``,
 each row dated by ``lesson_recall._store_clock_at``. No embedder is set, so every
-row is stored without a vector, ranking is keyword-only and the topic index
-groups rules by category, and the same seed gives the same numbers on any host.
+row is stored without a vector, ranking is keyword-only, the topic index groups
+rules by category and is read outside any recall pool child, and a seed gives the same numbers.
 The production functions it drives:
 
 * the session-start block: ``VectorMemoryStore.get_lessons_context`` with
@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Iterator
 
 from kiro_crew import memory_lesson_topic_index as _topic_index
+from kiro_crew import recall_pool as _recall_pool
 from kiro_crew.config.fields import field_default
 from kiro_crew.config.memory_sections import MemoryConfig
 from kiro_crew.context_assembly import budget as _budgets
@@ -63,8 +64,7 @@ RECALL_CAP = 3000
 #: The window the caps are resolved for; only ``protected_context`` reads it.
 _WINDOW_TOKENS = 200_000
 #: Share of lessons that are standing rules, and of those the share user-taught.
-_STANDING_SHARE = 0.5
-_USER_TAUGHT_SHARE = 0.6
+_STANDING_SHARE, _USER_TAUGHT_SHARE = 0.5, 0.6
 _FILLER_WORDS = 20
 PATHS: tuple[str, ...] = ("first_message", "per_message", "topic_index", "recall")
 
@@ -96,13 +96,13 @@ def _word(rng: random.Random) -> str:
 
 
 def synthetic_lessons(size: int, seed: int) -> list[_Lesson]:
-    """*size* made-up lessons; twenty filler words each keep any two far under the
-    50% keyword overlap at which ``write_lesson`` replaces one with the other."""
+    """*size* made-up lessons. Twenty filler words keep any two far under ``write_lesson``'s
+    50% overlap; a tag opens with ``x``, which no syllable does, so it is never a filler word."""
     rng = random.Random(seed)
     tags: set[str] = set()
     out: list[_Lesson] = []
     while len(out) < size:
-        tag = _word(rng)
+        tag = "x" + _word(rng)
         if tag in tags:
             continue
         tags.add(tag)
@@ -150,8 +150,24 @@ def _shown_and_total(lessons: list[_Lesson], text: str) -> tuple[int, int]:
 
 
 @contextmanager
+def _reads_in_process() -> Iterator[None]:
+    """Keep every read of the temporary store in this process.
+
+    A recall pool child would open the store's database and keep it open: the
+    ``render`` observed below would not be the one that ran, and the temporary
+    folder could not be removed while the child holds the file.
+    """
+    offload = _recall_pool.offload
+    _recall_pool.offload = lambda *_args, **_kwargs: None
+    try:
+        yield
+    finally:
+        _recall_pool.offload = offload
+
+
+@contextmanager
 def _topic_keys_named() -> Iterator[set[str]]:
-    """Collect the keys of the topics ``memory_lesson_topic_index.render`` names."""
+    """Collect the topic keys ``render`` names."""
     named: set[str] = set()
     original = _topic_index.render
 
@@ -207,7 +223,7 @@ def run_lesson_budget(
     """Build a *size*-lesson store from *seed* and measure the budget on it."""
     lessons = synthetic_lessons(size, seed)
     report = LessonBudgetReport(size=size, seed=seed)
-    with tempfile.TemporaryDirectory(prefix="lesson_budget_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lesson_budget_") as tmp, _reads_in_process():
         store = VectorMemoryStore(db_path=Path(tmp) / "memory.db")
         try:
             store.init()
