@@ -1088,12 +1088,21 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # brief for its target's type and the live turn block. Only for a slot whose
         # tag the surface unit confirms; gateway-generated, so it rides in the prefix
         # context. A failure leaves the turn without it rather than failing the turn.
+        # A compaction on the PREVIOUS turn dropped the session-start
+        # context, taking the skills index with it. Read-and-clear the flag
+        # here so this turn re-injects the index exactly once; the surface
+        # block below re-sends the board's system prompt on the same signal.
+        _needs_reinjection = consume_reinjection(state.sessions, session_key)
+        turn._needs_reinjection = _needs_reinjection
         if getattr(slot, "_surface_tag", None):
             try:
                 from kiro_crew.surfaces.turn_context import surface_turn_context
 
+                _session_start = bool(_context_is_new or _needs_reinjection)
                 _surface_block = await asyncio.to_thread(
-                    surface_turn_context, slot.key, slot._surface_tag
+                    lambda: surface_turn_context(
+                        slot.key, slot._surface_tag, session_start=_session_start
+                    )
                 )
                 if _surface_block:
                     _request_prefix_context += _surface_block
@@ -1164,11 +1173,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # build_message performs blocking work (episodic query embed via
         # urllib to Ollama, file reads) — run off-loop (mc-embed bulkhead)
         # so a slow embedding endpoint can't stall the gateway event loop.
-        # A compaction on the PREVIOUS turn dropped the session-start
-        # context, taking the skills index with it. Read-and-clear the flag
-        # here so this turn re-injects the index exactly once.
-        _needs_reinjection = consume_reinjection(state.sessions, session_key)
-        turn._needs_reinjection = _needs_reinjection
         # A Slack Conductor thread's conductor gets that surface's patrol-reply
         # rule in this turn's guidance. Imported here: slack imports the dashboard.
         from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of

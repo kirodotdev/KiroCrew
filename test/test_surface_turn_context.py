@@ -1,4 +1,4 @@
-"""The ``[SURFACE]`` block a conversation working on a surface gets each turn."""
+"""What a surface's conductor is told: the board's system prompt once, the ``[SURFACE]`` block each turn."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ import pytest
 from kiro_crew import artifacts as artifacts_mod
 from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.surfaces import store as surfaces
-from kiro_crew.surfaces.briefs import BRIEFS, brief_for
+from kiro_crew.surfaces import turn_context
+from kiro_crew.surfaces.briefs import BRIEFS, brief_for, system_prompt_for
 from kiro_crew.surfaces.store import PERSON_TYPES
 from kiro_crew.surfaces.turn_context import surface_turn_context
 
@@ -67,6 +68,7 @@ def surface(tmp_path, monkeypatch):
     store = ArtifactStore(root=tmp_path / "artifacts")
     monkeypatch.setattr(artifacts_mod, "_default_store", store)
     surfaces.reset_for_tests()
+    turn_context._PRIMED.clear()
     slug = store.create(name="Board", content=json.dumps(CANVAS), kind="canvas").slug
     record = surfaces.create(store, slug)
     for entry_type, data in (
@@ -81,14 +83,50 @@ def surface(tmp_path, monkeypatch):
     surfaces.reset_for_tests()
 
 
-def test_the_conductor_is_told_its_role_the_target_and_the_brief(surface) -> None:
+def test_the_first_turn_carries_the_system_prompt_then_the_block(surface) -> None:
     sid, slug = surface
     block = surface_turn_context("cond", {"id": sid})
-    assert block.startswith("[SURFACE]")
-    assert "CONDUCTOR" in block and sid in block
-    assert f"slug {slug!r}" in block
-    assert brief_for("canvas", slug) in block
+    assert block.startswith("[SURFACE SYSTEM PROMPT]")
+    assert system_prompt_for("canvas", slug).rstrip() in block
+    assert brief_for("canvas", slug).rstrip() in block
+    assert "[SURFACE]" in block and "CONDUCTOR" in block and sid in block
+    assert f"slug {slug!r}" in block and "whiteboard mode" in block
     assert "<<<CANVAS_DATA" not in block
+
+
+def test_later_turns_carry_only_the_short_block(surface) -> None:
+    sid, slug = surface
+    surface_turn_context("cond", {"id": sid})
+    block = surface_turn_context("cond", {"id": sid})
+    assert block.startswith("[SURFACE]")
+    assert "[END SURFACE SYSTEM PROMPT]" not in block
+    assert brief_for("canvas", slug).strip()[:80] not in block
+    assert "Answer by drawing on the board" in block
+
+
+def test_a_session_start_or_a_compaction_sends_the_prompt_again(surface) -> None:
+    sid, _ = surface
+    surface_turn_context("cond", {"id": sid})
+    block = surface_turn_context("cond", {"id": sid}, session_start=True)
+    assert block.startswith("[SURFACE SYSTEM PROMPT]")
+
+
+def test_a_mode_change_sends_the_prompt_again(surface) -> None:
+    sid, slug = surface
+    surface_turn_context("cond", {"id": sid})
+    artifacts_mod._default_store.update(slug, content=json.dumps({**CANVAS, "mode": "thinking"}))
+    block = surface_turn_context("cond", {"id": sid})
+    assert block.startswith("[SURFACE SYSTEM PROMPT]")
+    assert brief_for("canvas", slug, "thinking").rstrip() in block
+    assert "thinking mode" in block
+
+
+def test_the_canvas_prompt_says_to_talk_by_drawing() -> None:
+    prompt = system_prompt_for("canvas", "doc")
+    assert "DRAW TO COMMUNICATE" in prompt
+    assert "a sticky" in prompt and "a note beside" in prompt
+    assert prompt.startswith("YOU ARE THIS BOARD'S CHAT")
+    assert system_prompt_for("md", "doc") == brief_for("md", "doc")
 
 
 def test_a_protected_section_is_named_with_its_title(surface) -> None:
@@ -100,7 +138,7 @@ def test_a_protected_section_is_named_with_its_title(surface) -> None:
 def test_the_conductor_is_told_it_is_the_one_writer(surface) -> None:
     sid, _ = surface
     block = surface_turn_context("cond", {"id": sid})
-    assert "workers" in block and "only you can" in block
+    assert "ONE WRITER" in block and "only you change the board" in block
 
 
 @pytest.mark.parametrize(

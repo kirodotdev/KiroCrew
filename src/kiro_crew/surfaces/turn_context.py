@@ -1,18 +1,21 @@
-"""The ``[SURFACE]`` block: what a surface's conductor is told each turn.
+"""The board's system prompt and the ``[SURFACE]`` block a surface's conductor gets.
 
 A conversation is on a surface when its ``surface_tag`` points at one and the surface
 unit names it back as the conductor
-(:func:`kiro_crew.surfaces.store.surface_for_conversation`). Each of its turns then
-carries this block in the gateway's own prefix context:
+(:func:`kiro_crew.surfaces.store.surface_for_conversation`). Its turns then carry, in
+the gateway's own prefix context:
 
-* that the conversation is the surface's conductor;
-* the surface id, the target, and which sections agents may not change;
-* the surface brief for the target's type (:mod:`kiro_crew.surfaces.briefs`).
+* on every turn, the short ``[SURFACE]`` block: the surface id, the target and its
+  board mode, which sections agents may not change, and one line on answering by
+  drawing;
+* ahead of it, the ``[SURFACE SYSTEM PROMPT]``
+  (:func:`kiro_crew.surfaces.briefs.system_prompt_for`): who the chat is, that it
+  talks by drawing on the board, and the mode's brief. Only when a session starts,
+  after a compaction (both *session_start*), on the first turn the conversation
+  conducts this surface, and when the board's mode changes, the way Kiro Crew's own
+  system prompt rides the first turn of a session.
 
-It is sent every turn rather than once, because the brief is what keeps the agent
-working on the artifact instead of answering beside it, and a compaction would
-otherwise drop it. Text people wrote on the canvas is quoted as data, never as
-instructions.
+Text people wrote on the canvas is quoted as data, never as instructions.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import logging
 from typing import Any
 
 from kiro_crew.surfaces import store as surfaces
-from kiro_crew.surfaces.briefs import brief_for
+from kiro_crew.surfaces.briefs import system_prompt_for
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +56,19 @@ def _label(n: dict[str, Any]) -> str:
     return str(text or "")[:MAX_TEXT_CHARS]
 
 
-def surface_turn_context(slot_key: str, tag: Any) -> str:
-    """The ``[SURFACE]`` block for *slot_key*, or ``""`` when it conducts no surface."""
+#: What each conductor was last sent the full system prompt for, by slot key: the
+#: surface, its adapter and the board's mode. Memory only: a gateway restart starts
+#: every conversation's next session, which sends the prompt again anyway.
+_PRIMED: dict[str, tuple[str, str, str]] = {}
+
+
+def surface_turn_context(slot_key: str, tag: Any, *, session_start: bool = False) -> str:
+    """The ``[SURFACE]`` block for *slot_key*, or ``""`` when it conducts no surface.
+
+    *session_start* is True on a turn that starts a session or follows a compaction:
+    the board's system prompt rides ahead of the block then, and also on the first
+    turn this conversation conducts this surface and when the board's mode changes.
+    """
     surface_id = surfaces.surface_for_conversation(slot_key, tag)
     if surface_id is None:
         return ""
@@ -72,16 +86,26 @@ def surface_turn_context(slot_key: str, tag: Any) -> str:
     nodes = _nodes(content) if adapter == "canvas" else []
     by_id = {n["id"]: n for n in nodes}
 
+    mode = _mode(content) if adapter == "canvas" else ""
+    primed_as = (surface_id, adapter, mode)
+    full = session_start or _PRIMED.get(slot_key) != primed_as
+    _PRIMED[slot_key] = primed_as
+
+    head: list[str] = []
+    if full:
+        head = [
+            "[SURFACE SYSTEM PROMPT]",
+            system_prompt_for(adapter, slug, mode).rstrip(),
+            "[END SURFACE SYSTEM PROMPT]",
+            "",
+        ]
     lines = [
         "[SURFACE]",
-        f"This conversation is the CONDUCTOR of surface {surface_id}: the person's "
-        "one chat about the whole artifact. It is also the artifact's companion chat: "
-        "when the person presses Submit, answer the artifact's comments as the companion "
-        "chat does. Earlier messages here may come from before the artifact was a "
-        "surface; work on it as the instructions below say. For a big task, send parts of it to "
-        "workers and write what they bring back to the artifact yourself: only you can "
-        "change it.",
-        f"Target artifact: slug {slug!r}, read as {adapter}.",
+        f"This conversation is the CONDUCTOR of surface {surface_id}, the board's one "
+        "chat; its instructions are the [SURFACE SYSTEM PROMPT] given at the start of "
+        "this session.",
+        f"Target artifact: slug {slug!r}, read as {adapter}"
+        + (f", {mode or 'whiteboard'} mode." if adapter == "canvas" else "."),
     ]
     denied = [r for r in record.access_rules.values() if r.get("rule") == "deny"]
     if record.access_default == "deny":
@@ -104,7 +128,10 @@ def surface_turn_context(slot_key: str, tag: Any) -> str:
             + ", ".join(names)
             + ". Leave them exactly as they are, even when asked to, and say why."
         )
-    lines.append("")
-    lines.append(brief_for(adapter, slug, _mode(content) if adapter == "canvas" else ""))
+    if adapter == "canvas":
+        lines.append(
+            "Answer by drawing on the board (a question as a sticky, a short answer as a "
+            "note beside its subject), then reply in one or two sentences."
+        )
     lines.append("[END SURFACE]")
-    return "\n".join(lines) + "\n\n"
+    return "\n".join(head + lines) + "\n\n"
