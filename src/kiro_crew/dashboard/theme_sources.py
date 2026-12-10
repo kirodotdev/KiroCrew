@@ -136,6 +136,8 @@ def _pin_sources_dir(*, create: bool) -> int | None:
     if not IS_WINDOWS:
         try:
             if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+                # 0o700 is owner-only, the tightest mode a directory the owner reads can have.
+                # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
                 os.fchmod(fd, 0o700)
         except OSError:
             os.close(fd)

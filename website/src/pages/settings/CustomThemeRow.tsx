@@ -1,5 +1,5 @@
 /**
- * One row of Settings → Display → Theme → "Custom & Installed Themes": the
+ * One row of Settings → Display → Appearance → "Custom & Installed Themes": the
  * theme's name and its actions. An editor-created theme offers Edit; an
  * installed pack whose install recorded a GitHub repo or folder offers Refresh,
  * which re-installs it from that recorded source. Both offer Delete.

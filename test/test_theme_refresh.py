@@ -820,8 +820,14 @@ class TestRefreshRefusals:
         tampered: dict[str, str],
         expected: str,
     ) -> None:
+        # `~` must name the same folder for `expanduser` and for the sensitive-path
+        # gate's home anchor (`Path.home()`). On Windows both read USERPROFILE, never
+        # HOME; with HOME alone, `~/.ssh` there named the runner's real profile, which
+        # has no `.ssh`, so the refusal was "not a directory" before the gate ran.
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
         (tmp_path / "home" / ".ssh").mkdir(parents=True)
+        assert Path("~/.ssh").expanduser() == tmp_path / "home" / ".ssh"
         await _install({"type": "local", "path": str(_pack(tmp_path / "pack", accent="#111111"))})
         rec = _record(themes_dir)
         rec.pop("path")
