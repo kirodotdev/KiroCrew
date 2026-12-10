@@ -568,6 +568,14 @@ _INIT_GUARD_JS: Final[str] = f"""
 }})();
 """
 
+#: The hook a subscriber's throw is handed to, when one is installed. The bootstrap catches
+#: each callback's throw so that one failing callback leaves the others running, and the
+#: catch then leaves nothing for an observer of the browser to see. The tab installs no
+#: hook, so there the catch stays silent; the save's offline page check installs one
+#: before the page runs, so a callback that throws on first paint fails there rather than
+#: passing (a thrown ``Error`` with the line it was thrown on).
+CALLBACK_THREW_HOOK: Final[str] = "__kirocrewCallbackThrew"
+
 #: The flag the beacon reports as ``refill``: did the PAGE register a listener that
 #: a refill reaches? Set by the probe below, and by ``subscribe`` in the bootstrap.
 _REFILL_FLAG: Final[str] = "__kirocrewPageRefills"
@@ -671,6 +679,9 @@ _BOOTSTRAP_JS: Final[str] = f"""
   // and keeps drawing across every push: a registry living on the published object
   // would be discarded with it and every callback would silently stop.
   var subscribers = [];
+  // Read once, before any page script runs: a hook the page defines later is not
+  // one a host installed, and is never called.
+  var threw = window[{CALLBACK_THREW_HOOK!r}];
   function own(object, key) {{
     return !!object && typeof object === 'object' &&
       Object.prototype.hasOwnProperty.call(object, key);
@@ -771,7 +782,11 @@ _BOOTSTRAP_JS: Final[str] = f"""
       // ONE SUBSCRIBER'S THROW COSTS ONLY ITSELF. Two blocks on one page redraw
       // from one push, and letting the first one's error abort the loop leaves the
       // second showing the value from before it -- a page of fields at two
-      // different ages with nothing on it saying so.
+      // different ages with nothing on it saying so. Handed on when a host
+      // installed a hook for it (see CALLBACK_THREW_HOOK); the tab installs none.
+      if (typeof threw === 'function') {{
+        try {{ threw(err); }} catch (ignored) {{}}
+      }}
     }}
   }}
   function notify(source, whole) {{

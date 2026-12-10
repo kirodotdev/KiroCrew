@@ -290,6 +290,19 @@ _NO_EGRESS_JS: Final[str] = (
     " catch (err) {} }"
 )
 
+#: Run before any page script too. The bootstrap catches a ``subscribe`` callback's throw
+#: so the page's other callbacks still run, which leaves the browser nothing to report; the
+#: hook it hands such a throw to reports it as an uncaught error (a thrown ``Error`` with
+#: the stack it was thrown with), so a page that draws from a callback and throws on its
+#: data fails here as a top-level throw does. ``reportError`` is the one read before the
+#: page, so a page that replaces it or defines the hook itself does not silence the report.
+_REPORT_CALLBACK_THROW_JS: Final[str] = (
+    "(function (report) {"
+    f" window[{dashboard_frame.CALLBACK_THREW_HOOK!r}] = function (err) {{"
+    " if (typeof report === 'function') report(err); };"
+    " })(window.reportError);"
+)
+
 #: Switches shared by every browser build. ``--no-sandbox`` is never among them.
 _BROWSER_ARGS: Final[tuple[str, ...]] = (
     "--remote-debugging-pipe",
@@ -1160,6 +1173,7 @@ class _Run:
             ("Log.enable", {}),
             ("Emulation.setDeviceMetricsOverride", _VIEWPORT),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_EGRESS_JS}),
+            ("Page.addScriptToEvaluateOnNewDocument", {"source": _REPORT_CALLBACK_THROW_JS}),
             ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}),
         ):
             pipe.call(method, params, session=self._session, deadline=deadline)
