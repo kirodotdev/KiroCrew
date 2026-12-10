@@ -257,5 +257,8 @@
  * page gains nothing at that level.
  * Level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
  * `--usage` on `pod ls --json`; a page gains nothing at that level.
+ * Level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app does
+ * not trust at the strict tier only, refused where it cannot run strictly sandboxed; a
+ * page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 76
+export const APP_SDK_LEVEL = 77

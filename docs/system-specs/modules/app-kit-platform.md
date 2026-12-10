@@ -9290,10 +9290,12 @@ level 75 adds the backend SDK's `spawn_limited`, which starts the plan only
 profile, and `tree=` on its `kill_and_reap`, which reads a `spawn_limited` child's
 descendants first and ends each of them with the child (§40);
 level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
-`--usage` on `pod ls --json` (§40).
+`--usage` on `pod ls --json` (§40);
+level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app does not
+trust, at the strict tier only (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69 and 77 have one name each and levels 70 and 71 one keyword each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12370,6 +12372,7 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 52) | `provider_executable_candidates(executable)`, `apply_session_bus_address(env)` | `github_runner.provider_executable_candidates`, after a type check and with a name holding a `/` or `\` answered `()`; `github_runner.apply_session_bus_address`, after a check that *env* is a `dict` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
+| Git, strict (level 77) | `run_git_isolated(args, cwd, *, env, stdin, scan_git_stderr)` | `dashboard.handlers.worktree._run_git`, looked up at call time, with `git=platform_compat.trusted_git_bin()` so the hook listing (`config_hook_disable_args_sandboxed`) and the call run one absolute git, both through the `sandboxed_spawn_argv` chokepoint at `strict` with `_git_no_repo_code`, `run_limited` and `GIT_TERMINAL_PROMPT=0`; first `sandbox.enclosing_sandbox_tier` held to `strict` (`spawn._enclosing_holds`) or, outside a sandbox, `sandbox.credential_mask_applies("strict")`, then `worktree._SANDBOX_MODE` held equal to `strict`, and the caller's `env`, or the process's own when `None`, without `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_TERMINAL_PROMPT`, every `KIROCREW_` / `_KIROCREW_` name, `GIT_CONFIG`, `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` kept); `worktree.SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | AWS CLI and artifact library errors (level 61) | `AWSError`; `ArtifactNotFoundError`, `ArtifactValidationError` | `deploy.engine.AWSError`, bound when `backend_sdk.aws_errors` is imported; `artifact_store.model.ArtifactNotFoundError` and `ArtifactValidationError`, bound when `backend_sdk.host_data_errors` is imported. The seams' refusals have no name here: each is a `PermissionError` |
 | Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
@@ -12662,6 +12665,59 @@ the route's check goes: unsandboxed when `agent.sandbox_allow_unsandboxed_exec` 
 and `SandboxUnavailableError` with no git run only when that is off or `config.json` is
 absent. `test_app_backend_sdk_git_checkout.py` pins
 the two verdicts equal on every case the route distinguishes.
+`run_git_isolated` (level 77) is the route's own git runner, `worktree._run_git`, for an
+app that runs git in a repository an agent or a user picked, so an app runs none of its own
+copies of the guards: the call and the listing of the repository's config-defined hooks
+both go through the chokepoint at `strict`, `-c core.hooksPath=<null device> -c
+core.fsmonitor=false` comes ahead of the caller's arguments with one `hook.<name>.enabled=false`
+per listed hook, and `run_limited` applies the resource ceiling, the 120-second timeout and
+`GIT_TERMINAL_PROMPT=0`. It looks the runner up at call time, so there is one
+implementation, and the route's import path is unchanged. Three things make the tier fixed
+rather than a default. It takes no `mode`. It refuses with `SandboxUnavailableError` and no
+git started wherever the git would not run in a strict sandbox: a host with no backend,
+answered by `sandbox.credential_mask_applies("strict")`, which never reads
+`agent.sandbox_allow_unsandboxed_exec` (the route's own call runs git bare under that
+opt-in; this name never does, so every native Windows host refuses), and a process already
+inside a Kiro Crew sandbox below `strict`, whose children run at that enclosing tier (a
+spawned backend runs at `standard` unless a governed floor raises it), refused as
+`_install_tier` refuses (`spawn._enclosing_holds`); and it refuses too if the runner's
+own tier (`worktree._SANDBOX_MODE`, the one it hands the chokepoint) is ever not
+`strict`. And it runs `platform_compat.trusted_git_bin()` by absolute path with `git=` set to it, so the hook
+listing reads the hooks of the git that runs (level 70), and a host with no git in the
+fixed system directories gets `FileNotFoundError`. The environment the scrub starts from,
+the caller's `env` or the process's own, cannot outrank what the runner sets: git reads command-line config from
+`GIT_CONFIG_PARAMETERS` and the `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_<n>` /
+`GIT_CONFIG_VALUE_<n>` set as well as from `-c`, so those, `GIT_TERMINAL_PROMPT` and every
+`KIROCREW_` and `_KIROCREW_` name (the markers the sandbox layer stamps) are dropped from it
+before the chokepoint sees it, folded on Windows. So are the names that would make the hook
+listing read other config than the call: `GIT_CONFIG`, which only `git config` reads, so the
+listing would read that one file while the call reads the repository's; and `GIT_DIR`,
+`GIT_COMMON_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which bind git to a repository other
+than the one found from `cwd`. Git clears those when it runs git in a submodule, and the
+listing's per-submodule reads would not. The repository is therefore the one at `cwd`. A `-C`
+or `--git-dir` in `args` points git at another repository, whose config hooks the listing did
+not read. `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` are kept. They
+pick the config files every git command reads alike, a submodule's included. The caller or
+the gateway's own environment picks them, never the repository. Git reads every file before the
+command line, so the pair and the hook switches outrank a file for the keys they set, and
+the hook listing reads the same files with the same env, so a hook one defines is switched
+off by name. Any other key such a file sets that starts a program (an `!` alias,
+`core.pager`, `core.editor`, `core.sshCommand`, `core.askPass`, `credential.helper`,
+`gpg.program`, `diff.external`, a diff, filter or merge driver, `remote.<name>.uploadpack`,
+an `include.path`) names the caller's own program, as that key passed with `-c` in `args`
+would, and runs in the strict sandbox. The repository's `.gitattributes` can pick which of
+those drivers applies to a path, never the program. Dropping the file names would stop
+nothing: `-c include.path` or `HOME` reaches the same file. The caller's `args` are its own command and
+are not filtered: a `-c` there comes after the runner's, a choice the caller makes about its
+own call, and git still runs in the strict sandbox. It refuses no checkout filter, and a
+program a repository's config names for one command (`diff.external`, a textconv driver)
+runs inside the strict sandbox, as it does for the route: an app asks
+`checkout_filter_reason` before a `worktree add` or a `checkout`. It widens nothing:
+every guard is the route's, it adds the two refusals and the env drop, and it writes no
+Security Event Log row, as the route's runner does not.
+`test/test_app_backend_sdk_run_git_isolated.py` pins the delegation, the one git for the
+listing and the call, the two refusals with no git run, the env drop through the real
+chokepoint and the mapped refusal.
 The tier reads and policy answers (level 22) are read-only and refuse-only.
 `configured_sandbox_mode` is the operator's `agent.sandbox` value, with the gateway's
 fallback on an unreadable config, and `effective_sandbox_mode` is that value clamped up to
@@ -13419,6 +13475,7 @@ passes `refresh=` checks `SDK_LEVEL >= 72` itself; an older gateway refuses the 
 with `TypeError`.
 Level 74 adds the context method `ctx.lifecycle.request_host_exec_grant`
 (`_CONTEXT_SEAM_METHODS`) and no backend SDK name.
+Level 77 adds `run_git_isolated`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13823,7 +13880,8 @@ on a non-standalone edition, and from level 21 they do, inside the SDK and under
 name (`backend_sdk/_platform.py`): the four spawn names, the two git hook names,
 `scrub_outbound` and `audit_log`, and the level-22 names whose control reads the
 context too (`effective_sandbox_mode`, the governed floor; `checkout_filter_reason`, the
-sandbox chokepoint; `publish_denied_reason`, the publish ceiling) first call
+sandbox chokepoint; `publish_denied_reason`, the publish ceiling), and
+`run_git_isolated` (level 77, the sandbox chokepoint), first call
 `platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone
@@ -13900,6 +13958,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
+`apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
 `apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
@@ -13929,7 +13988,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_download.py`, `test/test_app_backend_sdk_by_reference.py`,
 `test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
-`test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
+`test/test_app_backend_sdk_git_checkout.py`, `test/test_app_backend_sdk_run_git_isolated.py`,
+`test/test_app_context_skills_and_session.py`,
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,

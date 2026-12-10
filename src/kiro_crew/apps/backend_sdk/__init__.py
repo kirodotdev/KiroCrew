@@ -21,8 +21,9 @@ asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classe
 AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
 never waits on a thread start, the mode that runs a sandboxed child at the
 install's own tier, where the running package is with the argv of a locked
-frontend build, and a resource-limited start of a prepared sandboxed child with a
-stop of its whole tree) otherwise looks
+frontend build, a resource-limited start of a prepared sandboxed child with a
+stop of its whole tree, and git in a repository it does not trust, at the strict tier
+only) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -51,7 +52,8 @@ venv check only answers about the venv the caller names, an exception class only
 what a context seam already raises, a thread pool runs only the caller's own callables
 in the caller's own process, an install argv only builds a list the caller's own sandboxed
 spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
-never above the caller's own, and stops only a child it started, and an audit row is
+never above the caller's own, and stops only a child it started, the strict git runner
+runs only at the strict tier and refuses where it cannot, and an audit row is
 attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
@@ -133,6 +135,7 @@ if TYPE_CHECKING:
         git_hook_disable_args,
         git_hook_disable_args_async,
     )
+    from kiro_crew.apps.backend_sdk.git_isolated import run_git_isolated  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
@@ -294,6 +297,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "GitHookScanError": "git_hooks",
     "git_hook_disable_args": "git_hooks",
     "git_hook_disable_args_async": "git_hooks",
+    "run_git_isolated": "git_isolated",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
     "ArtifactNotFoundError": "host_data_errors",
@@ -482,6 +486,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "frontend_build_argv": 72,
     "running_package_dir": 72,
     "spawn_limited": 75,
+    "run_git_isolated": 77,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
