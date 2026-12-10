@@ -440,6 +440,15 @@ enclosing sandbox's tier is looser than the install's, or is not known while the
 install's is above ``standard``, the spawn is refused with ``SandboxUnavailableError``.
 It adds no reach: the tier it resolves to is never looser than ``standard``, which an app
 can already name.
+
+Level 70 adds one keyword, not gated: ``git=`` on ``git_hook_disable_args`` and its async
+form, the absolute path of the git the app's real call runs, so the listing runs that same
+program. It must name an existing regular executable file, or the call raises
+``ValueError`` before a git starts, and the listing still runs inside the sandbox at the
+caller's ``mode`` and ``env`` through the same chokepoint. A listing the sandbox launcher
+did not start, or whose git cannot be started where no launcher wraps it, now raises
+``GitHookScanError`` instead of reading as no hooks. It adds no reach: it picks only which
+program the sandboxed listing runs.
 """
 
-APP_SDK_LEVEL = 69
+APP_SDK_LEVEL = 70

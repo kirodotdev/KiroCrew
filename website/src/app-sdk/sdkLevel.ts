@@ -237,5 +237,7 @@
  * `submit` never waits on a thread start; a page gains nothing at that level.
  * Level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn mode the gateway
  * resolves to the install's own sandbox tier; a page gains nothing at that level.
+ * Level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
+ * the git the hook listing runs; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 69
+export const APP_SDK_LEVEL = 70

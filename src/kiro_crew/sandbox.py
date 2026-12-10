@@ -830,6 +830,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_mode_off_unconfined,
         agent_confinement_evidence,
         agent_confinement_is_kirocrew_own,
+        launcher_exit_line,
         launcher_refusal,
         refuse_unaudited_on_dead_fs,
         ssh_auth_sock_consent_notice,
