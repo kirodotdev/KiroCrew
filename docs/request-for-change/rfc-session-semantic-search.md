@@ -3,10 +3,10 @@ title: Session search by meaning, routed so an exact identifier still wins
 status: partial
 author: dma9527
 created: 2026-10-26
-last-audited: 2026-11-19
-audited-at: fc89562d69
+last-audited: 2026-12-10
+audited-at: d88467ef9d
 doc-pr: 24478
-implementation-prs: [31794, 36002, 44678]
+implementation-prs: [31794, 36002, 44678, 48702]
 tracking-issues: [24476]
 supersedes: []
 superseded-by: []
@@ -19,11 +19,15 @@ superseded-by: []
   session-recall bench, is on main as [#31794](https://github.com/kirodotdev/KiroCrew/pull/31794).
   Phase 2, the chunk store and its gateway vector fill behind `session.semantic_search`
   (off by default), is on main as [#36002](https://github.com/kirodotdev/KiroCrew/pull/36002);
-  Phase 3's backend half is on main as
+  Phase 3 is on main in two halves. The backend half,
   [#44678](https://github.com/kirodotdev/KiroCrew/pull/44678): with the flag on,
   `search_sessions` embeds the query, scores the chunk vectors and routes the two
   rankings, each row carries `match` (`text` or `meaning`), and
-  `kirocrew bench session-recall --meaning` scores the vector leg. Phase 4 is not
+  `kirocrew bench session-recall --meaning` scores the vector leg. The dashboard
+  half, [#48702](https://github.com/kirodotdev/KiroCrew/pull/48702): a meaning row
+  carries a "Related" chip and its passage without a highlight on every search
+  surface, and the search lane and Older Sessions say "Meaning search is still
+  indexing some sessions." while the index is incomplete (8.2, 8.3). Phase 4 is not
   built (section 10).
 - Tracking issue: [#24476](https://github.com/kirodotdev/KiroCrew/issues/24476).
 - Depends on [#23603](https://github.com/kirodotdev/KiroCrew/pull/23603) (configurable
@@ -270,9 +274,15 @@ share of gold pairs at or above 0.62 from 0.53 to 0.33.
 Run the keyword leg first. If the query is at least `SEMANTIC_LITERAL_MIN_CHARS` (12)
 characters long and its case-folded whole occurs in the keyword top conversation's
 folded content, return `_rrf_fuse` of both legs with that conversation held first.
-Otherwise return the vector ranking. If the vector leg is off, absent or empty,
-return the keyword ranking unchanged. While coverage is below
-`SEMANTIC_MIN_COVERAGE`, section 8.3 orders a non-literal query's rows instead.
+Otherwise return the vector rows first and the keyword rows the vector leg did not
+return after them, with the keyword top conversation moved up to row two when it
+would fall lower (`_KEYWORD_TOP_ROW`): a short identifier's only text match then
+stays in a caller's first rows, while row one stays the vector ranking's. If the
+vector leg is off, absent or empty, return the keyword ranking unchanged. While
+coverage is below `SEMANTIC_MIN_COVERAGE`, section 8.3 orders a non-literal query's
+rows instead. An incognito or temporary keyword row, which the keyword path also
+returns, never decides the keyword top or the literal check; it follows the routed
+rows in keyword order, in the slots it takes there.
 
 The length condition is the rarity condition of open question 5: without it the rule
 treats almost every 1-word query as literal (6.6). The trigger stays the whole query,
@@ -285,11 +295,14 @@ Pinned by tests:
 2. Literal query: a query of at least `SEMANTIC_LITERAL_MIN_CHARS` characters that
    occurs whole in the keyword top conversation keeps that conversation as row one
    against a higher-scoring vector row.
-3. Non-literal query: the vector ranking is returned as it stands.
+3. Non-literal query: the vector ranking leads, and the keyword top conversation
+   sits no lower than row two.
 4. Partial index: below `SEMANTIC_MIN_COVERAGE`, a non-literal query returns every
    keyword row ahead of every meaning row.
 5. Short query: a query under `SEMANTIC_LITERAL_MIN_CHARS` characters that occurs in
-   the keyword top conversation returns the vector ranking.
+   the keyword top conversation is routed as non-literal: row one is the vector
+   ranking's and that conversation is row two.
+6. Private rows: an incognito or temporary keyword top moves no visible row.
 
 ### 7.4 Result rows
 
@@ -316,22 +329,27 @@ makes better. The operator control is a config key, `session.semantic_search`.
 
 | Surface | Change | Checked against |
 |---|---|---|
-| Older Sessions (sidebar) | A `"meaning"` row shows the chunk as subtitle and a "Related" label; no highlight, since `substringIndices` finds no query run in it | `HistoryPane.tsx`, backend order kept during search |
-| Command palette | Same subtitle and label | `sessionsProvider.ts` sorts title fuzzy matches above backend order. Measured: 0 of 57 paraphrase queries subsequence-match any of 638 titles, so the bias does not reorder meaning rows |
+| Sidebar search lane | A `"meaning"` row's "Related" chip leads its passage on the row's one status line; no highlight, since the passage need not hold the query | `searchHits.tsx` (`SearchHitTail`, `RelatedLabel`) |
+| Older Sessions (sidebar) | The row keeps its two lines: the chip sits on the agent line after the agent name, and the passage is in the chip's tooltip and its screen-reader text. A subtitle would add a third line to every meaning row | `HistoryPane.tsx`; `session-row-fixed-height` in `website/AUTOSDE.yaml`; backend order kept during search |
+| Command palette | The chip beside the title; the passage is the subtitle, without a highlight | `sessionsProvider.ts` sets `Result.badge`, `CommandPalette.tsx` draws it. `sessionsProvider.ts` sorts title fuzzy matches above backend order. Measured: 0 of 57 paraphrase queries subsequence-match any of 638 titles, so the bias does not reorder meaning rows |
+| Command bar, Search Sessions view | The chip leads the passage on the subtitle line | `commandBar/CommandBarOverlaySlot.tsx` |
 | `search_chat_history` | Each line names its match kind; the snippet is the chunk. Tool text: describe the thread in your own words, or give its identifier; a "meaning" snippet need not contain your words | `mcp_tools/sessions.py`; today a meaning hit would print a snippet marked around a stopword (3.2) |
-| Channel picker | Same rows; a text marker on meaning rows | `messaging/session_resume.py` |
-| Federated search | Local meaning rows interleave by rank with peer rows; a peer row without `match` reads as `"text"` | `api_instances_search_sessions` interleaves by rank, so no scores are compared across sources |
+| Channel picker | Same rows; a meaning row's button starts `Related: ` | `messaging/session_resume.py` (`RELATED_MARKER`) |
+| Federated search | Local meaning rows interleave by rank with peer rows; a peer row without `match` reads as `"text"`. The reply carries this machine's `semantic: {complete: false, scope: "local"}` while its own index is incomplete; a peer's value is not carried | `api_instances_search_sessions` interleaves by rank, so no scores are compared across sources |
 
 ### 8.3 Partial index
 
-During the first build the leg answers from what is indexed. The result carries the
-coverage through the `SearchRows` type #23603 adds, as `semantic: {indexed,
-eligible}`, and every surface that shows #23603's scan note adds "Meaning search
-covers N of M sessions so far" until they are equal. A reader then knows a missing
-hit can still arrive.
+During the first build the leg answers from what is indexed. The result carries
+`semantic: {complete}` on the `SearchRows` type #23603 adds: whether every visible
+session in the scan window is embedded. It carries no count. Beside the scan note's
+window size, a count of the window's visible sessions would show how many private
+sessions the window holds. While `complete` is false, every surface that shows
+#23603's scan note adds "Meaning search is still indexing some sessions." A reader
+then knows a missing hit can still arrive.
 
-The first build takes days (section 6.5), so the route also reads coverage. While
-`indexed / eligible` is below `SEMANTIC_MIN_COVERAGE`, a non-literal query returns
+The first build takes days (section 6.5), so the route also reads coverage. While the
+share of the window's visible sessions that are embedded is below
+`SEMANTIC_MIN_COVERAGE`, a non-literal query returns
 the keyword rows first and the meaning rows after them, so a half-built index never
 displaces a keyword result. At or above it, section 7.3 applies as written. The value
 0.9 is a starting value; phase 3's harness run reports recall at
@@ -444,18 +462,18 @@ came from, so the store gets the FTS index's deletion and privacy contract.
   checkpoints the WAL with TRUNCATE and reads the checkpoint's verdict, as
   `SessionSearchIndex.drop` does. The store has no FTS tables, so zeroed pages and a
   truncated WAL are the whole erasure.
-- Resident matrix: the drop removes the session's rows from the loaded matrix, so a
-  deleted session never ranks once the delete returns. A session whose file is gone
-  is dropped by the indexer, as the FTS indexer does.
-- Counts: the coverage note follows the `SearchRows` contract from #23603.
-  `semantic.eligible` is the same visible count as `SearchRows.eligible`, and
-  `semantic.indexed` counts the visible sessions in the current session list whose
-  chunks are all embedded. Neither count includes incognito or temporary sessions, and
-  neither depends on how many of them the store, the window or the build queue
-  holds, so `eligible` minus `indexed` counts only visible sessions still pending. A
-  search scoped by `keys` alone reports no semantic coverage, and a `title:` search
-  counts visible title matches, as `SearchRows` does. The bulk build's progress and
-  pending counts in logs and status follow the same rule.
+- Resident matrix: every meaning row passes the same `_result_rows` gates as a
+  keyword row, so a deleted, private or foreign session never ranks whatever the
+  loaded matrix still holds, and the matrix is rebuilt once the store's revision
+  moves. A session whose file is gone is dropped by the indexer, as the FTS indexer
+  does.
+- Counts: the coverage note follows the `SearchRows` contract from #23603 and reports
+  no count. `semantic.complete` says whether every visible session in the scan window
+  is embedded; incognito and temporary sessions are never judged, so a full window
+  that holds private sessions gives the same value and note as one without them. A
+  search scoped by `keys` alone, and a `title:` search, which skips the leg, report no
+  semantic coverage. The bulk build's progress and pending counts in logs and status
+  follow the same rule.
 - Embedding runs on the local model, so no transcript text leaves the host.
 
 Pinned by a test: seed a session with a unique chunk, delete it, then assert that no
