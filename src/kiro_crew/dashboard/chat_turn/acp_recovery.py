@@ -312,8 +312,16 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     # single-tenant runtime, which is every runtime at cap 1 with no
     # sub-agent on it, takes the first branch.
     _own_fault = runtime_death.caused_by_this_session(client)
+    # A Stop that already resolved to idle is invisible to the suppress
+    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
+    # only this gate can see it (the same pairing as _on_acp_session_not_found).
+    _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _own_fault:
-        slot._acp_pipe_death_retries += 1
+        # A death during the person's Stop (a hard Stop is what kills the
+        # runtime) is not charged: the turn ends here unreplayed and never
+        # lands, so no landed reset would hand the charge back.
+        if not _stopped:
+            slot._acp_pipe_death_retries += 1
     else:
         runtime_death.note_shared_death(slot.key)
     # Both counts run side by side and the limit is tested against whichever
@@ -326,10 +334,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             slot.key,
             _death_attempts,
         )
-    # A Stop that already resolved to idle is invisible to the suppress
-    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
-    # only this gate can see it (the same pairing as _on_acp_session_not_found).
-    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+    if _stopped:
         pass
     elif (
         _prompt_depth == 0
@@ -441,6 +446,8 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
     # conversation is occupied, so the pre-existing "start a new chat"
     # verdict is the correct one and stays unchanged.
     _own_fault = True
+    # A Stop in flight or already resolved: see the same gate in _on_process_died.
+    _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _is_pipe_death:
         # The pipe death that arrives as a plain AcpError is the same
         # mid-answer death the typed arm handles: the reloaded native
@@ -456,7 +463,9 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         # unchanged.
         _own_fault = runtime_death.caused_by_this_session(client)
         if _own_fault:
-            slot._acp_pipe_death_retries += 1
+            # Not charged during a Stop, as in _on_process_died.
+            if not _stopped:
+                slot._acp_pipe_death_retries += 1
         else:
             runtime_death.note_shared_death(slot.key)
         _exhausted = (
@@ -472,8 +481,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         _status = gn.GATEWAY_SESSION_BUSY_RETRYING_TEXT
         turn._status = _status
         _retry_notice = gn.GATEWAY_NOTICE_SESSION_BUSY_RETRYING
-    # Resolved Stop: see the same gate in _on_process_died.
-    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+    if _stopped:
         pass
     elif _exhausted:
         logger.info("Retry budget exhausted for slot %s (own_fault=%s)", slot.key, _own_fault)
