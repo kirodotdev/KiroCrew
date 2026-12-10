@@ -63,6 +63,24 @@ def _die(msg: str) -> NoReturn:
 
 
 @contextlib.contextmanager
+def _stdout_to_stderr() -> Iterator[None]:
+    """Re-print on stderr whatever the block prints on stdout, for a ``--json`` verb.
+
+    The delete path a verb runs in-process (``stop_pod`` -> ``cleanup_home``) prints
+    its diagnostics to stdout; interleaved with the verb's one JSON document they
+    would corrupt it. They stay visible on stderr, never parsed, and nothing is
+    dropped, also when the block raises.
+    """
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            yield
+    finally:
+        if buf.getvalue():
+            print(buf.getvalue(), file=sys.stderr, end="")
+
+
+@contextlib.contextmanager
 def _provision_lock(cfg: PodConfig, name: str) -> Iterator[None]:
     """Exclude overlapping builds without holding the pod's lifecycle mutex."""
     cfg.pods_dir.mkdir(parents=True, exist_ok=True)
@@ -1299,15 +1317,8 @@ def _prune(cfg: PodConfig, args: argparse.Namespace) -> None:
             results.append({"name": name, "status": "would-reclaim", "detail": ""})
             continue
         if args.json:
-            # The delete path underneath (stop_pod -> cleanup_home) prints its
-            # diagnostics to stdout; interleaved with the machine output they
-            # would corrupt the JSON document. Reroute them to stderr — kept
-            # visible, never parsed.
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with _stdout_to_stderr():
                 row = _prune_one(cfg, name)
-            if buf.getvalue():
-                print(buf.getvalue(), file=sys.stderr, end="")
             results.append(row)
         else:
             results.append(_prune_one(cfg, name))

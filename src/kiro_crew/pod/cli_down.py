@@ -29,6 +29,7 @@ for success. The text form reads and prints what it always has.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -168,7 +169,11 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
         had_home = cfg.home_dir(name).exists()
         if report is not None:
             report.was_up, report.had_home = was_up, had_home
-        cp = rt.stop_pod(cfg, name)
+        # The teardown prints its diagnostics to stdout, which `--json` keeps for the
+        # one object.
+        quiet = _facade()._stdout_to_stderr() if report is not None else contextlib.nullcontext()
+        with quiet:
+            cp = rt.stop_pod(cfg, name)
         # A nonzero stop means the pod may still be live, or its HOME survived —
         # don't claim success or delete the env file. Gated on there being
         # something at stake: an inactive Linux name with no HOME left behind has

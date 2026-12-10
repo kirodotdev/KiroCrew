@@ -13626,7 +13626,9 @@ unchanged. Pinned by `test/test_pod_read_json.py`, `test/test_pod_orphans.py` an
 Level 76 adds what an app that removes a worktree after stopping its pod needs to act on
 the stop, and two facts its pod list read privately. `pod down <name> --json` prints one
 object, `{name, outcome, pin, checkout, was_up, had_home, refused, error}`, every key
-always present (`pod/cli_down.py`, `DownReport`). `outcome` is `stopped` (the pod was
+always present (`pod/cli_down.py`, `DownReport`), and nothing else on stdout: the
+teardown's own diagnostics go to stderr (`pod/cli.py` `_stdout_to_stderr`, which
+`pod prune --json` uses too). `outcome` is `stopped` (the pod was
 running; it is stopped, its home deleted and verified gone, its pin cleared),
 `reclaimed` (nothing ran under the name; the home it left, if `had_home`, is deleted and
 verified gone, and the pin cleared), `handed_over` (the stop finished, but a writer that

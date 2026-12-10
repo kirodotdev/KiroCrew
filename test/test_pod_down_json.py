@@ -50,10 +50,11 @@ def plane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
 
 
 class _Stop:
-    """What ``stop_pod`` answers, set per test."""
+    """What ``stop_pod`` answers, and what it prints on stdout first, set per test."""
 
     def __init__(self) -> None:
         self.result = _cp()
+        self.prints = ""
 
 
 @pytest.fixture
@@ -86,6 +87,8 @@ def events(monkeypatch: pytest.MonkeyPatch, stop: _Stop) -> list[object]:
 
     def _stop(cfg: PodConfig, name: str) -> object:
         seen.append("stop")
+        if stop.prints:
+            print(stop.prints)
         return stop.result
 
     monkeypatch.setattr(rt, "pod_name_mutex", _mutex)
@@ -116,12 +119,15 @@ def _down(
     pod_cli._VERBS["down"](cfg, args)
 
 
-def _document(capsys: pytest.CaptureFixture) -> dict:
-    out = capsys.readouterr().out
+def _document_of(out: str) -> dict:
     assert out.count("\n") == 1, f"one object on one line, got {out!r}"
     doc = json.loads(out)
     assert set(doc) == _KEYS
     return doc
+
+
+def _document(capsys: pytest.CaptureFixture) -> dict:
+    return _document_of(capsys.readouterr().out)
 
 
 def _exit_code(run) -> int:
@@ -241,6 +247,58 @@ class TestOutcomes:
         stop.result = _cp(returncode=3)
         assert _exit_code(lambda: _down(plane, events)) == 1
         assert json.loads(capsys.readouterr().out)["error"] == "stop rc=3"
+
+
+class TestTheTeardownsOwnOutput:
+    """``stop_pod`` and ``cleanup_home`` print diagnostics to stdout. Under ``--json``
+    they go to stderr, kept and never parsed, so stdout is the one object whatever the
+    teardown printed; the text form prints them where it always has."""
+
+    _NOISE = "pod cleanup did not fully remove /x: still present"
+
+    @pytest.mark.parametrize(
+        ("result", "code", "outcome"),
+        [(_cp(returncode=1, stderr="teardown incomplete"), 1, cli_down.FAILED), (_cp(), 0, None)],
+        ids=["failed", "stopped"],
+    )
+    def test_json_keeps_stdout_for_the_object(
+        self,
+        plane: PodConfig,
+        stop: _Stop,
+        events: list[object],
+        capsys,
+        result: object,
+        code: int,
+        outcome: str | None,
+    ) -> None:
+        stop.prints, stop.result = self._NOISE, result
+        assert _exit_code(lambda: _down(plane, events)) == code
+        captured = capsys.readouterr()
+        doc = _document_of(captured.out)
+        assert doc["outcome"] == (outcome or cli_down.STOPPED)
+        assert self._NOISE in captured.err
+
+    def test_a_stop_that_raises_still_shows_what_it_printed(
+        self, plane: PodConfig, monkeypatch: pytest.MonkeyPatch, events: list[object], capsys
+    ) -> None:
+        def _stop(cfg: PodConfig, name: str) -> object:
+            print(self._NOISE)
+            raise rt.PodError("the user manager did not answer")
+
+        monkeypatch.setattr(rt, "stop_pod", _stop)
+        with pytest.raises(rt.PodError):
+            _down(plane, events)
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert self._NOISE in captured.err
+
+    def test_the_text_form_prints_them_on_stdout(
+        self, plane: PodConfig, stop: _Stop, events: list[object], capsys
+    ) -> None:
+        stop.prints = self._NOISE
+        _down(plane, events, json_out=False)
+        out = capsys.readouterr().out
+        assert out.startswith(self._NOISE + "\n") and "stopped" in out
 
 
 class TestTheLinuxNoOpStop:

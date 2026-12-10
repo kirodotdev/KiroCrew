@@ -315,7 +315,8 @@ from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the
 printed nothing for, or when the query fails. Without `--usage` nothing is asked.
 
 `pod down --json` prints one `{name, outcome, pin, checkout, was_up, had_home, refused,
-error}` object for a program that acts after the stop. `outcome` is `stopped` (it ran;
+error}` object for a program that acts after the stop, and nothing else on stdout (the
+teardown's own diagnostics go to stderr). `outcome` is `stopped` (it ran;
 now stopped, its HOME verified gone, its pin cleared), `reclaimed` (nothing ran; the HOME
 it left, if any, verified gone and the pin cleared), `handed_over` (a new pod claimed the
 name mid-teardown, so its state was left alone) or `failed` (a guard refused, `refused`
