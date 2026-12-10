@@ -4452,10 +4452,27 @@ On a KAS chat a person drives from the dashboard, the picker can also offer
 `POST /api/chat/slots/{slot}/approve-for-me`), where the engine judges each call
 (see [security.md](security.md), "KAS approve-for-me"). It is no rung of the
 trust ladder and not in `KNOWN_APPROVAL_MODES`; it has a verdict of its own
-(`approval_mode_policy.APPROVE_FOR_ME_MODE`) that is denied by default. Only an
-installed `approval_modes` rule whose `allow` list names `approve_for_me`, in
-either tier of a composed rule, permits it; allowing `trust`, or a deny-mode
-rule that leaves it out, does not, and a rule that cannot be read denies it.
+(`approval_mode_policy.APPROVE_FOR_ME_MODE`), and its default follows the
+edition (`edition.is_lts()`, fixed at build time; no config key changes it).
+Every build not stamped LTS reports `oss`, source checkouts and downstream
+builds of this core included, and gets the `oss` column on purpose
+([decision](../../decisions/2026-12-08-approve-for-me-is-on-by-default-where-no-approval-modes-rule-refuses-it.md)):
+
+| Installed `approval_modes` rule | `oss` | `lts` |
+|---|---|---|
+| none (no policy, or a policy with no `approval_modes` rule) | permitted | denied |
+| `allow` list names `approve_for_me` | permitted | permitted |
+| `allow` list omits it (even if it allows `trust`) | denied | denied |
+| deny-mode rule that names it | denied | denied |
+| deny-mode rule that leaves it out | permitted | denied |
+| cannot be read | denied | denied |
+
+On `oss` the rule answers it as it answers any mode (`_query_level`), so a
+composed rule is still the AND of its tiers and a lower tier can only take it
+away. On `lts` only an `allow` list that names it, in either tier of a composed
+rule, opts in, and the whole composed rule must still permit it. An `lts`
+build's installed ceiling always carries the baseline `approval_modes` row,
+whose `allow` list omits it, so it stays off until a deployer lists it.
 
 **The scope governs `trust_reads`, `trust` and `yolo`; `normal` is the floor**
 ([RFC D9](../../request-for-change/rfc-crew-lts-edition.md)). The KGL term is

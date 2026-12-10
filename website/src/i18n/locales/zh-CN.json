@@ -8841,6 +8841,7 @@
       "no_matching_apps": "无匹配的应用",
       "not_installed_from_apps_your_local_source_code_w": "并非通过“应用”安装 — 不会影响你的本地源代码。",
       "removing": "正在移除…",
+      "recently_updated": "最近更新",
       "search_apps": "搜索应用",
       "search_library": "搜索库",
       "skill_other": "{{count}} 个技能",
