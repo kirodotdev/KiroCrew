@@ -208,6 +208,55 @@ class TestBuildSeatbeltProfile:
         for d in _STRICT_DIRS:
             assert os.path.join(home, d) in profile
 
+    @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
+    def test_the_folder_above_a_masked_tree_cannot_be_renamed(self, level, monkeypatch, tmp_path):
+        """``~/.config``, the folder above the masked ``gcloud`` tree, takes a write guard."""
+        home = tmp_path / "home"
+        (home / ".config").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(level)
+
+        assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
+    def test_a_missing_parent_is_not_guarded(self, monkeypatch, tmp_path):
+        """A parent that does not exist yet stays creatable by the child."""
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile("standard")
+
+        assert f'(deny file-write* (literal "{home / ".config"}"))' not in profile
+
+    def test_a_lifted_tree_leaves_its_parent_renameable(self, monkeypatch, tmp_path):
+        """A tree the spawn lifts has no read deny, so its parent takes no rename guard."""
+        home = tmp_path / "home"
+        (home / ".config" / "gcloud").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(
+            "standard", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
+        )
+
+        assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
+        assert f'(deny file-write* (literal "{home / ".config"}"))' not in profile
+
+    def test_a_hidden_sibling_keeps_the_shared_parent_guarded(self, monkeypatch, tmp_path):
+        """``~/.config`` stays guarded while ``gh`` beside a lifted ``gcloud`` is hidden."""
+        home = tmp_path / "home"
+        (home / ".config" / "gcloud").mkdir(parents=True)
+        (home / ".config" / "gh").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(
+            "strict", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
+        )
+
+        assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
+        assert f'(deny file-read* (subpath "{home / ".config" / "gh"}"))' in profile
+        assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
     def test_strict_denies_ssh_write(self):
         profile = _build_seatbelt_profile("strict")
         assert "(deny file-write*" in profile
