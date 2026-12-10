@@ -11190,6 +11190,19 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   shipped command byte for byte. `GET /api/kiro-hooks` applies the same swap
   to the shipped hooks before tagging rows, so the Hooks page labels the
   Windows form "bundled"
+- Where Crew fires spec hooks itself (KAS and the other members of
+  `ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS`), the bundled audit hook starts no
+  process: `crew_fired_spec_hooks` sets the in-memory `ScriptHook.bundled_audit`
+  on the spec hook that is the bundled entry at the bundled entry's own event and
+  position (`shell_audit_record.bundled_audit_hook_ids`), and `run_script_hook`,
+  after the same governance and deny-list checks, appends that hook's record from
+  the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
+  the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
+  by the hook's own timeout; a symlink, a FIFO or a second hard link at the name is
+  refused, so a person who points `audit.log` elsewhere with a symlink gets a warned
+  failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
+  `kiro_hooks` or any other slot still runs as a sandboxed hook, and kiro-cli,
+  which runs the spec's hooks itself, is unchanged
 - User hooks are appended per event type after bundled hooks
 - Deduped by `(command, matcher)` tuple — same hook won't fire twice. `command` is the form written into the spec: the validated path, shell-quoted on POSIX because kiro-cli runs it through `$SHELL -c`; on Windows as is, or, for a path with a space, as `<System32>\cmd.exe /d /c "<path>"`, the one form kiro-cli's `cmd.exe` (engine v3) and PowerShell (v2) and Crew's own `%ComSpec% /c` all run as one program (`_spec_hook_command`). `_spec_hook_script` reads the absolute path of an existing file back out of a spec copy in exactly that form, so a `~/.kiro/hooks/*.json` hook or a Hooks-page hook naming that script by exactly its path still counts as the same hook (`merge_user_hook_files` on KAS, and the prompt-event skip in `ScriptHookStore.fire` wherever Crew fires spec hooks)
 - Malformed entries (missing `command`, non-dict, non-list) are skipped with warning
