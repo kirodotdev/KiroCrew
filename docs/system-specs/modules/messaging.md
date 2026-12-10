@@ -7199,6 +7199,11 @@ text=...)` check runs after callback admission and receives the text only when
 that parser reads it as `stop`, so a bare `/stop` keeps the pure-cancel exemption
 on a channel governance has denied.
 
+iMessage never steers into a compaction, whose prompt answers nothing a steer could
+join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep the key
+in `_compacting` until they end, and `compaction_in_flight` reports Crew's automatic
+compaction; while either holds the key, a message gets the resend reply.
+
 **Topology: v1 requires the gateway to run ON the Messages host,** and refuses
 to start elsewhere. A gateway running remotely could point `cli_path` at a
 transparent stdio wrapper and would appear to work — it can read chats and
