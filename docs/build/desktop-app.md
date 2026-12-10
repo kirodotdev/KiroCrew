@@ -2336,8 +2336,9 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `KIROCREW_DESKTOP_GATEWAY=1` is how a gateway knows the desktop app hosts it:
   `gateway-supervisor.js` sets it on the gateway child it spawns (and the
   Windows smoke script sets it for the same reason), the gateway's boot-time
-  apply and the signed-out LTS sign-in refusal
-  (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`) both read it. It is not a user
+  apply and the LTS sign-in screen (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`:
+  shown in the app's window, then exit 79 so the app starts the gateway
+  again) both read it. It is not a user
   setting; do not export it by hand, because a gateway that carries it applies
   nothing at boot and waits for the app.
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the

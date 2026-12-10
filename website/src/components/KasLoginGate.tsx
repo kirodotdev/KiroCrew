@@ -1263,18 +1263,21 @@ export default function KasLoginGate({
   children,
   organisationOnly = false,
   onSkip,
+  startInReauth,
 }: {
   children?: ReactNode
   /** Offer only Company SSO: an enterprise gateway accepts no other sign-in. */
   organisationOnly?: boolean
   /** Offer a Skip under the chooser, which calls this instead of signing in. */
   onSkip?: () => void
+  /** Show the choices over a stored sign-in too: one that has lapsed. */
+  startInReauth?: boolean
 }) {
   return (
     <ChromeContext.Provider value="gate">
       <OrganisationOnlyContext.Provider value={organisationOnly}>
         <SkipContext.Provider value={onSkip}>
-          <KasLoginFlow>{children}</KasLoginFlow>
+          <KasLoginFlow startInReauth={startInReauth}>{children}</KasLoginFlow>
         </SkipContext.Provider>
       </OrganisationOnlyContext.Provider>
     </ChromeContext.Provider>

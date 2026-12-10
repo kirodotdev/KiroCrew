@@ -124,8 +124,10 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
-def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
-    """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
+def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException | None) -> None:
+    """Show the sign-in screen when nobody is signed in or the sign-in has lapsed.
+
+    *exc* is the gateway boot failure, or ``None`` when the boot passed.
 
     Returns, having done nothing, for any other failure and in an ``oss`` build.
     Otherwise it exits: 0 once a sign-in landed (start again to load the rules),
@@ -181,6 +183,21 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
         )
     finally:
         lock.release()
+
+
+def _sign_in_after_refusal(args: argparse.Namespace, refused: SystemExit | None) -> None:
+    """After a gateway its own sign-in check *refused*, the sign-in screen if it applies.
+
+    An LTS gateway whose rules loaded (from the cache, say) can still be refused
+    by its sign-in check before the bind (``lts_boot.SignInRefused``). Called once
+    the gateway has unwound and released its lock: nobody signed in or a lapsed
+    sign-in gets the sign-in screen, which exits; any other refusal is re-raised.
+    Returns when nothing was refused.
+    """
+    if refused is None:
+        return
+    _serve_sign_in_first(args, None)
+    raise refused
 
 
 def _restart_args(args: argparse.Namespace) -> tuple[str, ...]:
@@ -1047,6 +1064,9 @@ def main() -> None:
             # the supervisor stand down. Every other refusal is one a later
             # attempt may find cleared, so it keeps the restartable exit 1.
             sys.exit(LIVE_HOLDER_EXIT_CODE if exc.live_holder else 1)
+        from kiro_crew.lts_boot import SignInRefused
+
+        sign_in_refused: SignInRefused | None = None
         try:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
@@ -1055,8 +1075,12 @@ def main() -> None:
                 logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
+        except SignInRefused as refused:
+            sign_in_refused = refused
         finally:
             _gw_lock.release()
+        # Once the lock is released: the sign-in screen takes its own.
+        _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
         _lazy_command("_setup")(
             agent_only=getattr(args, "agent_only", False),
