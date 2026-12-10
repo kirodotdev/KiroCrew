@@ -66,10 +66,22 @@ export function useChatFileDrop(
       if (outsideEnter && outsideEnter !== claimedEnterRef.current) reset()
       outsideEnter = null
     }
+    // When the element the drag last entered is removed and the next update
+    // leaves the window, the browser sends that dragleave to the detached
+    // element, whose event path no longer reaches the window. A listener on
+    // the element itself still hears it.
+    const onDetachedDragLeave = (event: Event) => {
+      if (event.target instanceof Node && !event.target.isConnected) onWindowDragLeave(event as DragEvent)
+    }
+    const watchLastEnter = (target: EventTarget | null) => {
+      lastEnter?.removeEventListener('dragleave', onDetachedDragLeave)
+      lastEnter = target
+      lastEnter?.addEventListener('dragleave', onDetachedDragLeave)
+    }
     const onWindowDragEnter = (event: DragEvent) => {
       settleOutsideEnter()
       previousDragEvent = event
-      lastEnter = event.target
+      watchLastEnter(event.target)
       const dropTarget = dropTargetRef.current
       if (dropTarget && event.target instanceof Node && !dropTarget.contains(event.target)) outsideEnter = event
     }
@@ -114,6 +126,7 @@ export function useChatFileDrop(
     window.addEventListener('dragover', onWindowDragOver, true)
     window.addEventListener('dragleave', onWindowDragLeave, true)
     return () => {
+      watchLastEnter(null)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('dragend', onDragEnd, true)
       window.removeEventListener('drop', onWindowDrop, true)

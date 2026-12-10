@@ -147,6 +147,18 @@ function dragAcrossRemovedRow() {
   fireDrag('dragOver', target)
 }
 
+/** The drag enters the row, then the row unmounts with no update in between,
+ *  so the browser still holds the detached row as the element under the drag. */
+function dragOntoRowThenRemoveIt(): Element {
+  const row = screen.getByTestId('nested-child')
+  nextStep()
+  fireDrag('dragEnter', row)
+  fireDrag('dragOver', row)
+  fireEvent.click(screen.getByRole('button', { name: 'remove row' }))
+  expect(row.isConnected).toBe(false)
+  return row
+}
+
 /** One step of a crossing inside the page as Blink sends it: the dragenter on
  *  the new element, then the dragleave on the old one naming the new one. */
 function cross(from: Element, to: Element) {
@@ -218,6 +230,79 @@ describe('ChatDropOverlay', () => {
     fireDrag('dragOver', screen.getByTestId('drop-target'))
     await settle()
     expect(dragActive()).toBe(true)
+  })
+
+  it('ends a drag whose row unmounted under it when the next update leaves the window', async () => {
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} />)
+    const row = dragOntoRowThenRemoveIt()
+    expect(dragActive()).toBe(true)
+
+    // Blink sends the exit's dragleave to the row it still holds, now detached.
+    dragOutOfWindow(row)
+    await settle()
+    expect(dragActive()).toBe(false)
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a drag whose row unmounted under it when the next update enters the pane', async () => {
+    render(<UnmountingRowHarness />)
+    const row = dragOntoRowThenRemoveIt()
+
+    const composer = screen.getByTestId('composer')
+    nextStep()
+    fireDrag('dragEnter', composer)
+    fireDrag('dragLeave', row, { relatedTarget: composer })
+    fireDrag('dragOver', composer)
+    await settle()
+    expect(dragActive()).toBe(true)
+  })
+
+  it('ends a WebKit drag whose row unmounted under it when the next update enters the pane and then leaves', async () => {
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} />)
+    const row = dragOntoRowThenRemoveIt()
+
+    const composer = screen.getByTestId('composer')
+    crossAsWebKit(row, composer)
+    await settle()
+    expect(dragActive()).toBe(true)
+    dragOutOfWindow(composer)
+    await settle()
+    expect(dragActive()).toBe(false)
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts a drop on the pane after the row under the drag unmounted', async () => {
+    const onDrop = vi.fn()
+    render(<UnmountingRowHarness onDrop={onDrop} />)
+    dragOntoRowThenRemoveIt()
+
+    nextStep()
+    fireEvent.drop(screen.getByTestId('drop-target'), { dataTransfer: fileTransfer() })
+    await settle()
+    expect(onDrop).toHaveBeenCalledTimes(1)
+    expect(dragActive()).toBe(false)
+  })
+
+  it('accepts the next drag after an Escape-cancelled drag lost the row under it and left the window', async () => {
+    const onDrop = vi.fn()
+    render(<UnmountingRowHarness onDrop={onDrop} />)
+    const row = dragOntoRowThenRemoveIt()
+    pressEscape()
+    expect(dragActive()).toBe(false)
+
+    dragOutOfWindow(row)
+    await settle()
+    nextStep()
+    const target = screen.getByTestId('drop-target')
+    fireDrag('dragEnter', target)
+    fireDrag('dragOver', target)
+    expect(dragActive()).toBe(true)
+    fireEvent.drop(target, { dataTransfer: fileTransfer() })
+    expect(onDrop).toHaveBeenCalledTimes(1)
   })
 
   it('hides the overlay once a drag that lost its row moves off the pane', async () => {
