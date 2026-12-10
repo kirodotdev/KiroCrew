@@ -97,14 +97,17 @@ backend:
 	    echo "  → recreating $(VENV) (existing tree is group/world-writable)"; rm -rf $(VENV); fi; \
 	  test -x $(VENV)/bin/python || { $(TIGHT_UMASK) && "$$PY" -m venv $(VENV); }
 	$(TIGHT_UMASK) && $(PIP) install --upgrade pip setuptools wheel
-	# --prefer-binary: on hosts below the modern manylinux baseline (e.g. Amazon
-	# Linux 2, glibc 2.26) the newest release of a compiled dep may ship only a
-	# manylinux_2_28 wheel + an sdist. Without this flag pip picks the newest
-	# version and builds the sdist from source, which fails (no toolchain / old
-	# GCC / missing -dev headers). --prefer-binary makes pip take an older
-	# prebuilt wheel instead. No-op where the newest deps already have a usable
-	# wheel (macOS, AL2023).
-	$(TIGHT_UMASK) && KIROCREW_SKIP_FRONTEND=1 $(PIP) install --prefer-binary -e ".[dev]"
+	# Dependencies from prebuilt wheels only, as in install.sh. On hosts below the
+	# modern manylinux baseline (e.g. Amazon Linux 2, glibc 2.26) the newest
+	# release of a compiled dep may ship only a manylinux_2_28 wheel + an sdist,
+	# and building that sdist fails (old GCC, missing -dev headers).
+	# --prefer-binary is not enough: it keeps the newest release of a pure-Python
+	# parent and then builds the compiled dep that release requires (pdfplumber
+	# 0.11.11 needs Pillow>=13, which has no glibc 2.26 wheel). --only-binary
+	# makes pip step the parent back too. The local tree is still built. No-op
+	# where the newest deps already have a usable wheel (macOS, AL2023).
+	# KIROCREW_ALLOW_SOURCE_BUILDS=1 lets pip compile on a host with the toolchain.
+	$(TIGHT_UMASK) && KIROCREW_SKIP_FRONTEND=1 $(PIP) install $(if $(filter 1,$(KIROCREW_ALLOW_SOURCE_BUILDS)),--prefer-binary,--only-binary :all:) -e ".[dev]"
 	# CI parity: also install the PEP 735 dev dependency-group (pins
 	# jsonschema so the config-validation guard tests actually run).
 	# `dev-base` always; the rest of `dev` (usearch) only from prebuilt wheels.

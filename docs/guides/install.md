@@ -413,7 +413,11 @@ venv puts its executables in `.venv\Scripts\`, and the macOS-only
    package the `website/` install never reaches, and `npm test` in `website/`
    needs it.
 2. **`backend`**: creates `.venv` and runs an editable install with the `dev`
-   extra (`pip install -e ".[dev]"`).
+   extra (`pip install --only-binary :all: -e ".[dev]"`). Dependencies come
+   from prebuilt wheels only, as in `install.sh`, so an older host (Amazon
+   Linux 2) gets the newest releases that have a wheel for it instead of a
+   source build. `KIROCREW_ALLOW_SOURCE_BUILDS=1 make build` lets pip compile
+   instead, on a host with a toolchain and the `-dev` headers.
 3. **stage**: `.venv/bin/python -m kiro_crew.frontend stage .` makes
    `website/dist` the served `src/kiro_crew/static/dist`: a link to
    `website/dist`, or for an edition a link to a fresh private copy. It waits at
@@ -458,8 +462,11 @@ The equivalent by hand:
 git clone https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
-pip install -e ".[dev]"      # contributor tooling, matching `make backend`
+pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`
 ```
+
+Drop `--only-binary :all:` to let pip compile a dependency on a host with a
+toolchain, as `KIROCREW_ALLOW_SOURCE_BUILDS=1` does for `make backend`.
 
 ### c. Self-contained pip wheel
 
