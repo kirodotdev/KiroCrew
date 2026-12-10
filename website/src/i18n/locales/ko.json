@@ -13042,7 +13042,7 @@
         "folder_conductor": "폴더 지휘자",
         "folder_conductor_desc": "폴더의 다른 채팅을 시작한 채팅을 conductor 태그와 함께 그 폴더 맨 위로 옮깁니다.",
         "kas_workflows": "Kiro Agent Server가 구성된 경우 Kiro Workflows 사용",
-        "kas_workflows_desc": "Kiro Workflows를 켜니다. Workflows 탭, Task Runner, 채팅에서 시작한 워크플로, 부팅 시 중단된 실행 복구가 대상입니다. 기기별이 아니라 이 게이트웨이에 저장되며, 각 채팅은 다음 세션을 시작할 때 적용합니다.",
+        "kas_workflows_desc": "Kiro Workflows를 켭니다. Workflows 탭, Task Runner, 채팅에서 시작한 워크플로, 부팅 시 중단된 실행 복구가 대상입니다. 기기별이 아니라 이 게이트웨이에 저장되며, 각 채팅은 다음 세션을 시작할 때 적용합니다.",
         "kas_workflows_desc_summary": "대시보드 채팅에서 Kiro Agent 자체 워크플로를 실행합니다.",
         "kas_workflows_off_backend": "대시보드 채팅에서 Kiro Agent 자체 워크플로를 실행합니다. 에이전트 백엔드가 Kiro Agent가 되기 전까지는 아무 효과가 없습니다.",
         "kas_workflows_failed": "이 설정을 저장하지 못했습니다.",
