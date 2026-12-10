@@ -17,8 +17,9 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks, the write-side sensitive-path gate, the ``aws`` CLI's location and the classes its
-AWS CLI and artifact library seams raise) otherwise looks
+asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
+AWS CLI and artifact library seams raise, and a thread pool of its own whose ``submit``
+never waits on a thread start) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -44,7 +45,8 @@ owner-only or lock-file helper only decides how a file the app could create anyw
 born, a tier, policy or settings read only answers, an MCP server serves only the
 app's own handlers, the sealed record read answers only for the app the gateway named, a
 venv check only answers about the venv the caller names, an exception class only names
-what a context seam already raises, and an audit row is attributed to the app the gateway
+what a context seam already raises, a thread pool runs only the caller's own callables
+in the caller's own process, and an audit row is attributed to the app the gateway
 named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
@@ -162,6 +164,7 @@ if TYPE_CHECKING:
         open_file_no_reparse,
         rename_noreplace,
     )
+    from kiro_crew.apps.backend_sdk.pools import blocking_pool  # noqa: F401
     from kiro_crew.apps.backend_sdk.process import (  # noqa: F401
         IS_LINUX,
         IS_MACOS,
@@ -303,6 +306,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RENAME_NOREPLACE_AVAILABLE": "pinned_leaf",
     "open_file_no_reparse": "pinned_leaf",
     "rename_noreplace": "pinned_leaf",
+    "blocking_pool": "pools",
     "IS_LINUX": "process",
     "IS_MACOS": "process",
     "IS_POSIX": "process",
@@ -454,6 +458,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "ArtifactNotFoundError": 61,
     "ArtifactValidationError": 61,
     "copy_file_nofollow": 62,
+    "blocking_pool": 68,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

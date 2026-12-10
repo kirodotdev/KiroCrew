@@ -73,8 +73,9 @@ _ELIDED_VENDOR_PREFIXES = frozenset(
 LITERAL_MAX = 512
 # An unquoted literal ends at a blank, a separator another field starts after, or a quote.
 _LITERAL_STOPS = frozenset(" \t\r\n;&,\"'")
-# Later on a line it also ends at a closing bracket (``{user=x, password=...}``).
-_INLINE_STOPS = _LITERAL_STOPS | frozenset("]}")
+# Later on a line, other than after ``;``, it also ends at a closing bracket
+# (``{user=x, password=...}``, ``(api_key=...)``).
+_INLINE_STOPS = _LITERAL_STOPS | frozenset(")]}")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
 # An unquoted value starting with one of these is a reference or an operator, not a literal.

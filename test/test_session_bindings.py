@@ -327,6 +327,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "reserve_inbound_callback": ("function", False, "b58e9cc18136", "claims"),
     "reset": ("function", True, "18ccb8746d58", "teardown"),
     "restore_queue": ("function", False, "e233ef2976f2", "claims"),
+    "restoring_start_in_flight": ("function", False, "1eda252b53bd", "claims"),
     "resumable_hint": ("function", False, "1eda252b53bd", "claims"),
     "resumable_sid": ("function", False, "4b576121a346", "claims"),
     "resume_turn_admission_after_update": ("function", True, "a6632a57e602", "claims"),

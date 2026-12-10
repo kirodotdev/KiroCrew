@@ -32,6 +32,8 @@ _FIELDS = [
     ("workflow_author", "intent", {}),
     ("workflow_run", "intent", {}),
     ("workflow_run", "input", {"workflow": "saved-flow"}),
+    ("artifact_save", "description", {"name": "Report", "content": "<p>x</p>"}),
+    ("artifact_update", "description", {"slug": "report"}),
 ]
 
 

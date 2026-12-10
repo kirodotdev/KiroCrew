@@ -1265,6 +1265,8 @@ async def test_app_trust_does_not_persist_linked_channel_trust(state) -> None:
             resp = await client.post("/api/chat/mode", json={"mode": "trust", "slot": "s1"})
             assert resp.status == 200
     assert slot._trust is True
+    # An app's Trust never stands in for the owner's override click.
+    assert slot._trust_owner_set is False
     assert channel.trusted is False
     channel._save.assert_not_called()
 

@@ -7057,7 +7057,11 @@ where it is off is not told to pin anything.
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
   `key` the lesson landed on) and then pins that key. A pin refused after the write
   landed, or a pin request that fails after a lesson was saved, answers
-  `saved_not_pinned` with the saved id; a lesson saved to the JSONL
+  `saved_not_pinned` with the saved id; a lesson the vector store already holds under
+  the exact rule answers `unchanged` with the key of the row that holds it, which is
+  pinned and the answer says it already existed (a pin the route refuses, such as one
+  already pinned, is told as the route answered it, never as a fresh save to remove);
+  a lesson saved to the JSONL
   fallback, which has no key, is reported saved but not pinnable; a refused write is
   not a pin. An episode the store already holds is not written again: the live episode
   its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
@@ -7520,7 +7524,10 @@ health watch does not report healthy, that sends memory off the machine without 
 Bot's store (`multi_store: false` for a store other than `default`), or that is asked
 for in a Shared Crew, gives a route with `unavailable` set. Prompts then carry
 `[Memory unavailable] <name> did not answer (...)`, recall carries a notice, and
-`learn_add` answers `refused` / `provider_unavailable`. Crew's own memory never stands
+`learn_add` answers `refused` / `provider_unavailable`; `learn_list`, `learn_remove`
+and `learn_update` name the route's reason (`too_many_lessons` too, for a remove or
+update past the scan bound) instead of "no lessons", "nothing matches" or "cannot change
+a tier". Crew's own memory never stands
 in. A resolver fault for a configured provider reads the same way
 (`chokepoints.session_route`).
 
@@ -9986,6 +9993,7 @@ security decision or the copied content.
 |--------|--------|--------------------------------|---------------------|
 | 404 | `pending_skill_not_found` | `not_found` | There is genuinely no candidate at that slug — an unsafe slug, or no `SKILL.md`. The row is gone; refetch the list. |
 | 404 | `pending_skill_unreadable` | — | The candidate IS still staged, but the pinned detail read refuses its tree as not plain: a link at ANY top-level name (including one nothing reads, since approve refuses a stray entry outright), a link swapped in while the read was running, a present `.meta.json` unreadable through the pin, a `scripts/` tree the pinned walk declines, or a tree over the read's budget (more than `_PENDING_SCRIPT_MAX_ENTRIES` entries at the root or across `scripts/`, a script under `scripts/` over `MAX_SCRIPT_BYTES`, the verdict walk's own constants so the two agree on what is readable, or `SKILL.md` / `.meta.json` over `_PENDING_DOCUMENT_MAX_BYTES`, the document cap described under Auto Skill Creation → Pending review contract). A SEPARATE code because `list_pending_skills` applies none of those refusals, so the row REMAINS: answering `not_found` here would tell the user the candidate was approved or dismissed elsewhere while it sits in front of them, and point them away from the one action that does apply. The panel renders `pages.overview.skillsTab.detail_unreadable` for it. Unparseable `.meta.json` CONTENT is not a refusal at all: metadata comes back empty and the candidate stays reviewable. The staged/absent split is decided by a by-name probe that runs only AFTER the pinned read refused, so losing its race changes the message and can never grant a read. |
+| 503 | `pending_skill_busy` | — | Detail only. The candidate directory, `SKILL.md` or `.meta.json` is held open by another program (a Windows sharing or lock violation, or `EBUSY`), so the pinned read raised `PendingCandidateBusy` (`skills_pending_busy.py`) instead of refusing. The tree is plain and the read works once the hold ends: the answer carries `Retry-After: 1`, and the panel shows the server's sentence. Every other read failure keeps `pending_skill_unreadable`. Approve, dismiss and the update-replacement pass treat a held file as they treat a refused read. |
 | 400 | `content_sha256_required` | — | The body has no non-empty string `content_sha256`. Nothing is read or promoted. |
 | 409 | `pending_skill_changed` | `content_changed` | The candidate on disk does not hash to the sent `content_sha256`, or can no longer be read as a plain tree. The panel says so and reads the candidate again; Approve waits for that read. |
 | 409 | `live_skill_exists` | `live_exists` | A live `auto/<slug>` already holds the name (new-candidate path only). |

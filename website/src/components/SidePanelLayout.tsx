@@ -2,6 +2,7 @@ import React from 'react'
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { MoreBelowCue } from './MoreBelowCue'
+import { keepRowInMenuView } from '../lib/menuRowReveal'
 import { NavBackBar } from './NavBackBar'
 import { useRegisterNavigationLeaveGuard, usePublishNavigationStake } from './NavigationLeaveGuard'
 import { hasSubSelection, deleteSubSelection, COARSE_TOUCH_TARGET, SUBNAV_PUSH_STATE, toPathSegment, parsePathSegments } from './subNavParams'
@@ -348,6 +349,28 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   )
 
   const tab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : (fallbackTab || first)
+  // Keep the open tab's row inside the list. A page opened on a tab below the
+  // fold (a deep link such as /settings/security/docs) otherwise leaves the
+  // highlighted row clipped at the bottom of the scroller. The rail mounts only
+  // on desktop, so a switch from the phone layout starts the reveal too. Only this list's
+  // scrollTop moves, never the page. The helper also follows the list's own
+  // resize, which covers the "More below" strip mounting after the first
+  // measurement, and stops at the person's first wheel, touch, key or press.
+  React.useLayoutEffect(() => {
+    const list = tabListRef.current
+    if (!list) return
+    const stop = keepRowInMenuView(list, () => list.querySelector<HTMLElement>('[aria-current="page"]'))
+    // The "More below" cue sits beside the list, outside it, and scrolls it with
+    // scrollBy, so the helper's own listeners never see that click or its key.
+    // Listen on the enclosing nav too, so the person's own scroll is never undone.
+    const nav = list.parentElement
+    const takeovers = ['pointerdown', 'keydown'] as const
+    for (const type of takeovers) nav?.addEventListener(type, stop, { passive: true })
+    return () => {
+      stop()
+      for (const type of takeovers) nav?.removeEventListener(type, stop)
+    }
+  }, [tab, tabs.length, isMobile])
   // Mobile is a two-level iOS-style navigation: NO explicit ?tab= means the
   // ROOT LIST (all tabs, grouped, tap to drill), an explicit one means the
   // drilled-in detail. The remembered tab deliberately does NOT auto-drill on

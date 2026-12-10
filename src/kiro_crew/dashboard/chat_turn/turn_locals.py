@@ -319,6 +319,10 @@ class _ChatTurn:
     _saw_terminal_event: "bool"
     _saw_text_chunk: "bool"
     _seen_tool_identity: "dict[str, tuple[str, str]]"
+    # The agent's own tool calls (never a sub-agent's) a live YOLO or the chat's
+    # "Trust all tools" approved this turn: the only calls whose confirm-only MCP
+    # ask that grant may accept (``grant_answers.elicitation_answered_by``).
+    _grant_approved_calls: "set[str]"
     _sel_tool_labels: "dict[str, tuple[str, str]]"
     _send_receipt_selectors: "dict[str, str]"
     _session_deny_waivers: "frozenset[str]"
