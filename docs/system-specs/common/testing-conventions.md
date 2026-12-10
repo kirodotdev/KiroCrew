@@ -5627,6 +5627,28 @@ failure. The four extra skips ARE the capability-gated tests standing aside, whi
 proves the runner lacked the capability and the one failure was the test that forgot
 to stand aside with them. No log spelunking required.
 
+### A size the product checks against the real host
+
+Some product code caps a value at a share of the host: the pod memory cap is 80% of
+physical RAM (`kiro_crew.pod.limits.host_memory_cap_bytes`) and the pod CPU cap is one
+core per CPU (`host_cpu_cap_percent`). A test that writes a fixed size (`8G`, `800%`)
+and runs code that calls such a cap passes on a large runner and fails on a small one.
+The fleet is not one size. A macOS runner has about 7 GiB of RAM; a Linux runner has
+more.
+
+Pin the host size in the shared fixture of every test module that reaches the cap.
+Pin the cap function or `platform_compat.host_total_mib` and `os.cpu_count`. Keep the
+real function under another name for the one test that checks the real host. A test
+about the cap itself sets its own small host and asserts the refusal, so the cap stays
+tested.
+
+MEASURED: `test/test_pod_up_checkout.py::TestPinsTheRealPath::test_an_unpinned_env_file_takes_the_checkout_and_keeps_its_settings`
+(added by #50635 on 2026-12-10) wrote `MEMORY=8G`. On the macOS runners `pod up`
+refused it: `memory '8G' is above this host's pod cap of 5734M`. It failed shard 2 of
+`macOS Tests / Backend Tests (macOS)` on six pull requests on five bases between 04:22
+and 07:22 PST. #50723 pins a 64 GiB, 16 CPU host in `_isolate_pod_host_state`
+(`test/pod_helpers.py`), the autouse fixture every pod test module imports.
+
 ### A test that says "every host" but was never run on Windows
 
 `test/test_app_script_cron_sibling_import.py` claimed its recorder cases run "on every
