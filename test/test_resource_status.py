@@ -31,12 +31,12 @@ def _cfg(pressure: float, critical: float) -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
-def _large_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+def _large_machine(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The pre-warm ceiling follows the machine's size; pin a large one so no case
     here turns on the RAM of the runner. Cases about a small machine patch it."""
     from kiro_crew import embeddings_settings
 
-    monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
+    _floor_monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
 
 
 @pytest.fixture(autouse=True)

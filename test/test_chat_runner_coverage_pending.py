@@ -733,11 +733,11 @@ class TestScheduleEagerSpawn:
 
 class TestCapArmedPrefetches:
     @pytest.fixture(autouse=True)
-    def _large_machine(self, monkeypatch):
+    def _large_machine(self, _floor_monkeypatch):
         """A bare cap is the machine's ceiling; pin a large machine so it is 3 anywhere."""
         from kiro_crew import embeddings_settings
 
-        monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
+        _floor_monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
 
     @pytest.mark.asyncio
     async def test_eviction_failure_keeps_the_registry_entry(self, tmp_path):
