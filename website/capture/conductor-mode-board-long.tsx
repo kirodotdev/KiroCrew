@@ -3,7 +3,8 @@
  * real run reaches after a day: 94 milestones, 87 done, 7 running, titles of 150+
  * characters, a goal and a "Done when" longer than one line. `?w=` sets the panel
  * width (360, 560, 900), `?theme=light` the light palette, `?goal=2` serves the
- * goal rewritten with only its Plan and Changed lines moved. The panel is the
+ * goal rewritten with only its Plan and Changed lines moved, `?summary=1` a chat
+ * Summary that is on with open items. The panel is the
  * real component; only the reads are fixtures, and every text is made up.
  */
 import { createRoot } from 'react-dom/client'
@@ -45,13 +46,19 @@ const RUNNING: [string, string, number][] = [
 const running = RUNNING.map(([title, summary, min], n) => item(`r${n}`, title, { ...open, summary, alive: 'running', last_report_at: ago(min), created_at: ago(200 - n) }))
 const GOAL_1 = 'Make the main session reply as fast as the CLI or faster on the same engine, with the same security bar the CLI holds today. '
   + 'Done when: side-by-side benchmarks (no config; heavy memory; 60+ MCP servers; one-word and two-sentence warm replies) show the main session at or ahead of the CLI on Linux, macOS and Windows. '
-  + 'Plan: it_a profile; it_b fix the start path; it_c fix the tool load. Changed: 2026-11-12 09:00 first plan.'
+  + 'Plan: profile the tool load; benchmark Windows on the release build; compare the warm reply with the CLI. Parked: a CLI-side cache (from the profile run). Changed: 2026-11-12 09:00 first plan.'
 const GOAL_2 = GOAL_1.replace(/Plan: .*$/, 'Plan: owner tasks 1 to 3 (survey, engine loading, sub-agent design) next to the open fixes. Changed: 2026-11-14 10:20 the owner added three research tasks; the start-path fix merged.')
+const summaryIntent = (state: string, steps: string[]) => ({
+  title: 'Faster replies', initial_intent: '', progress: [], next_steps: steps.map(what => ({ what, why: '', expect: '' })),
+  ranges: [[1, 12]] as [number, number][], status: 'active' as const, verified: null, state: state as 'needs-you' | 'in-progress', last_touched_turn: 12, origin_turn: null,
+})
 const conductor = { schema: 1, slot_key: 'root', goal: params.get('goal') === '2' ? GOAL_2 : GOAL_1, round: 4, depth: 0, parent_item: null, created_at: ago(1500), goal_version: 6, round_started_at: ago(30) }
 Object.assign(api, {
   crewWorkers: async () => ({ root: 'root', workers: [] }),
   crewBoard: async () => ({ conductor, conductor_alive: 'idle', items: [...done, ...running], take_over_available: false, run: { settled: '', open: 7, accepted: 87, not_done: 0, at_limit: false } }),
-  sessionSummary: async () => ({ enabled: false, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null }),
+  sessionSummary: async () => params.get('summary') === '1'
+    ? { enabled: true, stale: false, intents: [summaryIntent('needs-you', ['Review the profile report', 'Pick the Windows runner']), summaryIntent('in-progress', ['Rerun the bench on macOS', 'Write the release note'])], constraints: [], generated_at: Date.now() / 1000, user_turns: 12, last_activity: null }
+    : { enabled: false, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null },
 })
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

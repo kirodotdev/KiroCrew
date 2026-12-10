@@ -42,6 +42,9 @@ describe('Overview', () => {
     expect(goalDoneWhen('Speed up replies. Done when: a reply takes 0.63 s or less on Linux. Plan: profile.')).toEqual({ at: 18, what: 'a reply takes 0.63 s or less on Linux' })
     expect(goalDoneWhen('Speed up replies. Done when the bench is green Plan: profile')?.what).toBe('the bench is green')
     expect(goalDoneWhen('Speed up replies.')).toBeNull()
+    // A goal with no Plan part ends Done when at the next part it has.
+    expect(goalDoneWhen('Speed up replies. Done when the bench is green Parked: a GPU run')?.what).toBe('the bench is green')
+    expect(goalDoneWhen('Done when: the bench is green\nOutcome: faster')?.what).toBe('the bench is green')
   })
 
   it('reads the goal\'s latest Changed entry and its date', () => {
@@ -279,6 +282,9 @@ describe('Recap', () => {
     expect(milestoneSentence(4, 8, ['Disk check', 'Decor team'], ['Launch-day checklist'])).toBe('4 of 8 done; Disk check and Decor team wait on you; 1 running.')
     expect(milestoneSentence(5, 6, [], [], ['Supplies list'])).toBe('5 of 6 done; Supplies list is stuck.')
     expect(milestoneSentence(4, 6, [], ['Poem', 'Menu'], ['Supplies list'], ['Drinks menu'])).toBe('4 of 6 done; Supplies list is stuck; Drinks menu has gone quiet; 2 running.')
+    // The Plan's upcoming steps are counted last, never named.
+    expect(milestoneSentence(4, 5, [], ['Cache'], [], [], 3)).toBe('4 of 5 done; 1 running; next 3 planned.')
+    expect(milestoneSentence(5, 5, [], [], [], [], 0)).toBe('5 of 5 done.')
   })
 })
 
