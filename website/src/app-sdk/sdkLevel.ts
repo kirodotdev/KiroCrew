@@ -229,5 +229,9 @@
  * unless its `hide` names `thinking`.
  * Level 66 adds the backend's `ctx.seams.register`, which fills a seam core declares from
  * the app's own context; a page gains nothing at that level.
+ * Level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
+ * `attachments=True` on the backend's `ctx.host_exports.sessions`, which adds the chat's
+ * pictures to the sessions copy: a raster image's bytes as they are, a picture that is
+ * text redacted, and anything else left out; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 66
+export const APP_SDK_LEVEL = 67

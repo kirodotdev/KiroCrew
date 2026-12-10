@@ -87,6 +87,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     parse_adoption_pins,
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.apps.host_data_grants import EXPORT_SESSIONS_ATTACHMENTS  # noqa: E402
 from kiro_crew.apps.version import check_min_version  # noqa: E402
 from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
@@ -286,7 +287,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
     level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
-    39, 41 with an ``export.*`` entry, ``permissions.unattended`` at level 44,
+    39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
+    ``permissions.unattended`` at level 44,
     ``permissions.slack`` at level 50 and ``ownerCeilings`` at level 59), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
@@ -379,8 +381,11 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     if raw.get("ownerCeilings"):
         uses["app.json ownerCeilings"] = 59
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
-        exports = any(str(e).startswith("export.") for e in permissions["hostData"])
-        uses["app.json permissions.hostData"] = 41 if exports else 39
+        entries = {str(e) for e in permissions["hostData"]}
+        exports = any(e.startswith("export.") for e in entries)
+        uses["app.json permissions.hostData"] = (
+            67 if EXPORT_SESSIONS_ATTACHMENTS in entries else 41 if exports else 39
+        )
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)
