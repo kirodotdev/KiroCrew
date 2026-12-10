@@ -1695,7 +1695,7 @@
         "chip_tools": "도구 ({{n}})",
         "chip_thought": "사고 ({{n}})",
         "step_asks": "{{step}} 질문",
-        "composer_placeholder_step": "{{step}}에게 답장…",
+        "composer_placeholder_step": "{{step}}에 답장…",
         "composer_running_hint": "이 단계가 입력을 요청하면 답장할 수 있습니다.",
         "composer_idle_hint": "이 단계는 답장을 기다리고 있지 않습니다.",
         "reply_open": "답장",

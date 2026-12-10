@@ -355,6 +355,9 @@ export function KasStepChat({
   const transcript = query.data
   const running = stepRunning || transcript?.status === 'running'
   const agentName = transcript?.agent ?? agent
+  // The step's name for the breadcrumb and the reply box; the agent has its
+  // place on the label under the box.
+  const stepName = stepLabel || nodeId
   // The parent chat's "Collapse all steps" preference: off = chips start open.
   const [collapseAll] = useState(() => loadChatConfig().collapseAllSteps)
   const entries = transcript?.entries
@@ -443,10 +446,10 @@ export function KasStepChat({
     <section className="flex-1 min-h-0 flex flex-col gap-2 min-w-0" aria-label={i18nT('apps.workflows.kas.step_chat')} data-testid="kas-step-chat">
       <p className="shrink-0 m-0 text-[11.5px] text-muted truncate" data-testid="kas-step-breadcrumb">
         {i18nT('apps.workflows.kas.from_chat', { chat: chatTitle || i18nT('apps.workflows.kas.this_chat') })}
-        {agentName ? (
+        {stepName ? (
           <>
             {' › '}
-            <span className="text-text font-medium">{agentName}</span>
+            <span className="text-text font-medium">{stepName}</span>
           </>
         ) : null}
       </p>
@@ -460,7 +463,7 @@ export function KasStepChat({
           path={path}
           canReply={canReply}
           stepRunning={!!running}
-          step={stepLabel || nodeId}
+          step={stepName ?? nodeId}
           agent={agentName}
           model={model}
           effort={effort}

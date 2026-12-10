@@ -1731,7 +1731,7 @@
         "chip_tools": "Tools ({{n}})",
         "chip_thought": "Denken ({{n}})",
         "step_asks": "{{step}} fragt",
-        "composer_placeholder_step": "An {{step}} antworten…",
+        "composer_placeholder_step": "Auf {{step}} antworten…",
         "composer_running_hint": "Du kannst antworten, sobald dieser Schritt deine Eingabe anfordert.",
         "composer_idle_hint": "Dieser Schritt wartet nicht auf eine Antwort.",
         "reply_open": "Antworten",

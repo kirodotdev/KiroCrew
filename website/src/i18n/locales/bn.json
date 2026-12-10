@@ -1648,7 +1648,7 @@
         "chip_tools": "টুল ({{n}})",
         "chip_thought": "চিন্তা ({{n}})",
         "step_asks": "{{step}} জিজ্ঞাসা করছে",
-        "composer_placeholder_step": "{{step}}-কে উত্তর দিন…",
+        "composer_placeholder_step": "{{step}}-এ উত্তর দিন…",
         "composer_running_hint": "এই ধাপটি তোমার ইনপুট চাইলে তুমি উত্তর দিতে পারবে।",
         "composer_idle_hint": "এই ধাপটি কোনো উত্তরের জন্য অপেক্ষা করছে না।",
         "reply_open": "উত্তর দিন",

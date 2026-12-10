@@ -262,7 +262,7 @@ export function planStepLines(plan: Record<string, unknown> | null | undefined):
       const node = asRecord(raw)
       if (!node) return
       const id = str(node.id) ?? String(index)
-      const label = str(node.label) ?? str(node.name) ?? str(node.agent) ?? str(node.prompt) ?? id
+      const label = str(node.label) ?? str(node.name) ?? id
       const key = `${path}/${id}`
       out.push({ key, label, depth })
       for (const childKey of PLAN_CHILD_KEYS) walk(node[childKey], depth + 1, key)

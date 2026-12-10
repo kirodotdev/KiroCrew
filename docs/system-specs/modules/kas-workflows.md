@@ -1324,8 +1324,11 @@ Stop only.
   (`KasRunDetail.tsx`): the steps tree
   (`KasStepsTree.tsx`, its rows planned by `kasTreeRows.ts`), drawn in aligned
   columns: every row's status glyph in the first, the name after its tree lines,
-  then what the row is (a step's `model · effort` in grey, its agent named only
-  in the step's chat, a watch, a loop's passes, a parallel, a branch, an included workflow),
+  then what the row is (a step's `model · effort` in grey; its agent is off the row
+  of a run's tree and kept, in the accent colour, on a plan approval's rows; the
+  agent is still a tag beside a running step's name on the chat's run card and
+  the label under the step chat's reply box; a watch, a loop's passes, a
+  parallel, a branch, an included workflow),
   and the duration at the right. A plain sequence dissolves into its steps; a
   loop and a parallel have no fold of their own; a parallel's branches leave its
   line on forks, a branch of several steps hangs them off its own thicker spine,

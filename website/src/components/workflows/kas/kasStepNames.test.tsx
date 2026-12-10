@@ -9,12 +9,14 @@ import { screen, within } from '@testing-library/react'
 
 import { api, type KasNodeAction, type KasRunNode, type KasRunRow } from '../../../api/client'
 import { createConnectedTestStore, renderWithProviders } from '../../../test/helpers'
-import { kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
 import { liveStatusLine, planTreeNodes } from './kasModel'
 import { KasRunDetail } from './KasRunDetail'
-import { KasRunCard } from './KasRunView'
+import { KasApprovalCard, KasRunCard } from './KasRunView'
+import { KasStepChat } from './KasStepChat'
 import { KasStepsTree } from './KasStepsTree'
 import { runCardDetail } from './KasTaskRunnerRuns'
+import { KasPlanOutline } from './KasWorkflowsPanel'
 
 /** The list-notes step as Kiro Agent's run tree gives it: its id, its agent wf-design, no label. */
 function listNotes(over: Partial<KasRunNode> = {}): KasRunNode {
@@ -85,6 +87,51 @@ describe('the steps tree', () => {
     const nodes = planTreeNodes({ nodes: [{ id: 'list-notes', type: 'step', agent: 'wf-design' }] })
     // Then: the step's name is its id
     expect(nodes[0].label).toBe('list-notes')
+  })
+
+  it("draws a plan approval's rows with each step's name, then the agent it will run and its model", () => {
+    // Given: a plan approval whose list-notes step runs wf-design on a model, and whose write-summary step runs wf-coder
+    const approval = kasApproval({
+      command: null,
+      isPlan: true,
+      plan: {
+        kind: 'plan',
+        nodes: [
+          { id: 'list-notes', type: 'step', agent: 'wf-design', model: 'claude-sonnet' },
+          { id: 'write-summary', type: 'step', agent: 'wf-coder' },
+        ],
+      },
+    })
+    // When: the approval is drawn
+    renderWithProviders(<KasApprovalCard approval={approval} pending={false} onAnswer={() => {}} />)
+    // Then: each row reads its step's name, then its agent, then its model when it has one
+    const rows = within(screen.getByTestId('kas-plan-tree')).getAllByTestId('kas-tree-step')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent(/list-notes\s*wf-design\s*claude-sonnet$/)
+    expect(within(rows[0]).getByTestId('kas-step-agent')).toHaveTextContent('wf-design')
+    expect(rows[1]).toHaveTextContent(/write-summary\s*wf-coder$/)
+    expect(within(rows[1]).getByTestId('kas-step-agent')).toHaveTextContent('wf-coder')
+    expect(within(rows[1]).queryByTestId('kas-step-model')).toBeNull()
+  })
+
+  it("names a recipe's outline step by its id, not its agent", () => {
+    // Given: a recipe whose list-notes step names only its agent
+    // When: Customize > Workflows draws its plan outline
+    renderWithProviders(<KasPlanOutline nodes={[{ id: 'list-notes', type: 'step', agent: 'wf-design', label: null, maxIterations: null, children: [] }]} />)
+    // Then: the step reads its id
+    const outline = screen.getByRole('list', { name: 'Steps' })
+    expect(outline).toHaveTextContent('list-notes')
+    expect(outline).not.toHaveTextContent('wf-design')
+  })
+})
+
+describe("the step chat's breadcrumb", () => {
+  it('ends with the step, not its agent', async () => {
+    // Given: the list-notes step's chat, the step run by wf-design
+    // When: the chat draws
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="list-notes" stepRunning={false} chatTitle="Planner" agent="wf-design" stepLabel="list-notes" />)
+    // Then: the breadcrumb's last part is the step
+    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent(/^From Planner › list-notes$/)
   })
 })
 

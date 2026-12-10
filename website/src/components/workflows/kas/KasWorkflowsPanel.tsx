@@ -500,7 +500,7 @@ export function KasPlanOutline({ nodes, depth = 0 }: { nodes: readonly KasNodeDe
             className={`block text-[12px] ${node.type === 'step' ? 'text-text' : 'text-muted'}`}
             style={{ marginLeft: depth * 14 }}
           >
-            {node.label || node.agent || node.id}
+            {node.label || node.id}
             {node.type === 'repeat' && node.maxIterations ? (
               <span className="ml-1.5 text-[11px] text-muted tabular-nums">
                 {i18nT('apps.workflows.kas.max_iterations', { max: node.maxIterations })}

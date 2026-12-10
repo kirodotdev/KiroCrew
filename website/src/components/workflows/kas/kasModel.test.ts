@@ -232,7 +232,7 @@ describe('kasModel — approvals', () => {
     expect(isRejectOption({ kind: 'allow_once' })).toBe(false)
   })
 
-  it('flattens nested plan steps across steps/branches with depth', () => {
+  it('flattens nested plan steps across steps/branches with depth, naming a step with no label by its id', () => {
     const lines = planStepLines({
       kind: 'plan',
       steps: [
@@ -243,8 +243,8 @@ describe('kasModel — approvals', () => {
     expect(lines.map(l => [l.label, l.depth])).toEqual([
       ['Plan', 0],
       ['p', 0],
-      ['reviewer', 1],
-      ['Lint it', 1],
+      ['b1', 1],
+      ['b2', 1],
     ])
   })
 

@@ -41,8 +41,8 @@ describe('KasStepsTree', () => {
     ],
   }).nodes
 
-  it('draws one glyph per status, and no step row names its agent', () => {
-    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+  it("draws one glyph per status, and no row of a run's tree names its agent", () => {
+    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} row={kasRow({ nodes })} />)
     const glyph = (label: string) => screen.getByText(label).closest('[data-testid="kas-tree-step"]')!.querySelector('[data-glyph]')!.getAttribute('data-glyph')
     expect(glyph('Plan')).toBe('completed')
     expect(glyph('Review')).toBe('running')
@@ -57,13 +57,13 @@ describe('KasStepsTree', () => {
     expect(within(screen.getByTestId('kas-step-group')).getByTestId('kas-loop-passes')).toBeInTheDocument()
   })
 
-  it("puts model · effort in grey in its own column, no agent, and only the duration at the right", () => {
-    // Given: a step that names its agent, model and effort, and that took a minute
+  it("puts model · effort in grey in its own column, no agent on a run's row, and only the duration at the right", () => {
+    // Given: a run's step that names its agent, model and effort, and that took a minute
     const withModel = nodes.map(n =>
       n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high', startedAt: '2026-10-16T10:00:00Z', endedAt: '2026-10-16T10:01:00Z' } : n,
     )
-    // When: the tree draws it
-    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} />)
+    // When: the run's tree draws it
+    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} row={kasRow({ nodes: withModel })} />)
     // Then: the tree is one grid whose rows share its columns
     expect(screen.getByTestId('kas-steps-tree').className).toMatch(/\bgrid\b/)
     const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
@@ -78,10 +78,10 @@ describe('KasStepsTree', () => {
   })
 
   it("names a step's row by its status and its name, not its agent, for a screen reader", () => {
-    // Given: a finished Plan step run by the planner agent, on a model
+    // Given: a run's finished Plan step run by the planner agent, on a model
     const withModel = nodes.map(n => (n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high' } : n))
-    // When: the tree draws it
-    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} />)
+    // When: the run's tree draws it
+    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} row={kasRow({ nodes: withModel })} />)
     // Then: the row's button is named by its status, its name and its model, and not by its agent
     const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
     expect(plan.tagName).toBe('BUTTON')
@@ -152,7 +152,7 @@ describe('KasRunDetail', () => {
     expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('1/3 steps')
     expect(screen.getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /open chat/i })).toBeNull()
-    expect(screen.getByText('Review').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
+    expect(within(screen.getByTestId('kas-steps-tree')).getByText('Review').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'review', 'loop/review'))
     fireEvent.click(screen.getByTestId('kas-detail-back'))
     expect(onBack).toHaveBeenCalled()
@@ -217,7 +217,7 @@ describe('KasRunDetail', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ nodeId: 'plan' }))
     renderDetail(kasRow(), { selectedNodeId: 'plan' })
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'plan', 'plan'))
-    expect(screen.getByText('Plan').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
+    expect(within(screen.getByTestId('kas-steps-tree')).getByText('Plan').closest('[data-testid="kas-tree-step"]')).toHaveAttribute('aria-current', 'true')
   })
 
   it("opens a loop step named by its id alone on the pass that ran it, not the loop's definition row", async () => {
@@ -265,7 +265,7 @@ describe('KasRunDetail', () => {
     const base = store.getState().dashboard
     const seeded = createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-abc', title: 'Workflow launch' } as never] } })
     renderDetail(kasRow(), {}, seeded)
-    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent('From Workflow launch › reviewer')
+    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent(/^From Workflow launch › Review$/)
   })
 
   it('keeps the header and the steps tree out of the scroll: only the step chat scrolls under them', async () => {
@@ -494,7 +494,7 @@ describe('KasStepChat', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
     renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
     expect(await screen.findByTestId('kas-step-user')).toHaveTextContent('Review the diff for bugs.')
-    expect(screen.getByTestId('kas-step-breadcrumb')).toHaveTextContent('From this chat › reviewer')
+    expect(screen.getByTestId('kas-step-breadcrumb')).toHaveTextContent(/^From this chat › review$/)
     // The reply is always visible; its work folds behind a right-aligned chip
     // (closed by default, "Collapse all steps" on).
     const reply = screen.getByTestId('kas-step-assistant')

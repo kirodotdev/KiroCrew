@@ -1648,7 +1648,7 @@
         "chip_tools": "टूल ({{n}})",
         "chip_thought": "विचार ({{n}})",
         "step_asks": "{{step}} पूछता है",
-        "composer_placeholder_step": "{{step}} को उत्तर दो…",
+        "composer_placeholder_step": "{{step}} में उत्तर दो…",
         "composer_running_hint": "जब यह चरण तुम्हारा इनपुट मांगे, तब तुम उत्तर दे सकते हो।",
         "composer_idle_hint": "यह चरण उत्तर की प्रतीक्षा नहीं कर रहा है।",
         "reply_open": "उत्तर दो",

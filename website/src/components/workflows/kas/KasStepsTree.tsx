@@ -2,9 +2,9 @@
  * The steps tree of a KAS run (or of a proposed plan), drawn in aligned
  * columns: each row's status glyph in the first column, so every glyph sits on
  * one vertical line, then the step's name after its tree lines (`kasTreeRows`),
- * then what the row is (a step's `model · effort` in grey, its agent left to
- * the step's chat, a watch, a loop's passes, a parallel, a branch, an included
- * workflow) in a column of its own, and the row's duration at the right. A
+ * then what the row is (a step's `model · effort` in grey, after its agent in
+ * the accent colour on a plan preview's row only, a watch, a loop's passes, a
+ * parallel, a branch, an included workflow) in a column of its own, and the row's duration at the right. A
  * loop or a parallel has no fold of its own; an included workflow is one row
  * that opens to its steps. A watch that runs, and a group that only watches
  * keep busy, draw a still hourglass (`nodeDisplayStatus`). The selected step
@@ -224,7 +224,7 @@ function NameCell({ lanes, children }: { lanes: readonly KasTreeLane[]; children
   )
 }
 
-/** The third column: what the row is, in grey. */
+/** The third column: what the row is, in grey unless it names an agent. */
 function InfoCell({ children }: { children?: ReactNode }) {
   return <span className="flex items-center gap-1.5 min-w-0 pr-3 text-[11.5px] text-muted">{children}</span>
 }
@@ -239,17 +239,31 @@ function DurationCell({ node }: { node: KasRunNode }) {
   )
 }
 
-/** A step's `model · effort` (grey). An `auto` model names no model, so it is
- *  left out as the step chat leaves it. The step's agent is not on its row: a
- *  reader takes it for the step's name, and the step's chat names it. */
+/** A step's `model · effort` (grey), after its agent (accent) on a plan
+ *  preview's row only. A run's row leaves the agent out: a reader takes it for
+ *  the step's name, and the step's chat names it. A plan preview has no step
+ *  chat, and the person approving the plan needs to see which agent each step
+ *  runs. An `auto` model names no model, so it is left out as the step chat
+ *  leaves it. */
 function StepMeta({ node }: { node: KasRunNode }) {
+  const run = useContext(TreeRunContext)
+  const agent = run ? null : node.agent
   const model = [node.model && node.model !== 'auto' ? node.model : null, node.effort].filter(Boolean).join(' · ')
-  if (!model) return null
+  if (!agent && !model) return null
   return (
     <span className="flex items-center gap-1.5 min-w-0" data-testid="kas-step-meta">
-      <span className="min-w-0 truncate tabular-nums" data-testid="kas-step-model">
-        {model}
-      </span>
+      {agent ? (
+        // `pr-0.5` with `truncate`: an italic glyph leans past its own advance
+        // width, and `overflow: hidden` clips that lean off the last letter.
+        <span className="min-w-0 truncate pr-0.5 italic font-medium text-accent" data-testid="kas-step-agent">
+          {agent}
+        </span>
+      ) : null}
+      {model ? (
+        <span className="min-w-0 truncate tabular-nums" data-testid="kas-step-model">
+          {model}
+        </span>
+      ) : null}
     </span>
   )
 }
