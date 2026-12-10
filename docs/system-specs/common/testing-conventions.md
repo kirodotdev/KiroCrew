@@ -3243,6 +3243,16 @@ about the code. Each is a hermeticity gap, and each has one fix:
   on the host that cannot hold it.
 - **`"python3"` is not on PATH on Windows.** Spawn the interpreter as `sys.executable`; a
   literal name fails with cmd's 9009 and every verdict downstream reads as a plain failure.
+- **A distribution can rewrite `sys.executable` outside a virtual environment.** Homebrew's
+  `sitecustomize.py` sets `sys.executable` and `sys._base_executable` to its own install
+  path whenever `sys.prefix == sys.base_prefix` and `PYTHONEXECUTABLE` is unset, and on
+  its framework build `sys.orig_argv[0]` names the framework's inner binary. A child
+  started through a bare link to the host Python therefore does not report that link:
+  `test_managed_bundle_switch` read `/opt/homebrew/opt/python@3.12/bin/python3.12` where
+  it expected `<bundle>/python`, on every run, and passed on CI. A test that reads back
+  which path a child interpreter was started through makes that path a virtual
+  environment (`venv.EnvBuilder(symlinks=True).create(bundle)`, then `bundle/bin/python`):
+  an interpreter inside one keeps the path it was started through.
 - **A run started under `nohup` ignores SIGHUP in every worker.** An ignored signal
   stays ignored across `exec` (a handler does not), a POSIX shell cannot trap a signal it
   started with ignored, and `push_guard.py` keeps an inherited ignore on purpose, as
