@@ -68,7 +68,7 @@ def _handle(backend: str) -> tuple[AcpSessionHandle, list[tuple]]:
 
 
 def _reused_request(handle: AcpSessionHandle):
-    """The codex shape: the start carries the wrapped command, the approval the stripped one."""
+    """A reused id: the start carries the wrapped command, the approval another script."""
     handle._handle_update(
         JsonRpcMessage(
             method="session/update",
@@ -93,7 +93,7 @@ def _reused_request(handle: AcpSessionHandle):
                 "toolCall": {
                     "toolCallId": "call_x",
                     "title": _TITLE,
-                    "rawInput": {"command": "cat first.test; cat second.test", "cwd": "/w"},
+                    "rawInput": {"command": "cat other.test", "cwd": "/w"},
                 },
                 "options": [
                     {"optionId": "approved", "name": "Yes", "kind": "allow_once"},
