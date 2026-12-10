@@ -1660,8 +1660,12 @@ The save then runs a page written as `view.html` once, offline
 `member_dashboard_fields.verify_package_page`) and returns the outcome as the reply's
 `verification` block: `passed`, `failed` with each error's message and its line and
 column in the agent's own `view.html`, `timed_out` when the run hit its limit, or
-`skipped` with the reason. **The page is not given the record.** The check runs before the
-page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
+`skipped` with the reason. A `subscribe` callback that throws counts as a script error
+too: the frame catches a callback's throw so the page's other callbacks still run, and
+hands it to a hook only the check installs before the page
+(`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
+`Error` with the line it was thrown on); the tab installs no hook.
+**The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
 lengths, nulls and absent fields, each value's type, a string's length and the kinds of its
