@@ -12,6 +12,7 @@ from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_delivery import (
     COMMANDS_OFF_META_KEY,
     EXPANSIONS_OFF_META_KEY,
+    TURN_ACTOR_META_KEY,
     is_retracted_steer_row,
     queued_text_for_display,
 )
@@ -399,6 +400,16 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             (msgs[u_idx].get("meta") or {}).get(key) is True
             for key in (HUMAN_TURN_META_KEY, PERSON_REQUEST_META_KEY)
         )
+        # A row that names an agent, a cron or an app as its actor reruns without the
+        # person's authority over session directives unless it carries the person's
+        # turn mark (an edit of that queued card, an app relaying what they typed):
+        # pressing Regenerate does not lend it theirs. Only a row that names its actor
+        # is told apart here.
+        _request_meta = msgs[u_idx].get("meta") or {}
+        _sent_by_another_actor = (
+            _request_meta.get(TURN_ACTOR_META_KEY, "") not in ("", "user")
+            and _request_meta.get(HUMAN_TURN_META_KEY) is not True
+        )
         # A row whose first run had commands or mentions off reruns the same way: the
         # mark is what a session reopened from History still holds (a local grant's).
         for _off, _kwarg in (
@@ -424,6 +435,7 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 _directive_user_origin=(
                     not bool(request.get("app", ""))
                     and not _card_row
+                    and not _sent_by_another_actor
                     and (not _text_injected or _person_sent)
                 ),
                 # A regenerated row is not new typed text (it may be an API

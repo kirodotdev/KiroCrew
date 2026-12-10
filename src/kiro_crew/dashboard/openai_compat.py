@@ -27,6 +27,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
@@ -845,12 +846,18 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
     # A row that holds the request's history is marked, so a regenerate of its
     # answer sends that text as context, not as the person's own words. When a
     # person sent the request, that regenerate keeps the authority over session
-    # directives its first run has.
-    row_meta: dict[str, bool] | None = None
+    # directives its first run has; a sandboxed agent's request never had it.
+    persons_request = is_dashboard_caller and not sandboxed
+    row_meta: dict[str, bool | str] | None = None
     if isinstance(prompt, SegmentedPrompt):
         row_meta = {TEXT_INJECTED_META_KEY: True}
-        if is_dashboard_caller:
+        if persons_request:
             row_meta[PERSON_REQUEST_META_KEY] = True
+    if sandboxed:
+        # The agent is named on its row whatever the request's shape, as on
+        # `POST /api/chat`, so a regenerate of a one-message request keeps the
+        # agent's limits too.
+        row_meta = {**(row_meta or {}), TURN_ACTOR_META_KEY: "crew"}
     slot.append("user", prompt, "msg msg-u", meta=row_meta)
 
     # SEL audit for tool invocation visibility
