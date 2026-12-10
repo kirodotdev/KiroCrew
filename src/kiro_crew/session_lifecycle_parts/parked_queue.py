@@ -49,7 +49,7 @@ async def force_stop_keeping_others(
         if _has_session(sessions, key):
             sessions.restore_queue(key, taken)
         elif taken:
-            _park_queue(sessions, key, taken)
+            _park_queue(sessions, key, taken, ahead=True)
         raise
     mine = tuple(e for e in taken if owned_by(e[2]))
     others = tuple(e for e in taken if not owned_by(e[2]))
@@ -135,7 +135,18 @@ def _entry_within_bounds(entry: Any) -> bool:
         return False
 
 
-def _park_queue(sessions: Any, key: str, entries: tuple[Any, ...]) -> None:
+def _park_queue(sessions: Any, key: str, entries: tuple[Any, ...], *, ahead: bool = False) -> None:
+    """Park *entries* for *key*'s successor, behind what is parked, or *ahead* of it.
+
+    ``ahead`` is for entries detached at a Stop's press, which were queued before
+    what the stop parked meanwhile (``stop_turn``'s late admissions), so they keep
+    the order a successor that starts gets from ``restore_queue``. Either way the
+    bounds below evict from the head, the oldest entry.
+    shortcut: ``ahead`` takes everything already parked for the key as newer, which
+    holds for one Stop; two forced Stops on one key whose successors both fail can
+    park out of arrival order. Upgrade to an arrival sequence on the entries if a
+    shared key sees overlapping forced Stops.
+    """
     # Under the REGISTRY key: adoption happens where a session is registered,
     # which is under the folded spelling, whatever spelling the channel passed.
     key = _folded(sessions, key)
@@ -153,7 +164,10 @@ def _park_queue(sessions: Any, key: str, entries: tuple[Any, ...]) -> None:
         return
     parked = _parked_queue.setdefault(key, [])
     _parked_queue.move_to_end(key)
-    parked.extend(admitted)
+    if ahead:
+        parked[:0] = admitted
+    else:
+        parked.extend(admitted)
     while len(parked) > PARKED_QUEUE_MAX:
         _drop_parked(sessions, key, parked.pop(0), "evicted: past the per-key bound")
     while _parked_total() > PARKED_QUEUE_TOTAL_MAX:
@@ -268,7 +282,7 @@ async def hand_queue_to_successor(sessions: Any, key: str, entries: tuple[Any, .
         # and the entries are other people's messages either way -- parked, then
         # the cancellation is re-raised so the caller still unwinds.
         if pending:
-            _park_queue(sessions, key, pending)
+            _park_queue(sessions, key, pending, ahead=True)
         _logger.warning(
             "no successor for %s yet: %d queue entr(y/ies) parked for its next start",
             key,

@@ -148,7 +148,9 @@ The sequence:
    they are parked (bounded per key by `PARKED_QUEUE_MAX`, across keys by
    `PARKED_QUEUE_TOTAL_MAX`, keys by `STOP_DECLINED_KEY_MAX_CHARS`, each entry's
    message id, text and kwargs by `PARKED_ENTRY_*_MAX_CHARS`; refusals and evictions counted
-   and logged) rather than dropped, and the next session registered or claimed
+   and logged) rather than dropped, ahead of anything `stop_turn` parked during the
+   stop, so they keep the order a successor that starts gets (the oldest is still the
+   one a bound evicts), and the next session registered or claimed
    under the key adopts them (`adopt_parked_queue`, called from the allocation
    layer), so the hard stop's respawn or any later ordinary start delivers them.
    With `preserve_queue`, `stop_turn` parks whatever landed on the session after
