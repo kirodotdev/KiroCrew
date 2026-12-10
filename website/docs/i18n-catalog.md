@@ -293,11 +293,12 @@ cause only when the reader cannot see it and needs it to choose what to do.
 When the reader can do nothing, one plain sentence says so; do not invent an
 action.
 
-`src/i18n/noSoErrorCopy.test.ts` fails on an English error or failure string (a
-key naming an error, a failure or something unavailable) with ", so" after a
-clause. The strings that had the shape when the test landed are listed in
-`src/i18n/noSoErrorCopy.baseline.json`; that list may only shrink. When you
-rewrite one, delete its key from the list.
+`src/i18n/noSoErrorCopy.test.ts` fails on any English catalog string, whatever
+its key is called, with "so" after a comma, a semicolon or a dash, or a sentence
+that opens with "So". "so" with no punctuation before it ("Update one so they
+match."), "so far", "so-called" and "If so" pass. The strings that had the
+shape when the test landed are listed in `src/i18n/noSoErrorCopy.baseline.json`; that list may only shrink.
+When you rewrite one, delete its key from the list.
 
 ## Destructive-confirm operands must be quoted
 
