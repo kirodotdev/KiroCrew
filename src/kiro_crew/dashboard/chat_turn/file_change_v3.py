@@ -8,6 +8,7 @@ and the diff content block names the file as a ``file://`` URI.
 from __future__ import annotations
 
 import os
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -28,6 +29,11 @@ if TYPE_CHECKING:
 # ``{path, oldStr, newStr, replace_all}``.
 _COMMANDLESS_WRITE_KEYS = frozenset({"path", "text", "oldStr", "newStr", "replace_all"})
 
+# A Windows drive whose colon kiro-cli percent-encoded (``file:///d%3A/...``).
+# ``url2pathname`` finds a drive only by a literal colon, so it read this one as
+# a rootless ``\d:\...`` that no tool path ever equals.
+_ENCODED_DRIVE = re.compile(r"^/([A-Za-z])%3[Aa](?=/|$)")
+
 
 def _content_block_path(diff_path: str) -> str:
     """The local path a diff content block names, or ``""``.
@@ -40,12 +46,16 @@ def _content_block_path(diff_path: str) -> str:
     parsed = urlparse(diff_path)
     if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
         return ""
-    return url2pathname(parsed.path)
+    return url2pathname(_ENCODED_DRIVE.sub(r"/\1:", parsed.path))
 
 
 def _same_spelling(path: str) -> str:
-    """One spelling of a local path for comparing a call's path with its block's."""
-    return os.path.normpath(os.path.expanduser(path))
+    """One spelling of a local path for comparing a call's path with its block's.
+
+    Case-folded where the filesystem is (``normcase``): on Windows the block names
+    the drive ``d:`` while the call's path says ``D:``.
+    """
+    return os.path.normcase(os.path.normpath(os.path.expanduser(path)))
 
 
 def _snapshot_commandless_write(
