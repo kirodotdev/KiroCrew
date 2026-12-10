@@ -121,7 +121,10 @@ OPEN_MAX = 8
 #: stored under 3 with raw stamps are rebuilt.
 #: 5: a link in a stored snippet and a hit's link count end at a fullwidth mark
 #: (``url_runs``), so hits stored under 4 with the longer link are rebuilt.
-FORMAT_VERSION = 5
+#: 6: a row's body also holds its pictures' alt texts and its media's file names,
+#: a moving picture counts as a video, and a linked local file as a file, so
+#: rows stored under 5 without them are rebuilt.
+FORMAT_VERSION = 6
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.
