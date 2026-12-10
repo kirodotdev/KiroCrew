@@ -3,7 +3,7 @@ import {
   DEFAULT_CREW_MODE_AGENT, autoOpenRows, crewModeAgent, crewModeView, openingHidesSessionList, isConductorAgent, isDefaultAgentName, runsCrewMode,
   memoryModeAllowsCrewMode, runsConductor, resetCrewModeCatalog, setCrewModeCatalog, withoutConductors, agentCycleTarget,
   gatewayRunsCrewMode, CREW_APPROVAL_SURFACES, crewApprovalDecidableHere, crewModeEnabled, crewModeRoot, crewRootOf,
-  liveMateThreads, mateThreadsHidingSessions, busySlotKeys, slackRowHidden, showsAsCrewMode,
+  liveMateThreads, mateThreadsHidingSessions, busySlotKeys, slackRowHidden, surfaceRowHidden, showsAsCrewMode,
 } from './crewMode'
 import { applyLockedControls } from '../utils/editionLocks'
 import { crewMemberKeys } from '../store/dashboard/unread'
@@ -390,6 +390,32 @@ describe("a Bot's sessions in the person's lists", () => {
     const state = { dashboard: { slots: stale, unreadSlots: ['mw', 'plain'] }, chat: {} } as never
     expect(selectPersonSlots(state).map(r => r.key)).not.toContain('mw')
     expect(select(state)).toBe(1)
+  })
+})
+
+describe("a surface's chat in the person's lists (surface_tag)", () => {
+  const tag = { id: 'srf_0123456789abcdef' }
+  const rows = [
+    { key: 'board-chat', surface_tag: tag },
+    { key: 'board-asking', surface_tag: tag, needs_input: true },
+    { key: 'board-approval', surface_tag: tag, pending_approval: true },
+    { key: 'companion', artifact: 'notes' },
+    { key: 'chat-code' },
+  ]
+
+  it('leaves a board chat out and keeps a plain companion chat', () => {
+    expect(crewModeView(rows).map(r => r.key)).toEqual(['board-asking', 'board-approval', 'companion', 'chat-code'])
+    expect(surfaceRowHidden(rows[0])).toBe(true)
+    expect(surfaceRowHidden(rows[3])).toBe(false)
+  })
+
+  it('keeps the open session listed', () => {
+    expect(crewModeView(rows, false, undefined, 'board-chat').map(r => r.key)[0]).toBe('board-chat')
+    expect(surfaceRowHidden(rows[0], 'board-chat')).toBe(false)
+  })
+
+  it('the page never opens a board chat on its own', () => {
+    expect(autoOpenRows(rows).map(r => r.key)).toEqual(['companion', 'chat-code'])
   })
 })
 
