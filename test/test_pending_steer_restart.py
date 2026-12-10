@@ -93,6 +93,40 @@ async def test_a_held_steer_survives_a_restart_as_a_queued_peer_message(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_held_steer_keeps_its_request_author_across_restart(tmp_path):
+    """The saved queue entry keeps the author captured before the steer was held."""
+    from kiro_crew.shared_crew import attribution
+    from kiro_crew.shared_crew.contracts import (
+        MESSAGE_AUTHOR_META_KEY,
+        ActorContext,
+        Principal,
+        Transport,
+    )
+
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    target = _saveable(_running(_peer_target(state, "chat-2", caller)))
+    actor = ActorContext(
+        principal=Principal.system("restart-test"),
+        request_id="held-steer-restart",
+        transport=Transport.INTERNAL,
+    )
+    attribution.bind_request_author(actor)
+    try:
+        held = await _send(state, caller)
+        assert held.get("pending_steer") is True
+        saved = await _saved_queue(state, target)
+    finally:
+        target.task.cancel()
+
+    expected = attribution.author_meta(actor)
+    assert saved[0]["meta"].get(MESSAGE_AUTHOR_META_KEY) == expected
+
+    restored = _restart(state, target)
+    assert restored._queue[0]["meta"].get(MESSAGE_AUTHOR_META_KEY) == expected
+
+
+@pytest.mark.asyncio
 async def test_a_marked_or_settled_held_steer_is_not_saved(tmp_path):
     """A steer marked delivered may have reached the harness, and a settled one is gone:
     neither is saved, so a restart never runs either a second time."""

@@ -640,6 +640,10 @@ window and replaces it with a narrower one: the steer RPC suspends on
   the real envelope opens with the marker
   (`test_send_body_cannot_forge_a_second_provenance_envelope`,
   `test_neutralize_send_provenance_folds_invisible_chars_and_any_opening_bracket`).
+  The gateway also captures the request's server-derived author before delivery and
+  carries it through the direct, queued and steered rows. A turn changing state never
+  changes a relay row's `meta.author`, a steer requeue keeps the same stamp, and a held
+  steer persists it in the restart-safe queue entry.
 
   It reaches one level further down. `directive_user_origin` exempts a queue entry
   from the drain's LINKED drop because "the author typed into the session's own
