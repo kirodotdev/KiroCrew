@@ -400,7 +400,11 @@ admitted, which waits for its turn's clean end, and a peer's kiro-cli or KAS
 steer its turn has not read yet. A steer still in its RPC is skipped, because it
 answers unavailable and its sender queues it. With the key off a hard stop drops
 every pending steer without a notice. Best-effort here too: the discard was
-already decided by the person or the stop.
+already decided by the person or the stop. An Edit of an earlier message
+(`api_chat_slot_rewind`) discards the queue with the suffix it cuts, and its
+commit reports each entry it takes off the queue with `SEND_DISCARD_QUEUE_CANCEL`,
+the card's own cause; an entry queued after the rewind began is kept and not
+reported.
 
 **The stamp names a session, not a key, and does not survive a restart.** It
 carries the sender's `_tab_id` beside its slot key and is omitted unless both are
