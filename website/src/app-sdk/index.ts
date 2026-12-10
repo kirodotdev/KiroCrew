@@ -11,10 +11,13 @@
  */
 import {
   useEffect,
+  useMemo,
   useRef,
   useCallback,
   type ReactNode,
+  type RefCallback,
 } from 'react'
+import { appTargetRef } from '../guide/appTargets'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 // The identity layer this module composes with its own scoped-API layer. Kept in
 // a separate file so a surface that needs identity WITHOUT a sandbox — every
@@ -318,6 +321,18 @@ export function useTheme(): AppTheme {
 /** App metadata. */
 export function useAppInfo(): AppInfo {
   return useCtx().info
+}
+
+/**
+ * Mark a control on this app's page that a guide may point at: put the ref it
+ * returns on the control. *id* is one your manifest declares in
+ * `contributes.guideTargets`; the app name comes from the host, so a page can
+ * mark only its own app's controls. An id that is not one of the grammar's
+ * returns `undefined` and marks nothing (level 80).
+ */
+export function useGuideTarget(id: string): RefCallback<HTMLElement> | undefined {
+  const name = useCtx().info.name
+  return useMemo(() => appTargetRef(name, id), [name, id])
 }
 
 /** Navigate to a KiroCrew route (host-controlled). */

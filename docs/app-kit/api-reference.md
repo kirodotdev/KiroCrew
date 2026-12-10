@@ -4328,6 +4328,9 @@ trust, at the strict sandbox tier only;
 and level 78 adds `service` to the [live-target](#live-target-routes) pointer read, the
 Gateway's service manager, whether a restart is automatic, its start identity, why a
 restart is manual and the command to run instead;
+and level 80 adds the page SDK's `useGuideTarget`, which marks a control your manifest
+declares in `contributes.guideTargets` so an `app.show` guide can point at it (see the
+manifest reference);
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

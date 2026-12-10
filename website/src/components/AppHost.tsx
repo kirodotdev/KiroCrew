@@ -30,6 +30,10 @@ import { i18nT } from '../i18n/t'
 import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
 import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
+import { guideAppRootProps } from '../guide/appTargets'
+
+/** The guide root around an app's routed page adds no box: see `guide/appTargets.ts`. */
+const GUIDE_ROOT_STYLE = { display: 'contents' } as const
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -460,6 +464,9 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
     window.dispatchEvent(new CustomEvent('mc:notify', { detail: { message, ...opts } }))
   }, [])
 
+  // A side-panel tab (`entry` override) is not the page a guide opens.
+  const guideRoot = !entryOverride
+
   return (
     <AppErrorBoundary appName={app.name} onReset={() => setResetKey(k => k + 1)} onFailure={onFailure} onCrash={onCrash}>
       <AppApiProvider
@@ -508,7 +515,12 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
               window reloads, and stays with a way to retry when a page's
               unsaved-changes prompt cancels that reload. */}
           {bundleReplaced || replacedWhileHeld ? <ReplacedBundleNotice /> : (
-            <KeepAliveContext.Provider value={keepAlive ?? null}><LazyApp /></KeepAliveContext.Provider>
+            <KeepAliveContext.Provider value={keepAlive ?? null}>
+              {/* The guide's root for the routed page (`guide/appTargets.ts`).
+                  `display: contents` draws no box of its own, so the app's own
+                  elements lay out exactly as they would without it. */}
+              {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+            </KeepAliveContext.Provider>
           )}
         </Suspense>
       </AppApiProvider>

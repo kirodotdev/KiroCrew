@@ -278,7 +278,7 @@ def test_actions_route_lists_the_catalog_for_a_live_tab_only():
 
     assert _run(go, state) == (
         200,
-        ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find"],
+        ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find", "app.show"],
         403,
     )
 
