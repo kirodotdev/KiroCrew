@@ -12,7 +12,7 @@ import type { PullRequestLink } from '../../../utils/pullRequestLinks'
 import { shouldMountSidePanel, isSidePanelHidden, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { PreviewActions } from '../../../components/chatHistorySearch/ChatHistoryPreview'
-import SidePanel, { type SidePanelLeadingTab } from '../SidePanel'
+import SidePanel, { type SidePanelLeadingTab, type SideTerminalAsk } from '../SidePanel'
 import { lazyRetry } from '../../../components/lazyRetry'
 import { i18nT } from '../../../i18n/t'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
@@ -91,6 +91,9 @@ interface ChatSidePanelsProps {
   panelMaximized: boolean
   pinSummary: boolean
   trackpad: ChatPanelTrackpadSwipe
+  /** The closed-panel side-terminal press the panel answers (messageActions). */
+  sideTerminalAsk: SideTerminalAsk | null
+  dropSideTerminalAsk: () => void
 }
 
 /** No tween: a target's own `transition` outranks the element's. */
@@ -132,7 +135,7 @@ function ChatSidePanels({
   handleOpenWorkingTreeDiff, hasBrowserTab, hasLiveAppTab, panelIssues, panelSources, dismissSource, reconcileIssueUrl, reconcileSourceUrl, search, selectedIssueUrl, selectedSourceUrl, selectIssueUrl,
   selectSourceUrl, tabsCtl, submitComments, currentSlot, handleAddToContext, sidePanelDock, sidePanelDockAnim, effectiveSidebarWidth, toggleAct, chatNav, chatPins, chatPinsLoading, handleJumpToPin, handlePutPinInComposer,
   handleUnpinById, historyActions, activeSlotTitle, activitySlot, refreshActivitySlot, embedded, chatPaneEl, hasTaskDashboard, sidebarOpen, sideOverlayPanelRef, sideOverlayPhase, sideOverlayX, panelFillWidth, panelMaximized,
-  pinSummary, trackpad,
+  pinSummary, trackpad, sideTerminalAsk, dropSideTerminalAsk,
 }: ChatSidePanelsProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const { deskSlide, deskSpacerW, deskPanelWrapRef } = trackpad
@@ -345,6 +348,7 @@ function ChatSidePanels({
             canDockBottom={!!activitySlot}
             onOpenHistorySearch={activeSlot ? search.open : undefined}
             leadingTabs={leadingTabs}
+            sideTerminalAsk={sideTerminalAsk} onSideTerminalAskDone={dropSideTerminalAsk}
           />
         </KeptHostMovesProvider>,
         panelHost,
