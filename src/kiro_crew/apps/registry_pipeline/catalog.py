@@ -812,15 +812,25 @@ async def refresh_registries(repo: str | None = None) -> dict[str, Any]:
     # not-yet-refreshed sibling also names as ambiguous -- the same reason
     # ``_load_external_registries`` prewarms after its gather settles.
     fresh: list[tuple[Any, list[dict[str, Any]]]] = []
-    for reg in registries:
-        name = _external_registry_cache_identity(reg)
-        display_name = _public_registry_name(reg)
+
+    async def _fetch_one(reg: Any) -> tuple[Any, list[dict[str, Any]] | None]:
         # Read the (possibly stale) prior index up front so we know which
         # per-app manifest caches this registry contributed, even if the
         # refetch changes/removes some entries.
+        name = _external_registry_cache_identity(reg)
         prior = await asyncio.to_thread(_read_external_registry_cache, name, ignore_ttl=True)
         # Fetch-then-swap: the cache is overwritten only on a successful fetch.
-        entries = await _fetch_and_cache_external_registry(reg)
+        return prior, await _fetch_and_cache_external_registry(reg)
+
+    # The fetches run side by side, bounded, so the request lasts about as long as
+    # the slowest registry rather than the sum of all of them; the outcomes are
+    # still read in configured order, and a fetch that raised still propagates.
+    outcomes = await _gather_bounded(registries, _fetch_one)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+    for reg, (prior, entries) in zip(registries, outcomes, strict=True):
+        display_name = _public_registry_name(reg)
         if entries is None:
             failed.append(display_name)
             # The fetch never touches the cache on failure, so the copy read
