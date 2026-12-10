@@ -833,10 +833,11 @@ class ContinuationCoordinator(ManagerComponent):
     ) -> "SubagentInfo | dict[str, Any] | None":
         """Dispatch a follow-up *task* into conversation *conv_id*.
 
-        With ``_settings_from``, the launch settings (model, effort, app,
-        delegation, backend, depth, silence, context groups) come from that
-        run's live or recorded record instead of *conv_id*'s; the caller passes
-        that run's row as ``_captured_state``.
+        With ``_settings_from``, the launch settings (model, effort, task kind,
+        app, delegation, backend, depth, silence, context groups) come from that
+        run's live record; after eviction, the persisted settings come from that
+        run's recorded row instead. The caller passes that row as
+        ``_captured_state``.
 
         ``_preassigned_id`` mirrors ``spawn``: a caller that must persist the
         dispatch identity BEFORE the side effect (so a crash in between is
@@ -1027,21 +1028,26 @@ class ContinuationCoordinator(ManagerComponent):
         # a gateway restart the run is gone from memory and state.json holds what
         # the spawn recorded.
         #
-        # The model and effort, delegation, backend, depth and silence below each
-        # take the live record whole when there is one, and the run's recorded
-        # state.json row otherwise. The five share one fetch of that row, made
-        # here (or taken from the caller's off-loop capture when it passed one)
-        # and only when the live record is absent, so none of them costs a sync
-        # state.json read on the loop for a run still in memory.
+        # The model, effort, task kind, delegation, backend, depth and silence
+        # below each take the live record whole when there is one, and the run's
+        # recorded state.json row otherwise where that field is persisted. The
+        # persisted fields share one fetch of that row, made here (or taken from
+        # the caller's off-loop capture when it passed one) and only when the live
+        # record is absent, so none of them costs a sync state.json read on the
+        # loop for a run still in memory.
         recorded_row: dict[str, Any] = {}
         if original is not None:
             run_model, run_effort = original.model or "", original.reasoning_effort
+            run_task_kind = original.task_kind
         else:
             recorded_row = (
                 (read_state(settings_id) or {}) if _captured_state is ... else _captured_state
             )
             run_model = str(recorded_row.get("pinned_model") or "")
             run_effort = str(recorded_row.get("reasoning_effort") or "")
+            # ``task_kind`` is not in state.json, so an evicted run keeps the
+            # existing restart behavior documented in the subagent spec.
+            run_task_kind = ""
         # Effort follows the model (rfc-worker-model-inheritance, rule 4): the
         # run's effort was chosen for the run's model, so a caller who names a
         # model gets that model's own effort resolution instead.
@@ -1093,6 +1099,7 @@ class ContinuationCoordinator(ManagerComponent):
             agent=agent,
             model=model,
             reasoning_effort="" if named_model else run_effort,
+            **({"task_kind": run_task_kind} if run_task_kind else {}),
             max_turns=max_turns,
             keep=True,
             cwd=cwd,
