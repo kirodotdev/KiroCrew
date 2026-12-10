@@ -43,6 +43,7 @@ from kiro_crew.acp.runtime_frame_accounting import (
     is_unread_session_start_notice,
 )
 from kiro_crew.acp.runtime_host_requests import _UNREGISTERED_REJECT_REASON
+from kiro_crew.acp.runtime_wire import answer_read_hooks
 from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked
 from kiro_crew.acp.session_handle import AcpFrameTooLarge, AcpModeNotFound, AcpRuntimeError
 from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA
@@ -598,11 +599,19 @@ async def _reader_loop(self: AcpRuntime) -> None:
 
                 # Check awaited requests first (init, session/new, set_mode)
                 future = self._pending_requests.pop(req_id, None)
+                answered = answer_read_hooks(self).pop(req_id, None)
                 if future and not future.done():
                     if msg.error:
                         future.set_exception(_runtime_rpc_exception(msg.error))
                     else:
                         future.set_result(msg.result or {})
+                        if answered is not None:
+                            # Before the next line is read, so what it queues sits
+                            # in stdout order with the session's frames.
+                            try:
+                                answered()
+                            except Exception:
+                                logger.debug("an answer-read hook failed", exc_info=True)
                     continue
 
                 # Check routed requests (prompt response → session queue)
