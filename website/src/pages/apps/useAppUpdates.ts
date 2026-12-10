@@ -22,7 +22,6 @@
 
 import { useState } from 'react'
 import { api } from '../../api/client'
-import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMarketSourced, isRegistrySourced } from '../../components/appstore/types'
 import { isInvalidUpdateError, isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
@@ -224,7 +223,7 @@ export function useAppUpdates({
     setUpdatingAll({ done: 0, total: targets.length })
     clearNotices()
     setTrustHandoff([])
-    const failed: string[] = []
+    const failed: { name: string; reason?: string }[] = []
     const needsTrust: string[] = []
     let succeeded = 0
     const consentNeeded: string[] = []
@@ -252,7 +251,7 @@ export function useAppUpdates({
         // branch `runUpdate` already takes. Anything else is a real failure.
         else if (isTrustDeniedError(e)) needsTrust.push(targets[i])
         else if (isInvalidUpdateError(e)) invalidNotices.push(invalidUpdateNotice(targets[i], e))
-        else failed.push(targets[i])
+        else failed.push({ name: targets[i], reason: (e as Error)?.message })
       }
       setUpdatingAll({ done: i + 1, total: targets.length })
     }
@@ -271,7 +270,11 @@ export function useAppUpdates({
     // An update that newly asks for chat control landed but left the app
     // DISABLED pending consent: nothing failed, so that line is not an error.
     const errors: string[] = []
-    if (failed.length) errors.push(i18nT('pages.appsPage.failed_to_update', { names: fmtList(failed.map(label), { style: 'narrow' }) }))
+    // One line per failed app, then the gateway's own reason, the text
+    // `runUpdate` shows for that app alone.
+    for (const { name, reason } of failed) {
+      errors.push([i18nT('pages.appsPage.failed_to_update', { names: label(name) }), reason].filter(Boolean).join('\n'))
+    }
     for (const name of needsTrust) {
       errors.push(i18nT('pages.appsPage.update_needs_trust', { name: label(name) }))
     }
