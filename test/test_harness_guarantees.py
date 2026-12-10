@@ -16,6 +16,7 @@ import pathlib
 import sys
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.acp.kas_pin import KAS_PIN_MANIFESTS
 from kiro_crew.acp_backends import (
@@ -321,26 +322,23 @@ def test_rule_include_powers_true():
         "invoke_sub_agent",
         "Task",
         "Agent",
+        *named_cases(
+            "test_rule_grants_subagent_refuses_every_native_delegation_selector",
+            "row",
+            [
+                # The engine's tags for every agent's sub-agent tool.
+                "@subagent",
+                # One agent's own tool: its tag and its tool id.
+                "subagent/helper",
+                "subagent_helper",
+                # Any @builtin/ spelling of the tool.
+                "@builtin/subagent",
+                "@builtin/use_subagent",
+            ],
+        ),
     ],
 )
 def test_rule_grants_subagent(row):
-    assert spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", row]}) == ("grants_subagent",)
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        # The engine's tags for every agent's sub-agent tool.
-        "@subagent",
-        # One agent's own tool: its tag and its tool id.
-        "subagent/helper",
-        "subagent_helper",
-        # Any @builtin/ spelling of the tool.
-        "@builtin/subagent",
-        "@builtin/use_subagent",
-    ],
-)
-def test_rule_grants_subagent_refuses_every_native_delegation_selector(row):
     assert spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", row]}) == ("grants_subagent",)
 
 
