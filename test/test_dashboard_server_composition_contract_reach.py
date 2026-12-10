@@ -842,6 +842,7 @@ _DASHBOARD_BOOT = tuple("""
     load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
     _arm_prevent_sleep_poll register_pre_exec_stop safety_override safety_override
     safety_override
+    _spawn_watchdog_reasons
     await_crewmate_prune_settled current_context sel setup_tunnel current_context
     record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
