@@ -242,6 +242,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     _recipient_principal,
     _resolve_channel_target,
     _resolve_mirror_target,
+    _session_principal,
 )
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
