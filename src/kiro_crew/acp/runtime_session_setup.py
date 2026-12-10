@@ -42,7 +42,7 @@ from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.harness.codex import drop_config_transport_clashes
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
-from kiro_crew.acp.mcp_prune import spec_dropped_servers
+from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
 from kiro_crew.acp.mcp_ref_guard import (
     warn_remote_header_secret_refs,
     warn_unresolved_server_refs,
@@ -268,7 +268,7 @@ def withheld_not_delivered(
     withdrawn. A marked entry outside registry mode is a drop for its marker, not a
     policy, as on KAS. A name *servers* still carries is delivered and left out.
     With no *spec* (a mirror that withheld its whole array) the withdrawal is not
-    coded: the stubs went with the array, for a reason this record does not name.
+    coded: the stubs went with the array, under the code the mirror gave it.
     """
     from kiro_crew.acp.mcp_session_report import (
         WITHHELD_REGISTRY,
@@ -358,7 +358,8 @@ class _MirroredSessionMcp(NamedTuple):
     from the same parse as the array; ``None`` keeps all of them."""
     spec_dropped: tuple[PrunedServer, ...] = ()
     """The servers the spec writer dropped for a command not found, read beside
-    :attr:`ref_spec` (``mcp_prune.spec_dropped_servers``); the report names each."""
+    :attr:`ref_spec` (``mcp_prune.spec_dropped_servers``), and those of an array withheld
+    whole for a seed lag (``mcp_prune.seed_lag_dropped``); the report names each."""
     withheld: tuple[tuple[str, str], ...] = ()
     """``(server, reason code)`` for each server of the spec :attr:`servers` leaves
     out (:func:`withheld_not_delivered`), recorded after ``begin_session``."""
@@ -1036,6 +1037,8 @@ async def _mirrored_session_mcp(
                     from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
 
                     mark_seed_lag_reproject(session_key)
+                    # Failed on the report, as the AcpClient twin records it.
+                    spec_dropped = (*spec_dropped, *seed_lag_dropped(servers))
                     servers = []
             # Settle the app-server record from the array this session is handed, as the
             # AcpClient path does (``bot_chat_app_tools.record_mounted``).
