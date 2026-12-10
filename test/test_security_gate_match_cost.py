@@ -162,13 +162,13 @@ def frozen_target_clock(monkeypatch):
 
 def _count(monkeypatch, name: str) -> list[int]:
     calls: list[int] = []
-    real = getattr(paths_targets, name)
+    real = getattr(paths, name)
 
     def counting(*args, **kwargs):
         calls.append(1)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(paths_targets, name, counting)
+    monkeypatch.setattr(paths, name, counting)
     return calls
 
 
