@@ -762,8 +762,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # hook auto-approve list, native crew, trusted patterns, trust-reads, session
     # trust, a scoped grant and YOLO) is skipped and the call reaches the approval
     # card. A hook DENY still denies: that rung only ever refuses. A tool the agent's own
-    # spec pre-allows (``allowedTools``) never raises a permission request, so it never
-    # reaches this function and is outside the rule.
+    # spec pre-allows (``allowedTools``) never raises a permission request on a host that
+    # reads those grants, so it never reaches this function and is outside the rule. An
+    # adapted harness (claude, for one) forwards no spec grant, so its calls come here.
     _card_turn = turn._card_origin
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
     # a call it covers is never approved without a person either, so it takes the

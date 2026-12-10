@@ -757,7 +757,8 @@ names the call, or a confirm list that could not be read, keeps it asking. A sen
 the target's own grants and approval mode. `session_stop`, a send or close to any
 other session, and any other call, a subagent's (a `sub_session_id` or a native KAS
 child's `native_child_call`) or one on the claude backend (whose requests do not say
-which session sent them) included, keeps asking. A `blocked`
+which session sent them) included, keeps asking; on that backend the switch has no
+effect, and its help text says so with the `hooks.auto_approve_tools` route. A `blocked`
 or `question` report on a conductor mode board counts
 once in `kirocrew.crew_mode.worker_waits`, and a close counts the run in
 `kirocrew.crew_mode.runs_finished` and `steers_per_run`
