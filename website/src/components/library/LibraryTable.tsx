@@ -18,6 +18,7 @@ import { FOLDER_COLOR_PALETTE } from '../folderColorCatalog'
 import { i18nT } from '../../i18n/t'
 import { publicationBadgeLabel, usePublicationProviderName } from '../../lib/publicationBadge'
 import { LiveSiteLink } from './LiveSiteLink'
+import { PopoutAndUploadMenu, UploadToDriveError, useUploadToDrive } from './UploadToDrive'
 import ErrorNotice from '../ErrorNotice'
 import { useOpenInEditor } from '../FilePathMenu'
 import { canOpenFileInEditor, editorAcceptsPath } from '../../lib/electron'
@@ -448,6 +449,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
   // The row's own writes go to the gateway, so they gate like every other sink.
   const rowConnected = useConnected()
   const providerName = usePublicationProviderName(a.publication)
+  const upload = useUploadToDrive(a)
   const inner = (setDropRef?: (el: HTMLElement | null) => void) => (
     <DndDraggable id={`artifact-row:${a.slug}`} data={{ type: 'artifact', slug: a.slug, name: a.name, folderId: a.folder_id || '' } satisfies LibraryDrag}>
       {({ setNodeRef, listeners, isDragging }) => (
@@ -508,6 +510,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
                 />
               </span>
             )}
+            <UploadToDriveError u={upload} />
           </td>
           <td className="px-2.5 py-2 border-b border-border">
             <code className="text-[12px] text-muted">{a.slug}</code>
@@ -540,6 +543,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
             {edgeRight && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
             {edgeRight && <div aria-hidden="true" className="pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent" />}
             <div className="flex items-center gap-1">
+              {upload ? <PopoutAndUploadMenu a={a} u={upload} /> : (
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); openPopout(a.slug, a.name) }}
@@ -549,6 +553,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
               >
                 <ExternalLink size={13} />
               </button>
+              )}
               <button
                 type="button"
                 disabled={deletingSlug === a.slug}

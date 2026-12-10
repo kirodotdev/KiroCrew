@@ -9332,7 +9332,15 @@
       "open_doc_in_editor_failed": "无法在编辑器中打开此文件：{{reason}}。点击文件名即可预览。",
       "folder_renamed_to": "文件夹已重命名为 {{name}}",
       "new_canvas": "新建画布",
-      "untitled_canvas_name": "未命名画布"
+      "untitled_canvas_name": "未命名画布",
+      "open_in_provider": "在 {{provider}} 中打开",
+      "upload_new_version_to_provider": "上传新版本到 {{provider}}",
+      "upload_to_provider": "上传到 {{provider}}",
+      "uploaded_to_provider": "已上传到 {{provider}}。",
+      "uploading_to_provider": "正在上传到 {{provider}}…",
+      "upload_to_provider_failed_title": "上传到 {{provider}} 失败",
+      "live_links_check_failed_detail": "这里可能缺少公开网页副本的链接。Artifact Deploy 页面会显示哪个 AWS profile 无法读取。",
+      "live_links_check_failed_prompt": "Artifacts 页面无法检查哪些 artifact 已发布到公开网页。站点列表报告：{{reasons}}。请找出原因并告诉我如何修复。"
     },
     "capabilitiesPage": {
       "agent_capabilities": "自定义",

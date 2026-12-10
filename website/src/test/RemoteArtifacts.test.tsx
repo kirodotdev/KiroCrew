@@ -92,6 +92,11 @@ const scopeUnsupported = (scope?: string) => new ApiError(
 // outlasts the default one-second wait.
 const SCOPE_CHAIN_TIMEOUT_MS = 5_000
 
+/** The provider's section opens from its heading; it is closed when the page opens. */
+async function openSection(name = 'On Companion Provider') {
+  await userEvent.click(await screen.findByRole('button', { name }, { timeout: SCOPE_CHAIN_TIMEOUT_MS }))
+}
+
 describe('ArtifactsPage remote-browse gating', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -116,10 +121,31 @@ describe('ArtifactsPage remote-browse gating', () => {
     })
     vi.mocked(api).browseRemoteArtifacts = vi.fn().mockResolvedValue({ artifacts: [mkRemote('ext-1')] })
     renderWithProviders(<ArtifactsPage />)
-    await waitFor(() => expect(screen.getByText('On Companion Provider')).toBeInTheDocument())
+    await openSection()
     expect(screen.getByText('Remote ext-1')).toBeInTheDocument()
     // The browse call was routed by provider name, not a hardcoded vendor.
     expect(vi.mocked(api).browseRemoteArtifacts).toHaveBeenCalledWith('companion', { scope: 'mine' })
+  })
+
+  it('shows the section closed under its heading until the heading opens it', async () => {
+    vi.mocked(api).getArtifactPublishProviders = vi.fn().mockResolvedValue({
+      providers: [mkProvider('companion')],
+      kind: 'widget',
+    })
+    vi.mocked(api).browseRemoteArtifacts = vi.fn().mockResolvedValue({ artifacts: [mkRemote('ext-1')] })
+    renderWithProviders(<ArtifactsPage />)
+    const heading = await screen.findByRole('button', { name: 'On Companion Provider' })
+    expect(heading).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Remote ext-1')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/Filter Companion Provider artifacts/i)).not.toBeInTheDocument()
+
+    await userEvent.click(heading)
+    expect(heading).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Remote ext-1')).toBeInTheDocument()
+
+    await userEvent.click(heading)
+    expect(heading).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Remote ext-1')).not.toBeInTheDocument()
   })
 
   it('renders NO section for a discovery-capable provider whose tooling is absent', async () => {
@@ -147,7 +173,7 @@ describe('ArtifactsPage remote-browse gating', () => {
     })
     vi.mocked(api).browseRemoteArtifacts = vi.fn().mockResolvedValue({ artifacts: [mkRemote('ext-9')] })
     renderWithProviders(<ArtifactsPage />)
-    await waitFor(() => expect(screen.getByText('On Companion Provider')).toBeInTheDocument())
+    await openSection()
     expect(screen.getByText('Remote ext-9')).toBeInTheDocument()
   })
 
@@ -160,6 +186,7 @@ describe('ArtifactsPage remote-browse gating', () => {
       artifacts: [{ ...mkRemote('ext-1'), local_slug: 'local-a' }, mkRemote('ext-2')],
     })
     renderWithProviders(<ArtifactsPage />)
+    await openSection()
     await waitFor(() => expect(screen.getByText('Remote ext-2')).toBeInTheDocument())
     expect(screen.queryByText('Remote ext-1')).not.toBeInTheDocument()
   })
@@ -206,6 +233,7 @@ describe('ArtifactsPage remote-browse gating', () => {
     renderWithProviders(<ArtifactsPage />)
     // Chain: providers query -> `mine` browse answers scope_unsupported -> the
     // skip effect -> `shared` browse resolves and renders its row.
+    await openSection()
     await waitFor(
       () => expect(screen.getByText('Remote ext-shared')).toBeInTheDocument(),
       { timeout: SCOPE_CHAIN_TIMEOUT_MS },
@@ -265,7 +293,7 @@ describe('ArtifactsPage remote-browse gating', () => {
       return { artifacts: [mkRemote(`ext-${call}`)] }
     })
     renderWithProviders(<ArtifactsPage />)
-    await waitFor(() => expect(screen.getByText('On Companion Provider')).toBeInTheDocument())
+    await openSection()
 
     const input = screen.getByPlaceholderText(/Filter Companion Provider artifacts/i) as HTMLInputElement
     input.focus()
@@ -290,6 +318,7 @@ describe('ArtifactsPage remote-browse gating', () => {
       return { artifacts: [mkRemote('ext-1')], next_page_token: 'tok-2' }
     })
     renderWithProviders(<ArtifactsPage />)
+    await openSection()
     await waitFor(() => expect(screen.getByText('Remote ext-1')).toBeInTheDocument())
     // Page 2 is not fetched until the user asks for it.
     expect(screen.queryByText('Remote ext-2')).not.toBeInTheDocument()
@@ -326,6 +355,7 @@ describe('ArtifactsPage remote-browse gating', () => {
       return Promise.resolve({ artifacts: [mkRemote('ext-1')], next_page_token: 'tok-2' })
     })
     renderWithProviders(<ArtifactsPage />)
+    await openSection()
     await waitFor(() => expect(screen.getByText('Remote ext-1')).toBeInTheDocument())
 
     const loadMore = screen.getByRole('button', { name: /load more companion provider artifacts/i })
@@ -361,6 +391,7 @@ describe('ArtifactsPage remote-browse gating', () => {
       return { artifacts: [mkRemote('ext-1')], next_page_token: 'tok-2' }
     })
     renderWithProviders(<ArtifactsPage />)
+    await openSection()
     await waitFor(() => expect(screen.getByText('Remote ext-1')).toBeInTheDocument())
 
     await userEvent.click(screen.getByRole('button', { name: /^load more companion provider artifacts$/i }))

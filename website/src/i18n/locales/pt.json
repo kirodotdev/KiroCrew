@@ -9706,7 +9706,15 @@
       "open_doc_in_editor_failed": "Não foi possível abrir este arquivo no seu editor: {{reason}}. Clique no nome para ver a prévia.",
       "folder_renamed_to": "Pasta renomeada para {{name}}",
       "new_canvas": "Nova tela",
-      "untitled_canvas_name": "Tela sem título"
+      "untitled_canvas_name": "Tela sem título",
+      "open_in_provider": "Abrir no {{provider}}",
+      "upload_new_version_to_provider": "Enviar uma nova versão para o {{provider}}",
+      "upload_to_provider": "Enviar para o {{provider}}",
+      "uploaded_to_provider": "Enviado para o {{provider}}.",
+      "uploading_to_provider": "Enviando para o {{provider}}…",
+      "upload_to_provider_failed_title": "Falha ao enviar para o {{provider}}",
+      "live_links_check_failed_detail": "Os links para cópias na web pública podem estar faltando aqui. A página Artifact Deploy mostra qual perfil da AWS não pôde ser lido.",
+      "live_links_check_failed_prompt": "A página Artifacts não conseguiu verificar quais artefatos estão na web pública. A lista de sites informou: {{reasons}}. Descubra o motivo e me diga como corrigir."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personalizar",

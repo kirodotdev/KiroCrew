@@ -152,6 +152,7 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
   onCloned: (slug: string) => void
 }) {
   const [search, setSearch] = useState('')
+  const [open, setOpen] = useState(false)
   // Every listing scope the provider advertises, tried in this order. A scope
   // the provider answers `scope_unsupported` for is skipped rather than shown
   // as a failure; once every scope is skipped the section renders nothing.
@@ -249,7 +250,24 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
   const actionsStale = useSearch && isPlaceholderData
   return (
     <Card className="mt-4">
-      <CardTitle>{i18nT('pages.artifactsPage.on_provider', { provider: provider.display_name })}</CardTitle>
+      {/* The heading opens and closes the section, closed when the page opens:
+          the library is the page's content, and another service's listing
+          below it is one click away. The listing loads either way, so a
+          provider with nothing to list still shows no section. */}
+      <CardTitle className={open ? undefined : 'mb-0'}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? `remote-browse-${provider.name}` : undefined}
+          onClick={() => setOpen((v) => !v)}
+          className="flex w-full items-center gap-1.5 bg-transparent border-none p-0 text-left cursor-pointer"
+        >
+          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          {i18nT('pages.artifactsPage.on_provider', { provider: provider.display_name })}
+        </button>
+      </CardTitle>
+      {open && (
+      <div id={`remote-browse-${provider.name}`}>
       <div className="mb-2">
         <SearchInput placeholder={i18nT('pages.artifactsPage.filter_artifacts', { provider: provider.display_name })} value={search} onChange={e => setSearch((e.target as HTMLInputElement).value)} />
       </div>
@@ -286,6 +304,8 @@ export function RemoteBrowseSection({ provider, onForked, onCloned }: {
               : i18nT('pages.artifactsPage.load_more')}
           </Btn>
         </div>
+      )}
+      </div>
       )}
     </Card>
   )

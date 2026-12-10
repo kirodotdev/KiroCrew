@@ -9332,7 +9332,15 @@
       "open_doc_in_editor_failed": "このファイルをエディタで開けませんでした: {{reason}}。名前をクリックするとプレビューを表示できます。",
       "folder_renamed_to": "フォルダー名を {{name}} に変更しました",
       "new_canvas": "新規キャンバス",
-      "untitled_canvas_name": "無題のキャンバス"
+      "untitled_canvas_name": "無題のキャンバス",
+      "open_in_provider": "{{provider}} で開く",
+      "upload_new_version_to_provider": "{{provider}} に新しいバージョンをアップロード",
+      "upload_to_provider": "{{provider}} にアップロード",
+      "uploaded_to_provider": "{{provider}} にアップロードしました。",
+      "uploading_to_provider": "{{provider}} にアップロード中…",
+      "upload_to_provider_failed_title": "{{provider}} へのアップロードに失敗しました",
+      "live_links_check_failed_detail": "ここでは公開ウェブ上のコピーへのリンクが欠けている場合があります。どの AWS プロファイルを読み取れなかったかは Artifact Deploy ページで確認できます。",
+      "live_links_check_failed_prompt": "Artifacts ページで、どの artifact が公開ウェブにあるかを確認できませんでした。サイト一覧の報告: {{reasons}}。原因を調べて、直し方を教えてください。"
     },
     "capabilitiesPage": {
       "agent_capabilities": "カスタマイズ",

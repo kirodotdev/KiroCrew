@@ -1,0 +1,222 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { Routes, Route } from 'react-router-dom'
+import ArtifactsPage from '../pages/ArtifactsPage'
+import ArtifactDetailPage from '../pages/ArtifactDetailPage'
+import { renderWithProviders } from './helpers'
+import { api } from '../api/client'
+import type { Artifact, ArtifactPublication, PublishProviderDescriptor } from '../types'
+import { findMoreItem, openMore } from './artifactMoreMenu'
+
+vi.mock('../api/client')
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => false }))
+vi.mock('../pages/ChatPage', () => ({ default: () => <div />, PREFILL_STORAGE_KEY: 'kirocrew_prefill' }))
+
+/**
+ * Each library entry offers a one-click upload to the user's own store: the
+ * destination a publish with no chosen provider goes to, when that destination
+ * keeps the copy behind a sign-in. A second upload is a new version of the same
+ * copy, and the copy's link shows once it exists.
+ */
+
+const VIEW_URL = 'https://files.example.com/artifact/art-1'
+
+const mk = (overrides: Partial<Artifact> = {}): Artifact => ({
+  slug: 'launch-notes',
+  name: 'Launch Notes',
+  kind: 'markdown',
+  source: 'chat',
+  pinned: false,
+  description: '',
+  content: '# Notes',
+  tags: [],
+  version: 1,
+  created_at: '2026-11-01T10:00:00.000000+00:00',
+  updated_at: '2026-11-01T10:00:00.000000+00:00',
+  ...overrides,
+})
+
+const mkPub = (overrides: Partial<ArtifactPublication> = {}): ArtifactPublication => ({
+  artifact_id: 'art-1',
+  view_url: VIEW_URL,
+  provider: 'drive',
+  visibility: 'PRIVATE',
+  shared_with: [],
+  auto_sync: true,
+  last_synced_kirocrew_version: 1,
+  version_map: {},
+  published_at: '2026-11-01T10:05:00Z',
+  published_by: 'me',
+  last_error: '',
+  notice: '',
+  ...overrides,
+})
+
+const mkProvider = (name: string, overrides: Partial<PublishProviderDescriptor> = {}): PublishProviderDescriptor => ({
+  name,
+  display_name: name === 'drive' ? 'My Drive' : 'Other Site',
+  capabilities: ['content_versions', 'sharing'],
+  kind_support: 'native',
+  capable: true,
+  available: true,
+  public_reachable: false,
+  sharing_model: {
+    supports_private: true,
+    supports_shared: true,
+    supports_public: true,
+    principal_kind: 'user',
+    supports_roles: false,
+    supports_expiration: false,
+    programmable: true,
+    out_of_band_url: '',
+  },
+  sync_model: { authority: 'mirror', concurrency: 'token', collab_mode: 'mirror' },
+  // No listing, so the page draws no remote section beside the library.
+  discovery_model: { list_mine: false, list_shared_with_me: false, list_public: false, full_text_search: false, pull_by_id: false },
+  ...overrides,
+})
+
+/** `'omit'` leaves `default_provider` out of the answer, as an older gateway does. */
+function seed(artifact: Artifact, providers: PublishProviderDescriptor[], defaultProvider: string | null = 'drive') {
+  const m = vi.mocked(api)
+  m.artifacts = vi.fn().mockResolvedValue({ artifacts: [artifact] })
+  m.artifact = vi.fn().mockResolvedValue(artifact)
+  m.artifactFolders = vi.fn().mockResolvedValue({ folders: [] })
+  m.artifactSessionDocs = vi.fn().mockResolvedValue({ docs: [] })
+  m.themeBoot = vi.fn().mockResolvedValue({})
+  m.publishProviders = vi.fn().mockResolvedValue({ providers: [] })
+  m.getArtifactPublishProviders = vi.fn().mockResolvedValue({
+    providers, kind: artifact.kind, ...(defaultProvider === 'omit' ? {} : { default_provider: defaultProvider }),
+  })
+  m.publishArtifactToCoreProvider = vi.fn()
+  return m
+}
+
+const LIBRARY_MS = { timeout: 5000 }
+
+describe('Artifacts library: Upload to the default store', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    localStorage.setItem('mc-artifacts-view', 'table')
+  })
+
+  it('uploads an unpublished artifact privately, then links the copy', async () => {
+    const m = seed(mk(), [mkProvider('other'), mkProvider('drive')])
+    m.publishArtifactToCoreProvider.mockImplementation(async () => {
+      const published = mk({ publication: mkPub() })
+      m.artifacts.mockResolvedValue({ artifacts: [published] })
+      return published
+    })
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    const upload = await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS)
+    expect(screen.queryByRole('link', { name: 'Open in My Drive' })).toBeNull()
+
+    fireEvent.click(upload)
+    await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'PRIVATE', []))
+    // Still one control on the row: it now opens a menu with a new version of
+    // the same copy (not a second copy) and the copy's link.
+    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' })
+    fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const link = await screen.findByRole('menuitem', { name: 'Open in My Drive' })
+    expect(link).toHaveAttribute('href', VIEW_URL)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(screen.getByRole('menuitem', { name: 'Upload a new version to My Drive' })).toBeInTheDocument()
+  })
+
+  it('keeps the copy\'s sharing when it uploads a new version', async () => {
+    const m = seed(mk({ publication: mkPub({ visibility: 'SHARED', shared_with: ['teammate'] }) }), [mkProvider('drive')])
+    m.publishArtifactToCoreProvider.mockResolvedValue(mk({ publication: mkPub({ visibility: 'SHARED', shared_with: ['teammate'] }) }))
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
+    fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
+    await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'SHARED', ['teammate']))
+  })
+
+  it('says why an upload failed, in the destination\'s own words', async () => {
+    const m = seed(mk(), [mkProvider('drive')])
+    m.publishArtifactToCoreProvider.mockResolvedValue({ error: 'Sign-in is missing or expired. Sign in, then try again.' })
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS))
+    const notice = await screen.findByTestId('upload-to-drive-error')
+    expect(notice).toHaveTextContent('Upload to My Drive failed')
+    expect(notice).toHaveTextContent('Sign-in is missing or expired. Sign in, then try again.')
+    expect(screen.getByRole('button', { name: 'Upload to My Drive' })).toBeInTheDocument()
+  })
+
+  it('treats a new version the destination did not take as a failed upload', async () => {
+    const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
+    // A re-publish whose content push failed answers 200 with the reason on the publication.
+    m.publishArtifactToCoreProvider.mockResolvedValue(mk({ publication: mkPub({ last_error: 'The copy changed in My Drive since the last upload.' }) }))
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
+    fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
+    expect(await screen.findByTestId('upload-to-drive-error')).toHaveTextContent('The copy changed in My Drive since the last upload.')
+  })
+
+  it.each([
+    ['the default serves links with no sign-in', [mkProvider('drive', { public_reachable: true })], 'drive', mk()],
+    ['an older gateway does not say how far its links reach', [mkProvider('drive', { public_reachable: undefined })], 'drive', mk()],
+    ['the gateway names no default', [mkProvider('drive')], null, mk()],
+    ['an older gateway omits the default', [mkProvider('drive')], 'omit', mk()],
+    ['the default cannot hold this kind', [mkProvider('drive', { capable: false, kind_support: 'unsupported' })], 'drive', mk()],
+    ['the artifact is published somewhere else', [mkProvider('drive'), mkProvider('other')], 'drive', mk({ publication: mkPub({ provider: 'other' }) })],
+    ['its copy has expired', [mkProvider('drive')], 'drive', mk({ publication: mkPub({ expired: true }) })],
+  ] as const)('offers no upload when %s', async (_why, providers, defaultProvider, artifact) => {
+    seed(artifact, [...providers], defaultProvider)
+    const { queryClient } = renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    await screen.findByText('Launch Notes', {}, LIBRARY_MS)
+    // Settled, not just asked: the answer has reached the entry before it is checked.
+    await waitFor(() => expect(queryClient.getQueryState(['publish-providers', 'markdown'])?.status).toBe('success'), LIBRARY_MS)
+    expect(screen.queryByRole('button', { name: /^Upload .*My Drive$/ })).toBeNull()
+  })
+})
+
+describe('Artifact viewer: Upload to the default store', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(api.sandboxDocUrl).mockResolvedValue({ url: '/sandbox-doc/test/tok' })
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'launch-notes', versions: [1] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({ slug: 'launch-notes', events: [] })
+    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([])
+  })
+
+  const opened = async () => {
+    const r = renderWithProviders(
+      <Routes><Route path="/artifacts/:slug" element={<ArtifactDetailPage />} /></Routes>,
+      { route: '/artifacts/launch-notes' },
+    )
+    await screen.findByText('Launch Notes', {}, LIBRARY_MS)
+    await waitFor(() => expect(r.queryClient.getQueryState(['publish-providers', 'markdown'])?.status).toBe('success'), LIBRARY_MS)
+  }
+
+  it('uploads from the More menu and says where the copy is', async () => {
+    const m = seed(mk(), [mkProvider('drive')])
+    m.publishArtifactToCoreProvider.mockResolvedValue(mk({ publication: mkPub() }))
+    await opened()
+    fireEvent.click(await findMoreItem('Upload to My Drive'))
+    await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'PRIVATE', []))
+    const status = await screen.findByTestId('upload-to-drive-status')
+    await waitFor(() => expect(status).toHaveTextContent('Uploaded to My Drive.'))
+    expect(screen.getByRole('link', { name: 'Open in My Drive' })).toHaveAttribute('href', VIEW_URL)
+  })
+
+  it('offers a new version and the copy\'s link once the artifact is uploaded', async () => {
+    seed(mk({ publication: mkPub() }), [mkProvider('drive')])
+    await opened()
+    expect(await findMoreItem('Upload a new version to My Drive')).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Open in My Drive' })).toHaveAttribute('href', VIEW_URL)
+  })
+
+  it('offers nothing when the default serves links with no sign-in', async () => {
+    seed(mk(), [mkProvider('drive', { public_reachable: true })])
+    await opened()
+    openMore()
+    await screen.findByRole('menu')
+    expect(screen.getByRole('menuitem', { name: 'Download' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /My Drive/ })).toBeNull()
+  })
+})

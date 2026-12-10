@@ -26,6 +26,7 @@ import { timeAgo } from '../utils/timeAgo'
 import { i18nT } from '../i18n/t'
 import { ArtifactMiniThumb } from '../components/library/ArtifactThumbs'
 import { LiveSiteLink } from '../components/library/LiveSiteLink'
+import { UploadToDriveControl, UploadToDriveError, UploadToDriveMenuItems, useUploadToDrive, type UploadToDrive } from '../components/library/UploadToDrive'
 import { PublicationMark, PublicationSyncError } from './ArtifactsPageGallery'
 
 /** How many entries each group shows before "Show all". */
@@ -82,7 +83,7 @@ function StarToggle({ a, busy, onToggle }: { a: Artifact; busy: boolean; onToggl
 /** Pop-out and remove behind one "⋯" trigger, so a card's row holds two
  *  controls (this and the star). Home leaves it off; the library grid (All
  *  artifacts, a folder) passes `onDelete`. */
-function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Artifact) => void; deleting: boolean }) {
+function CardActions({ a, onDelete, deleting, upload }: { a: Artifact; onDelete: (a: Artifact) => void; deleting: boolean; upload: UploadToDrive | null }) {
   return (
     // `relative z-10` lifts the trigger above the card's open button.
     <div className="relative z-10 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity">
@@ -101,6 +102,7 @@ function CardActions({ a, onDelete, deleting }: { a: Artifact; onDelete: (a: Art
           <DropdownMenuItem onSelect={() => openPopout(a.slug, a.name)}>
             <ExternalLink size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.pop_out_to_window')}
           </DropdownMenuItem>
+          {upload && <UploadToDriveMenuItems u={upload} />}
           <DropdownMenuItem onSelect={() => { if (!deleting) onDelete(a) }}>
             <X size={13} className="text-danger shrink-0" /> {i18nT('pages.artifactsPage.remove_from_library')}
           </DropdownMenuItem>
@@ -122,6 +124,7 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
   onDelete?: (a: Artifact) => void
   deletingSlug?: string | null
 }) {
+  const upload = useUploadToDrive(a)
   return (
     <DndDraggable id={`card-artifact:${a.slug}`} data={{ type: 'artifact', slug: a.slug, name: a.name, folderId: a.folder_id || '' } satisfies LibraryDrag}>
       {({ setNodeRef, listeners, isDragging }) => (
@@ -155,6 +158,7 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
                 * description (one line) and the tags (one line). */}
               <LiveSiteLink slug={a.slug} />
               <PublicationSyncError a={a} />
+              <UploadToDriveError u={upload} />
               {a.description && <div className="text-[12px] text-muted mt-1 truncate">{a.description}</div>}
               {a.tags && a.tags.length > 0 && (
                 <div className="flex gap-1 mt-1.5 overflow-hidden">
@@ -164,7 +168,11 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
                 </div>
               )}
             </div>
-            {onDelete && <CardActions a={a} onDelete={onDelete} deleting={deletingSlug === a.slug} />}
+            {/* The library grid's card has a "⋯" menu, which takes the upload;
+              * Home's card has only the star, so the upload stands beside it. */}
+            {onDelete
+              ? <CardActions a={a} onDelete={onDelete} deleting={deletingSlug === a.slug} upload={upload} />
+              : upload && <UploadToDriveControl u={upload} />}
             <StarToggle a={a} busy={h.pinningSlug === a.slug} onToggle={h.onTogglePin} />
           </div>
         </div>
@@ -230,6 +238,7 @@ function DocCard({ d, h }: { d: SessionDoc; h: HomeHandlers }) {
 }
 
 function ArtifactRow({ a, meta, h }: { a: Artifact; meta: string; h: HomeHandlers }) {
+  const upload = useUploadToDrive(a)
   return (
     // A row files into a folder by drag, as the gallery card does.
     <DndDraggable id={`row-artifact:${a.slug}`} data={{ type: 'artifact', slug: a.slug, name: a.name, folderId: a.folder_id || '' } satisfies LibraryDrag}>
@@ -261,8 +270,10 @@ function ArtifactRow({ a, meta, h }: { a: Artifact; meta: string; h: HomeHandler
         {/* A failed publish sync shows its reason and hand-off here, as the
           * library table and the cards do, not only as the red mark. */}
         <PublicationSyncError a={a} />
+        <UploadToDriveError u={upload} />
       </div>
       <span className="shrink-0 max-w-[30%] min-w-0"><LiveSiteLink slug={a.slug} /></span>
+      {upload && <UploadToDriveControl u={upload} />}
       <KindPill kind={a.kind} />
       <span className="shrink-0 max-w-[45%] text-[11px] text-muted truncate">{meta}</span>
     </motion.li>

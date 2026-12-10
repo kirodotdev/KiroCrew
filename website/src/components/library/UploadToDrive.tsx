@@ -1,0 +1,199 @@
+/**
+ * One-click upload of an artifact to the user's own store: the publish
+ * destination the gateway resolves the neutral default to, offered only when
+ * that destination keeps the copy behind the reader's sign-in.
+ *
+ * It is the same publish the Publish panel runs, so a second upload pushes a new
+ * version to the same copy instead of making another one, and it keeps the
+ * copy's current sharing (a re-publish with a narrower audience would withdraw
+ * a share made in the destination). A destination that serves links with no
+ * sign-in, or an artifact already published somewhere else, keeps the Publish
+ * panel as its only route: that one asks before anything goes public, and
+ * switching destination needs an unpublish first.
+ */
+import { useEffect } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowUpRight, CloudUpload, ExternalLink, Loader2, MoreHorizontal } from 'lucide-react'
+import { api } from '../../api/client'
+import { readPublishOutcome } from '../../lib/publishHelpers'
+import { safeHttpUrl } from '../../lib/safeUrl'
+import { openPopout } from '../../utils/artifactPopout'
+import { errMessage } from '../../utils/thunkError'
+import { i18nT } from '../../i18n/t'
+import ErrorNotice from '../ErrorNotice'
+import { IconButton } from '../ui'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import type { Artifact, PublishProviderDescriptor } from '../../types'
+
+/** The destination a one-click upload of `kind` goes to, or null when there is none. */
+export function useUploadTarget(kind: string): PublishProviderDescriptor | null {
+  const { data } = useQuery({
+    queryKey: ['publish-providers', kind],
+    queryFn: () => api.getArtifactPublishProviders(kind),
+    staleTime: 300_000,
+  })
+  const name = data?.default_provider
+  if (!name) return null
+  const p = data.providers?.find((d) => d.name === name)
+  // `public_reachable` is checked for an explicit false: an older gateway omits
+  // it, and a link of unknown reach gets the Publish panel's acknowledgment.
+  if (!p || !p.capable || p.public_reachable !== false || !p.sharing_model.supports_private) return null
+  return p
+}
+
+export interface UploadToDrive {
+  target: PublishProviderDescriptor
+  /** The copy's link once one exists. */
+  viewUrl: string | null
+  upload: () => void
+  pending: boolean
+  /** This upload finished (not an earlier one). */
+  done: boolean
+  error: string | null
+}
+
+/** Upload state for one artifact, or null when no one-click upload applies to it. */
+export function useUploadToDrive(a: Artifact): UploadToDrive | null {
+  const qc = useQueryClient()
+  const target = useUploadTarget(a.kind)
+  const pub = a.publication
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (!target) throw new Error('no upload destination')
+      const r = await api.publishArtifactToCoreProvider(
+        a.slug,
+        target.name,
+        pub?.visibility ?? 'PRIVATE',
+        pub?.shared_with ?? [],
+      ) as Artifact & { error?: string }
+      if (r?.error) throw new Error(r.error)
+      // A re-publish whose content push failed still answers 200, with the
+      // reason on the publication: that is a failed upload, not a done one.
+      const outcome = readPublishOutcome(r as unknown as Record<string, unknown>)
+      if (outcome && 'error' in outcome) throw new Error(outcome.error)
+      return r
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['artifacts'] })
+      void qc.invalidateQueries({ queryKey: ['artifact', a.slug] })
+    },
+  })
+  // A viewer reused for another artifact must not show this one's outcome.
+  const { reset } = mutation
+  useEffect(() => { reset() }, [a.slug, reset])
+  if (!target) return null
+  if (pub && (pub.expired || (pub.provider && pub.provider !== target.name))) return null
+  const url = mutation.data?.publication?.view_url || pub?.view_url || ''
+  return {
+    target,
+    viewUrl: url ? safeHttpUrl(url) : null,
+    upload: () => { if (!mutation.isPending) mutation.mutate() },
+    pending: mutation.isPending,
+    done: mutation.isSuccess,
+    error: mutation.isError ? (errMessage(mutation.error) || i18nT('components.errorBoundary.something_went_wrong')) : null,
+  }
+}
+
+function uploadLabel(u: UploadToDrive): string {
+  const provider = u.target.display_name
+  if (u.pending) return i18nT('pages.artifactsPage.uploading_to_provider', { provider })
+  return u.viewUrl
+    ? i18nT('pages.artifactsPage.upload_new_version_to_provider', { provider })
+    : i18nT('pages.artifactsPage.upload_to_provider', { provider })
+}
+
+/** "Upload to" and, once a copy exists, "Open in", as items of a host's menu. */
+export function UploadToDriveMenuItems({ u }: { u: UploadToDrive }) {
+  return (
+    <>
+      <DropdownMenuItem onSelect={u.upload} disabled={u.pending}>
+        <CloudUpload size={13} className="shrink-0 text-muted" aria-hidden="true" />
+        <span>{uploadLabel(u)}</span>
+      </DropdownMenuItem>
+      {u.viewUrl && (
+        <DropdownMenuItem asChild>
+          <a href={u.viewUrl} target="_blank" rel="noreferrer">
+            <ArrowUpRight size={13} className="shrink-0 text-muted" aria-hidden="true" />
+            <span>{i18nT('pages.artifactsPage.open_in_provider', { provider: u.target.display_name })}</span>
+          </a>
+        </DropdownMenuItem>
+      )}
+    </>
+  )
+}
+
+/** Why the last upload failed, inline on the entry. A library entry holds no
+ *  unsaved input, so the hand-off is on there; the viewer, whose editor can
+ *  hold an unsaved buffer, turns it off. */
+export function UploadToDriveError({ u, askAgent = true }: { u: UploadToDrive | null; askAgent?: boolean }) {
+  if (!u?.error) return null
+  return (
+    <span role="presentation" className="relative z-10 block mt-1" onClick={(e) => e.stopPropagation()}>
+      <ErrorNotice
+        variant="inline"
+        className="whitespace-normal"
+        title={i18nT('pages.artifactsPage.upload_to_provider_failed_title', { provider: u.target.display_name })}
+        message={u.error}
+        askAgent={askAgent}
+        testId="upload-to-drive-error"
+      />
+    </span>
+  )
+}
+
+/** The one upload control of an entry with room for it: a press uploads; once
+ *  a copy exists it opens a menu with a new version and the copy's link. */
+export function UploadToDriveControl({ u }: { u: UploadToDrive }) {
+  const label = uploadLabel(u)
+  const icon = u.pending ? <Loader2 size={13} className="animate-spin" /> : <CloudUpload size={13} />
+  return (
+    // `relative z-10` lifts the control above a card's or row's open button.
+    <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+      {u.viewUrl ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive">
+              {icon}
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <UploadToDriveMenuItems u={u} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <IconButton
+          aria-label={label}
+          aria-busy={u.pending || undefined}
+          aria-disabled={u.pending || undefined}
+          onClick={u.upload}
+          data-testid="upload-to-drive"
+        >
+          {icon}
+        </IconButton>
+      )}
+    </span>
+  )
+}
+
+/** Where an entry's pop-out button stood: one "More actions" menu holding the
+ *  pop-out and the upload items, so the row keeps the controls it had. */
+export function PopoutAndUploadMenu({ a, u }: { a: Artifact; u: UploadToDrive }) {
+  return (
+    <span role="presentation" className="relative inline-flex" onClick={(e) => e.stopPropagation()}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton aria-label={i18nT('pages.artifactsPage.more_actions')} aria-busy={u.pending || undefined}>
+            {u.pending ? <Loader2 size={13} className="animate-spin" /> : <MoreHorizontal size={13} />}
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => openPopout(a.slug, a.name)}>
+            <ExternalLink size={13} className="text-muted shrink-0" aria-hidden="true" />
+            <span>{i18nT('pages.artifactsPage.pop_out_to_window')}</span>
+          </DropdownMenuItem>
+          <UploadToDriveMenuItems u={u} />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  )
+}

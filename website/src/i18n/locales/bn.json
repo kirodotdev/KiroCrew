@@ -9519,7 +9519,15 @@
       "open_doc_in_editor_failed": "এই ফাইলটি এডিটরে খোলা যায়নি: {{reason}}। এর বদলে প্রিভিউ দেখতে নামের উপর ক্লিক করো।",
       "folder_renamed_to": "ফোল্ডারের নাম পরিবর্তন করে {{name}} করা হয়েছে",
       "new_canvas": "নতুন ক্যানভাস",
-      "untitled_canvas_name": "শিরোনামহীন ক্যানভাস"
+      "untitled_canvas_name": "শিরোনামহীন ক্যানভাস",
+      "open_in_provider": "{{provider}}-এ খোলো",
+      "upload_new_version_to_provider": "{{provider}}-এ নতুন সংস্করণ আপলোড করো",
+      "upload_to_provider": "{{provider}}-এ আপলোড করো",
+      "uploaded_to_provider": "{{provider}}-এ আপলোড হয়েছে।",
+      "uploading_to_provider": "{{provider}}-এ আপলোড হচ্ছে…",
+      "upload_to_provider_failed_title": "{{provider}}-এ আপলোড ব্যর্থ হয়েছে",
+      "live_links_check_failed_detail": "এখানে পাবলিক ওয়েব কপির লিংক না-ও থাকতে পারে। কোন AWS profile পড়া যায়নি, তা Artifact Deploy পেজে দেখা যায়।",
+      "live_links_check_failed_prompt": "Artifacts পেজ যাচাই করতে পারেনি কোন artifact পাবলিক ওয়েবে আছে। সাইট তালিকা জানিয়েছে: {{reasons}}। কারণ খুঁজে বের করো এবং আমাকে বলো কীভাবে ঠিক করব।"
     },
     "capabilitiesPage": {
       "agent_capabilities": "কাস্টমাইজ",

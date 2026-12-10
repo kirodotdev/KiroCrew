@@ -9332,7 +9332,15 @@
       "open_doc_in_editor_failed": "이 파일을 편집기에서 열 수 없습니다: {{reason}}. 이름을 클릭하면 미리 볼 수 있습니다.",
       "folder_renamed_to": "폴더 이름이 {{name}}(으)로 변경되었습니다",
       "new_canvas": "새 캔버스",
-      "untitled_canvas_name": "제목 없는 캔버스"
+      "untitled_canvas_name": "제목 없는 캔버스",
+      "open_in_provider": "{{provider}}에서 열기",
+      "upload_new_version_to_provider": "{{provider}}에 새 버전 업로드",
+      "upload_to_provider": "{{provider}}에 업로드",
+      "uploaded_to_provider": "{{provider}}에 업로드했습니다.",
+      "uploading_to_provider": "{{provider}}에 업로드하는 중…",
+      "upload_to_provider_failed_title": "{{provider}}에 업로드하지 못했습니다",
+      "live_links_check_failed_detail": "여기에 공개 웹 사본 링크가 빠져 있을 수 있습니다. 어떤 AWS 프로필을 읽지 못했는지는 Artifact Deploy 페이지에서 볼 수 있습니다.",
+      "live_links_check_failed_prompt": "Artifacts 페이지가 어떤 artifact가 공개 웹에 있는지 확인하지 못했습니다. 사이트 목록 보고: {{reasons}}. 원인을 찾아서 고치는 방법을 알려 주세요."
     },
     "capabilitiesPage": {
       "agent_capabilities": "맞춤 설정",

@@ -731,6 +731,22 @@ def reset_providers() -> None:
     _INSTANCES.clear()
 
 
+def default_provider_name() -> str | None:
+    """The ``name`` of the provider ``DEFAULT_PROVIDER`` resolves to, or ``None``.
+
+    An edition aliases the default to one of its concrete registrations; this
+    answers with the name :func:`list_providers` shows for that destination, so
+    a client can tell which listed row an artifact with no chosen provider goes to.
+    """
+    factory = _FACTORIES.get(DEFAULT_PROVIDER)
+    if factory is None:
+        return None
+    for name, candidate in _FACTORIES.items():
+        if name != DEFAULT_PROVIDER and candidate is factory:
+            return get_provider(name).name
+    return get_provider(DEFAULT_PROVIDER).name
+
+
 def list_providers() -> list[PublishProvider]:
     """Return each distinct registered provider once, lazily instantiated.
 

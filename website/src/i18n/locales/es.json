@@ -9706,7 +9706,15 @@
       "open_doc_in_editor_failed": "No se pudo abrir este archivo en tu editor: {{reason}}. Haz clic en su nombre para ver una vista previa.",
       "folder_renamed_to": "Carpeta renombrada a {{name}}",
       "new_canvas": "Nuevo lienzo",
-      "untitled_canvas_name": "Lienzo sin título"
+      "untitled_canvas_name": "Lienzo sin título",
+      "open_in_provider": "Abrir en {{provider}}",
+      "upload_new_version_to_provider": "Subir una nueva versión a {{provider}}",
+      "upload_to_provider": "Subir a {{provider}}",
+      "uploaded_to_provider": "Subido a {{provider}}.",
+      "uploading_to_provider": "Subiendo a {{provider}}…",
+      "upload_to_provider_failed_title": "No se pudo subir a {{provider}}",
+      "live_links_check_failed_detail": "Puede que falten aquí los enlaces a las copias en la web pública. La página Artifact Deploy muestra qué perfil de AWS no se pudo leer.",
+      "live_links_check_failed_prompt": "La página Artifacts no pudo comprobar qué artefactos están en la web pública. La lista de sitios indicó: {{reasons}}. Averigua por qué y dime cómo arreglarlo."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personalizar",

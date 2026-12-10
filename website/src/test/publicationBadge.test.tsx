@@ -155,10 +155,14 @@ describe('publication badge on the card and the row', () => {
     expect(screen.getByLabelText('Published (private)')).toBeTruthy()
   })
 
-  it('an unpublished artifact asks for no provider list', () => {
+  it('an unpublished artifact asks only for its own kind\'s list, the one the upload offer reads', async () => {
     providers([{ name: 'acme_drive', display_name: 'Acme Drive' }])
-    renderRow({ ...art, publication: null } as unknown as Artifact)
-    expect(api.getArtifactPublishProviders).not.toHaveBeenCalled()
+    const unpublished = { ...art, publication: null } as unknown as Artifact
+    renderRow(unpublished)
+    // The badge needs no list without a publication; the one-click upload asks
+    // which destination takes this kind.
+    await waitFor(() => expect(api.getArtifactPublishProviders).toHaveBeenCalledTimes(1))
+    expect(api.getArtifactPublishProviders).toHaveBeenCalledWith(unpublished.kind)
   })
 
   it('the card badge sits above the card\'s open button, so its tooltip gets the hover', async () => {

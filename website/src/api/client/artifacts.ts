@@ -181,8 +181,10 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
       post(`/api/artifacts/${encodeURIComponent(slug)}/publish`, body).then(j),
     /** Publishing providers available for an artifact kind, with per-kind support
      *  + sharing/sync/discovery descriptors. Drives the share-panel
-     *  picker (selector shown only when >1 capable provider). */
-    getArtifactPublishProviders: (kind: string): Promise<{ providers: PublishProviderDescriptor[]; kind: string }> =>
+     *  picker (selector shown only when >1 capable provider). `default_provider`
+     *  names the listed row a publish with no chosen provider goes to; an older
+     *  gateway omits it. */
+    getArtifactPublishProviders: (kind: string): Promise<{ providers: PublishProviderDescriptor[]; kind: string; default_provider?: string | null }> =>
       get(`/api/artifacts/publish-providers?kind=${encodeURIComponent(kind)}`).then(j),
     /** Provider-routed clone/fork of a remote artifact into the local store.
      *  external_id travels in the body (not the path) — provider-native ids can

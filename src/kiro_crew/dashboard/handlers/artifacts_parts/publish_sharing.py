@@ -44,6 +44,7 @@ from kiro_crew.publish_provider import (
     PublishDeniedError,
     PublishError,
     PublishUnavailableError,
+    default_provider_name,
     list_providers,
 )
 
@@ -742,4 +743,18 @@ async def api_artifact_publish_providers(request: web.Request) -> web.Response:
                 },
             }
         )
-    return _json_response({"providers": out, "kind": kind})
+    # Which row a publish with no chosen provider goes to, so the library can
+    # offer a one-click upload there. Only a listed row is named.
+    try:
+        default_name = default_provider_name()
+    except Exception as exc:  # pragma: no cover — same isolation as the rows above
+        logger.warning("publish-providers: default provider unresolved: %s", exc)
+        default_name = None
+    listed = {row["name"] for row in out}
+    return _json_response(
+        {
+            "providers": out,
+            "kind": kind,
+            "default_provider": default_name if default_name in listed else None,
+        }
+    )

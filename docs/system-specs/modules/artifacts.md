@@ -960,6 +960,14 @@ Nothing is stored: a destroyed or reaped site leaves the listing and takes the
 link with it. A recalled site keeps its infrastructure and stays listed, so it
 keeps its link, as on the Publish panel.
 
+When the listing fails (the request itself, or one profile's account, which the
+listing reports in `error` or `profile_errors`), the page shows one `minor`
+`ErrorNotice` (`LiveSitesNotice`) with Retry, so a missing link never reads as "not
+published". It never shows the listing's reason: that is the cloud provider's raw
+text (a removed profile, an expired token), which nothing on the library can act
+on. The notice points at the Artifact Deploy page, where profiles are managed, and
+the agent hand-off carries the raw reasons in its draft.
+
 ### Withdrawal is NOT best-effort
 
 `publish_sync.unpublish` deletes at the destination and only then clears the local
@@ -1130,6 +1138,32 @@ declare that it needs authentication; the failure mode of the wrong default is
 a public link with no warning. App-registered rows from
 `GET /api/publish-providers` are the public-web deploy surface and are always
 treated as reachable.
+
+**One-click upload to the default destination.** `GET /api/artifacts/publish-providers`
+also answers `default_provider`: the `name` of the listed row that the neutral
+`default` registration resolves to (`publish_provider.default_provider_name`), or
+`null` when there is no default or its row is not listed. When that row declares
+`public_reachable: false`, supports private copies and can hold the artifact's kind,
+every library row, card and table row, and the detail page's More menu, offer
+"Upload to <destination>" (`components/library/UploadToDrive.tsx`). It is the same
+`POST /api/artifacts/{slug}/publish`: a first upload is PRIVATE, and a later one
+sends the publication's current visibility and shared list, so it pushes a new
+version of the same copy without narrowing a share made at the destination. Once a
+copy exists the entry's one upload control opens a menu with a new version and an
+"Open in <destination>" link; where an entry already has a pop-out button (library
+table rows, phone gallery cards) a "More actions" menu takes the pop-out and the
+upload items, and the library grid card's existing menu takes them, so no entry
+gains a control. A 200 answer whose publication carries `last_error` is a failed
+upload, shown through `ErrorNotice`. An artifact
+published to another destination, or whose publication expired, is not offered the
+upload: switching destination needs an unpublish, and an expired one needs an expiry
+choice, both of which the Publish panel owns. A destination whose links are public
+never gets the one-click path, because the Publish panel's acknowledgment is the only
+route to a public link.
+
+Each discovery-capable provider's remote section ("On <provider>") starts collapsed;
+its heading is the toggle. The listing still loads while collapsed, so a provider
+with nothing to list shows no section, and a listing failure shows its notice as before.
 
 **Expiry on a core destination.** A destination states the lifetimes it can give a
 publication in its sharing model: `expiration_choices_days` (ascending whole days),

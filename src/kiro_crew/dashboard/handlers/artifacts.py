@@ -327,6 +327,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import PublishDeniedError  # noqa: F401
     from kiro_crew.publish_provider import PublishError  # noqa: F401
     from kiro_crew.publish_provider import PublishUnavailableError  # noqa: F401
+    from kiro_crew.publish_provider import default_provider_name  # noqa: F401
     from kiro_crew.publish_provider import get_provider  # noqa: F401
     from kiro_crew.publish_provider import is_registered  # noqa: F401
     from kiro_crew.publish_provider import list_providers  # noqa: F401

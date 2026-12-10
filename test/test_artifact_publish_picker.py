@@ -126,6 +126,66 @@ class TestPickerPublicReachable:
         assert row["public_reachable"] is True
 
 
+class TestPickerDefaultProvider:
+    """The answer names the listed row the neutral default publishes to, so the
+    library can offer a one-click upload to it."""
+
+    @pytest.mark.asyncio
+    async def test_names_the_concrete_row_the_default_alias_resolves_to(self, monkeypatch):
+        import json
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew import publish_provider as pp
+        from kiro_crew.dashboard.handlers import artifacts as handlers
+
+        drive = _fake_provider("drive", available=True, installable=False)
+        other = _fake_provider("other", available=True, installable=False)
+
+        def drive_factory():
+            return drive
+
+        def other_factory():
+            return other
+
+        monkeypatch.setattr(
+            pp, "_FACTORIES", {"other": other_factory, "drive": drive_factory, "default": drive_factory}
+        )
+        monkeypatch.setattr(pp, "_INSTANCES", {})
+
+        req = make_mocked_request("GET", "/api/artifacts/publish-providers?kind=markdown")
+        data = json.loads((await handlers.api_artifact_publish_providers(req)).text)
+
+        assert [r["name"] for r in data["providers"]] == ["other", "drive"]
+        assert data["default_provider"] == "drive"
+
+    @pytest.mark.asyncio
+    async def test_is_null_without_a_default_or_when_its_row_is_not_listed(self, monkeypatch):
+        import json
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew import publish_provider as pp
+        from kiro_crew.dashboard.handlers import artifacts as handlers
+
+        hidden = _fake_provider("hidden", available=False, installable=False)
+
+        def hidden_factory():
+            return hidden
+
+        req = make_mocked_request("GET", "/api/artifacts/publish-providers?kind=markdown")
+        monkeypatch.setattr(pp, "_INSTANCES", {})
+        monkeypatch.setattr(pp, "_FACTORIES", {})
+        assert json.loads((await handlers.api_artifact_publish_providers(req)).text)["default_provider"] is None
+
+        # Not installed and not installable: the picker drops the row, so the
+        # default is not named either.
+        monkeypatch.setattr(pp, "_FACTORIES", {"hidden": hidden_factory, "default": hidden_factory})
+        data = json.loads((await handlers.api_artifact_publish_providers(req)).text)
+        assert data["providers"] == []
+        assert data["default_provider"] is None
+
+
 def _publish_request(provider: str):
     import json
 

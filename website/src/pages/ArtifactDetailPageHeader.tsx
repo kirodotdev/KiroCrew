@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, Camera, Check, Copy, Download, Eye, FileText, FoldHorizontal, MoreHorizontal, Pencil,
+  ArrowLeft, ArrowUpRight, Camera, Check, Copy, Download, Eye, FileText, FoldHorizontal, MoreHorizontal, Pencil,
   UnfoldHorizontal, RefreshCw, X, RotateCcw, Sparkles, MessageSquare, Upload, Star,
   Folder as FolderIcon,
 } from 'lucide-react'
@@ -32,6 +32,7 @@ import { api } from '../api/client'
 import { artifactDocxUrl } from '../api/client/artifacts'
 import { downloadBlob, downloadUrl, isAndroidWebView } from '../utils/download'
 import { ArtifactPopoutMenuItems } from '../components/ArtifactPopoutMenuItems'
+import { UploadToDriveError, UploadToDriveMenuItems, useUploadToDrive } from '../components/library/UploadToDrive'
 import { USER_SELECTABLE_KINDS } from '../lib/artifactKinds'
 import { COMPARE_NONE, compareChoices, isComparableKind, stateLabel } from '../lib/artifactCompare'
 import type { Artifact } from '../types'
@@ -315,6 +316,8 @@ export function ArtifactDetailPageHeader({
   // while editing (the buffer is not a saved state) and for kinds with no text.
   const compareKeys = !editing && isComparableKind(artifact.kind) ? compareChoices(selectedVersion, versions) : []
   const compareValue = compareKeys.includes(compareWith) ? compareWith : COMPARE_NONE
+  const drive = useUploadToDrive(artifact)
+  const driveName = drive?.target.display_name ?? ''
   return (
     <div className="sticky top-0 z-10 bg-bg border-b border-border">
       <PageHeader
@@ -475,6 +478,23 @@ export function ArtifactDetailPageHeader({
             title={i18nT('pages.artifactDetailPage.versions_failed_to_load')}
             message={versionsQuery.error ? (errMessage(versionsQuery.error) || i18nT('components.errorBoundary.something_went_wrong')) : null}
           />
+          {/* What the last "Upload to" from the More menu did: it runs from a
+              menu that closes, so its outcome is told here. */}
+          {drive && (drive.pending || drive.done) && (
+            <span role="status" className="inline-flex items-center gap-1 text-[12px] text-muted" data-testid="upload-to-drive-status">
+              {drive.pending
+                ? i18nT('pages.artifactsPage.uploading_to_provider', { provider: driveName })
+                : i18nT('pages.artifactsPage.uploaded_to_provider', { provider: driveName })}
+              {drive.done && drive.viewUrl && (
+                <a href={drive.viewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-info hover:underline">
+                  {i18nT('pages.artifactsPage.open_in_provider', { provider: driveName })}
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </a>
+              )}
+            </span>
+          )}
+          {/* No hand-off: editor buffer editedContent may be dirty */}
+          <UploadToDriveError u={drive} askAgent={false} />
 
           {/* At most two actions sit in the row: Save + Cancel while editing,
               otherwise Revert (historical version) or Edit, plus the
@@ -643,6 +663,7 @@ export function ArtifactDetailPageHeader({
                   {showPublish && <Check size={13} className="ml-auto shrink-0 text-accent" aria-hidden="true" />}
                 </DropdownMenuItem>
               )}
+              {drive && !editing && <UploadToDriveMenuItems u={drive} />}
               <DropdownMenuItem onSelect={downloadAsHtml}>
                 <Download size={13} className="shrink-0 text-muted" aria-hidden="true" />
                 <span>{i18nT('pages.artifactDetailPage.download')}</span>

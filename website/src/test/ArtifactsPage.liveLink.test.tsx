@@ -118,14 +118,21 @@ describe.each([['phone', true], ['desktop', false]] as const)('ArtifactsPage —
     expect(screen.queryByRole('link', { name: /alert/ })).toBeNull()
   })
 
-  it('names a listing that could not read an account once, and Retry reads it again', async () => {
+  it('says once that a listing could not read an account, never with the raw reason, and Retry reads it again', async () => {
     const m = seed([mk('launch-notes', 'Launch Notes'), mk('draft', 'Draft')], [{ site_id: 'launch-notes', url: LIVE_URL }])
-    // A profile whose credentials expired: HTTP 200 with the reason beside the sites it could read.
-    m.deploySites = vi.fn().mockResolvedValue({ configured: true, sites: [{ site_id: 'launch-notes', url: LIVE_URL }], profile_errors: ['prod: ExpiredToken'] })
+    // A profile that is gone from the AWS config: HTTP 200 with the reason beside the sites it could read.
+    m.deploySites = vi.fn().mockResolvedValue({
+      configured: true,
+      sites: [{ site_id: 'launch-notes', url: LIVE_URL }],
+      profile_errors: ['my-sandbox: tag:GetResources failed: aws: [ERROR]: The config profile (my-sandbox) could not be found'],
+    })
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
-    const title = await screen.findByText('Could not check which artifacts are on the public web', {}, namedCeiling('ARTIFACTS_THEN_SITE_LISTING_NOTICE', LISTING_CHAIN_MS))
-    const notice = title.closest('.mb-4') as HTMLElement
-    expect(within(notice).getByText(/prod: ExpiredToken/)).toBeInTheDocument()
+    await screen.findByText('Could not check which artifacts are on the public web', {}, namedCeiling('ARTIFACTS_THEN_SITE_LISTING_NOTICE', LISTING_CHAIN_MS))
+    const notice = screen.getByTestId('live-sites-notice')
+    // A minor notice that says where to look; the provider's own words stay off the page.
+    expect(notice).toHaveTextContent('The Artifact Deploy page shows which AWS profile could not be read.')
+    expect(notice.querySelector('[role="alert"]')).toBeNull()
+    expect(screen.queryByText(/GetResources|config profile|\[ERROR\]/)).toBeNull()
     // The entries stay usable, and the link the listing did read still shows.
     expect(screen.getByRole('link', { name: LINK_NAME })).toBeInTheDocument()
     expect(screen.getByText('Draft')).toBeInTheDocument()
@@ -136,12 +143,12 @@ describe.each([['phone', true], ['desktop', false]] as const)('ArtifactsPage —
     expect(m.deploySites).toHaveBeenCalledTimes(2)
   })
 
-  it('names a listing request that failed outright', async () => {
+  it('says so when the listing request failed outright, without its error text', async () => {
     const m = seed([mk('launch-notes', 'Launch Notes')], [])
     m.deploySites = vi.fn().mockRejectedValue(new Error('gateway unreachable'))
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     expect(await screen.findByText('Could not check which artifacts are on the public web', {}, namedCeiling('ARTIFACTS_THEN_SITE_LISTING_NOTICE', LISTING_CHAIN_MS))).toBeInTheDocument()
-    expect(screen.getByText(/gateway unreachable/)).toBeInTheDocument()
+    expect(screen.queryByText(/gateway unreachable/)).toBeNull()
     expect(screen.getByText('Launch Notes')).toBeInTheDocument()
   })
 

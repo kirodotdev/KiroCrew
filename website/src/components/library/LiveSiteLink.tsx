@@ -62,7 +62,13 @@ export function LiveSiteLink({ slug }: { slug: string }) {
  * The library's one notice for a site listing that failed, so a missing link
  * never reads as "not published". A listing that could not reach an account
  * answers HTTP 200 with the reason in `error` or `profile_errors`, so on a host
- * with deploy configured those count as failures too. The entries stay usable, and links from an earlier read stay.
+ * with deploy configured those count as failures too. The entries stay usable,
+ * and links from an earlier read stay.
+ *
+ * `minor`: the library works and only its public-web links may be missing. The
+ * reason is the cloud provider's raw text (a removed profile, an expired token),
+ * which nothing on this page can act on, so the notice says where to look and
+ * hands the raw text to the agent instead of showing it.
  */
 export function LiveSitesNotice({ askAgent }: { askAgent: boolean }) {
   const deployPreview = usePreviewFlag(PREVIEW_ARTIFACT_DEPLOY)
@@ -70,25 +76,27 @@ export function LiveSitesNotice({ askAgent }: { askAgent: boolean }) {
   if (!deployPreview) return null
   // `configured: false` is a host with no AWS profile, or one where deploy cannot
   // run at all (native Windows answers with `error`): nothing to list, not a failure.
-  const listingErrors = sites.data?.configured === false
-    ? []
-    : [sites.data?.error, ...(sites.data?.profile_errors ?? [])].filter((e): e is string => !!e)
-  const message = sites.isError
-    ? (errMessage(sites.error) || i18nT('components.errorBoundary.something_went_wrong'))
-    : listingErrors.join('; ')
-  if (!message) return null
+  const reasons = sites.isError
+    ? [errMessage(sites.error) || i18nT('components.errorBoundary.something_went_wrong')]
+    : sites.data?.configured === false
+      ? []
+      : [sites.data?.error, ...(sites.data?.profile_errors ?? [])].filter((e): e is string => !!e)
+  if (!reasons.length) return null
   return (
-    <div className="mb-4 flex items-start gap-2">
+    <div className="mb-4" data-testid="live-sites-notice">
       <ErrorNotice
+        impact="minor"
         title={i18nT('pages.artifactsPage.live_links_check_failed')}
-        message={message}
+        message={i18nT('pages.artifactsPage.live_links_check_failed_detail')}
         messagePlacement="below"
         askAgent={askAgent}
-        className="flex-1"
+        askAgentPrompt={i18nT('pages.artifactsPage.live_links_check_failed_prompt', { reasons: reasons.join('; ') })}
+        actions={(
+          <Btn onClick={() => { void sites.refetch() }} disabled={sites.isFetching}>
+            {i18nT('pages.artifactsPage.retry')}
+          </Btn>
+        )}
       />
-      <Btn onClick={() => { void sites.refetch() }} disabled={sites.isFetching} className="shrink-0">
-        {i18nT('pages.artifactsPage.retry')}
-      </Btn>
     </div>
   )
 }

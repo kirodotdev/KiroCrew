@@ -9893,7 +9893,15 @@
       "open_doc_in_editor_failed": "Не удалось открыть этот файл в редакторе: {{reason}}. Нажми на его имя, чтобы открыть предпросмотр.",
       "folder_renamed_to": "Папка переименована в {{name}}",
       "new_canvas": "Новый холст",
-      "untitled_canvas_name": "Холст без названия"
+      "untitled_canvas_name": "Холст без названия",
+      "open_in_provider": "Открыть в {{provider}}",
+      "upload_new_version_to_provider": "Загрузить новую версию в {{provider}}",
+      "upload_to_provider": "Загрузить в {{provider}}",
+      "uploaded_to_provider": "Загружено в {{provider}}.",
+      "uploading_to_provider": "Загрузка в {{provider}}…",
+      "upload_to_provider_failed_title": "Не удалось загрузить в {{provider}}",
+      "live_links_check_failed_detail": "Здесь могут отсутствовать ссылки на копии в публичном вебе. На странице Artifact Deploy видно, какой профиль AWS не удалось прочитать.",
+      "live_links_check_failed_prompt": "Страница Artifacts не смогла проверить, какие артефакты опубликованы в публичном вебе. Список сайтов сообщил: {{reasons}}. Выясни причину и скажи, как это исправить."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Кастомизация",
