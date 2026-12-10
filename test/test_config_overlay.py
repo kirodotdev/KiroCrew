@@ -460,11 +460,9 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is False
 
-    @pytest.mark.skipif(
-        not platform_compat.IS_POSIX,
-        reason="Windows keeps no mode bits; the platform-independent pin is below",
-    )
     def test_world_writable_warning_fires(self, tmp_path: Path, caplog) -> None:
+        """The overlay still loads everywhere; the warning fires on POSIX only, since
+        Windows reports 0o666 for every file that is not read-only."""
         import logging
         import os
 
@@ -483,7 +481,7 @@ class TestConfigOverlayLoad:
             cfg = KiroCrewConfig.load()
 
         assert cfg.agent.dangerously_skip_permissions is True
-        assert "world-writable" in caplog.text
+        assert ("world-writable" in caplog.text) is platform_compat.IS_POSIX
 
     @pytest.mark.parametrize(("posix", "warns"), [(True, True), (False, False)])
     def test_world_writable_warning_is_posix_only(
