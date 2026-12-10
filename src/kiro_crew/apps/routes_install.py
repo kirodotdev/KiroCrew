@@ -43,6 +43,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _check_min_version,
     _deregister_app_off_loop,
     _prune_dropped_resources,
+    _record_damaged_error,
     _refuse_while_startup_hook_runs,
     _register_app_off_loop,
     _reinstall_from_registry,
@@ -201,10 +202,7 @@ async def apply_app_update(
     try:
         info = await asyncio.to_thread(get_app, name)
     except InstalledRecordShapeError as exc:
-        return 409, {
-            "error": f"app {name!r} has a damaged installed.json: {exc}",
-            "code": "app_record_damaged",
-        }
+        return 409, _record_damaged_error(name, exc)
     if not info:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
 

@@ -29,13 +29,12 @@ from kiro_crew.apps.hooks_integration import get_all_hook_health
 from kiro_crew.apps.manager import (
     _credential_free_source_metadata,
     apps_dir,
-    get_app,
     get_app_manifest,
     list_apps,
 )
 from kiro_crew.apps.manifest import app_endpoint_allowed
 from kiro_crew.apps.registry import _strip_git_target_userinfo, resolve_installed_trust_repository
-from kiro_crew.apps.routes_lifecycle import _redact_warning
+from kiro_crew.apps.routes_lifecycle import _get_app_or_refuse, _redact_warning
 from kiro_crew.apps.update_status import attach_update, attach_updates
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
 from kiro_crew.sel import sel
@@ -453,20 +452,7 @@ APP_RELEASED_CODE = "app_released"
 async def handle_get_app(request: web.Request) -> web.Response:
     """GET /api/apps/{name} — get single app details."""
     name = request.match_info["name"]
-    # Imported here, not at module level, so the ``routes`` facade does not
-    # serve it as one of its own names.
-    from kiro_crew.apps.manager import InstalledRecordShapeError
-
-    try:
-        info = await asyncio.to_thread(get_app, name)
-    except InstalledRecordShapeError as exc:
-        return web.json_response(
-            {
-                "error": f"app {name!r} has a damaged installed.json: {exc}",
-                "code": "app_record_damaged",
-            },
-            status=409,
-        )
+    info = await _get_app_or_refuse(name)
     if not info:
         # Compat: migrated deploy-web requests hit this generic handler before
         # the deploy module's /api/apps/deploy-web/{tail} redirect (aiohttp
@@ -513,7 +499,7 @@ async def handle_app_config(request: web.Request) -> web.Response:
     file still has that tag, else 412 ``config_changed``.
     """
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # Compat: migrated deploy-web — redirect to canonical deploy config endpoint.
         if name == "deploy-web":

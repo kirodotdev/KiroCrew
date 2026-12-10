@@ -2194,9 +2194,15 @@ record is repaired, the next start reconciles the app normally. Test:
 The same record makes `install_app` and `update_app` refuse with code
 `app_record_damaged`, leaving the file untouched: `GET /api/apps/{name}` and
 `POST /api/apps/{name}/update` answer 409 and `POST /api/apps/install` answers 400
-with that code. `get_app` itself raises, so no caller reads the record as absent.
-Tests: `test_app_manager_installed_record.py::TestRecordThatIsNotAnObject` and
-`test_app_routes.py::test_a_record_that_is_not_an_object_gets_a_coded_refusal`.
+with that code. These routes answer 409 with that code before they act: under
+`/api/apps/{name}`, config (`GET` and `PUT`), enable, disable, open, dev mode, Bot access
+(`GET` and `PUT`), uninstall preview, uninstall and migrated built-in cleanup; and
+`POST /api/apps/registry/install`. `POST /api/apps/registry/install-stream` ends with a
+failed `done` event carrying it, before any clone.
+`get_app` itself raises, so no caller reads the record as absent.
+Tests: `test_app_manager_installed_record.py::TestRecordThatIsNotAnObject`,
+`test_app_routes.py::test_a_record_that_is_not_an_object_gets_a_coded_refusal` and
+`test_app_routes.py::test_the_record_routes_refuse_a_record_that_is_not_an_object`.
 
 Enablement also decides which of an app's **`kirocrew-core` tools are advertised**.
 The four apps reached through that server (Dev Fleet, Ops Mission Control, and Issue
