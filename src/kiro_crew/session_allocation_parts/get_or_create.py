@@ -999,6 +999,11 @@ async def _get_or_create_impl(
     cwd_blocks_pool = bool(cwd and cwd != owner._pool_cwd)
     if not owner._pool_size:
         pool_decision = "disabled"
+    elif extra_factory_kwargs.get("required_pick") is not None:
+        # A required run (``required_harness``): a pooled child's start was built
+        # with no session key and checked against no claim, so the run cold-starts
+        # whatever else this call carries.
+        pool_decision = "bypass_required_run"
     elif preparation.revision:
         pool_decision = "bypass_member_capabilities"
     elif resume_sid or native_fork:
