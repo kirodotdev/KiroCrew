@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.pods_sdk import AppPodsSDK
     from kiro_crew.apps.slack_sdk import AppSlackSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
@@ -226,6 +227,11 @@ class AppContext:
     # declares ``permissions.slack``; every call re-reads that declaration, the owner's
     # approval and the owner's enable.
     slack: AppSlackSDK | None = None
+    # A running pod's API, and the owner's sign-in token for it, each only for a pod
+    # pinned to the checkout the app names (seam level 79, ``pods_sdk``). None unless
+    # the manifest declares ``permissions.pods``; every call re-reads that declaration,
+    # the owner's approval and the owner's enable.
+    pods: AppPodsSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -741,6 +747,13 @@ def build_app_context(
 
         slack = AppSlackSDK(app_name, http_app=turn_host or http_app)
 
+    pods = None
+    if perms.get("pods") is True:
+        # Deferred: only an app that declares the grant imports the pod seam.
+        from kiro_crew.apps.pods_sdk import AppPodsSDK
+
+        pods = AppPodsSDK(app_name)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -772,4 +785,5 @@ def build_app_context(
         chat_launch=chat_launch,
         host_exports=host_exports,
         slack=slack,
+        pods=pods,
     )
