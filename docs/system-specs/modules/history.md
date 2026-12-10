@@ -1338,7 +1338,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   a one-message read, are not fitted. A `crew=` read renders the peer's messages through the same
   `_transcript_reply`, under its own title.
 - `list_sessions` — browse/overview counterpart to search: returns recent
-  sessions newest-first (title, owning agent, message count, last-active and created times in UTC) built
+  sessions newest-first (title, owning agent, transcript size, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
   log per session directory for it (`_listing_log`), so a repeat listing re-reads only the
   transcripts whose stat moved, and another process's append shows on the first listing after
