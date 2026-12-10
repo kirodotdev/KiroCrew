@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  INLINED_DOCUMENT_CSP,
   hasRelativeImages,
   inlineRelativeImages,
   isRelativeImageSrc,
@@ -162,7 +161,7 @@ describe('inlineRelativeImages', () => {
     const first = doc.head.firstElementChild
     // First in <head>, so it governs every element after it.
     expect(first?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
-    expect(first?.getAttribute('content')).toBe(INLINED_DOCUMENT_CSP)
+    expect(first?.getAttribute('content')).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'")
     const { html: none } = await inlineRelativeImages('<img src="missing.png">', '/w/page.html', { fetchImpl: f })
     expect(none).not.toContain('Content-Security-Policy')
   })

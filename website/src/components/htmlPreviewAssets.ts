@@ -64,10 +64,6 @@ export const FETCH_TIMEOUT_MS = 10_000
  *  not the file exists, so a page naming thousands of missing images is cut
  *  off here; the rest are reported as not loaded. */
 export const FETCH_MAX_REQUESTS = 200
-/** Policy put at the top of a document once any image is inlined: inline
- *  styles and `data:` images and fonts only, no request to any host. Same
- *  policy the static report export uses (`publish_sync.STATIC_REPORT_PREFIX`). */
-export const INLINED_DOCUMENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
 
 /** Is `src` a path relative to the previewed file? Mirrors a browser's URL
  *  classification: anything with a scheme, a `//host`, a site-root `/`, or a
@@ -306,11 +302,13 @@ export async function inlineRelativeImages(html: string, filePath: string, opts:
   // not CSS, so a page could match `img[src^="data:…"]` and load a remote
   // `background:url(…)` to leak what it read. Once anything is inlined, the
   // frame may load nothing from outside: remote images on such a page no
-  // longer show.
+  // longer show. Same policy as the static report export
+  // (`publish_sync.STATIC_REPORT_PREFIX`), first in <head> so it governs
+  // every element after it.
   if (dataUrlByPath.size > 0) {
     const csp = doc.createElement('meta')
     csp.setAttribute('http-equiv', 'Content-Security-Policy')
-    csp.setAttribute('content', INLINED_DOCUMENT_CSP)
+    csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'")
     doc.head.prepend(csp)
   }
   const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : ''
