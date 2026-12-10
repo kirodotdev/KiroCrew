@@ -8,10 +8,12 @@ and reads at exit whether ``ssl``, ``_ssl`` or ``_hashlib`` was imported: each o
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -317,6 +319,31 @@ def _self_signed(tmp_path: Path) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
+@contextlib.contextmanager
+def _stdlib_ssl() -> Iterator[None]:
+    """Build the test's server context with the standard library's ``ssl.SSLContext``.
+
+    Importing ``kiro_crew.cli`` runs the TLS prelude, which on macOS calls
+    ``truststore.inject_into_ssl()`` for the rest of the pytest worker. A
+    truststore context verifies the peer inside ``wrap_socket``, which on a
+    listening server socket reads ``None`` and raises ``AttributeError``. The
+    injection is lifted only while the server is built, then put back. The
+    clients under test run in child processes, so this changes nothing they see.
+    """
+    import ssl
+
+    if not ssl.SSLContext.__module__.startswith("truststore"):
+        yield
+        return
+    import truststore
+
+    truststore.extract_from_ssl()
+    try:
+        yield
+    finally:
+        truststore.inject_into_ssl()
+
+
 class _PolicyServer:
     """An https server on 127.0.0.1 that records each handshake failure and request path."""
 
@@ -328,12 +355,13 @@ class _PolicyServer:
         self.handshake_errors: list[str] = []
         self._closed = False
         self._refused = threading.Event()
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(cert, key)
-        self._listener = context.wrap_socket(
-            __import__("socket").create_server(("127.0.0.1", 0)), server_side=True
-        )
+        with _stdlib_ssl():
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(cert, key)
+            self._listener = context.wrap_socket(
+                __import__("socket").create_server(("127.0.0.1", 0)), server_side=True
+            )
         self.port = self._listener.getsockname()[1]
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
