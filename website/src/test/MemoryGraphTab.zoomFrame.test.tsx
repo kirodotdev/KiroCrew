@@ -59,6 +59,12 @@ type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn() } }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }))
+// jsdom reads every theme as dark; a test that needs the light canvas sets this.
+const theme = vi.hoisted(() => ({ dark: true }))
+vi.mock('../pages/overview/memoryGraph/graphColors', async importOriginal => {
+  const real = await importOriginal<typeof import('../pages/overview/memoryGraph/graphColors')>()
+  return { ...real, readGraphColors: () => ({ ...real.readGraphColors(), dark: theme.dark }) }
+})
 
 import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
@@ -68,7 +74,7 @@ import { captureMockDefaults } from './mockDefaults'
 beforeEach(() => { restoreApi() })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
-import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { DARK_PEAK_INK, dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -80,8 +86,9 @@ const NODES = [node('aa', 'fact', -50, 0), node('bb', 'lesson', 50, 0), node('cc
 const overview = (count: number, r = 60) => ({ status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r, count, label: 'topic' }], totals: { fact: count }, bounds: BOUNDS })
 /** The dot size and ink at camera scale `k` on the test canvas (800 by 420). */
 const scaleAt = (k: number, r: number, count: number) => {
-  const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, BOUNDS as never))
-  return { px, ink: viewInk([{ r, count }], px, k) }
+  const zoom = zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, BOUNDS as never)
+  const px = dotPxAt(zoom)
+  return { px, ink: viewInk([{ r, count }], px, k, k / zoom) }
 }
 const inkOf = (g: FakeGraph) => (g.config.kcActivity as { ink: number }).ink
 
@@ -107,14 +114,29 @@ beforeEach(() => {
   vi.clearAllMocks()
   cosmos.instances.length = 0
   cosmos.state.patched = true
+  theme.dark = true
   vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null } as never)
   vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [], total: 0 } as never)
 })
 
 describe('one frame of a zoom', () => {
+  it.each([true, false])('inks the dots for the canvas the theme draws on (dark %s)', async dark => {
+    theme.dark = dark
+    // Piled 2.5 deep at the fit; three steps in, the dots stand apart, where the two canvases differ.
+    const r = Math.sqrt(0.3)
+    const { g, frame, press } = await open(3, r, 3)
+    for (let n = 0; n < 3; n++) { press('Zoom in'); for (let i = 0; i < 20; i++) await frame() }
+    const zoom = zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, BOUNDS as never)
+    const px = dotPxAt(zoom), fitK = g.view.k / zoom
+    expect(zoom).toBeGreaterThan(3)
+    expect(inkOf(g)).toBe(viewInk([{ r, count: 3 }], px, g.view.k, fitK, dark))
+    expect(inkOf(g)).not.toBe(viewInk([{ r, count: 3 }], px, g.view.k, fitK, !dark))
+  })
+
   it('inks from every topic of the overview, so a pan that changes the topics in view leaves the ink alone', async () => {
     // Three topics at the store's edges; the left one has more memories for its round than the others.
-    const TOPICS = [{ id: 0, x: -50, y: 0, r: Math.sqrt(0.03), count: 3, label: 'a' }, { id: 1, x: 50, y: 0, r: Math.sqrt(0.03), count: 1, label: 'b' }, { id: 2, x: 0, y: 40, r: Math.sqrt(0.03), count: 1, label: 'c' }]
+    // Rounds wide enough that the fit view's ink sits over the floor for the shared ink and on it for the left topic alone.
+    const TOPICS = [{ id: 0, x: -50, y: 0, r: Math.sqrt(0.08), count: 3, label: 'a' }, { id: 1, x: 50, y: 0, r: Math.sqrt(0.08), count: 1, label: 'b' }, { id: 2, x: 0, y: 40, r: Math.sqrt(0.08), count: 1, label: 'c' }]
     // Each dot on its own topic's centre (dd in none), so no disc reaches past its round.
     const dots = [...NODES, node('dd', 'fact', 0, -40)].map((n, i) => ({ ...n, cluster: [0, 1, 2, 9][i] }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
@@ -129,11 +151,12 @@ describe('one frame of a zoom', () => {
     press('Zoom in')
     for (let i = 0; i < 20; i++) {
       await frame()
-      const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, BOUNDS as never))
-      expect(inkOf(g)).toBe(viewInk(TOPICS, px, g.view.k))
-      expect(inkOf(g)).toBeLessThan(1)
+      const zoom = zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, BOUNDS as never)
+      const px = dotPxAt(zoom)
+      expect(inkOf(g)).toBe(viewInk(TOPICS, px, g.view.k, g.view.k / zoom))
+      expect(inkOf(g)).toBeLessThan(DARK_PEAK_INK)
       expect(inkOf(g)).toBeGreaterThan(0.18)
-      expect(inkOf(g)).not.toBe(viewInk([TOPICS[0]], px, g.view.k))
+      expect(inkOf(g)).not.toBe(viewInk([TOPICS[0]], px, g.view.k, g.view.k / zoom))
     }
   })
 

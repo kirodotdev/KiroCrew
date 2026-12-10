@@ -1863,8 +1863,9 @@ describe('the dots and links follow the camera in the frame it moves', () => {
   const INKED = { id: 0, x: 0, y: 0, r: Math.sqrt(0.75), count: 3, label: 'topic' }
   /** The dot size and ink at camera scale `k`, on the test canvas (800 by 420) over overview()'s bounds. */
   const scaleAt = (k: number) => {
-    const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60]))
-    return { px, ink: viewInk([INKED], px, k) }
+    const zoom = zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60])
+    const px = dotPxAt(zoom)
+    return { px, ink: viewInk([INKED], px, k, k / zoom) }
   }
 
   it.each(['Zoom in', 'Zoom out'])('sizes and inks the dots for the new zoom in the frame one %s press jumps the camera, under reduced motion', async button => {
