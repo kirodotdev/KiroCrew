@@ -2240,6 +2240,14 @@
       "guidable": true
     },
     {
+      "id": "display.keep-the-roster-open-on-the-bots-page",
+      "label": "Keep the roster open on the Bots page",
+      "tab": "display",
+      "route": "/settings/display/dock?highlight=display.keep-the-roster-open-on-the-bots-page",
+      "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
+      "guidable": true
+    },
+    {
       "id": "display.latitude",
       "label": "Latitude",
       "tab": "display",

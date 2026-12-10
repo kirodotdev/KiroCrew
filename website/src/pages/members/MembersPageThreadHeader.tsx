@@ -114,7 +114,7 @@ export function MembersPageThreadHeader({
   navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener } = layout
+  const { rosterPinned, switcherSlotRef, setRosterPin, keepRosterOpen, turnOnKeepRosterOpen, panelVisible, showOpener } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
   const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
@@ -200,6 +200,7 @@ export function MembersPageThreadHeader({
           onCreate={createHeld ? undefined : openQuick}
           canImport={!importHeld}
           onShowRoster={() => setRosterPin(true)}
+          onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
           onToggleStar={toggleStar}
           starPending={starPending}
           openRequest={switcherOpenRequest}

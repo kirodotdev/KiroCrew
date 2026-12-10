@@ -91,6 +91,13 @@ is the first switch under [Proactive](#proactive) on the Bot's
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
 
+On a wide screen, opening a chat on the Bots page folds the roster into the
+switcher at the top of the thread. **Show the full roster** in that switcher
+brings the column back beside the chat for that browser tab. To keep it open in
+every tab and window of the browser, choose **Always keep it open** under it. It
+turns on Settings → Display → Sidebar →
+**Keep the roster open on the Bots page**, where you can turn it off again.
+
 ## The standing thread
 
 Opening a Bot opens one durable, pinned thread with it — not a new chat.

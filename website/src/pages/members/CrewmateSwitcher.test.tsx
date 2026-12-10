@@ -125,6 +125,31 @@ describe('CrewmateSwitcher roster action', () => {
     const list = await open()
     expect(within(list).queryByTestId('crewmate-switcher-roster')).toBeNull()
   })
+
+  it('offers "Always keep it open" under the roster action, and closes the list on pick', async () => {
+    const onShowRoster = vi.fn()
+    const onKeepRosterOpen = vi.fn()
+    render(
+      <CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} onKeepRosterOpen={onKeepRosterOpen} />,
+    )
+    const list = await open()
+    const link = within(list).getByTestId('crewmate-switcher-keep-roster-open')
+    expect(link).toHaveTextContent('Always keep it open')
+    // It follows the action it qualifies.
+    expect(within(list).getByTestId('crewmate-switcher-roster').nextElementSibling).toBe(link)
+    fireEvent.click(link)
+    expect(onKeepRosterOpen).toHaveBeenCalledTimes(1)
+    expect(onShowRoster).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+  })
+
+  it('draws no "Always keep it open" without its handler, or without the roster action', async () => {
+    const { unmount } = render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    expect(within(await open()).queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
+    unmount()
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onCreate={vi.fn()} onKeepRosterOpen={vi.fn()} />)
+    expect(within(await open()).queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
+  })
 })
 
 describe('CrewmateSwitcher open list', () => {
