@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by import
+    REAL_HOST_CPU_CAP_PERCENT,
+    REAL_HOST_MEMORY_CAP_BYTES,
     _cp,
     _fake_node_toolchain,
     _isolate_pod_host_state,
@@ -20,6 +23,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     requires_posix_pod_lifecycle,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import runtime as rt
@@ -83,10 +87,34 @@ class TestParsing:
             pod_limits.normalize_memory("1M")
 
     def test_the_real_host_cap_is_positive(self) -> None:
-        cap = pod_limits.host_memory_cap_bytes()
+        cap = REAL_HOST_MEMORY_CAP_BYTES()
         assert cap is None or cap > 0
-        cpu = pod_limits.host_cpu_cap_percent()
+        cpu = REAL_HOST_CPU_CAP_PERCENT()
         assert cpu is None or cpu >= 100
+
+
+class TestFixedHostSize:
+    """Pod tests see a fixed host, and the real cap still refuses on a small one."""
+
+    @pytest.fixture
+    def small_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The size of a small macOS runner: 7 GiB and 2 CPUs.
+        monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 7168)
+        monkeypatch.setattr(os, "cpu_count", lambda: 2)
+
+    def test_a_small_runner_does_not_refuse_what_pod_tests_write(self, small_host: None) -> None:
+        assert pod_limits.normalize_memory("8G") == "8G"
+        assert pod_limits.normalize_cpu("800%") == "800%"
+
+    def test_the_real_cap_refuses_above_a_small_host(
+        self, small_host: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pod_limits, "host_memory_cap_bytes", REAL_HOST_MEMORY_CAP_BYTES)
+        monkeypatch.setattr(pod_limits, "host_cpu_cap_percent", REAL_HOST_CPU_CAP_PERCENT)
+        with pytest.raises(pod_limits.LimitError, match="5734M"):
+            pod_limits.normalize_memory("8G")
+        with pytest.raises(pod_limits.LimitError, match="200%"):
+            pod_limits.normalize_cpu("800%")
 
 
 class TestFromEnv:
