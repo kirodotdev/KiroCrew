@@ -288,17 +288,17 @@ class KasWorkflowRouter:
         self._run_from_channel: dict[str, bool] = {}
         #: Each chat's reader of whether a Dashboard card's turn runs on it (note_chat_session).
         self._slot_card_turn: dict[str, CardTurnReader] = {}
-        #: Runs first seen during a Dashboard card's turn, stopped then; their steps'
-        #: requests are refused (``router_gate._stop_card_run``).
-        self._card_runs: dict[str, None] = {}
+        #: Runs a Dashboard card's turn started, to whether their stop was sent; their
+        #: steps' requests are refused (``router_gate._stop_card_run``).
+        self._card_runs: dict[str, bool] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
         self._inspecting: set[str] = set()
         self._inspected: set[str] = set()
         #: Observe turns issued and not yet taken:
-        #: ``{token: (slot_key, createdAt, parentSessionId, runFromChannel)}``.
-        self._observes: dict[str, tuple[str, float, str, bool]] = {}
+        #: ``{token: (slot_key, createdAt, parentSessionId, runFromChannel, runFromCard)}``.
+        self._observes: dict[str, tuple[str, float, str, bool, bool]] = {}
         #: Runs whose end already scheduled an observe turn (insertion-ordered).
         self._observed_runs: dict[str, None] = {}
         self._turn_starter: TurnStarter | None = None
@@ -418,6 +418,7 @@ class KasWorkflowRouter:
             # run's parent once known (gap 29), so a conflicting
             # ``parentSessionId`` never moves it into another chat.
             self._route_run(workflow_id, runtime)
+            _r_gate._send_card_stop(self, workflow_id)
         if method == wire.NOTIFY_NODE_START:
             step = wire.as_str(params.get("sessionId"))
             if step and self.mirror.run_for_step_session(step) is not None:
@@ -795,6 +796,8 @@ class KasWorkflowRouter:
         refusal, gate_held, gate_event = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
+        # The switch read again: the gate's hooks can run for seconds.
+        refusal = refusal or await _r_gate._run_refusal(self, owner[0])
         if refusal:
             logger.warning("workflow step refused (run %s, step %s)", owner[0], _rid(owner[1]))
             await self._reject_unheld(claim, params, owner, refusal, command)
@@ -1124,6 +1127,8 @@ class KasWorkflowRouter:
         if not claim.owed():
             return  # its step was stopped or its turn ended meanwhile: answered cancelled
         refused = await _r_gate._run_refusal(self, owner[0])
+        if not claim.owed():
+            return  # stopped, or its turn ended, during the switch read
         if refused:
             await self._audit_question(claim, "decline", refused, owner)
             await self._send(claim, asks.dismiss_result_for(method))
@@ -1406,20 +1411,28 @@ class KasWorkflowRouter:
         parent_session_id: str,
         *,
         from_channel: bool = True,
+        from_card: bool = False,
     ) -> str:
         """A single-use observe message for *slot_key*'s next turn.
 
         *parent_session_id* is the session KAS wakes; the turn reads it only if
         the chat's claimed session is still that one (:func:`observe_from_turn`).
         *from_channel* is whether channel content started the run the turn reads
-        (its kept origin, :func:`router_gate._from_channel`), which the turn
-        inherits (:meth:`observe_from_channel`).
+        (its kept origin, :func:`router_gate._from_channel`), and *from_card*
+        whether a Dashboard card's turn did; the turn inherits both
+        (:meth:`observe_from_channel`, :meth:`observe_from_card`).
         """
         self._expire_observes()
         while len(self._observes) >= MAX_PENDING_OBSERVES:
             self._observes.pop(next(iter(self._observes)))
         token = secrets.token_hex(16)
-        self._observes[token] = (slot_key, self._clock(), parent_session_id, from_channel)
+        self._observes[token] = (
+            slot_key,
+            self._clock(),
+            parent_session_id,
+            from_channel,
+            from_card,
+        )
         # The row the chat shows for this turn. Characters the chat would expand
         # (``$skill``, ``@prompt``) or that end the code span are dropped.
         label = re.sub(r"[`$@\n\r]", "", _redact(name)).strip()[:200] or "workflow"
@@ -1432,16 +1445,8 @@ class KasWorkflowRouter:
         match = _OBSERVE_RE.fullmatch(message or "")
         return match.group(1) if match else None
 
-    def observe_from_channel(self, message: str) -> bool:
-        """Whether channel content started the run whose end observe *message* reads.
-
-        Read by the observe turn before it spends the token (:func:`observe_from_turn`):
-        the turn inherits the run's origin, so a channel-started run's end, and a
-        run its model starts, keep the ``--approval yolo`` grant away as the run's
-        own steps do. True for a message this router holds no observe for.
-        """
-        held = self._observes.get(self.observe_token(message) or "")
-        return held is None or held[3] is not False
+    observe_from_channel = _r_gate.observe_from_channel
+    observe_from_card = _r_gate.observe_from_card
 
     def take_observe(self, slot_key: str, token: str) -> str | None:
         """Consume *token* and return the session it watches, only for *slot_key*."""
@@ -1535,7 +1540,12 @@ class KasWorkflowRouter:
         row = self.mirror.row(workflow_id) or {}
         name = wire.as_str(final.get("workflowName")) or str(row.get("name") or workflow_id)
         message = self.prepare_observe(
-            slot_key, name, verb, parent, from_channel=_r_gate._from_channel(self, workflow_id)
+            slot_key,
+            name,
+            verb,
+            parent,
+            from_channel=_r_gate._from_channel(self, workflow_id),
+            from_card=workflow_id in self._card_runs,
         )
         token = self.observe_token(message)
         try:

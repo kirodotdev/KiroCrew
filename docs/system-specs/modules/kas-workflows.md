@@ -41,6 +41,10 @@ session on the process, and the reader loop's fail-closed answer to a step reque
 nobody claimed. A step request the router claims is refused and none is held
 (`router_gate._run_refusal`), so no step's call is approved, under Trust or
 otherwise; a request held before the switch went off stays held until Stop.
+The switch is read again once the tool gate returns, before a grant, an approval
+mode or a hold, so a request whose PreToolUse hooks were running when it went off
+is refused too. A person's allow or the mode sweep that passed its own switch check
+and then reads the switch off in its re-check rejects the held request.
 
 ## Modules
 
@@ -224,6 +228,22 @@ Every run has a visible parent, the chat it belongs to:
   call that needs no permission request can run before the stop lands, as the
   card's own turn can make such a call. The record is in memory, as a run's origin
   is: a run recovered after a gateway restart has none.
+  A run is also kept as a card's when the chat's session reports a completed
+  `run_workflow` call naming it while a card's turn runs
+  (`router_gate._note_card_run_call`). Kiro Agent sends that frame before
+  `run_start`, so a runs list read in between, the card's turn ending before
+  `run_start` is read, or a mirror full of live runs does not hide the run; its
+  stop is sent once a notification routes it (`router_gate._send_card_stop`). A run
+  with neither sighting, such as a person's run Kiro Agent resumes during a card's
+  turn, is not stopped, and neither is one whose card's turn a Stop ended before the
+  router read that call's frame. The observe turn for such a run's end is a card's
+  turn (`router.observe_from_card`; the dashboard's starter runs it with the card
+  mark): its calls get no approval the card's own turn would not, and a run its
+  model starts is stopped the same way.
+  A person's Run again, Retry or Resume of a run stopped as a card's keeps every
+  request of its steps refused, with no second stop sent.
+  A local app grant's turn holds the same mark as a Dashboard card's
+  (`chat_runner`'s card mark), so a run it starts is stopped with the same row.
 - **Observe.** When a run ends, KAS wakes its parent with a model turn no client
   prompted. On a terminal `run_complete`, or a step's `info`, `warning` or `error`
   note to its parent (`wire.WAKING_NOTE_SEVERITIES`), the router sends the chat an
@@ -512,6 +532,9 @@ the bridge (`asks.offers_a_tainted_answer`), answered "no answer" in its own sha
 with one `tainted_value` row, and neither held nor announced. The question's text and
 the descriptions are shown redacted. On the bridge an option whose label repeats an
 earlier one is dropped, so each label the person can pick names one option.
+
+A question whose step is stopped, or whose step's turn ends, while its switch read
+runs is not held: its request was already answered cancelled.
 
 ### Reads and controls
 

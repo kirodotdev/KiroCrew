@@ -51,6 +51,7 @@ def _observe_step_update(
     session_id = params.get("sessionId")
     if not isinstance(session_id, str) or not session_id:
         return
+    _note_card_run_call(self, session_id, params.get("update"))
     # The O(1) route check first: this runs on every chat's streamed chunk too.
     owner = self._step_runtime.get(session_id)
     if owner is None or owner() is None or owner() is not runtime():
@@ -327,6 +328,28 @@ def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
     return self._run_from_channel.get(workflow_id, True)
 
 
+def observe_from_channel(self: KasWorkflowRouter, message: str) -> bool:
+    """Whether channel content started the run whose end observe *message* reads.
+
+    Read by the observe turn before it spends the token (``router.observe_from_turn``):
+    the turn inherits the run's origin, so a channel-started run's end, and a run its
+    model starts, keep the ``--approval yolo`` grant away as the run's own steps do.
+    True for a message this router holds no observe for.
+    """
+    held = self._observes.get(self.observe_token(message) or "")
+    return held is None or held[3] is not False
+
+
+def observe_from_card(self: KasWorkflowRouter, message: str) -> bool:
+    """Whether a Dashboard card's turn started the run whose end observe *message* reads.
+
+    The dashboard's observe starter runs such a turn as a card's turn
+    (:func:`_stop_card_run`'s runs), so its calls get what the card's own turn would.
+    """
+    held = self._observes.get(self.observe_token(message) or "")
+    return held is not None and held[4] is True
+
+
 def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:
     """Keep whether channel content started *workflow_id*, for the run's whole life.
 
@@ -407,22 +430,60 @@ def _card_turn_runs(self: KasWorkflowRouter, slot_key: str) -> bool:
 
 
 def _stop_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
-    """Stop a run first seen during a Dashboard card's turn, and keep it as such.
+    """Keep a run a Dashboard card's turn started as such, to be stopped.
 
     A card's turn may not start work elsewhere (``card_send``), and Kiro Agent asks
-    no permission for ``run_workflow``, so the run is stopped once seen, with the
-    Stop button's cancel, sent once the notification that showed it has routed the
-    run. Kept for the run's whole life, bounded like the run routes: every request
-    of its steps is refused, and its end writes the row that says why.
+    no permission for ``run_workflow``, so the run is stopped with the Stop button's
+    cancel once a notification has routed it (:func:`_send_card_stop`). Kept for the
+    run's whole life, bounded like the run routes: every request of its steps is
+    refused, and its end writes the row that says why.
     """
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 
-    self._card_runs.pop(workflow_id, None)
-    self._card_runs[workflow_id] = None
+    if workflow_id in self._card_runs:
+        return
+    self._card_runs[workflow_id] = False
     while len(self._card_runs) > MAX_ROUTED_RUNS:
         self._card_runs.pop(next(iter(self._card_runs)))
     logger.warning("stopping KAS workflow %s: started by a Dashboard card's turn", workflow_id)
-    self._spawn(_cancel_card_run(self, workflow_id))
+
+
+def _send_card_stop(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Send the stop a kept card run is owed, once, after a notification routed it."""
+    if self._card_runs.get(workflow_id) is False and workflow_id in self._run_runtime:
+        self._card_runs[workflow_id] = True
+        self._spawn(_cancel_card_run(self, workflow_id))
+
+
+def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -> None:
+    """Keep the run a Dashboard card's turn starts, named by its ``run_workflow`` call.
+
+    Kiro Agent reports the call completed, with the new run's id, on the chat's own
+    session before the run's ``run_start``, and the router reads that frame before the
+    chat's turn does. So a runs list read in between, the card's turn ending before
+    ``run_start`` is read, or a mirror full of live runs does not hide the run. A call
+    of another turn of the chat is read while no card mark is set.
+    """
+    from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
+
+    slot_key = self._parent_slot.get(session_id)
+    if slot_key is None or not isinstance(update, Mapping):
+        return
+    if update.get("sessionUpdate") != "tool_call_update" or update.get("status") != "completed":
+        return
+    called, result = update.get("rawInput"), update.get("rawOutput")
+    if not isinstance(called, Mapping) or not isinstance(result, Mapping):
+        return
+    # run_workflow's two forms. update_workflow also takes a workflowPrompt, but names
+    # the run it changes, as every other workflow tool of Kiro Agent does.
+    if called.get("workflowId") is not None or (
+        called.get("workflowPath") is None and called.get("workflowPrompt") is None
+    ):
+        return
+    workflow_id = wire.as_str(result.get("workflowId"))
+    if workflow_id and len(workflow_id) <= MAX_RUN_ID_CHARS and _card_turn_runs(self, slot_key):
+        _stop_card_run(self, workflow_id)
+        _send_card_stop(self, workflow_id)
 
 
 async def _cancel_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:

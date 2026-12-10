@@ -19,6 +19,7 @@ answer the permission prompts those tools raise. App tokens are refused.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 import re
@@ -352,15 +353,22 @@ def observe_turn_starter(state: Any) -> Any:
     (``take_observe``), as the router drops it for a start refused at once.
 
     The turn running in a skipped chat reads the run's end, so it inherits the
-    run's origin as an observe turn does (:func:`_mark_running_turn`).
+    run's origin as an observe turn does (:func:`_mark_running_turn`). The end of
+    a run a Dashboard card's turn started is read as a card's turn.
     """
 
     def enqueue(slot: Any, message: str) -> bool:
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
         from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.kas_workflows import router as router_mod
 
-        started = bool(
-            slot.enqueue_or_run_prompt(message, _run_chat, state, extra_meta=_marker_queue_meta())
-        )
+        run, meta = _run_chat, _marker_queue_meta()
+        router = getattr(router_mod, "_ROUTER", None)
+        if router is not None and router.observe_from_card(message):
+            # A Dashboard card's turn started the run: its end is read as a card's turn.
+            run = functools.partial(_run_chat, _card_origin=True)
+            meta[CARD_ORIGIN_META_KEY] = True
+        started = bool(slot.enqueue_or_run_prompt(message, run, state, extra_meta=meta))
         state.push_slots_update()
         return started
 

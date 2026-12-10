@@ -7,7 +7,8 @@ is held to the same: neither that turn's own calls nor the steps of a run its
 model starts take the grant, and so for a run whose origin was not kept. A run
 that ends while the chat's own turn runs gets no observe turn: Kiro Agent folds
 its end into that turn, which is held to the same. Nothing else about such a turn
-changes, and a run a dashboard turn started is unchanged.
+changes, and a run a dashboard turn started is unchanged. The end of a run a
+Dashboard card's turn started, which Kiro Crew stops, is read by a card's turn.
 
 Driven through a real ``_run_chat`` on the chat's slot task, with a scripted
 provider (``chat_runner_coverage_helpers``) and the dashboard's own readers.
@@ -341,3 +342,58 @@ async def test_a_run_started_after_a_run_ended_during_the_chats_turn_inherits_it
     await async_wait_until(lambda: router.approvals() or rt.responses)
     # Then: the grant approves it only when a dashboard turn started w-old
     assert (_sent(rt) or ["held"])[0] == expected
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_card_stopped_run_is_read_by_a_cards_turn(chat):
+    # Given: run w-old, which a Dashboard card's turn on the chat started and Kiro Crew stopped
+    from kiro_crew.dashboard import card_send
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    state, client, slot, router, _started = chat
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    router.note_chat_session(
+        slot.key,
+        None,
+        lambda _: ("normal", "normal"),
+        identity=lambda: ("", "", f"dashboard:{slot.key}"),
+        turn_channel=lambda: False,
+        card_turn=chat_runner._kas_card_turn_reader(slot),
+    )
+    with card_send.card_turn(chat_runner.effective_session_key(slot)):
+        sink.on_notification(
+            wire.NOTIFY_RUN_START,
+            {"workflowId": "w-old", "workflowName": "deploy", "parentSessionId": PARENT},
+        )
+
+    def stops() -> list[str]:
+        return [p["workflowId"] for m, p in rt.calls if m == wire.METHOD_CANCEL]
+
+    await async_wait_until(lambda: stops() == ["w-old"])
+    router.set_turn_starter(observe_turn_starter(state))
+
+    async def observed():
+        yield _permission()
+        # The model of Kiro Agent's turn starts run w-new.
+        sink.on_notification(
+            wire.NOTIFY_RUN_START, {"workflowId": "w-new", "parentSessionId": PARENT}
+        )
+        yield _complete()
+
+    client.stream_observe = MagicMock(side_effect=lambda *_a, **_kw: observed())
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: _async_iter([_complete()]))
+    client.stream_command = client.stream
+    state.push_slots_update.side_effect = lambda: _answer_card(slot, "rejected")
+    slot._empty_response_retries = 2
+
+    # When: its end arrives, and the dashboard's starter sends the chat the observe turn
+    with _quiet_sel():
+        _end_run(router, rt)
+        await async_wait_until(lambda: slot.task is not None)
+        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+    await _settle(slot)
+
+    # Then: the turn's call takes no grant, and the run its model starts is stopped
+    client.approve_tool.assert_not_awaited()
+    await async_wait_until(lambda: stops() == ["w-old", "w-new"])
