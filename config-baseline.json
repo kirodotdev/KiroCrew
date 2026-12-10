@@ -3248,6 +3248,7 @@
         "lesson_extraction_enabled": true,
         "repeated_failures_notice": false,
         "kind_routing": "enforce",
+        "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
         "fact_origin_gate": "off",
@@ -3866,6 +3867,24 @@
         "enforce"
       ],
       "defaultValue": "enforce"
+    },
+    {
+      "path": "memory.pref_kind_routing",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Preference Kind Routing",
+      "help": "Whether consolidation's pref.* and user.* facts get the same state check as project.* ones, so the status of tracked work is not stored as a fact about you. 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and, in one small extra model call after the writes, only counts within fixed size caps which ones would be skipped. 'enforce' tells consolidation that pref.* and user.* are only for your own preferences and who you are, and skips a state item. Facts you save yourself, the preferences file and stored facts are never changed.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "memory.extraction_instructions",
