@@ -257,9 +257,7 @@ paths:
         its grant holds `bots:chat`; without that scope the answer is 403 `insufficient_scope`, and a Bot outside the
         grant is 404 `model_not_found`, the answer for a name nobody has. (2) The turn runs on a session that belongs
         to the grant. Every tool call in it waits for the owner''s answer, which the owner gives on the Owner approval
-        routes; the app reads those approvals, without the model-written reason and title, on
-        GET /v1/crew/approvals and GET /v1/crew/approvals/{approval_id} when its grant holds conversations:read,
-        and answers none. After a session loses its grant ownership,
+        routes; no route lets the app read or answer an approval. After a session loses its grant ownership,
         stored app-authored messages cannot be rerun. Regenerate, edit-and-resend, rewind and continuation
         requests return 409 app_message_replay_refused. The owner can send a new message instead.
         (3) The turn uses the Bot''s memory as the grant''s
