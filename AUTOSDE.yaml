@@ -2115,3 +2115,26 @@ custom-rules:
       Allowed (do NOT flag): stdlib-only steps that install nothing from this
       project; installs of unrelated tools (`pip install zizmor`); comment-only
       edits.
+  - id: a-test-size-is-not-checked-against-the-real-host
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      Product code that caps a value at a share of the host (the pod memory
+      cap is 80% of physical RAM, the pod CPU cap is one core per CPU, in
+      `src/kiro_crew/pod/limits.py`) refuses a fixed size on a small runner.
+      `test_pod_up_checkout.py` wrote `MEMORY=8G` and failed on every macOS
+      runner (about 7 GiB, cap 5734M), on six unrelated pull requests. See
+      "A size the product checks against the real host" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that writes a fixed memory size or CPU
+        quota and runs code that checks it against the host's RAM or CPU
+        count, when neither the test nor an autouse fixture it imports pins
+        that host size (`host_memory_cap_bytes`, `host_cpu_cap_percent`,
+        `platform_compat.host_total_mib`, `os.cpu_count`).
+
+      Allowed (do NOT flag): tests of the cap itself that set their own host
+      size; sizes below the floor a test expects to be refused; tests in
+      modules that already import `_isolate_pod_host_state` once it pins the
+      host size.
