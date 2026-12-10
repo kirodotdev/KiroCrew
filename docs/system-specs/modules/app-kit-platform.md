@@ -5872,10 +5872,17 @@ provider reads that hold itself (`keptAppReloadHold.ts`), a routed page and a ch
 side-panel tab alike; `appHostRenderSites.test.ts` lists each render site. A hidden kept host is released
 instead of reloading. The automatic updater's idle check runs on the gateway and
 cannot see a kept page, so its frame carries `unattended: true`, and for that frame
-neither step runs: a mounted host on screen neither reloads nor shows the notice,
-and a hidden kept host is not released. The page keeps the module it loaded until
-it is released or the window reloads, because a reload nobody asked for would end
-what the page is doing. A document that
+neither step runs: a mounted host on screen neither reloads nor replaces the app
+with the notice, and a hidden kept host is not released. The page keeps the module
+it loaded until it is released or the window reloads, because a reload nobody asked
+for would end what the page is doing. Instead the host shows a dismissible warning
+`StatusNotice` above the running app, with the same "reload to open the new
+version" text and a Reload page button; it never reloads by itself. A hidden kept
+host runs with `suppressReload` and does not hear the frame, so when it is on
+screen again it reads `appBundleReplacedSinceImport` and shows the same warning; a
+startup mount never leaves `suppressReload` and shows nothing
+([2026-12-09 decision](../../decisions/2026-12-09-an-app-page-open-during-an-automatic-update-shows-an-updated-warning.md)).
+A document that
 imported the app's bundle earlier and hears the announcement while no host shows
 the app records it, and the next host that mounts that app reloads the window
 instead of importing, because the import would return the module the page already
@@ -16828,7 +16835,8 @@ the running scheduler's crons, the backend start and the new version's
 for its failure note) follow. A local-source app is
 taken down before its copy. After an update it applied, the loop sends the
 `app_reload` frame the Update route sends (§18) with `unattended: true`, so a tab
-leaves a page of the app it has mounted running and loads the new files the next
+leaves a page of the app it has mounted running, with a warning that it was
+updated, and loads the new files the next
 time it mounts the app, and calls `bot_chat_app_tools.after_app_change` as every update route does,
 so a Bot chat whose app tools the new version moved catches up on its next turn.
 Once it holds the lock,

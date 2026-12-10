@@ -554,6 +554,14 @@ describe('kept app pages', () => {
     expect(lifecycle.unmounts).toEqual([])
     expect(screen.getByTestId('kept-app-indicator').textContent).toContain('components.keptAppPages.running:a')
     expect(reload).not.toHaveBeenCalled()
+
+    // Back on screen it is the same running page, not reloaded; its host shows the
+    // "updated" warning (AppHostReplacedBundle.test.tsx pins that on the real host).
+    click('components.keptAppPages.open_named:a')
+    expect(screen.getByTestId('probe-a').closest('[data-testid="kept-app-slot"]')).not.toBeNull()
+    expect(screen.getByTestId('probe-a').dataset.status).toBe('on')
+    expect(lifecycle.unmounts).toEqual([])
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('still reloads for a page on screen whose files were replaced, including one shown again', () => {

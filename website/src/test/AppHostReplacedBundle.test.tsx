@@ -12,7 +12,7 @@
  * document imported lasts as long as the module does, as it does in the browser.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { renderWithProviders } from './helpers'
 import type { AppHostProps } from '../components/AppHost'
@@ -116,11 +116,73 @@ describe('AppHost: a bundle replaced while no host showed it', () => {
     expect(reloadSpy).not.toHaveBeenCalled()
     expect(screen.getByTestId('the-app')).toBeTruthy()
     expect(screen.queryByTestId('app-host-replaced-bundle')).toBeNull()
+    // A warning above the running app says it is out of date, and reloads only on a click.
+    const notice = screen.getByTestId('app-host-updated-notice')
+    expect(notice.textContent).toContain('This app was updated')
+    fireEvent.click(within(notice).getByRole('button', { name: /Reload page/ }))
+    expect(reloadSpy).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('the-app')).toBeTruthy()
 
     view.unmount()
     renderWithProviders(<AppHost app={app('auto-pad')} />)
-    expect(reloadSpy).toHaveBeenCalledTimes(1)
+    expect(reloadSpy).toHaveBeenCalledTimes(2)
     expect(bundle.calls).toEqual(['/apps/auto-pad/ui/index.mjs'])
+  })
+
+  it('lets the person dismiss the automatic-update warning and keep working', async () => {
+    renderWithProviders(<AppHost app={app('dismiss-pad')} />)
+    expect(await screen.findByTestId('the-app', undefined, { timeout: LAZY_APP_TIMEOUT_MS })).toBeTruthy()
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'dismiss-pad', unattended: true } }))
+    })
+    fireEvent.click(within(screen.getByTestId('app-host-updated-notice')).getByRole('button', { name: /Dismiss/ }))
+    expect(screen.queryByTestId('app-host-updated-notice')).toBeNull()
+    expect(screen.getByTestId('the-app')).toBeTruthy()
+    expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows the warning when a hidden kept page an automatic update replaced comes back on screen', async () => {
+    const view = renderWithProviders(<AppHost app={app('kept-pad')} />)
+    expect(await screen.findByTestId('the-app', undefined, { timeout: LAZY_APP_TIMEOUT_MS })).toBeTruthy()
+
+    // Hidden, the kept page's host runs with suppressReload and does not hear the event.
+    view.rerender(<AppHost app={app('kept-pad')} suppressReload />)
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'kept-pad', unattended: true } }))
+    })
+    expect(screen.queryByTestId('app-host-updated-notice')).toBeNull()
+
+    view.rerender(<AppHost app={app('kept-pad')} />)
+    expect(screen.getByTestId('app-host-updated-notice').textContent).toContain('This app was updated')
+    expect(screen.getByTestId('the-app')).toBeTruthy()
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(bundle.calls).toEqual(['/apps/kept-pad/ui/index.mjs'])
+
+    // Dismissed, it stays dismissed when the page is hidden and shown again.
+    fireEvent.click(within(screen.getByTestId('app-host-updated-notice')).getByRole('button', { name: /Dismiss/ }))
+    view.rerender(<AppHost app={app('kept-pad')} suppressReload />)
+    view.rerender(<AppHost app={app('kept-pad')} />)
+    expect(screen.queryByTestId('app-host-updated-notice')).toBeNull()
+    expect(screen.getByTestId('the-app')).toBeTruthy()
+
+    // A later automatic update while it is hidden shows the warning again.
+    view.rerender(<AppHost app={app('kept-pad')} suppressReload />)
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'kept-pad', unattended: true } }))
+    })
+    view.rerender(<AppHost app={app('kept-pad')} />)
+    expect(screen.getByTestId('app-host-updated-notice')).toBeTruthy()
+    expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows nothing on a startup mount an automatic update replaced', async () => {
+    renderWithProviders(<AppHost app={app('startup-pad')} suppressReload />)
+    expect(await screen.findByTestId('the-app', undefined, { timeout: LAZY_APP_TIMEOUT_MS })).toBeTruthy()
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'startup-pad', unattended: true } }))
+    })
+    expect(screen.queryByTestId('app-host-updated-notice')).toBeNull()
+    expect(reloadSpy).not.toHaveBeenCalled()
   })
 
   it('imports an app this document never loaded, whatever was announced for it', async () => {

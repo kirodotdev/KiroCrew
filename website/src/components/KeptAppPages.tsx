@@ -126,7 +126,8 @@ const KeptAppPagesLayer = memo(function KeptAppPagesLayer({ store }: { store: Ke
  *  the dashboard under the person; opening the app again reloads into the new files
  *  (`appBundleFreshness`). A page on screen keeps its host's own reload. An automatic
  *  update (`unattended`) releases nothing: the page is kept because it is busy, and
- *  nobody asked for the update. It goes when its app stops being busy, as any does. */
+ *  nobody asked for the update. It goes when its app stops being busy, as any does,
+ *  and its host shows an "updated" warning when it is on screen again (AppHost). */
 function useReleaseReplacedApps(store: KeptAppPagesStore) {
   useEffect(() => {
     const onAppReload = (e: Event) => {
