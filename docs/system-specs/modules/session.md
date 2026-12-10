@@ -5236,7 +5236,9 @@ protected from automatic cancellation: a burst queues rather than restarting
 that priority answer repeatedly. The sends that waited drain together as one turn
 (`responsive_chat.dequeue_waiting_run`, independent of
 `dashboard.merge_queued_messages`), still one row and one sendId per message: the
-drain reuses each row written at send and anchors the turn on the last. A send
+drain reuses each row written at send, joins the messages in the order they were
+sent (a steer put back at the head of the queue does not jump ahead of a send that
+waited before it), and anchors the turn on the last. A send
 carrying attachments, a possibly-delivered steer or a send with no written row
 ends the run and drains alone.
 Explicit Stop retains its separate contract. A retained priority cannot drain
