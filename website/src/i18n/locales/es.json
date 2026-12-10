@@ -17441,7 +17441,7 @@
         "screenshot_width": "Ancho de la captura",
         "show_cursor_motion": "Mostrar el movimiento del cursor",
         "takes_focus_and_cursor": "Foco + cursor",
-        "on_windows_keystrokes_take_your_keyboard_focus": "En Windows, las pulsaciones de teclas toman el foco de tu teclado y los clics por coordenadas mueven tu cursor real.",
+        "on_windows_keystrokes_take_your_keyboard_focus": "En Windows, las pulsaciones de teclas del controlador integrado toman el foco de tu teclado. Un clic por coordenadas pulsa el control que está bajo ese punto o se rechaza. Tu cursor real solo se mueve cuando el agente pide expresamente un clic o un arrastre con el cursor real.",
         "the_app_lists_in_computer_use_json_could_not_be": "No se pudieron leer las listas de apps de computer_use.json, así que aquí aparecen vacías. El agente rechaza toda acción que las necesite hasta que el archivo sea JSON válido.",
         "your_chat_sessions_were_restarted_so_this_takes": "Tus sesiones de chat se reiniciaron para que esto se aplique ya. Tus mensajes siguen ahí.",
         "your_chat_sessions_were_restarted": "Tus sesiones de chat se reiniciaron. Tus mensajes siguen ahí."

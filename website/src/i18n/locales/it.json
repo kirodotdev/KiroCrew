@@ -17441,7 +17441,7 @@
         "screenshot_width": "Larghezza dello screenshot",
         "show_cursor_motion": "Mostra il movimento del cursore",
         "takes_focus_and_cursor": "Focus + cursore",
-        "on_windows_keystrokes_take_your_keyboard_focus": "Su Windows, i tasti premuti prendono il focus della tua tastiera e i clic per coordinate muovono il tuo vero cursore.",
+        "on_windows_keystrokes_take_your_keyboard_focus": "Su Windows, i tasti premuti dal driver integrato prendono il focus della tua tastiera. Un clic per coordinate preme il controllo sotto il punto oppure viene rifiutato. Il tuo vero cursore si sposta solo quando l’agente chiede espressamente un clic o un trascinamento con il vero cursore.",
         "the_app_lists_in_computer_use_json_could_not_be": "Non è stato possibile leggere gli elenchi di app in computer_use.json, quindi qui appaiono vuoti. L’agente rifiuta ogni azione che ne dipende finché il file non è JSON valido.",
         "your_chat_sessions_were_restarted_so_this_takes": "Le tue sessioni di chat sono state riavviate perché questo abbia effetto subito. I tuoi messaggi sono ancora lì.",
         "your_chat_sessions_were_restarted": "Le tue sessioni di chat sono state riavviate. I tuoi messaggi sono ancora lì."

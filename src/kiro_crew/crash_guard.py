@@ -30,7 +30,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kiro_crew import install_liveness
+from kiro_crew import install_liveness, platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +198,33 @@ def _asyncio_exception_handler(loop, context) -> None:  # noqa: no-blocking-call
             _write_crash(f"ASYNCIO UNHANDLED (no exc): {message}{task_suffix}")
 
 
+def enable_faulthandler() -> None:
+    """Turn on faulthandler's fatal-error dump to stderr, current thread only on Windows.
+
+    On Windows faulthandler's handler is a vectored exception handler, so it runs
+    for an exception with the error bit set (all but the C++ and .NET codes it
+    skips), including one that an OS call raises and handles itself before it
+    returns. A UI Automation hit test on a WinForms window raises one on every
+    call (0x8001010D, ``RPC_E_CANTCALLOUT_ININPUTSYNCCALL``), and the handler
+    dumps for it. An all-thread dump reads the other threads' frames without the
+    GIL, so a thread running Python at that moment can change a frame under the
+    dump and the dump can fault; ctypes reports that fault as the ``OSError`` of
+    the call, and after it the fatal-error handler prints no stack again in this
+    process. The calling thread is blocked in the call, so its own frames hold
+    still and the current-thread dump is safe. Each such exception still writes
+    a ``Windows fatal exception: code 0x8001010d`` header and that thread's
+    stack to stderr, which is harmless. Elsewhere the handler runs only on a
+    fatal signal and the dump keeps every thread.
+
+    ``faulthandler.is_enabled()`` is true either way, and that is what arms the
+    dashboard's loop-stall watchdog.
+    """
+    if platform_compat.IS_WINDOWS:
+        faulthandler.enable(all_threads=False)
+    else:
+        faulthandler.enable()
+
+
 def install(loop=None) -> None:
     """Install all crash-guard layers.  Idempotent.
 
@@ -220,7 +247,7 @@ def install(loop=None) -> None:
     sys.excepthook = _excepthook
 
     # Layer 3: faulthandler (C-level crashes → stderr → systemd journal)
-    faulthandler.enable()
+    enable_faulthandler()
 
     # Layer 4: asyncio loop exception handler (if loop provided)
     if loop is not None:

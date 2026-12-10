@@ -176,8 +176,21 @@ class TestDoctorCommand:
             cu_cli.run_computer(["doctor"])
         out = capsys.readouterr().out
         assert excinfo.value.code == cu_cli._EXIT_OK
-        assert "Supported:     yes" in out and "Enabled:       yes" in out
+        assert "Supported:     yes\n" in out and "Enabled:       yes" in out
         assert "Accessibility" not in out
+
+    def test_a_supported_report_with_a_reason_names_it(self, monkeypatch, capsys):
+        """A setup state (no desktop session, a driver to install) refuses every call,
+        so the line says so instead of a bare yes. The exit code stays supported's."""
+        _render(monkeypatch, reason="no desktop in this session")
+        with pytest.raises(SystemExit) as excinfo:
+            cu_cli.run_computer(["doctor"])
+        out = capsys.readouterr().out
+        assert excinfo.value.code == cu_cli._EXIT_OK
+        assert (
+            "Supported:     yes, but no call runs until this is fixed: "
+            "no desktop in this session\n"
+        ) in out
 
     def test_an_unsupported_disabled_report_gives_the_reason_and_exits_one(
         self, monkeypatch, capsys

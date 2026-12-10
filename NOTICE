@@ -30,11 +30,13 @@ published by open-codex-computer-use
 Leo), and the focus-without-raise event record of yabai
 (https://github.com/koekeishiya/yabai, Copyright (c) 2019 Åsmund Vikane).
 The Cursor Motion path model (src/kiro_crew/computer_use/cursor_motion.py)
-follows the cursor curve of open-codex-computer-use. These are designs we
-follow. No third-party code is copied; the implementation is independent,
-the click path's module is isolated so the private dependency is auditable
-in one place, and the three MIT notices are reproduced under "Ported rule
-sets" in THIRD-PARTY-NOTICES.
+follows the cursor curve of open-codex-computer-use, and the Windows
+input-desktop check (src/kiro_crew/computer_use/windows_desktop.py) follows
+the session diagnostics of Cua Driver. These are designs we follow. No
+third-party code is copied; the implementation is independent, the click
+path's module is isolated so the private dependency is auditable in one
+place, and the three MIT notices are reproduced under "Ported rule sets" in
+THIRD-PARTY-NOTICES.
 
 The shell-command classifier behind the chat transcript's tool-call titles
 (website/src/utils/shellCommandParse.ts and its Python mirror,

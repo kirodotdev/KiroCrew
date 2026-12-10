@@ -16995,7 +16995,7 @@
         "screenshot_width": "Screenshot-Breite",
         "show_cursor_motion": "Cursor-Bewegung anzeigen",
         "takes_focus_and_cursor": "Fokus + Zeiger",
-        "on_windows_keystrokes_take_your_keyboard_focus": "Unter Windows übernehmen Tastatureingaben deinen Tastaturfokus, und Klicks auf Koordinaten bewegen deinen echten Cursor.",
+        "on_windows_keystrokes_take_your_keyboard_focus": "Unter Windows übernehmen die Tastatureingaben des integrierten Treibers deinen Tastaturfokus. Ein Klick auf Koordinaten betätigt das Steuerelement unter dem Punkt oder wird abgelehnt. Dein echter Cursor bewegt sich nur, wenn der Agent ausdrücklich einen Klick oder ein Ziehen mit dem echten Cursor anfordert.",
         "the_app_lists_in_computer_use_json_could_not_be": "Die App-Listen in computer_use.json konnten nicht gelesen werden und erscheinen hier leer. Der Agent verweigert jede Aktion, die sie braucht, bis die Datei gültiges JSON ist.",
         "your_chat_sessions_were_restarted_so_this_takes": "Deine Chat-Sitzungen wurden neu gestartet, damit dies sofort wirkt. Deine Nachrichten sind noch da.",
         "your_chat_sessions_were_restarted": "Deine Chat-Sitzungen wurden neu gestartet. Deine Nachrichten sind noch da."

@@ -4642,8 +4642,11 @@ picker.
 rather than argparse subparsers, because the parent CLI forwards `REMAINDER`
 (see [computer-use.md](computer-use.md)).
 
-**`doctor`** reports, in order: whether the platform is supported (macOS today;
-Windows and Linux report a typed refusal), whether the keystone primary enable at
+**`doctor`** reports, in order: whether the platform is supported, with the driver's
+reason when it is not, and also when it is but every call still refuses with that
+reason (a Windows session with no desktop, a driver not installed yet: `Supported:
+yes, but no call runs until this is fixed: <reason>`, exit code still 0), whether
+the keystone primary enable at
 `~/.kiro/crew/computer_use.json` is on, a `Chat backend:` line (`withheld_on_backend`
 in `--json`) only when chats on the configured `agent.acp_backend` will not load
 the tools (see [computer-use.md](computer-use.md) for which remedy it names on which

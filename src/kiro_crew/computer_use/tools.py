@@ -20,6 +20,13 @@ and capture work, and all audit happen here. That split is not stylistic:
 
 1. the keystone primary enable (a refusal that can only deny, and the cheapest —
    a disabled feature must not even enumerate the operator's windows);
+1b. the backend's desktop-session refusal (``ComputerUseBackend.session_refusal``):
+   the native Windows driver, in a session with no desktop (Session 0, or a session
+   id it cannot read), refuses every tool but ``computer_end_turn`` here, before
+   step 2 lists a single window. A backend that keeps the default ``None`` (the
+   native Linux driver, the upstream driver) refuses a session it cannot drive inside
+   its own calls, before it lists a window. After step 1, so the disabled refusal
+   still wins;
 2. OS identity resolution — the on-screen window list ONLY. The audit record's
    ``app_bundle_id`` / ``app_display_name`` MUST be what the driver resolved, never
    the agent's ``app`` argument, so this precedes step 5. No accessibility tree is
@@ -49,6 +56,10 @@ and capture work, and all audit happen here. That split is not stylistic:
    un-launch anything, and calling only the floor exempted the operator's own
    ``extra_denied_apps`` / ``allowed_apps`` from the only verb that starts programs;
 6. the deferred snapshot-freshness refusal (TTL / missing state);
+6b. a coordinate ``auto`` click resolved, on a backend that names
+   ``point_click_roles``, to the control its live hit test finds on top at the point,
+   confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
+   or refused;
 7. fingerprint drift verification against a fresh walk;
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
 9. the driver call;
@@ -107,6 +118,7 @@ from kiro_crew.computer_use import (
     gate,
     keymap,
     overlay,
+    point_click,
     policy,
     render,
     service,
@@ -469,6 +481,17 @@ def _dispatch(
     # judged once per call and never from an earlier call's answer.
     verify_anchor = svc.anchor_verifier()
 
+    # (1b) DESKTOP SESSION: the backend's own answer to "is there a desktop here at
+    #      all" (Windows Session 0, or a session id it cannot read), asked of every
+    #      backend before step (2) lists a single window. The answer is final prose
+    #      the backend wrote. ``computer_end_turn`` reaches no desktop, so it runs.
+    if tool_name != TOOL_END_TURN:
+        session_refusal = svc.session_refusal()
+        if session_refusal is not None:
+            return _static_refusal(
+                session_refusal, session_key=session_key, agent=agent, tool_name=tool_name
+            )
+
     # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
     target: "AppRef | None" = None
     if tool_name in _APP_SCOPED_TOOLS:
@@ -747,6 +770,15 @@ def _run(
     # frame a policy might forbid — then discarding it — would be both slower and
     # a needless brush with the ceiling. A model that needs to see the result
     # calls ``computer_get_state``.
+    if tool_name == TOOL_CLICK and isinstance(request, ClickRequest):
+        # A coordinate ``auto`` click on a backend that names point-click roles presses
+        # the control its hit test finds on top at the point, once the cached snapshot
+        # confirms it, or refuses (``point_click``). Before the drift check, so it
+        # verifies the matched element, and before the budget read below, which drops an
+        # expired snapshot unreported.
+        picked = point_click.resolve(svc, target, request, session_key=session_key)
+        if picked is not None:
+            rec, request = picked
     # Inherit the TREE BUDGET the cached snapshot was walked at, because a mutating
     # tool takes no budget arguments of its own and the config default would silently
     # shrink the tree: a model shown element 1400 under ``max_tree_nodes=2001`` would
@@ -1420,7 +1452,9 @@ def _static_refusal(detail: str, *, session_key: str, agent: str, tool_name: str
     sentences about the CALLER'S OWN request — an unregistered tool name, the feature
     being disabled, a missing ``element_index``, a coordinate form under a targets
     ceiling, a malformed pointer request, a governance denial — so shaping them would
-    be pointless work on a string that contains nothing to shape.
+    be pointless work on a string that contains nothing to shape. The backend's
+    desktop-session refusal is the one about the host rather than the request, and it
+    carries no desktop text either: it is final prose the backend wrote.
 
     What they DID share with ``_refusal`` and were missing is the audit: six sites
     returned ``f"{ERROR_PREFIX}{…}"`` inline, so
