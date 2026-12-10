@@ -54,6 +54,10 @@ _FACTORY_CONFIG_PATHS: tuple[str, ...] = (
     "agent.reasoning_effort",
     "agent.acp_backend",
     "agent.role_efforts",
+    # The factory resolves a named task kind's model and effort from the maps
+    # of the config it was built with.
+    "agent.task_kind_models",
+    "agent.task_kind_efforts",
     "agent.tool_search",
     "agent.tool_search_min_pct",
     "agent.tool_search_min_tokens",

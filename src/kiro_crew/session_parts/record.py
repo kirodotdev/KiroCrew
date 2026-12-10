@@ -90,6 +90,11 @@ class _Session:
     required_pick: Any = None
     extra_env: dict[str, str] | None = field(default=None, repr=False)
     reasoning_effort_override: str | None = None
+    # The task kind the caller named at the cold start (``spawn_run``'s
+    # ``task_kind``), or ``None``. Carried by ``allocation_identity`` so a reset
+    # successor or a compaction restart resolves the owner's
+    # ``agent.task_kind_efforts`` pin for the same kind.
+    task_kind: str | None = None
     # The app launch copy kiro-cli was asked for in place of ``agent``
     # (``apps.agent_launch``); ``""`` for every other session. Carried by
     # ``allocation_identity`` so a reset successor or a compaction restart is

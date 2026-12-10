@@ -248,8 +248,8 @@ def allocation_identity(owner: Any, key: str, session: Any) -> dict[str, Any]:
     Shared by the reset successor and the compaction restart
     (``session_compaction._restart_held``) so the two cannot drift: agent,
     approval policy, cwd, bound channel, the model the allocation selected, the
-    crew member, the per-spawn backend, the ``extra_env`` and
-    ``reasoning_effort_override`` the caller passed, an app's launch copy, a
+    crew member, the per-spawn backend, the ``extra_env``,
+    ``reasoning_effort_override`` and ``task_kind`` the caller passed, an app's launch copy, a
     sub-agent's ``include_memory=False``, and the app whose governance profile the
     session ran under (its provider's ``owning_app``).
     """
@@ -257,6 +257,7 @@ def allocation_identity(owner: Any, key: str, session: Any) -> dict[str, Any]:
     required = getattr(session, "required_pick", None)
     env = getattr(session, "extra_env", None)
     effort = getattr(session, "reasoning_effort_override", None)
+    kind = getattr(session, "task_kind", None)
     launch = getattr(session, "app_launch_agent", "")
     owning_app = getattr(session.provider, "owning_app", "")
     return {
@@ -278,6 +279,10 @@ def allocation_identity(owner: Any, key: str, session: Any) -> dict[str, Any]:
         **({"required_pick": required} if required is not None else {}),
         **({"extra_env": env} if env else {}),
         **({"reasoning_effort_override": effort} if effort else {}),
+        # The kind the caller named: the successor's factory resolves the owner's
+        # ``agent.task_kind_efforts`` pin from it, and the pin keeps the successor
+        # off the warm pool.
+        **({"task_kind": kind} if isinstance(kind, str) and kind else {}),
         # An app's launch copy (``apps.agent_launch``): the successor is asked for
         # the same copy, never the bare name kiro-cli resolves project-first.
         **({"app_launch_agent": launch} if isinstance(launch, str) and launch else {}),

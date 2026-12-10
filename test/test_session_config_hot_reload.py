@@ -182,6 +182,27 @@ class TestAdoptOnChange:
         await mgr._on_config_change(_change(new_cfg, "agent.spec_pins"))
         mgr.refresh_defaults.assert_awaited_once_with(cfg=new_cfg)
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "agent.task_kind_efforts",
+            "agent.task_kind_efforts.review",
+            "agent.task_kind_models",
+            "agent.task_kind_models.coding",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_task_kind_default_change_rebuilds_the_factory(self, path: str) -> None:
+        """The provider factory resolves a named kind's model and effort from the
+        config it was built with (``acp_effective_model``,
+        ``resolve_session_effort``), so a live edit of either map rebuilds it;
+        swapping ``_cfg`` alone would leave new sessions on the previous pins."""
+        mgr, _ = _make_manager()
+        mgr.refresh_defaults = AsyncMock()  # type: ignore[method-assign]
+        new_cfg = _make_cfg()
+        await mgr._on_config_change(_change(new_cfg, path))
+        mgr.refresh_defaults.assert_awaited_once_with(cfg=new_cfg)
+
     @pytest.mark.asyncio
     async def test_factory_bound_default_goes_through_refresh_defaults(self) -> None:
         mgr, old_factory = _make_manager()
