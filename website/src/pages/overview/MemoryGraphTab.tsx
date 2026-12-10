@@ -1731,7 +1731,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
   const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
-    related={<ConnectedMemories rows={connected.rows} onPick={pickConnected} />} focusOnOpen={pickedFromList.current === opened.id}
+    related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
     // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.

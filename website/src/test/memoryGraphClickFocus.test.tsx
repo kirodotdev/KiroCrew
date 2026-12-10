@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { ConnectedMemories } from '../pages/overview/memoryPage/ConnectedMemories'
+import { CONNECTED_LIST_PX, ConnectedMemories } from '../pages/overview/memoryPage/ConnectedMemories'
+import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
+import { installInitialResizeObserver } from './initialResizeObserver'
 import { connectedOf, isClickedLink, keptIds, mixInto, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
 import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
 import { GraphLabels } from '../pages/overview/memoryGraph/GraphLabels'
@@ -69,10 +71,37 @@ describe('the card\'s list of connected memories', () => {
     // No count cap and no "showing N of M" line.
     expect(buttons.map(b => b.textContent)).toEqual(rows.map(r => r.title))
     expect(list.textContent).not.toMatch(/\bof\b/)
-    expect(list.querySelector('ul')!.className).toMatch(/max-h-64/)
+    expect(list.querySelector('ul')!.style.maxHeight).toBe(`${CONNECTED_LIST_PX}px`)
     expect(list.querySelector('ul')!.className).toMatch(/overflow-y-auto/)
     fireEvent.click(buttons[n - 1])
     expect(onPick).toHaveBeenCalledWith(`m${n - 1}`)
+  })
+
+  it.each([
+    ['longer than its box', 40 * 48, true],
+    ['that fits its box', 3 * 48, false],
+  ])('fades its bottom edge only for a list %s, and cuts the last visible row part way', (_name, content, cue) => {
+    installInitialResizeObserver()
+    // jsdom does no layout: the list's box and content heights are stubbed before it mounts.
+    const proto = HTMLUListElement.prototype
+    vi.spyOn(proto, 'clientHeight', 'get').mockReturnValue(Math.min(content, CONNECTED_LIST_PX))
+    vi.spyOn(proto, 'scrollHeight', 'get').mockReturnValue(content)
+    vi.spyOn(proto, 'scrollTop', 'get').mockReturnValue(0)
+    onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+    const rows = Array.from({ length: Math.round(content / 48) }, (_, i) => ({ id: `m${i}`, title: `memory ${i}` }))
+    render(<ConnectedMemories rows={rows} onPick={() => {}} />)
+    const list = screen.getByTestId('memory-graph-connected-list')
+    expect(list.className.includes(MORE_BELOW_MASK)).toBe(cue)
+    // 44 px rows 4 px apart: the box's edge falls inside a row, never on a row's edge.
+    expect(CONNECTED_LIST_PX % 48).toBeGreaterThan(8)
+    expect(CONNECTED_LIST_PX % 48).toBeLessThan(44 - 8)
+  })
+
+  it('marks every row with a chevron that it opens something, and adds no words', () => {
+    render(<ConnectedMemories rows={[{ id: 'a', title: 'arrive early' }]} onPick={() => {}} />)
+    const button = screen.getByRole('button')
+    expect(button.textContent).toBe('arrive early')
+    expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
   })
 
   it('keeps each row a full tap target at a phone width', () => {
