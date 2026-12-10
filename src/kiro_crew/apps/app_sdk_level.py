@@ -424,6 +424,31 @@ never waits on the stdlib's process-wide shutdown lock or a thread start, so an 
 hands blocking calls to it from the gateway's event loop cannot stall the loop on a slow
 worker start. Each call builds a new pool, never one of the gateway's shared pools, and
 the caller shuts it down. It runs only the caller's own callables.
+
+Level 69 adds one backend SDK name, not gated: ``INSTALL_SANDBOX_MODE``, a ``mode`` the
+spawn names (``sandboxed_argv``, ``run_sandboxed``, their async forms,
+``start_sandboxed_child`` and ``ctx.start_sandboxed_child``, and ``git_hook_disable_args``
+and its async form) take besides ``standard`` and ``strict``. It names no tier: on each
+spawn the gateway resolves the install's own one from what it reads itself, the
+operator's ``agent.sandbox`` clamped up to the governed ``sandbox.min_level`` floor, then
+raised to ``standard`` when looser (``off``), so the child is never outside the sandbox and
+never looser than the install's tier. The hidden-path checks, the environment scrub and
+the chokepoint are the ones a named tier goes through. A spawned backend already runs in
+a sandbox, and a child it starts runs in that one (the nested passthrough, which adds only
+the requested tier's environment scrub, never the ``.aws`` or ``.kube`` masks): where the
+enclosing sandbox's tier is looser than the install's, or is not known while the
+install's is above ``standard``, the spawn is refused with ``SandboxUnavailableError``.
+It adds no reach: the tier it resolves to is never looser than ``standard``, which an app
+can already name.
+
+Level 70 adds one keyword, not gated: ``git=`` on ``git_hook_disable_args`` and its async
+form, the absolute path of the git the app's real call runs, so the listing runs that same
+program. It must name an existing regular executable file, or the call raises
+``ValueError`` before a git starts, and the listing still runs inside the sandbox at the
+caller's ``mode`` and ``env`` through the same chokepoint. A listing the sandbox launcher
+did not start, or whose git cannot be started where no launcher wraps it, now raises
+``GitHookScanError`` instead of reading as no hooks. It adds no reach: it picks only which
+program the sandboxed listing runs.
 """
 
-APP_SDK_LEVEL = 68
+APP_SDK_LEVEL = 70

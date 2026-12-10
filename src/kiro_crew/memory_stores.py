@@ -666,16 +666,25 @@ def memory_store_version(store: str) -> int:
     """Use the explicit declaration; an invalid member store never becomes V1."""
     if store in ("", DEFAULT_MEMORY_STORE):
         return 1
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    record = KiroCrewConfig.load().memory_stores.get(validate_memory_store_name(store))
-    if (
-        record is None
-        or type(record.memory_version) is not int
-        or record.memory_version not in (1, 2)
-    ):
+    # Served from the config memo while the config files are unchanged: a full
+    # ``KiroCrewConfig.load()`` rebuilds every section to answer for one field.
+    versions = load_memo.memoized("memory_stores.versions", KiroCrewConfig.load, _declared_versions)
+    version = versions.get(validate_memory_store_name(store))
+    if version is None:
         raise UnknownMemoryStore("Memory store declaration is unavailable")
-    return record.memory_version
+    return version
+
+
+def _declared_versions(config: Any) -> dict[str, int]:
+    """``{store name: version}`` for every declaration whose version is exactly 1 or 2."""
+    return {
+        name: record.memory_version
+        for name, record in config.memory_stores.items()
+        if type(record.memory_version) is int and record.memory_version in (1, 2)
+    }
 
 
 def _require_legacy_store_files(store: str, target: Path) -> None:

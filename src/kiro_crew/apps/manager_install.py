@@ -82,6 +82,7 @@ from kiro_crew.apps.manager_tree import (
     _validate_source_path,
     copy_app_tree_as_installed,
     gateway_data_dir_obstruction,
+    git_checkout_obstruction,
     preserved_data_awaits,
 )
 from kiro_crew.apps.manifest import AppManifest
@@ -968,6 +969,20 @@ def update_app(
             error=refusal,
         )
         return AppResult(ok=False, name=name, error=refusal)
+
+    # BEFORE the transaction opens, too: an app folder that is a git checkout keeps
+    # its files. The update route and install_from_registry refuse it before they
+    # stop or clone anything; this binds every caller that reaches the swap.
+    checkout = git_checkout_obstruction(dest)
+    if checkout:
+        sel().log_api_access(
+            caller="app_update",
+            operation="git_checkout",
+            outcome="rejected",
+            resources=f"name={name!r}",
+            error=checkout,
+        )
+        return AppResult(ok=False, name=name, error=checkout, error_code="app_update_git_checkout")
 
     # BEFORE the transaction opens, too: the temp name must be free or the
     # gateway's own stale copy (see _temp_data_name_obstruction and install_app).
