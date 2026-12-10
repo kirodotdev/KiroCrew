@@ -190,10 +190,12 @@ def test_a_member_session_start_rebuilds_no_config_from_the_four_modules(env, mo
                 _v2_essentials="",
             )
 
-        first = start()
-        assert start() == first
+        # Two builds warm the memo. The built text is not compared: it carries the
+        # clock, and this test is about the rebuild count.
+        start()
+        start()
         callers = _loads_from(monkeypatch, _FILES)
-        assert start() == first
+        start()
         assert callers == []
     finally:
         skills.close()
