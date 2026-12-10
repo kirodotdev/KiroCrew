@@ -402,6 +402,7 @@ class TestRelaunchFirst:
 
         knobs = SimpleNamespace(
             through_link=True,
+            reattach=False,
             effect=SimpleNamespace(
                 effect=update_capability.AUTO_EFFECT_INSTALL,
                 route=update_capability.AUTO_ROUTE_WHEEL,
@@ -418,10 +419,27 @@ class TestRelaunchFirst:
         monkeypatch.setattr(
             "kiro_crew.platform.wheel_apply.relaunch_before_apply", lambda: knobs.through_link
         )
+        monkeypatch.setattr(
+            "kiro_crew.platform.wheel_apply.userns_reattach_needed",
+            lambda version: knobs.reattach,
+        )
         return knobs
 
     def test_an_offered_build_a_linked_gateway_cannot_build_needs_the_relaunch(self, link):
         assert update_overnight.relaunch_first("1.0.0") == "9.9.9"
+
+    def test_a_build_that_would_detach_the_userns_profile_is_left_to_the_operator(self, link):
+        link.reattach = True
+        assert update_overnight.relaunch_first("1.0.0") == ""
+
+    def test_a_version_no_tree_can_be_named_for_needs_none(self, link, monkeypatch):
+        from kiro_crew.platform.wheel_engine import WheelUpdateError
+
+        def refuse(version):
+            raise WheelUpdateError("not a release version")
+
+        monkeypatch.setattr("kiro_crew.platform.wheel_apply.userns_reattach_needed", refuse)
+        assert update_overnight.relaunch_first("1.0.0") == ""
 
     def test_a_gateway_off_the_link_needs_none(self, link):
         link.through_link = False

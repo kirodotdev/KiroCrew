@@ -694,7 +694,10 @@ task, so the check, a staging build and the restart never overlap:
   night arms it (`update_next_start.arm`, `relaunch_first`) and restarts once:
   the next start applies it before it serves or resumes anything
   (`update_boot_apply`, the path an approved update takes there) and execs the
-  new tree, so the night cuts running work once. A restart that did not run
+  new tree, so the night cuts running work once. A build whose promotion would
+  detach the sandbox's userns AppArmor profile
+  (`wheel_apply.userns_reattach_needed`) is not armed: it waits for the
+  operator, as the scheduler's own apply does. A restart that did not run
   takes the arm back (`disarm`). A record an older build wrote for a
   same-version relaunch (`relaunched`) leaves the night open. Apart from that
   arm it never runs an installer, so the host step-up, a channel move, a source
