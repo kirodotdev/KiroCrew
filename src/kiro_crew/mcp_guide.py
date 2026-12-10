@@ -183,6 +183,13 @@ _NO_GUIDE_NOTE = (
     "None of these results has a guide: answer in words with its path from the "
     "result. Never say you can show, point at or guide to it, and never offer a card."
 )
+#: The instruction when the best match is a control the calling app declares on its
+#: own page and the dashboard cannot point at it yet (``guide_app_show``).
+_APP_CONTROL_NOTE = (
+    "The first result is a control on this app's own page: answer in words with its "
+    "label and page. No guide or card is offered for it, so never say you can show, "
+    "point at or guide to it."
+)
 #: A messaging channel's Settings sub-page (Slack, Telegram, ...).
 _CHANNEL_SUB_PREFIX = "settings.sub.channels."
 #: Added for a channel's page: its token fields are described, never guided to.
@@ -365,6 +372,8 @@ def _find_ui_next(d: dict[str, Any]) -> str | None:
     if not isinstance(results, list):
         return None
     rows = [r for r in results if isinstance(r, dict)]
+    if rows and rows[0].get("kind") == "app_control" and "guide_ref" not in rows[0]:
+        return _APP_CONTROL_NOTE
     flags = {
         str(req.get("setting_id"))
         for r in rows
@@ -751,16 +760,97 @@ def _dashboard_ui_lang() -> str | None:
     fails the search: a refusal, no tab or a timeout leaves the labels in the
     question's language, as before.
     """
+    tag = _dashboard_language().get("ui_lang")
+    return tag if isinstance(tag, str) and tag else None
+
+
+def _dashboard_language() -> dict[str, Any]:
+    """The gateway's language answer for this session, or ``{}`` when it could not be asked.
+
+    Besides ``ui_lang`` it carries, for an app's own session, that app's
+    declared guide targets (:func:`_with_app_targets`).
+    """
     sk, err = _strict_session_key()
     if err:
-        return None
+        return {}
     try:
         d = _get("/api/guide/agent/language", session_key=sk, timeout=_UI_LANG_WAIT_SECONDS)
     except Exception:  # a hint must never fail the search
         logger.debug("find_ui dashboard language lookup failed", exc_info=True)
-        return None
-    tag = d.get("ui_lang") if isinstance(d, dict) else None
-    return tag if isinstance(tag, str) and tag else None
+        return {}
+    return d if isinstance(d, dict) and not d.get("error") else {}
+
+
+def _with_app_targets(
+    d: dict[str, Any], answer: dict[str, Any], query: str, surface: str | None = None
+) -> dict[str, Any]:
+    """*d* with the calling app's own declared controls that match *query* first.
+
+    *answer* is the gateway's language answer (``GET /api/guide/agent/language``),
+    which carries ``app`` and ``app_targets`` only for an app's own session; any
+    other answer leaves *d* as it was. A row offers ``app.show`` as its
+    guide_ref only once ``guide_app_show.APP_SHOW_AVAILABLE`` is on
+    (``guide_app_show.matching_targets``); until then ``_find_ui_next`` tells the
+    agent to answer in words. For an app's session it also drops every
+    guide_ref whose action that session may not start.
+    """
+    app, rows = answer.get("app"), answer.get("app_targets")
+    if d.get("error") or not isinstance(app, str) or not app or not isinstance(rows, list):
+        return d
+    from kiro_crew.guide_app_show import APP_SESSION_ACTIONS, matching_targets
+
+    targets = {
+        str(r["id"]): {"label": str(r.get("label") or ""), "page": str(r.get("page") or "")}
+        for r in rows
+        if isinstance(r, dict) and isinstance(r.get("id"), str)
+    }
+    # An app's own page is no dashboard surface: a search kept to one surface
+    # ("settings", "chat") gets none of the app's targets.
+    found = [] if surface else matching_targets(app, targets, _query_terms(query))
+    results = d.get("results")
+    kept = _startable_refs_only(results if isinstance(results, list) else [], APP_SESSION_ACTIONS)
+    if not found:
+        return {**d, "results": kept} if isinstance(results, list) else d
+    return {**d, "status": "ok", "ambiguous": False, "results": found + kept}
+
+
+def _startable_refs_only(rows: list[Any], allowed: frozenset[str]) -> list[Any]:
+    """*rows* without a guide_ref whose action is not in *allowed*.
+
+    An app's session may start only some actions: a guide_ref it would be
+    refused (``app_scoped_caller``) is not offered to it, whether the row came
+    from a search or from an area listing.
+    """
+    return [
+        (
+            {k: v for k, v in r.items() if k != "guide_ref"}
+            if isinstance(r, dict)
+            and isinstance(r.get("guide_ref"), dict)
+            and r["guide_ref"].get("action_id") not in allowed
+            else r
+        )
+        for r in rows
+    ]
+
+
+def _browse_for_caller(area: str, lang: str | None, offset: Any) -> dict[str, Any]:
+    """``find_ui``'s ``area`` listing, labelled in the dashboard's language.
+
+    The gateway's language answer also says whether the caller is an app's own
+    session; for one, the listing keeps only the guide_refs it may start, as a
+    search does (:func:`_with_app_targets`).
+    """
+    from kiro_crew.ui_index import browse_ui
+
+    answer = _dashboard_language()
+    tag = answer.get("ui_lang")
+    d = browse_ui(area, lang, offset, label_lang=tag if isinstance(tag, str) and tag else None)
+    app, entries = answer.get("app"), d.get("entries")
+    if d.get("error") or not isinstance(app, str) or not app or not isinstance(entries, list):
+        return d
+    from kiro_crew.guide_app_show import APP_SESSION_ACTIONS
+
+    return {**d, "entries": _startable_refs_only(entries, APP_SESSION_ACTIONS)}
 
 
 def _observable_ids(d: dict[str, Any]) -> list[str]:
@@ -822,14 +912,22 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     ids = _observable_ids(probe)
     obs = _observe(ids)
     tag = obs.get("ui_lang")
-    shown = (tag or None) if isinstance(tag, str) else _dashboard_ui_lang()
+    # An app's own session is never observed, so it always asks here, and the
+    # answer carries its app's declared guide targets.
+    answer = {} if isinstance(tag, str) else _dashboard_language()
+    asked = answer.get("ui_lang")
+    shown = (
+        (tag or None)
+        if isinstance(tag, str)
+        else (asked if isinstance(asked, str) and asked else None)
+    )
     d = probe
     if shown:
         # Searched again only when the dashboard's language reads the question
         # or writes the labels in another locale than the first search did.
         same = relabel(probe, lang, shown)
         d = same if same is not None else find_ui(query, lang, surface, label_lang=shown)
-    return _with_live(d, obs=obs)
+    return _with_app_targets(_with_live(d, obs=obs), answer, query, surface)
 
 
 def _with_live(d: dict[str, Any], *, obs: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -981,8 +1079,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # caller identity. Only the optional live observation of a search's
         # results resolves the strict key, and a refusal there leaves every
         # result not_observed instead of failing the search.
-        from kiro_crew.ui_index import browse_ui
-
         query, area = (args.get("query") or "").strip(), (args.get("area") or "").strip()
         if bool(query) == bool(area):
             return "Error: pass `query` to search or `area` to browse (one of them, not both)"
@@ -993,8 +1089,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # Labels are spelled as the user's own dashboard shows them, whatever
         # language the question is in; ``lang`` only reads the question.
         if area:
-            shown = _dashboard_ui_lang()
-            d = browse_ui(area, args.get("lang") or None, args.get("offset") or 0, label_lang=shown)
+            d = _browse_for_caller(area, args.get("lang") or None, args.get("offset") or 0)
         else:
             d = _find_with_live(query, args.get("lang") or None, args.get("surface") or None)
             hint = _find_ui_next(d)

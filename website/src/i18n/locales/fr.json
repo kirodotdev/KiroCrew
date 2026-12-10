@@ -7497,6 +7497,7 @@
       "cancel_does_not_undo": "Annuler arrête le guide. Cela n’annule pas un enregistrement que tu as déjà envoyé.",
       "step_settings_show": "Modifie le réglage mis en évidence directement ici. Le guide ne le modifie pas à ta place.",
       "step_crewmate_create": "Vérifie tout, puis appuie sur Créer quand tu es prêt.",
+      "step_crewmate_create_prefilled": "Ton assistant a rempli ces champs. Vérifie-les, puis appuie sur Créer quand tu es prêt.",
       "step_mcp_open_tab": "Ouvre l’onglet Serveurs MCP.",
       "step_mcp_add_custom": "Clique sur « Ajouter personnalisé » pour ouvrir le formulaire.",
       "step_mcp_custom_json": "Colle ici le JSON du serveur : sa command et ses args, et ses variables d’environnement sous env. Le guide s’arrête là.",

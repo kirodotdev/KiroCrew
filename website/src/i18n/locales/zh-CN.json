@@ -7227,6 +7227,7 @@
       "cancel_does_not_undo": "取消只会停止引导，不会撤销你已提交的保存。",
       "step_settings_show": "直接在这里修改高亮显示的设置。引导不会替你修改它。",
       "step_crewmate_create": "检查所有内容，准备好后按“创建”。",
+      "step_crewmate_create_prefilled": "助手已填写这些字段。检查后，准备好时按“创建”。",
       "step_mcp_open_tab": "打开“MCP 服务器”标签页。",
       "step_mcp_add_custom": "点击“添加自定义”打开添加表单。",
       "step_mcp_custom_json": "把服务器的 JSON 粘贴到这里：command 和 args，环境变量写在 env 下。引导到此结束。",

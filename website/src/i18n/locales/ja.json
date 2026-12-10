@@ -7227,6 +7227,7 @@
       "cancel_does_not_undo": "キャンセルするとガイドは停止しますが、送信済みの保存は取り消されません。",
       "step_settings_show": "ハイライトされた設定をここで直接変更してください。ガイドが代わりに変更することはありません。",
       "step_crewmate_create": "すべて確認し、準備ができたら「作成」を押してください。",
+      "step_crewmate_create_prefilled": "アシスタントがこれらの項目を入力しました。内容を確認し、準備ができたら「作成」を押してください。",
       "step_mcp_open_tab": "「MCP サーバー」タブを開いてください。",
       "step_mcp_add_custom": "「カスタムを追加」を押して追加フォームを開いてください。",
       "step_mcp_custom_json": "ここにサーバーの JSON を貼り付けてください。command と args、環境変数は env の下に書きます。ガイドはここで終わります。",
