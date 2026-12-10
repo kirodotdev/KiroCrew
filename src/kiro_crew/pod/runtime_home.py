@@ -710,9 +710,9 @@ def _runtime_auth_store_mappings() -> tuple[StoreMapping, ...]:
 _RUNTIME_AUTH_STORE_FILE_CAP = 512
 
 
-#: Where kiro-cli 3 unpacks its engine, at a store's root. Never staged: it outgrows the
-#: cap, kiro-cli unpacks it again when absent, and a partial copy fails at boot.
-_RUNTIME_ENGINE_DIR = "kas"
+#: Where kiro-cli 3 unpacks its engine at a store's root (``runtime`` from 3.10). Never
+#: staged: each outgrows the cap, kiro-cli unpacks it again when absent, a partial copy fails.
+_RUNTIME_ENGINE_DIRS: tuple[str, ...] = ("kas", "runtime")
 
 
 #: Filename suffixes that make a staged file a SQLite DATABASE rather than bytes to
@@ -902,8 +902,8 @@ def _stage_runtime_auth_store(os_home: Path, mapping: StoreMapping) -> int:
     reports. The whole tree is mirrored rather than a chosen filename, because this
     store's internal layout is the runtime's own contract (kiro-cli resolves its
     token from it through the ``dirs`` crate) and guessing a name is what made the
-    SSO-cache staging a silent no-op in an earlier revision. The engine directory,
-    :data:`_RUNTIME_ENGINE_DIR`, is left out: kiro-cli unpacks it itself.
+    SSO-cache staging a silent no-op in an earlier revision. The engine directories,
+    :data:`_RUNTIME_ENGINE_DIRS`, are left out: kiro-cli unpacks them itself.
     """
     source_root = mapping.source
     parts = mapping.staged_relative.parts
@@ -930,8 +930,8 @@ def _stage_runtime_auth_store(os_home: Path, mapping: StoreMapping) -> int:
             pinned_fs.close_all(fds[1:])
             del fds[1:]
             rel = Path(dirpath).relative_to(source_root)
-            if not rel.parts and _RUNTIME_ENGINE_DIR in dirnames:
-                dirnames.remove(_RUNTIME_ENGINE_DIR)
+            if not rel.parts:
+                dirnames[:] = [d for d in dirnames if d not in _RUNTIME_ENGINE_DIRS]
             # Recreate this level under the pod home, pinned at every component.
             target = os_home
             try:
@@ -1206,8 +1206,8 @@ def _stage_runtime_auth_store_windows(os_home: Path, mapping: StoreMapping) -> i
     ``_snapshot_sqlite_pinned`` copies through ``dir_fd`` descriptors, and a
     per-file copy of a live database's file set cannot be consistent. A store
     whose token lives in a database therefore stages nothing and the pod boots
-    signed-out, which the boot-time viability probe reports. The engine directory,
-    :data:`_RUNTIME_ENGINE_DIR`, is left out here too.
+    signed-out, which the boot-time viability probe reports. The engine directories,
+    :data:`_RUNTIME_ENGINE_DIRS`, are left out here too.
 
     Returns the number of files staged, and never raises: an unreadable host
     store just means the pod prompts for sign-in inside itself.
@@ -1231,8 +1231,8 @@ def _stage_runtime_auth_store_windows(os_home: Path, mapping: StoreMapping) -> i
             # screened the traversal itself has already happened.
             dirnames[:] = [d for d in dirnames if not pinned_fs.is_reparse_point(Path(dirpath) / d)]
             rel = Path(dirpath).relative_to(source_root)
-            if not rel.parts and _RUNTIME_ENGINE_DIR in dirnames:
-                dirnames.remove(_RUNTIME_ENGINE_DIR)
+            if not rel.parts:
+                dirnames[:] = [d for d in dirnames if d not in _RUNTIME_ENGINE_DIRS]
             level_fds: list[int] = []
             target = os_home
             try:

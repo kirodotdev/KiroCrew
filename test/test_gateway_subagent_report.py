@@ -400,6 +400,44 @@ async def test_a_transient_wave_member_carries_its_answer_not_a_missing_file(
     assert "SECOND ANSWER" in w1_line, w1_line
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+async def test_a_held_member_carries_its_own_line_on_its_delivery(
+    done: _Done, memory_mode: str
+) -> None:
+    """The failure notice of a given-up digest names a held member from this line,
+    so it carries the partial answer of a run that keeps no result file."""
+    _busy_tab(done)
+    held = make_info("w0", batch_id="w13", batch_total=2, result="STREAMED SO FAR")
+    held.memory_mode = memory_mode
+    held.result_path = ""
+    held.partial = True
+    assert held.outcome == "completed"
+
+    await done.done(held)
+
+    (delivery,) = done.orch._batch_progress["w13"]["held_ok_deliveries"]
+    assert delivery.agent_id == "w0"
+    assert "STREAMED SO FAR" in delivery.notice_line, delivery.notice_line
+    assert "(partial: " in delivery.notice_line, delivery.notice_line
+
+
+@pytest.mark.asyncio
+async def test_a_held_stopped_member_rides_for_the_notice_only(done: _Done) -> None:
+    """A stopped member keeps its own tombstone, so its held delivery owes no mark;
+    its line rides with the chunk so a give-up notice can still name it."""
+    _busy_tab(done)
+    held = make_info("w0", batch_id="w14", batch_total=2, result="HALF AN ANSWER")
+    held.user_stopped = True
+    assert held.outcome == "stopped"
+
+    await done.done(held)
+
+    (delivery,) = done.orch._batch_progress["w14"]["held_ok_deliveries"]
+    assert (delivery.agent_id, delivery.notice_only) == ("w0", True)
+    assert "HALF AN ANSWER" in delivery.notice_line, delivery.notice_line
+
+
 @pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
 def test_a_transient_cut_answer_names_no_result_file(memory_mode: str) -> None:
     """A cut answer of a run with no result.txt is delivered as kept, never as a pointer."""

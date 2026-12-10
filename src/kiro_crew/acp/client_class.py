@@ -24,6 +24,7 @@ from kiro_crew.acp import client_lifecycle as _client_lifecycle
 from kiro_crew.acp import client_mcp_array as _client_mcp_array
 from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_native_children as _client_native_children
+from kiro_crew.acp import client_new_conversation_base as _client_new_conversation_base
 from kiro_crew.acp import client_permissions as _client_permissions
 from kiro_crew.acp import client_spawn_env as _client_spawn_env
 from kiro_crew.acp import client_start as _client_start
@@ -77,7 +78,6 @@ from kiro_crew.acp.types import (
     model_registry_namespace,
 )
 from kiro_crew.agent import DerivedSpecSnapshot
-from kiro_crew.agent_sdk.backends import POLICY_ID_BY_BACKEND
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.paths import KEYLESS_WORK_DIR_NAME, config_dir
 from kiro_crew.mcp_gateway.claim import mint_stub_session_token
@@ -1213,15 +1213,6 @@ class AcpClient:
         class forks nothing, so the caller starts a fresh session."""
         return None
 
-    async def new_conversation(self) -> None:
-        """Replace this session with a fresh one on the same process. This class has
-        no such reset: its sessions are reset by kill and respawn."""
-        backend = POLICY_ID_BY_BACKEND.get(self.backend, self.backend)
-        raise NotImplementedError(
-            f"the {backend!r} backend has no fresh-conversation reset on its live "
-            "process; it is reset by kill and respawn"
-        )
-
     async def confirm_member_projection(self) -> None:
         """Confirm the projection this session consumed. Blocking.
 
@@ -1501,6 +1492,8 @@ class AcpClient:
     ensure_ready = _client_start.ensure_ready
     _harness_read_back = _client_start._harness_read_back
     _adapter_session_mcp_servers = _client_start._adapter_session_mcp_servers
+    # A fresh conversation on the live process: ``kiro_crew.acp.client_new_conversation_base``.
+    new_conversation = _client_new_conversation_base.new_conversation
     # Run an ``AcpClient`` prompt turn and dispatch the frames it reads: ``kiro_crew.acp.client_turn``.
     _process_message = _client_turn._process_message
     _defer_mimocode_shell_permission = _client_turn._defer_mimocode_shell_permission

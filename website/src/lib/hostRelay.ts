@@ -2,6 +2,7 @@ import { isRelayedPane } from './basePath'
 import { isEmbeddedPane } from './embedded'
 import { isEmbeddableHubOrigin } from './tunnelOrigin'
 import { setRelayHubOrigin } from './relayHubOrigin'
+import { registerModuleStateReset } from './moduleStateReset'
 
 // The origin the hub last sent this pane its model from, or null.
 let hostOrigin: string | null = null
@@ -111,3 +112,11 @@ export function postToHost(payload: Record<string, unknown>): boolean {
     return false
   }
 }
+
+/** Test seam: no hub model seen yet, as at load. */
+export function __resetHostRelayForTests(): void {
+  noteHostOrigin(null)
+  noteHostCrewPopout(false)
+  setHostElectronReader(null)
+}
+registerModuleStateReset(__resetHostRelayForTests)

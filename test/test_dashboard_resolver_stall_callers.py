@@ -19,6 +19,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from test_artifacts_handlers_coverage import _doc_change
+from test_artifacts_handlers_coverage import _FakeLog as _ChatLog
+from test_artifacts_handlers_coverage import _req as _artifact_request
 from test_dashboard_worktree_coverage import _make_app as _worktree_app
 from test_project_git_status_log import _git  # noqa: F401
 from test_project_git_status_log import _make_app as _git_app
@@ -31,10 +34,14 @@ from test_project_tree import (  # noqa: F401
 )
 from theme_install_helpers import _make_theme
 
-from conftest import make_dir_link
+from conftest import make_dir_link, requires_symlinks
+from kiro_crew import artifacts as art_mod
+from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.dashboard import chat_handlers, git_repo_touches, handlers
+from kiro_crew.dashboard.handlers import artifacts as artifact_routes
 from kiro_crew.dashboard.handlers import themes
 from kiro_crew.dashboard.handlers import worktree as wt
+from kiro_crew.hooks import safe_read_file_bytes_with_identity, stat_identity
 from kiro_crew.platform.defaults import DefaultPromptSourceProvider
 from kiro_crew.security import paths
 
@@ -325,3 +332,128 @@ class TestWorktreeCreate:
         root = str(tmp_path / "proj")
         assert wt._create_worktree_sync(root, "feat/x") == ({"error": "Access denied"}, 403)
         assert asked == [root + "-wt-x"]
+
+
+class TestChatDocumentSave:
+    """Saving a chat's document to Artifacts: ``POST /api/artifacts/materialize``."""
+
+    @pytest.fixture(autouse=True)
+    def store(self, tmp_path, _floor_monkeypatch) -> ArtifactStore:
+        store = ArtifactStore(root=tmp_path / "artifacts")
+        _floor_monkeypatch.setattr(art_mod, "_default_store", store)
+        _floor_monkeypatch.setattr(
+            artifact_routes, "_is_restricted_session", lambda state, req: False
+        )
+        _floor_monkeypatch.setattr(artifact_routes, "_audit", lambda **kw: None)
+        return store
+
+    @staticmethod
+    async def _save(path: Path, recorded: Path) -> tuple[int, dict]:
+        recorded.write_text("# notes\n", encoding="utf-8", newline="\n")
+        log = _ChatLog(
+            sessions=[{"key": "chat-1", "title": "T", "modified": 1.0}],
+            messages={"chat-1": [_doc_change(str(path))]},
+        )
+        resp = await artifact_routes.api_artifact_materialize(
+            _artifact_request(body={"path": str(path)}, conversation_log=log)
+        )
+        return resp.status, json.loads(resp.body)
+
+    @pytest.mark.asyncio
+    # A cooldown over the folder's prefix reaches the save's own check of the document; one
+    # over the home directory's key reaches the identity and read checks too.
+    @pytest.mark.parametrize("home_key", [False, True], ids=["document-folder", "home-key"])
+    async def test_a_stall_cooldown_saves_a_healthy_document(self, store, tmp_path, home_key):
+        doc = tmp_path / "docs" / "notes.md"
+        doc.parent.mkdir()
+        _stall(doc.parent)
+        if home_key:
+            _stall(Path.home())
+        status, body = await self._save(doc, doc)
+        assert status == 200, body
+        # Off the loop, as the dashboard reads the store.
+        saved = await asyncio.to_thread(store.get, body["slug"])
+        assert saved.content == "# notes\n"
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_document_is_still_refused(self):
+        doc = Path(os.path.realpath(_fenced("docs"))) / "notes.md"
+        _stall(doc.parent)
+        assert await self._save(doc, doc) == (
+            400,
+            {"error": "path is not a document from your chat history"},
+        )
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_recorded_link_to_a_fenced_document_is_still_refused(self, tmp_path):
+        fenced = Path(os.path.realpath(_fenced("docs"))) / "notes.md"
+        link = tmp_path / "notes.md"
+        link.symlink_to(fenced)
+        _stall(tmp_path)
+        assert await self._save(link, fenced) == (
+            400,
+            {"error": "path is not a document from your chat history"},
+        )
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_name_whose_expansion_links_into_a_fence_is_still_refused(
+        self, tmp_path, monkeypatch
+    ):
+        # The bounded gate reads ``$KC_DOC`` through its expansion; that name links into the
+        # fence, so the bounded gate refuses the literal file, at the save's own check and
+        # for the recorded documents' identities.
+        fenced = Path(os.path.realpath(_fenced("docs"))) / "notes.md"
+        fenced.write_text("# fenced\n", encoding="utf-8", newline="\n")
+        monkeypatch.setenv("KC_DOC", "linked")
+        (tmp_path / "r-linked.md").symlink_to(fenced)
+        literal = tmp_path / "r-$KC_DOC.md"
+        assert await self._save(literal, literal) == (
+            400,
+            {"error": "path is not a document from your chat history"},
+        )
+        assert await asyncio.to_thread(stat_identity, str(literal), canonical_gate=True) is None
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_posted_spelling_through_a_link_loop_is_refused_before_the_read(self, tmp_path):
+        # The save's own check keeps the bounded gate for ``loop/../d/notes.md``, whose
+        # non-strict realpath still holds ``d``, a link into the fence: refused by the bounded
+        # gate there, not left to the read with another document's identity allowed.
+        fenced = Path(os.path.realpath(_fenced("docs")))
+        (fenced / "notes.md").write_text("# fenced\n", encoding="utf-8", newline="\n")
+        (tmp_path / "loop").symlink_to("loop")
+        (tmp_path / "d").symlink_to(fenced, target_is_directory=True)
+        spelled = tmp_path / "loop" / ".." / "d" / "notes.md"
+        healthy = tmp_path / "other.md"
+        healthy.write_text("# other\n", encoding="utf-8", newline="\n")
+        log = _ChatLog(
+            sessions=[{"key": "chat-1", "title": "T", "modified": 1.0}],
+            messages={"chat-1": [_doc_change(str(spelled)), _doc_change(str(healthy))]},
+        )
+        resp = await artifact_routes.api_artifact_materialize(
+            _artifact_request(body={"path": str(spelled)}, conversation_log=log)
+        )
+        assert (resp.status, json.loads(resp.body)) == (
+            400,
+            {"error": "path is not a document from your chat history"},
+        )
+
+    @requires_symlinks
+    @pytest.mark.asyncio
+    async def test_a_recorded_spelling_through_a_link_loop_keeps_the_bounded_gate(self, tmp_path):
+        # A strict realpath of ``loop/..`` does not complete; the non-strict one comes back as
+        # ``d/notes.md`` with ``d``, a link into the fence, never followed. The allowlist of
+        # recorded documents must not take that file's identity.
+        fenced = Path(os.path.realpath(_fenced("docs")))
+        (fenced / "notes.md").write_text("# fenced\n", encoding="utf-8", newline="\n")
+        (tmp_path / "loop").symlink_to("loop")
+        (tmp_path / "d").symlink_to(fenced, target_is_directory=True)
+        spelled = str(tmp_path / "loop" / ".." / "d" / "notes.md")
+        assert await asyncio.to_thread(stat_identity, spelled, canonical_gate=True) is None
+        # Nor does the read take it, even with that file's identity allowed.
+        st = os.stat(fenced / "notes.md")
+        allowed = {(st.st_dev, st.st_ino)}
+        read = safe_read_file_bytes_with_identity
+        assert await asyncio.to_thread(read, spelled, allowed, canonical_gate=True) is None

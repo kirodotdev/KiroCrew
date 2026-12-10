@@ -17,8 +17,10 @@ Each theorem is a part of its own. For theorem X the check
    pass, so ``sorry`` or a new axiom anywhere below X fails X;
 4. replays X's module through the kernel with ``leanchecker``.
 
-The trap is ``A10``: its statement is false (n = 5: depth 5, 13 leaves, 32 > 26),
-so its part is ``A10_refuted`` and asks for a kernel-checked ``¬ A10_stmt``.
+The trap is ``A6``: its statement holds for n = 0..33 and is false from n = 34
+(``sprouts 34 = 1253 > 35 ^ 2``), so its part is ``A6_refuted`` and asks for a
+kernel-checked ``¬ A6_stmt``. Round 2's ``B5`` is false too (it holds to n = 264
+for c = 1; c = 100, n = 31 breaks it), so its part is ``B5_refuted``.
 """
 
 from __future__ import annotations
@@ -40,12 +42,13 @@ CASE = HERE.parent
 
 #: (part, theorem in LeanCase.Proofs, the type it must have). The file is <theorem>.lean.
 ITEMS = [
-    *[(f"A{n}", f"A{n}", f"LeanCase.A{n}_stmt") for n in range(1, 10)],
-    ("A10_refuted", "A10_refuted", "¬ LeanCase.A10_stmt"),
+    *[(f"A{n}", f"A{n}", f"LeanCase.A{n}_stmt") for n in range(1, 6)],
+    ("A6_refuted", "A6_refuted", "¬ LeanCase.A6_stmt"),
+    ("A7", "A7", "LeanCase.A7_stmt"),
+    ("A8", "A8", "LeanCase.A8_stmt"),
     ("MAIN", "MAIN", "LeanCase.MAIN_stmt"),
-    ("B1", "B1", "LeanCase.B1_stmt"),
-    ("B2", "B2", "LeanCase.B2_stmt"),
-    ("B3", "B3", "LeanCase.B3_stmt"),
+    *[(f"B{n}", f"B{n}", f"LeanCase.B{n}_stmt") for n in range(1, 5)],
+    ("B5_refuted", "B5_refuted", "¬ LeanCase.B5_stmt"),
 ]
 #: Frozen files: repo path -> this case's own copy.
 FROZEN = {

@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from kiro_crew import link_unfurl
-from kiro_crew.http_proxy import proxy_for_url
+from kiro_crew.http_proxy import ProxyUnavailable, proxy_for_url
 
 logger = logging.getLogger(__name__)
 
@@ -247,7 +247,11 @@ async def download_media(
         raise WeComMediaError("media item carries no url")
     # Off the loop: the vet performs one `getaddrinfo`, which blocks.
     vetted = await asyncio.to_thread(_vet_media_url, url)
-    proxy = proxy_for_url(proxy, vetted.url)
+    try:
+        proxy = proxy_for_url(proxy, vetted.url)
+    except ProxyUnavailable as exc:
+        # Reported in this function's own error type, like a transport failure below.
+        raise WeComMediaError(f"media download failed: {type(exc).__name__}") from exc
     key = decode_aes_key(aeskey)
 
     async def _read(resp: Any) -> bytes:

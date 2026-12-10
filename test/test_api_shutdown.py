@@ -75,3 +75,34 @@ async def test_shutdown_success_sets_event(app, shutdown_event):
             # The event is set after a 250ms delay via call_later.
             await asyncio.sleep(0.35)
             assert shutdown_event.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "restart"),
+    [
+        ({"restart": True}, True),
+        ({"restart": True, "user_stop": True}, False),
+        ({"restart": "yes"}, False),
+        (None, False),
+    ],
+)
+async def test_only_a_relaunch_stop_is_recorded_as_a_planned_restart(
+    app, shutdown_event, body, restart
+):
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(_shutdown_is_restart=False)
+    app["state"] = state
+    with patch("kiro_crew.dashboard.handlers.core._sel") as mock_sel, \
+         patch("kiro_crew.kept_grants.mark_user_stop", return_value=True), \
+         patch("kiro_crew.shutdown_event", shutdown_event):
+        mock_sel.return_value = MagicMock()
+        async with TestClient(TestServer(app)) as c:
+            resp = await c.post(
+                "/api/shutdown",
+                headers={"X-Local-Secret": "test-secret-abc123"},
+                json=body,
+            )
+            assert resp.status == 200
+    assert state._shutdown_is_restart is restart

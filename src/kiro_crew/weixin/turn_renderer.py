@@ -112,6 +112,10 @@ class WeixinRenderer(Renderer):
         self._materialize_chip()
         self._buf.append(text)
 
+    async def retract_text(self) -> None:
+        # Nothing is sent before ``on_done`` (iLink cannot edit), so nothing was shown.
+        self._buf.clear()
+
     async def on_steer_consumed(self, summary: str = "") -> None:
         """Record that kiro-cli folded a mid-turn steer, for an in-answer receipt.
 

@@ -657,8 +657,9 @@ def test_a_closed_item_no_longer_needs_me() -> None:
 def test_a_savepoint_from_before_reason_and_answered_rebuilds() -> None:
     """Items in an older savepoint carry no ``reason``/``answered``/``asked``, so
     resuming one would miscount ``needs_you``; one at the spender cap refused bound
-    workers' charges. The bumped version retires it."""
-    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 5
+    workers' charges, and one at the task cap holds a board's first tasks. The bumped
+    version retires it."""
+    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 6
 
 
 def _asked(item_id: str, status: str, reason: str | None) -> list[Entry]:
