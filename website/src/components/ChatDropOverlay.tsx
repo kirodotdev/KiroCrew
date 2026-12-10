@@ -34,6 +34,8 @@ export function useChatFileDrop(
   const suppressedRef = useRef(false)
   const dropTargetRef = useRef<Element | null>(null)
   const claimedEnterRef = useRef<Event | null>(null)
+  const onDropRef = useRef(onDrop)
+  onDropRef.current = onDrop
 
   const reset = useCallback(() => {
     depthRef.current = 0
@@ -73,10 +75,33 @@ export function useChatFileDrop(
     const onDetachedDragLeave = (event: Event) => {
       if (event.target instanceof Node && !event.target.isConnected) onWindowDragLeave(event as DragEvent)
     }
+    // A drop with no drag update since that removal goes to the detached
+    // element too, so the window does not hear it, and React hears it only
+    // when the element was detached inside a portal container (a kept pane
+    // host). The drop ends the drag either way. The hook whose onDragEnter
+    // took that element's dragenter attaches the file and stops propagation,
+    // so React's onDrop does not attach it a second time; onDragEnter stops
+    // propagation too, so nested drop targets never both claim one element.
+    const onDetachedDrop = (event: Event) => {
+      const drop = event as DragEvent
+      if (!(drop.target instanceof Node) || drop.target.isConnected) return
+      if (!carriesFiles(drop.dataTransfer)) return
+      if (drop.target !== claimedEnterRef.current?.target) {
+        reset()
+        return
+      }
+      drop.preventDefault()
+      drop.stopPropagation()
+      const cancelled = suppressedRef.current
+      reset()
+      if (!cancelled && drop.dataTransfer) onDropRef.current(drop.dataTransfer)
+    }
     const watchLastEnter = (target: EventTarget | null) => {
       lastEnter?.removeEventListener('dragleave', onDetachedDragLeave)
+      lastEnter?.removeEventListener('drop', onDetachedDrop)
       lastEnter = target
       lastEnter?.addEventListener('dragleave', onDetachedDragLeave)
+      lastEnter?.addEventListener('drop', onDetachedDrop)
     }
     const onWindowDragEnter = (event: DragEvent) => {
       settleOutsideEnter()
