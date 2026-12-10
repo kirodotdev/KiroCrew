@@ -407,7 +407,7 @@ from kiro_crew.dashboard.handlers.usage import (
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
-from kiro_crew.dashboard.prompt_handoff import prompt_handed_off
+from kiro_crew.dashboard.prompt_handoff import prompt_answered, prompt_handed_off
 from kiro_crew.dashboard.recovery_replays import SESSION_NOT_FOUND_CANCELLED_TEXT  # noqa: F401
 from kiro_crew.dashboard.recovery_replays import ReplayFamily
 
@@ -1306,6 +1306,7 @@ async def _run_chat(
             if _timed:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
+            prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
             # each event is the chance to show it while the turn runs.
