@@ -20,6 +20,7 @@ import os
 from typing import FrozenSet, Mapping
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -84,6 +85,7 @@ ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION = frozenset(
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -220,6 +222,7 @@ ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION = frozenset(
         ACP_BACKEND_OPENCODE,
         ACP_BACKEND_PI,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -273,6 +276,10 @@ EFFORT_CONFIG_OPTION_IDS: Mapping[str, str] = {
     ACP_BACKEND_KAS: "effortLevel",
     ACP_BACKEND_PI: "thought_level",
     ACP_BACKEND_ANTIGRAVITY: "thinking_level",
+    # agy 1.5.28 advertises effort as ``thought_level`` (category ``thought_level``),
+    # with values that vary by model and account (``low``/``high`` signed out;
+    # ``low`` to ``xhigh`` signed in), read from the advertised option, never listed.
+    ACP_BACKEND_AGY: "thought_level",
 }
 
 #: The spelling used by every backend without a row in
@@ -342,6 +349,7 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION = frozenset(
     {
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_OPENCODE,
@@ -563,6 +571,7 @@ ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_ANTIGRAVITY,
+        ACP_BACKEND_AGY,
     }
 )
 
@@ -585,7 +594,13 @@ ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE = frozenset({ACP_BACKEND_CODEX})
 # pair returns success but leaves ``currentValue`` unchanged, so treating the
 # pair list as the picker vocabulary makes a model switch silently do nothing.
 # The select is therefore the authority for this host.
-ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL = frozenset({ACP_BACKEND_ANTIGRAVITY})
+#
+# agy 1.5.28 does the same: ``models.availableModels`` lists ``gemini-4-neon-high``
+# while its ``model`` select holds ``gemini-4-neon`` and ``thought_level`` the effort
+# (``test/fixtures/acp_frames/antigravity-cli/turn-live-1.5.28-tools.jsonl``).
+ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL = frozenset(
+    {ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_AGY}
+)
 
 # Backends that seed a per-session settings file — claude-agent-acp's
 # ``settings.local.json`` — to lock the model + permission surface. The file is
@@ -750,6 +765,7 @@ _MODEL_REGISTRY_NAMESPACE_BY_BACKEND: dict = {
     # Bedrock ids) the Strands CLI resolves, a vocabulary no other harness serves.
     ACP_BACKEND_STRANDS: "strands",
     ACP_BACKEND_ANTIGRAVITY: "antigravity",
+    ACP_BACKEND_AGY: "antigravity-cli",
 }
 
 

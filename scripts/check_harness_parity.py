@@ -497,6 +497,7 @@ X_REGISTRATION_PENDING: dict[str, str] = {
 HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_KNOWN": "routing-only: the acp_backend vocabulary",
     "ACP_BACKENDS_KIRO_FAMILY": "routing-only: kiro-cli and KAS as a family",
+    "ACP_BACKENDS_ANTIGRAVITY_FAMILY": "routing-only: the two Antigravity runtimes as a family",
     "ACP_BACKENDS_ACP_RUNTIME": "routing-only: AcpRuntime vs AcpClient transport",
     "ACP_BACKENDS_ACP_CLIENT_SPAWNABLE": "routing-only: which spawn branch runs",
     "ACP_BACKENDS_SELF_SERVED_ACP": "routing-only: launch table membership",
@@ -539,6 +540,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_INLINE_COMPACTION": "standard ACP: session/prompt terminal frame",
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": "standard ACP: agent_message_chunk shape",
     "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": "standard ACP: a text chunk, then the prompt error",
+    "ACP_BACKENDS_FAILURE_TEXT_AS_REPLY": "standard ACP: a text chunk, then end_turn",
     "ACP_BACKENDS_PLAN_CHECKLIST": "standard ACP: legacy plan session update entries",
     "ACP_BACKENDS_HARNESS_NOTICES": "standard ACP: session.notices, notice and current_mode_update",
     "ACP_BACKENDS_READ_PATH_ARG": "standard ACP: a read tool_call's kind and rawInput",

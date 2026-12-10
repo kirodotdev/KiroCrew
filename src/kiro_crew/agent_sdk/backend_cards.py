@@ -379,6 +379,11 @@ OPERATOR_LINES: Tuple[_LineSpec, ...] = (
 #: DEFECT rather than an absent feature, and a card that listed defect classes in
 #: front of someone choosing a harness would be worse than one line shorter.
 OFF_CARD_SETS: Mapping[str, str] = {
+    "ACP_BACKENDS_ANTIGRAVITY_FAMILY": (
+        "not a capability: the two Antigravity runtimes as a family, for the readers "
+        "that parse their shared tool argument names. It changes which code path reads "
+        "a call, not what a harness can do"
+    ),
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": (
         "which harness reaches a Crew-held Connection through the gateway bridge. It is "
         "behind the crew_oauth preview, and the Connections page states which sign-in "
@@ -836,6 +841,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "row once this is right, so a reader choosing a harness loses nothing; a "
         "wrong membership either shows a failure as an answer or an answer as a "
         "failure, which is a defect"
+    ),
+    "ACP_BACKENDS_FAILURE_TEXT_AS_REPLY": (
+        "whether a reply chunk carrying the harness's own failure marker ends the turn "
+        "on an error row. It decides how a failure is drawn, not what a harness can "
+        "do, so a reader choosing a harness loses nothing; a wrong membership either "
+        "shows a failure as an answer or withholds a reply, which is a defect"
     ),
     "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": (
         "whether the text a harness sends just before a credential error is shown "

@@ -23,17 +23,29 @@ because the provider, not Claude Code's own sign-in, refused the credentials.
 Claude Code's own sign-in prompt ("Not logged in · Please run /login") is left
 as it was: there the formatter's sign-in wording is the remedy. Any other error,
 and a turn that ends without one, delivers the held chunk before it.
+
+The Google Antigravity CLI (``ACP_BACKENDS_FAILURE_TEXT_AS_REPLY``) sends a failed
+model call as one ``agent_message_chunk`` whose text starts
+``⚠ agent executor error:`` and then answers the prompt ``end_turn`` with no
+JSON-RPC error (``test/fixtures/acp_frames/antigravity-cli/``).
+:func:`raise_executor_error` wraps its prompt events: a top-level chunk carrying
+that marker is held, with the rest of its message, until the turn completes. The
+text alone cannot tell the CLI's failure from a reply that quotes it, so the
+completion decides: a failed model call reports no token counts on its prompt
+result (every failed turn captured, against every successful one), and then the
+held text becomes an :class:`AcpError` (redacted, bounded) in place of the
+completion. A completion that counted tokens releases the held text as the reply.
 """
 
 from __future__ import annotations
 
 import re
 from contextlib import aclosing
-from typing import AsyncGenerator
+from typing import AsyncGenerator, NoReturn
 
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp.transport_errors import AcpError
-from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 
 #: Claude Code's sign-in prompt; claude-agent-acp's ``isLoginRequiredText`` reads the same.
 _LOGIN_PROMPT = re.compile(r"\brun /login\b", re.IGNORECASE)
@@ -99,3 +111,56 @@ async def hold_failure_text(
             raise
     if held is not None:
         yield held
+
+
+#: The prefix the Antigravity CLI's executor puts on a failure it reports as text.
+EXECUTOR_ERROR_MARKER = "\u26a0 agent executor error:"
+
+
+def _is_top_level_text(event: AcpEvent) -> bool:
+    return event.kind == EVENT_TEXT_CHUNK and not event.sub_session_id and not event.control_notice
+
+
+async def raise_executor_error(
+    events: AsyncGenerator[AcpEvent, None],
+) -> AsyncGenerator[AcpEvent, None]:
+    """*events*, with an executor failure reported as text turned into an error."""
+    held: list[AcpEvent] = []
+    async with aclosing(events) as inner:
+        async for event in inner:
+            if _is_top_level_text(event):
+                if held and event.message_id == held[0].message_id:
+                    held.append(event)
+                    continue
+                if not held and event.text.lstrip().startswith(EXECUTOR_ERROR_MARKER):
+                    held.append(event)
+                    continue
+            if held and event.kind == EVENT_COMPLETE:
+                # Raised in place of the completion: a consumer that stops reading
+                # at the completion never resumes this generator past it.
+                # shortcut: a call that fails after earlier calls in the same turn
+                # counted tokens shows its failure text as the reply; upgrade when
+                # the CLI marks the failure on the wire.
+                if not _counted_tokens(event):
+                    _raise_executor_error(held)
+                for released in held:
+                    yield released
+                held = []
+            yield event
+    if held:
+        _raise_executor_error(held)
+
+
+def _counted_tokens(event: AcpEvent) -> bool:
+    usage = event.usage
+    return bool(usage.input_tokens or usage.output_tokens)
+
+
+def _raise_executor_error(held: list[AcpEvent]) -> NoReturn:
+    """Raise the executor failure *held* carries, redacted and bounded."""
+    detail = redact_text("".join(event.text for event in held).strip())[:FAILURE_TEXT_MAX]
+    raise AcpError(
+        f"The Google Antigravity CLI could not complete this turn: {detail}",
+        transient=False,
+        user_worded=True,
+    )

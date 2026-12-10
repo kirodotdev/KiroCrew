@@ -11352,6 +11352,7 @@
       },
       "agentBackendTab": {
         "antigravity": "Google Antigravity",
+        "antigravity_cli": "Google Antigravity CLI",
         "codex": "OpenAI Codex",
         "copilot": "GitHub Copilot CLI",
         "deepseek": "DeepSeek Harness",

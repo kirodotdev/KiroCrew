@@ -69,6 +69,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
 )
@@ -78,6 +79,7 @@ from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, fire_tool_hooks, get_global_hook_store
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
+from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name
 from kiro_crew.metrics.tool_calls import note_tool_call_started, record_tool_call_finished
 from kiro_crew.security.credential_sources import tool_output_fingerprints
 from kiro_crew.sel import sel
@@ -738,6 +740,16 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
                     self._tool_call_identity_unreadable[tool_call_id] = True
                 else:
                     self._tool_call_identity_unreadable.pop(tool_call_id, None)
+            # The agy CLI only (H13): an MCP call is its own ``call_mcp_tool``.
+            if (
+                self.backend == ACP_BACKEND_AGY
+                and not identity.mcp_server_name
+                and _recover_antigravity_cli_mcp_identity(self, tool_call_id, update)
+            ):
+                is_shell = False
+                event_mcp_server = self._tool_call_mcp_server.get(tool_call_id, "")
+                event_tool_name = self._tool_call_tool_name.get(tool_call_id, "")
+                event_tool_trusted = event_mcp_trusted = bool(event_mcp_server)
             # Copilot only (H13): it names an MCP call nowhere but its title.
             if self._is_copilot and not identity.mcp_server_name and not is_shell:
                 self._recover_copilot_mcp_identity(tool_call_id, update)
@@ -877,6 +889,59 @@ def _recover_copilot_mcp_identity(self: AcpClient, tool_call_id: str, update: di
     unclassified = getattr(self, "_tool_call_unclassified", None)
     if unclassified is not None:
         unclassified[tool_call_id] = False
+
+
+#: The agy CLI's tool that calls an MCP tool; its ``rawInput`` names the server and
+#: the tool (``ServerName``, ``ToolName``) and carries the call's own ``Arguments``.
+ANTIGRAVITY_CLI_MCP_TOOL = "call_mcp_tool"
+
+
+def _recover_antigravity_cli_mcp_identity(
+    client: AcpClient, tool_call_id: str, update: dict
+) -> bool:
+    """Name an agy CLI MCP call by the server and tool it runs; True when it is one.
+
+    agy 1.5.28 carries no ``_meta`` identity: an MCP call is its own tool
+    ``call_mcp_tool`` (the frame's top-level ``name``), titled ``MCP Tool <tool>``,
+    kind ``execute``, with ``rawInput`` ``{ServerName, ToolName, Arguments}``
+    (``test/fixtures/acp_frames/antigravity-cli/turn-live-1.5.28-mcp.jsonl``). Read as
+    shell by its kind, such a call would carry no command and be refused. The pair is
+    accepted only when the server is one Crew placed on this session's array (the
+    CLI's own MCP config and plugins are refused at launch, so that array is the
+    whole server universe it was handed) and both halves pass the MCP-name bound;
+    it is then cached as the trusted identity the permission event inherits, as a
+    ``_meta`` channel would fill it, and the call is not a shell call. Any other
+    ``call_mcp_tool`` frame is marked unreadable, so its permission request is
+    refused rather than judged with no identity.
+    """
+    if update.get("name") != ANTIGRAVITY_CLI_MCP_TOOL:
+        return False
+    raw = update.get("rawInput")
+    raw = raw if isinstance(raw, dict) else {}
+    server = mcp_identity_name(raw.get("ServerName"))
+    tool = mcp_identity_name(raw.get("ToolName"))
+    try:
+        elements = client._session_mcp_servers()
+    except Exception:  # noqa: BLE001 - a missing array means nothing to match
+        elements = []
+    placed = {
+        element.get("name")
+        for element in elements
+        if isinstance(element, dict) and isinstance(element.get("name"), str)
+    }
+    client._tool_call_is_shell[tool_call_id] = False
+    unclassified = getattr(client, "_tool_call_unclassified", None)
+    if unclassified is not None:
+        unclassified[tool_call_id] = False
+    if not (server and tool and server in placed):
+        client._tool_call_mcp_server[tool_call_id] = ""
+        client._tool_call_tool_name[tool_call_id] = ""
+        client._tool_call_identity_unreadable[tool_call_id] = True
+        return True
+    client._tool_call_mcp_server[tool_call_id] = server
+    client._tool_call_tool_name[tool_call_id] = tool
+    client._tool_call_identity_unreadable.pop(tool_call_id, None)
+    return True
 
 
 def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
@@ -1111,7 +1176,12 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
     # title so the label rule sees the real classification rather than a
     # missing kind.
     _identity = classify_tool_call(update)
-    if _identity.kind_resolved:
+    # An agy CLI MCP call repeats kind ``execute`` on every update; the identity its
+    # first frame established (``_recover_antigravity_cli_mcp_identity``) decides it.
+    _cli_mcp_call = (
+        self.backend == ACP_BACKEND_AGY and update.get("name") == ANTIGRAVITY_CLI_MCP_TOOL
+    )
+    if _identity.kind_resolved and not _cli_mcp_call:
         self._tool_call_is_shell[tool_use_id] = _identity.is_shell
     is_shell = self._tool_call_is_shell.get(tool_use_id, False)
     # Prefer rawInput.description over the SDK-supplied title (e.g.

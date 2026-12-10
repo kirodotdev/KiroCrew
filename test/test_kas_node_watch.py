@@ -405,7 +405,7 @@ def test_an_unread_list_of_issues_or_open_pull_requests_is_an_error_not_no_bump(
 
 def test_every_row_is_either_bumped_by_itself_or_left_out_by_name() -> None:
     # A new row has to choose: its recordings re-take with no sign-in, or it is listed here.
-    left_out = {"node", "copilot", "mimocode", "antigravity", "kiro-cli"}
+    left_out = {"node", "copilot", "mimocode", "antigravity", "antigravity-cli", "kiro-cli"}
 
     assert set(_WATCH.AUTO) | left_out == set(_WATCH.ROWS)
     assert not set(_WATCH.AUTO) & left_out

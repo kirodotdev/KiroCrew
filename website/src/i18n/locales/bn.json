@@ -12956,6 +12956,7 @@
         "use_switches_new_sessions": "নতুন সেশনগুলি {{current}} থেকে {{name}}-এ চলে যায়।",
         "word_not_offered": "অপ্রদত্ত",
         "antigravity": "Google Antigravity",
+        "antigravity_cli": "Google Antigravity CLI",
         "codex": "OpenAI Codex",
         "copilot": "GitHub Copilot CLI",
         "deepseek": "DeepSeek Harness",

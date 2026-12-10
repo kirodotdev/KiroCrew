@@ -68,6 +68,8 @@ _PI = "@earendil-works/pi-coding-agent"
 _GOOSE = "github:aaif-goose/goose"
 _REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
 _KIRO = "https://prod.download.cli.kiro.dev/stable/latest/manifest.json"
+#: The manifest Google's agy installer reads (``version``, ``url``, ``sha512``).
+_AGY_CLI = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
 
 PINS: tuple[Pin, ...] = (
     Pin("node", "node", PIN_PATH, PIN_NAME, url="https://nodejs.org/dist/index.json"),
@@ -83,6 +85,13 @@ PINS: tuple[Pin, ...] = (
     # Its only pin is the tested line, so a release inside that line is not newer.
     Pin("mimocode", "@mimo-ai/cli", _ACP + "harness/mimocode.py", "_MIMOCODE_TESTED_VERSION"),
     Pin("antigravity", "antigravity-acp", _AGY, "ANTIGRAVITY_VERIFIED_VERSION", url=_REGISTRY),
+    Pin(
+        "antigravity-cli",
+        "agy",
+        _ACP + "harness/antigravity_cli.py",
+        "ANTIGRAVITY_CLI_VERIFIED_VERSION",
+        url=_AGY_CLI,
+    ),
     Pin("kiro-cli", "kiro-cli", "packaging/kiro-cli-version", "", url=_KIRO),
 )
 ROWS: dict[str, list[Pin]] = {}
