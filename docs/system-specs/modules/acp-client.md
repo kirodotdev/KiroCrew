@@ -3679,13 +3679,22 @@ spec the same way kiro-cli v2 does where the wire allows it:
   file carries the upgrade's `kiroUpgrade` stamp. The spec read hands back the
   path it took (`kas_agents.load_agent_spec` *read_from*, through
   `resolve_projected_spec`), and the line names that path, so no lookup made
-  after the read can name another file of the agent's name; a path that is a
-  link, or is gone by then, gets no line. A block the projection refuses
+  after the read can name another file of the agent's name. A path that is a
+  link is named with the regular file it points to, and the step names that
+  file; a path that is gone by then, or a link whose target is not a regular
+  file, gets no line. An enabled app's own copy of the agent (a session bound to
+  the app's registered spec, or the app's `<app>--<agent>.json` read from the
+  agents folder) gets a line that names the app and that registered file;
+  registration keeps a person's edit there (`_preserve_user_agent_edits`). A
+  person's own file of the same agent name keeps the plain line. A Bot's worker gets
+  a line after the worker merge (`worker_shell_refused_notice`) only when the
+  Bot's own file holds the rule; it says the Bot's next task uses a change,
+  since a Bot has one chat. A block the projection refuses
   whole sends no rule and gets no line. The `deniedCommands` sentences of
   `spec_hooks.spec_keys_notice` then leave off "a command only they name is not
   refused" and "such a command runs without a refusal" (`shell_refused_mark` on
-  the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a Bot's
-  worker, whose rules are layered from its Bot's files, and an app's own agent.
+  the deny records, read by `kas_tool_view.deny_sentences` too). Not covered: a
+  worker whose rule comes from a layer other than its Bot's own file.
 - `toolsSettings.subagent` becomes `subagent` rules
   (`kas_permissions.tools_settings_to_permissions`), the capability whose
   resource is the sub-agent's name (a KAS consent names it as such, and KAS writes
