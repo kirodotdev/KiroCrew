@@ -6,8 +6,9 @@
  * on, and a run card also on a Kiro Agent backend with the switch off, so their
  * code is fetched only then; a marker row or a workflow tool line loads when
  * the transcript holds one. While its code loads a part shows what it shows
- * while its reads are in flight, and a part whose code fails to load shows the
- * lazy part notice, with Try Again, in its place.
+ * while its reads are in flight, or the panel's skeleton in the runs tab of a
+ * chat with runs; a part whose code fails to load shows the lazy part notice,
+ * with Try Again, under what the host still draws there.
  */
 import type { ComponentProps, ReactNode } from 'react'
 
