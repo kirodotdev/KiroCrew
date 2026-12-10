@@ -13777,9 +13777,13 @@ releases only its own reservation and hands a non-empty queue to
 `_start_next_queued_turn`. `send(..., reservation=r)` clears `slot.task` while it is
 still `r` and starts the turn in the same synchronous step.
 
-**Stop and archive.** Both call `discard_queued` first (the queue, unconsumed steers
-and a pending synthesis), because `_run_chat`'s end-of-turn block runs on a cancel and
-would start the next prompt. `stop_turn` asks `sessions.stop_turn(force=False)` unless
+**Stop and archive.** Both call `discard_queued` first (the queue, unconsumed steers,
+held sub-agent reports, the steers `deferred_steer.hold` keeps for the turn's next tool
+call, and a pending synthesis), because `_run_chat`'s end-of-turn block runs on a cancel
+and would start the next prompt: `_hand_off_queue` runs `deferred_steer.requeue_all`
+before it drains. Held steers go through `deferred_steer.discard_all`, whose notice
+tells each sender with the hard stop's cause, as `turn_stop` does; a `discard_queued`
+called with no dashboard state to hand drops them without a notice. `stop_turn` asks `sessions.stop_turn(force=False)` unless
 `compaction_in_flight` says a compaction holds the session (it would decline), then
 cancels the task it read before that await, never a successor that took `slot.task`
 meanwhile, and waits `TURN_CANCEL_WAIT_SECS` (2s). `archive` acts only while the
