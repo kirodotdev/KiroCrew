@@ -291,8 +291,8 @@ describe('a read whose layout is placed anew while it runs', () => {
       const layout = call === 2 ? 'B1.1' : call === 1 ? 'B1.0' : 'B1.1'
       return { status: 'ready', layout, cursor: o.cursor ? null : 'more', nodes: [NODE(`${call}`, 0)] }
     }) as never)
-    const { rows, layout } = await readDetails('s', [0, 0, 1, 1])
-    expect(layout).toBe('B1.1')
+    const { rows, layouts } = await readDetails('s', [0, 0, 1, 1])
+    expect(layouts).toEqual(['B1.1', 'B1.1'])
     expect(rows.map(r => r.id)).toEqual(['3', '4'])
   })
 

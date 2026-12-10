@@ -548,12 +548,21 @@ describe('the stored picture fix pass', () => {
     expect(api.memoryRecords).not.toHaveBeenCalled()
   })
 
+  type Pointed = { config: { onPointClick?: (i: number) => void; onPointMouseOver?: (i: number) => void } }
+  const tap = (g: Pointed, i: number) => g.config.onPointClick!(i), hover = (g: Pointed, i: number) => g.config.onPointMouseOver!(i)
   it.each([
-    ['a tap', (g: { config: { onPointClick?: (i: number) => void; onPointMouseOver?: (i: number) => void } }, i: number) => g.config.onPointClick!(i)],
-    ['a hover', (g: { config: { onPointClick?: (i: number) => void; onPointMouseOver?: (i: number) => void } }, i: number) => g.config.onPointMouseOver!(i)],
-  ] as const)('%s answered at a rebuilt layout makes Refresh due and takes nothing from the answer', async (_what, act1) => {
+    ['a tap', 'at', tap, ['L9.1']],
+    ['a hover', 'at', hover, ['L9.1']],
+    // The rebuild lands in the middle of the read: its first page is of the drawn build.
+    ['a tap', 'with its second page from', tap, ['L1', 'L9.1']],
+    ['a hover', 'with its second page from', hover, ['L1', 'L9.1']],
+  ] as const)('%s answered %s a rebuilt layout makes Refresh due and takes nothing from the answer', async (_what, _how, act1, layouts) => {
     // The layout was rebuilt under the drawn picture: the answer's ids are another build's.
-    farView(() => Promise.resolve({ status: 'ready', layout: 'L9.1', nodes: [{ ...NODES[1], id: 'other-build-id', label: 'other build' }], cursor: null }))
+    farView(() => undefined)
+    const page = (i: number) => ({ status: 'ready', layout: layouts[i], cursor: i + 1 < layouts.length ? `${i + 1}` : null,
+      nodes: [layouts[i] === 'L1' ? { ...NODES[1], label: 'first page' } : { ...NODES[1], id: 'other-build-id', label: 'other build' }] })
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[], o?: { cursor?: string | null }) =>
+      (box[2] - box[0] < 1 ? Promise.resolve(page(Number(o?.cursor ?? 0))) : new Promise(() => {}))) as never)
     renderTab()
     const g = await drawn()
     const reads = vi.mocked(api.memoryGraphDots).mock.calls.length
@@ -563,6 +572,7 @@ describe('the stored picture fix pass', () => {
     expect(vi.mocked(api.memoryGraphDots).mock.calls.length).toBe(reads)
     expect(api.memoryRecords).not.toHaveBeenCalled()
     expect(document.body.textContent).not.toContain('other build')
+    expect(document.body.textContent).not.toContain('first page')
   })
 
   it('S5: a memory opened again shows no text until the read made for this open confirms it', async () => {
