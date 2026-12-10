@@ -2822,6 +2822,60 @@ Kit is kirodotdev/KiroCrew#47525). The Gateway defangs every broadcast and menti
 text and the blocks (`<!channel>`, `<!here>`, `@channel`, `<@U…>`), so a post notifies no
 one; links and ordinary text are sent as they are.
 
+### Pods (`ctx.pods`)
+
+Level 79. Reads of a running pod's API, and a pod's sign-in token for the owner, for an
+app that runs pods for checkouts of its own, so your app never mints a pod credential
+itself.
+Declare [`permissions.pods`](manifest-reference.md) as `true`; the trust prompt and the
+CLI's install summary show it, an update that adds it waits for the owner's approval on
+your app's page, and `ctx.pods` is `None` without it. Every call checks the declaration,
+the owner's approval and the owner's enable again. It is the Gateway's only: your backend
+SDK has no pod name.
+
+```python
+async def pod_status(ctx, pod, checkout):
+    pods = getattr(ctx, "pods", None)
+    if pods is None:
+        return None  # an older host, or not declared
+    try:
+        answer = await pods.api(pod, "GET", "/api/status", expected_checkout=checkout)
+    except pods.Refused as exc:
+        return {"refused": exc.code}  # e.g. "checkout_mismatch": not this checkout's pod
+    return answer.body if answer.status == 200 else None
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await api(name, method, path, body=None, *, expected_checkout)` | `PodApiAnswer(status, body)` | Sends one read to pod *name*'s API and returns its HTTP status and body text, a non-2xx answer included. *method* is exactly `"GET"` or `"HEAD"`; both reach the pod as `GET`, and a `HEAD` answer has an empty body: a write would act as the pod's owner over the whole pod (its config, its files, the MCP servers and hooks it starts), so writes have no seam and no write switch, and the owner keeps `kirocrew pod api --allow-write`. Leave *body* `None`: a read with a body is refused. No header of yours is sent. *path* is rooted under `/api` as `kirocrew pod api` roots it, and a `token` query parameter is refused, as is a route that mints, returns or manages a credential (a sign-in link, an invite, a secret, a terminal, a cron job) and a read whose answer no redaction can bound (a file's content, a channel's stored credential, an MCP server's stored values, the config's env maps). The Gateway mints the pod's credential, spends it on this one request over the pod's private socket and drops it, and the answer never carries it. Like every text the Gateway hands your app, the answer passes its credential redaction first. The whole answer must arrive within 60 seconds, so a route that streams (`/api/stream`, an events or log stream) cannot be read here: it raises `ctx.pods.Failed` |
+| `await mint_token(name, *, expected_checkout, request)` | `PodSignIn(token, base_url)` | For the machine owner alone: a two-hour sign-in token for pod *name* and its URL, to hand back in the one response to *request*, the dashboard request your app's route is answering. The Gateway runs the owner gate on *request* itself; a request with an app's token, a Shared Crew teammate's and a missing one are refused. The pod must answer within 60 seconds, or the call raises `ctx.pods.Failed`. Never store or log the token |
+
+Both act only on a pod pinned to *expected_checkout*, the absolute real path of the
+checkout your app checked, such as the `checkout` of the handle
+`kirocrew pod up --json --checkout` printed. Under the pod's own lock the Gateway compares
+the pod's pin with it, the compare `kirocrew pod down --expect-checkout` makes, and sends
+the request or mints the token in the same hold, so another clone's pod of the same name
+never answers and no `pod up` or `pod down` lands in between. That hold lasts at most 60
+seconds, the mint included, however slowly the pod answers. Pass the real path, never a
+link to it.
+
+A refused call raises `ctx.pods.Refused` (a `PermissionError`) with nothing sent or
+minted, with `code` `"checkout_mismatch"` (the pod is pinned elsewhere, or its pin is
+absent or unreadable), `"invalid_argument"` (a read with a body among them),
+`"write_not_allowed"` (any method but exactly `"GET"` or `"HEAD"`: no case folding),
+`"credential_route"` (the route mints, returns or manages a credential, or reads a file,
+a stored credential or the config's env maps, which only the owner reaches, through
+`kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
+`"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `mint_token` also
+`"no_request"`, `"app_token"` or `"not_owner"`. A call that was made but did not
+complete, such as a pod that is not running or one whose answer did not arrive in full
+within the 60 seconds, raises `ctx.pods.Failed` (a `RuntimeError`, `code` `"pod_failed"`),
+its message redacted. Every call writes one Security Event Log row
+under your app: `pod.api` with the pod, the method, the path without its query and the
+answer's status, or `pod.token` with the pod and the token's lifetime, never the
+credential. There is no MCP tool for it; an agent reaches a pod through your app's own
+tools or `kirocrew pod`.
+
 ### GitHub CLI (`ctx.github_cli`)
 
 Level 32. The Gateway runs `gh` for your app with the person's `gh` login, so your app
@@ -4328,6 +4382,8 @@ trust, at the strict sandbox tier only;
 and level 78 adds `service` to the [live-target](#live-target-routes) pointer read, the
 Gateway's service manager, whether a restart is automatic, its start identity, why a
 restart is manual and the command to run instead;
+and level 79 adds [`ctx.pods`](#pods-ctxpods) and `permissions.pods`, reads of a pinned
+pod's API and the owner's sign-in token for it, in the Gateway only;
 and level 80 adds the page SDK's `useGuideTarget`, which marks a control your manifest
 declares in `contributes.guideTargets` so an `app.show` guide can point at it (see the
 manifest reference);

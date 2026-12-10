@@ -1,0 +1,1038 @@
+"""``ctx.pods`` (seam level 79): a pinned pod's API, and the owner's sign-in token for it.
+
+What is pinned, per the ruling on the pod seam ("no raw token in app code except for an
+owner request"): the capability exists only for a manifest that declares
+``permissions.pods`` as the literal ``true``, a staged flag grant an install approves and
+an update that adds it holds for the owner, and every call re-reads that grant; the pin
+is compared with ``expected_checkout`` under the pod's lock in the hold the call runs in,
+and a mismatch or a missing pin refuses with nothing sent; ``api`` returns the pod's
+answer with the credential the gateway minted scrubbed out, and the credential is in no
+log or audit row; a route that mints, returns or manages a credential is refused with
+nothing sent; ``api`` sends reads only, so a method outside ``API_READ_METHODS`` is
+refused before the lock, the mint or the send; a hold of the pod's lock ends by one
+budget however the pod paces its answer, the mint's included, with the socket closed and
+the lock free; ``mint_token`` hands the token only to the machine owner's own request,
+never to an app token, a teammate or a call with no request; every call writes one
+Security Event Log row under ``app:<name>``; and nothing of the seam is in the backend
+SDK, the sandboxed backend's surface.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import logging
+import re
+import socket
+import socketserver
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Iterator, cast
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from redaction_structured_cases import link_token
+from shared_crew_host_isolation import host_isolation  # noqa: F401 - a fixture
+from teammate_caller import enable_teammates, publish_teammate
+from test_pod_api import stub_gateway  # noqa: F401 - a fixture: the pod's private socket
+
+import kiro_crew.platform as crew_platform
+from kiro_crew import loopback_http
+from kiro_crew.apps import backend_sdk as sdk
+from kiro_crew.apps import flag_grant, host_exec_grants, manager, pods_grant
+from kiro_crew.apps import pods_sdk as pods
+from kiro_crew.apps import point_grants
+from kiro_crew.apps.app_redaction import redacted_for_app
+from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
+from kiro_crew.apps.builtin_adoption_checks import widening_refusal
+from kiro_crew.apps.context import build_app_context
+from kiro_crew.apps.manifest import AppManifest, Permissions
+from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
+from kiro_crew.apps.permissions import format_permissions_summary
+from kiro_crew.apps.update_consent import widened_permissions
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
+from kiro_crew.dashboard.instance_pane_route_class import _DENY_LISTED, OWNER_ONLY_READS
+from kiro_crew.platform.context import PlatformCompositionError
+from kiro_crew.pod import read_json
+from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_client
+from kiro_crew.pod.config import PodConfig
+from kiro_crew.shared_crew import owner as crew_owner
+from kiro_crew.shared_crew import people
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+APP = "pod-app"
+POD = "wt"
+OWNER = "U0OWNER"
+#: What the stub pod gateway accepts as its credential (``test_pod_api``'s fixture).
+FIXTURE_TOKEN = "fixture-token"
+#: What a mint answers in the tests that do not reach a pod.
+MINTED = "pod-signin-sentinel-74"
+#: The client's own mint, kept before any fixture replaces it.
+_REAL_MINT = runtime_client.mint_token
+
+
+class _Rows:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def log_api_access(self, **kwargs: Any) -> None:
+        self.rows.append(kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _pod_plane(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test's pod registry, pod homes and data home are its own."""
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    _floor_monkeypatch.setenv("KIROCREW_POD_ROOT", str(tmp_path / "pods"))
+    _floor_monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
+    (tmp_path / "env").mkdir()
+
+
+@pytest.fixture()
+def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    sink = _Rows()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
+    return sink.rows
+
+
+@pytest.fixture()
+def granted(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The grant holds unless a test sets ``refusal``."""
+    state = {"refusal": ""}
+    monkeypatch.setattr(pods, "grant_refusal", lambda _app: state["refusal"])
+    return state
+
+
+@pytest.fixture()
+def checkout(tmp_path: Path) -> Path:
+    """The checkout pod :data:`POD` is pinned to."""
+    path = tmp_path / "wts" / POD
+    path.mkdir(parents=True)
+    rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(path)})
+    return path
+
+
+@pytest.fixture()
+def events(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What ran, in order: the pod's lock, the pin read, the pod call and the mint.
+
+    After :func:`checkout` planted the pin, so its own lock is not in the record.
+    """
+    seen: list[str] = []
+    real_mutex, real_pin = rt.pod_name_mutex, read_json.pin
+
+    @contextlib.contextmanager
+    def _mutex(cfg: PodConfig, name: str) -> Iterator[None]:
+        with real_mutex(cfg, name):
+            seen.append("lock")
+            try:
+                yield
+            finally:
+                seen.append("unlock")
+
+    def _pin(cfg: PodConfig, name: str) -> dict[str, str | None]:
+        seen.append("pin")
+        return real_pin(cfg, name)
+
+    def _pod_api(cfg: PodConfig, name: str, method: str, path: str, **kw: Any) -> tuple[int, str]:
+        seen.append(f"pod_api {method} {path} write={kw['allow_write']} data={kw['data']}")
+        return 200, '{"ok": true}'
+
+    def _mint(cfg: PodConfig, name: str, ttl: str = "2h", *, deadline: float) -> str:
+        seen.append(f"mint {ttl}")
+        return MINTED
+
+    monkeypatch.setattr(rt, "pod_name_mutex", _mutex)
+    monkeypatch.setattr(read_json, "pin", _pin)
+    monkeypatch.setattr(rt, "pod_api", _pod_api)
+    monkeypatch.setattr(rt, "mint_token", _mint)
+    monkeypatch.setattr(rt, "derive_port", lambda cfg, name: 18423)
+    return seen
+
+
+def _run(coro: Any) -> Any:
+    return asyncio.run(asyncio.wait_for(coro, FALLBACK_TIMEOUT_SECS))
+
+
+def _manifest(**perms: Any) -> AppManifest:
+    return AppManifest.from_dict({"name": APP, "version": "1.0.0", "permissions": perms})
+
+
+def _refused(coro: Any) -> str:
+    with pytest.raises(pods.AppPodRefused) as caught:
+        _run(coro)
+    return caught.value.code
+
+
+def _api(checkout: Path | str, method: str = "GET", path: str = "/status", **kw: Any) -> Any:
+    return pods.AppPodsSDK(APP).api(POD, method, path, expected_checkout=str(checkout), **kw)
+
+
+def _request(who: str) -> Any:
+    """A dashboard request as the token middleware leaves it, for *who*."""
+    app = web.Application()
+    app["state"] = SimpleNamespace(owner_id=OWNER)
+    request = make_mocked_request("POST", f"/api/apps/{APP}/pod-token", app=app)
+    if who == "teammate":
+        publish_teammate(request)
+        return request
+    request["is_dashboard_user"] = True
+    request["app"] = APP if who == "app" else ""
+    request["user"] = {"owner": OWNER, "app": f"app:{APP}", "stranger": "allowlisted-2"}[who]
+    return request
+
+
+def _mint(checkout: Path | str, request: Any) -> Any:
+    sdk_ = pods.AppPodsSDK(APP)
+    return sdk_.mint_token(POD, expected_checkout=str(checkout), request=request)
+
+
+# ── the declaration ─────────────────────────────────────────────────────────
+
+
+def test_only_the_literal_true_declares_it() -> None:
+    for loose in ("true", 1, None):
+        assert Permissions.from_dict({"pods": loose}).pods is False
+    declared = Permissions.from_dict({"pods": True})
+    assert declared.pods is True and declared.to_dict() == {"pods": True}
+
+
+def test_the_context_carries_the_seam_only_for_a_declaring_app(tmp_path: Path) -> None:
+    assert build_app_context(APP, tmp_path, permissions={}).pods is None
+    assert build_app_context(APP, tmp_path, permissions={"pods": "true"}).pods is None
+    declared = build_app_context(APP, tmp_path, permissions={"pods": True})
+    assert isinstance(declared.pods, pods.AppPodsSDK)
+    assert declared.pods.app_name == APP
+    assert declared.pods.Refused is pods.AppPodRefused
+    assert declared.pods.Failed is pods.AppPodFailed
+
+
+def test_the_grant_is_an_explicit_only_staged_family() -> None:
+    family = pods_grant.GRANT_FAMILY
+    assert family in point_grants.point_grant_families()
+    assert family in point_grants.explicit_only_grant_families()
+    assert pods_grant.pods_grant_entries({"pods": True}) == {family: [pods_grant.GRANT_ENTRY]}
+    for loose in ({"pods": "true"}, {"pods": 1}, {}):
+        assert pods_grant.pods_grant_entries(loose) == {family: []}
+
+
+def test_the_reading_refuses_in_order_and_when_it_cannot_read(monkeypatch) -> None:
+    state: dict[str, Any] = {"declares": True, "approved": True, "enabled": True}
+
+    def _live(name: str) -> AppManifest | None:
+        return _manifest(pods=True) if state["declares"] else _manifest()
+
+    monkeypatch.setattr(manager, "get_app_manifest", _live)
+    monkeypatch.setattr(
+        manager,
+        "staged_app_grants",
+        lambda _n, _f, read: list(read()) if state["approved"] else [],
+    )
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda _n: state["enabled"])
+    assert pods.grant_refusal(APP) == ""
+    state["enabled"] = False
+    assert pods.grant_refusal(APP) == flag_grant.NOT_ENABLED
+    state["approved"] = False
+    assert pods.grant_refusal(APP) == flag_grant.NOT_APPROVED
+    state["declares"] = False
+    assert pods.grant_refusal(APP) == flag_grant.NOT_DECLARED
+
+    def _unreadable(_name: str) -> None:
+        raise OSError("record unreadable")
+
+    monkeypatch.setattr(manager, "get_app_manifest", _unreadable)
+    assert pods.grant_refusal(APP) == flag_grant.NOT_ENABLED
+
+
+def test_the_trust_prompt_the_install_summary_and_an_update_show_it() -> None:
+    disclosed = _disclosed_permissions_manifest({"permissions": {"pods": True}})
+    assert disclosed is not None and disclosed["permissions"]["pods"] is True
+    for value in ("true", False):
+        disclosed = _disclosed_permissions_manifest({"permissions": {"pods": value}})
+        assert "pods" not in ((disclosed or {}).get("permissions") or {})
+    summary = format_permissions_summary(_manifest(pods=True))
+    assert "Pods:" in summary and "checkout it" in summary
+    assert "Pods:" not in format_permissions_summary(_manifest())
+    assert "pods" in widened_permissions({}, {"pods": True})
+    assert "pods" not in widened_permissions({"pods": True}, {"pods": True})
+
+
+def test_an_adopted_copy_may_declare_it_only_where_the_wheel_copy_does() -> None:
+    def _baseline(**perms: Any) -> GrantBaseline:
+        return GrantBaseline(permissions=Permissions.from_dict(perms), grants=None, approved=None)
+
+    adopted = _manifest(pods=True)
+    assert widening_refusal(adopted, _baseline()) == "permission_widening"
+    assert widening_refusal(adopted, _baseline(pods=True)) is None
+    assert widening_refusal(_manifest(), _baseline(pods=True)) is None
+
+
+def test_the_backend_sdk_names_nothing_of_it() -> None:
+    """Gateway-only: the sandboxed backend has no context, and its SDK has no pod name."""
+    published = {name.lower() for name in sdk.__all__} | {n.lower() for n in sdk._EXPORT_LEVELS}
+    assert not any("pod" in name for name in published), sorted(published)
+    for name in ("pods", "AppPodsSDK", "AppPodRefused", "AppPodFailed", "mint_token", "pod_api"):
+        assert not hasattr(sdk, name), name
+
+
+# ── a missing permission ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("refusal", [pods.NOT_DECLARED, pods.NOT_APPROVED, pods.NOT_ENABLED])
+def test_every_grant_refusal_refuses_both_calls_before_the_pod(
+    granted, rows, events, checkout, refusal: str
+) -> None:
+    granted["refusal"] = refusal
+    assert _refused(_api(checkout)) == refusal
+    assert _refused(_mint(checkout, _request("owner"))) == refusal
+    assert events == []
+    assert [(r["operation"], r["outcome"], r["error"]) for r in rows] == [
+        ("pod.api", "denied", refusal),
+        ("pod.token", "denied", refusal),
+    ]
+
+
+def test_a_manifest_that_does_not_declare_it_refuses_through_the_real_reading(
+    rows, events, checkout, monkeypatch
+) -> None:
+    monkeypatch.setattr(manager, "get_app_manifest", lambda _n: _manifest())
+    assert _refused(_api(checkout)) == pods.NOT_DECLARED
+    assert _refused(_mint(checkout, _request("owner"))) == pods.NOT_DECLARED
+    assert events == []
+    assert [r["outcome"] for r in rows] == ["denied", "denied"]
+
+
+# ── the pin, compared under the pod's lock ──────────────────────────────────
+
+
+def test_the_pin_is_compared_under_the_lock_the_call_runs_in(
+    granted, rows, events, checkout
+) -> None:
+    answer = _run(_api(checkout))
+    assert answer == pods.PodApiAnswer(200, '{"ok": true}')
+    assert events == ["lock", "pin", "pod_api GET /api/status write=False data=", "unlock"]
+    events.clear()
+    signin = _run(_mint(checkout, _request("owner")))
+    assert signin == pods.PodSignIn(MINTED, "http://127.0.0.1:18423")
+    assert events == ["lock", "pin", "mint 2h", "unlock"]
+
+
+def test_the_same_checkout_by_another_spelling_is_the_same(granted, rows, events, checkout) -> None:
+    _run(_api(str(checkout / ".." / POD)))
+    assert "pod_api GET /api/status write=False data=" in events
+
+
+@pytest.mark.parametrize("pin", ["another", "absent", "unset"])
+def test_a_pin_that_is_not_the_checkout_refuses_under_the_lock(
+    granted, rows, events, checkout, tmp_path: Path, pin: str
+) -> None:
+    cfg = PodConfig.load()
+    if pin == "another":
+        other = tmp_path / "other-clone" / POD
+        other.mkdir(parents=True)
+        rt.write_env_file(cfg, POD, {"CHECKOUT": str(other)})
+        reason = "the pod is pinned to another checkout"
+    elif pin == "absent":
+        cfg.env_file(POD).unlink()
+        reason = "the pod's checkout pin is absent"
+    else:
+        rt.write_env_file(cfg, POD, {"CHECKOUT": ""})
+        reason = "the pod's checkout pin is unset"
+    events.clear()
+    for call in (_api(checkout), _mint(checkout, _request("owner"))):
+        with pytest.raises(pods.AppPodRefused) as caught:
+            _run(call)
+        assert caught.value.code == pods.CHECKOUT_MISMATCH
+        assert reason in str(caught.value)
+    assert events == ["lock", "pin", "unlock", "lock", "pin", "unlock"]
+    assert [(r["outcome"], r["error"]) for r in rows] == [
+        ("denied", f"{pods.CHECKOUT_MISMATCH}: {reason}"),
+    ] * 2
+
+
+@pytest.mark.parametrize("expected", ["", "relative/path", "/nul\x00byte", None, 7])
+def test_a_checkout_that_is_not_an_absolute_path_refuses_before_the_lock(
+    granted, rows, events, checkout, expected: Any
+) -> None:
+    sdk_ = pods.AppPodsSDK(APP)
+    call = sdk_.api(POD, "GET", "/status", expected_checkout=expected)
+    assert _refused(call) == pods.INVALID_ARGUMENT
+    call = sdk_.mint_token(POD, expected_checkout=expected, request=_request("owner"))
+    assert _refused(call) == pods.INVALID_ARGUMENT
+    assert events == []
+
+
+# ── the methods: reads only ─────────────────────────────────────────────────
+
+
+class _LooseGet(str):
+    """A ``str`` that claims to equal any spelling of a read."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = str.__hash__
+
+
+#: Every method the seam refuses: the writes, the other verbs, and each spelling of a
+#: read that is not the exact ``str`` (folded, padded, a subclass, not a ``str``).
+_NOT_READS = [
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "TRACE",
+    "CONNECT",
+    "get",
+    "Get",
+    "head",
+    "GET ",
+    " GET",
+    "GET\n",
+    "",
+    _LooseGet("POST"),
+    None,
+    7,
+]
+
+
+@pytest.fixture()
+def minted(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> list[str]:
+    """Every mint at the client too, beneath the faked ``rt.pod_api`` and ``rt.mint_token``."""
+    monkeypatch.setattr(
+        runtime_client, "mint_token", lambda *a, **kw: events.append("client mint") or MINTED
+    )
+    return events
+
+
+@pytest.mark.parametrize("method", _NOT_READS, ids=repr)
+def test_anything_but_an_exact_read_is_refused_with_no_mint_and_no_send(
+    granted, rows, events, checkout, minted, method: Any
+) -> None:
+    assert _refused(_api(checkout, method)) == pods.WRITE_NOT_ALLOWED
+    assert events == []
+    assert [(r["outcome"], r["error"]) for r in rows] == [("denied", pods.WRITE_NOT_ALLOWED)]
+    shown = method if method in ("POST", "PUT", "PATCH", "DELETE") and type(method) is str else None
+    if shown:
+        assert rows[0]["resources"] == f"name=wt method={shown} path=/api/status status=0"
+
+
+def test_a_write_is_refused_before_its_path_or_the_grant_is_read(
+    granted, rows, events, checkout, minted
+) -> None:
+    granted["refusal"] = pods.NOT_DECLARED
+    assert _refused(_api(checkout, "POST", "/x?token=secret")) == pods.WRITE_NOT_ALLOWED
+    assert events == []
+    assert "secret" not in repr(rows)
+
+
+def test_the_seam_has_no_write_switch_and_no_header() -> None:
+    params = inspect.signature(pods.AppPodsSDK.api).parameters
+    assert list(params) == ["self", "name", "method", "path", "body", "expected_checkout"]
+    with pytest.raises(TypeError):
+        pods.AppPodsSDK(APP).api(POD, "GET", "/x", expected_checkout="/c", **{"allow_write": True})
+    with pytest.raises(TypeError):
+        pods.AppPodsSDK(APP).api(POD, "GET", "/x", expected_checkout="/c", **{"allow_write": False})
+    with pytest.raises(TypeError):
+        pods.AppPodsSDK(APP).api(
+            POD,
+            "GET",
+            "/x",
+            expected_checkout="/c",
+            **{"headers": {"X-HTTP-Method-Override": "PUT"}},
+        )
+    assert pods.READ_METHODS == ("GET", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/file-write"),
+        ("POST", "/upload/file"),
+        ("PATCH", "/config/kirocrew"),
+        ("PUT", "/security/safety-switches"),
+        ("PATCH", "/security/denied-commands/disable-all"),
+        ("POST", "/mcp/toggle"),
+        ("PUT", "/project-hooks/consent"),
+        ("POST", "/skills"),
+        ("PUT", "/apps/other/owner-ceilings/security_policy.json"),
+        ("POST", "/hooks/h1/toggle"),
+        ("POST", "/portability/import"),
+        ("POST", "/onboarding/import/apply"),
+    ],
+)
+def test_an_owner_write_is_refused_before_any_token_use(
+    granted, rows, events, checkout, minted, method: str, path: str
+) -> None:
+    # A write reaches the pod as its owner: its MCP config, hooks, safety switches and
+    # files. No route list bounds that, so every write is refused before the lock, the
+    # pin read, the mint and the send.
+    assert _refused(_api(checkout, method, path)) == pods.WRITE_NOT_ALLOWED
+    assert events == []
+    assert [(r["outcome"], r["error"]) for r in rows] == [("denied", pods.WRITE_NOT_ALLOWED)]
+    assert rows[0]["resources"].endswith(f"path=/api{path} status=0")
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("body", ['{"a": 1}', "", "null", {"a": 1}])
+def test_a_read_with_a_body_is_refused(
+    granted, rows, events, checkout, minted, method: str, body: Any
+) -> None:
+    assert _refused(_api(checkout, method, body=body)) == pods.INVALID_ARGUMENT
+    assert events == []
+    assert [(r["outcome"], r["error"]) for r in rows] == [
+        ("denied", f"{pods.INVALID_ARGUMENT}: a read carries no body")
+    ]
+
+
+def test_both_reads_reach_the_pod_as_get(granted, rows, events, checkout) -> None:
+    """A handler a GET route serves may take any other method as its write, so HEAD is
+    sent as GET too, and its answer keeps the status and drops the body."""
+    answers = {method: _run(_api(checkout, method)) for method in pods.READ_METHODS}
+    sent = [event for event in events if event.startswith("pod_api")]
+    assert sent == ["pod_api GET /api/status write=False data="] * len(pods.READ_METHODS)
+    assert answers["GET"] == pods.PodApiAnswer(200, '{"ok": true}')
+    assert answers["HEAD"] == pods.PodApiAnswer(200, "")
+    assert [r["resources"] for r in rows] == [
+        f"name={POD} method={m} path=/api/status status=200" for m in pods.READ_METHODS
+    ]
+
+
+def test_a_head_reaches_the_real_pod_as_a_get(
+    granted, rows, stub_gateway, tmp_path: Path  # noqa: F811
+) -> None:
+    """Over the pod's private socket: the pod is asked with GET, never HEAD."""
+    checkout = tmp_path / "wts" / POD
+    checkout.mkdir(parents=True)
+    rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(checkout)})
+    answer = _run(_api(checkout, "HEAD", "/echo-token"))
+    assert (answer.status, answer.body) == (200, "")
+    assert stub_gateway.seen and {seen["method"] for seen in stub_gateway.seen} == {"GET"}
+    assert FIXTURE_TOKEN not in repr(rows)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "code"),
+    [
+        ("GET", "/status?token=x", pods.INVALID_ARGUMENT),
+        ("GET", 7, pods.INVALID_ARGUMENT),
+    ],
+)
+def test_a_malformed_call_is_refused_before_the_lock(
+    granted, rows, events, checkout, method: Any, path: Any, code: str
+) -> None:
+    call = pods.AppPodsSDK(APP).api(POD, method, path, expected_checkout=str(checkout))
+    assert _refused(call) == code
+    assert events == []
+    assert [r["outcome"] for r in rows] == ["denied"]
+
+
+@pytest.mark.parametrize("name", ["", "../up", "a/b", None, 3])
+def test_a_name_that_is_not_a_pod_name_is_refused(granted, rows, events, checkout, name) -> None:
+    sdk_ = pods.AppPodsSDK(APP)
+    assert _refused(sdk_.api(name, "GET", "/", expected_checkout=str(checkout))) == (
+        pods.INVALID_ARGUMENT
+    )
+    call = sdk_.mint_token(name, expected_checkout=str(checkout), request=_request("owner"))
+    assert _refused(call) == pods.INVALID_ARGUMENT
+    assert events == []
+    assert {r["resources"] for r in rows} == {
+        "name=<invalid> method=GET path=/api/<invalid> status=0",
+        "name=<invalid>",
+    }
+
+
+# ── the credential never reaches the app ────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", ["/echo-token", "/echo-escaped-token"])
+def test_the_answer_rows_and_logs_carry_no_credential(
+    granted, rows, stub_gateway, tmp_path: Path, caplog, path: str  # noqa: F811
+) -> None:
+    """The real ``pod_api`` over the pod's private socket, the pod echoing its credential."""
+    checkout = tmp_path / "wts" / POD
+    checkout.mkdir(parents=True)
+    rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(checkout)})
+    caplog.set_level(logging.DEBUG)
+    answer = _run(_api(checkout, "GET", path))
+    assert answer.status == 200
+    assert stub_gateway.seen[-1]["target"].startswith(f"/api{path}?token=")
+    assert FIXTURE_TOKEN not in answer.body
+    assert FIXTURE_TOKEN not in repr(rows)
+    assert FIXTURE_TOKEN not in caplog.text
+    assert rows == [
+        {
+            "caller": f"app:{APP}",
+            "operation": "pod.api",
+            "outcome": "allowed",
+            "source": "app_context",
+            "resources": f"name={POD} method=GET path=/api{path} status=200",
+            "error": "",
+        }
+    ]
+
+
+def test_a_query_never_reaches_the_row(granted, rows, events, checkout) -> None:
+    _run(_api(checkout, "GET", "/search?q=private-words"))
+    assert events[2] == "pod_api GET /api/search?q=private-words write=False data="
+    assert rows[-1]["resources"] == "name=wt method=GET path=/api/search status=200"
+    assert "private-words" not in repr(rows)
+
+
+def test_an_answer_that_is_not_2xx_is_returned_with_a_failure_row(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    monkeypatch.setattr(rt, "pod_api", lambda *a, **kw: (503, '{"error": "unavailable"}'))
+    assert _run(_api(checkout)) == pods.PodApiAnswer(503, '{"error": "unavailable"}')
+    assert (rows[-1]["outcome"], rows[-1]["error"]) == ("failure", "status=503")
+
+
+def test_a_credential_in_the_answer_reaches_the_app_masked(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    # The pod answered its owner; an app is never the owner alone.
+    token = github_classic()
+    body = f'{{"env": "GITHUB_TOKEN={token} aws_secret_access_key={SAMPLE_AWS_SECRET}"}}'
+    monkeypatch.setattr(rt, "pod_api", lambda *a, **kw: (200, body))
+    answer = _run(_api(checkout))
+    assert answer == pods.PodApiAnswer(200, redacted_for_app(body))
+    assert token not in answer.body and SAMPLE_AWS_SECRET not in answer.body
+    assert rows[-1]["outcome"] == "allowed" and token not in repr(rows)
+
+
+def test_a_sign_in_link_in_an_answer_reaches_the_app_masked(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    fresh = link_token(seed=174)
+    body = f'{{"url": "https://crew.example.test/?token={fresh}", "expires_in": 300}}'
+    monkeypatch.setattr(rt, "pod_api", lambda *a, **kw: (200, body))
+    answer = _run(_api(checkout, "GET", "/sessions"))
+    assert answer.status == 200 and fresh not in answer.body
+    assert fresh not in repr(rows)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/secrets"),
+        ("GET", "/api/secret%73"),
+        ("GET", "/api/x/../secrets"),
+        ("GET", "/api//Secrets/"),
+        ("GET", "http://pod.example.test/api/secrets?x=1"),
+        ("HEAD", "/secrets"),
+        ("GET", "/agent/config"),
+        ("GET", "/connections/mint"),
+        ("GET", "/file-download?path=a"),
+        ("GET", "/portability/export"),
+        ("GET", "/ws/terminal/abc"),
+    ],
+)
+def test_a_read_that_returns_a_credential_is_refused_with_nothing_sent(
+    granted, rows, events, checkout, minted, method: str, path: str
+) -> None:
+    # A read spends the pod owner's credential too, so a read that hands one back (a
+    # secret, a minted connection token, an export, a terminal) is refused before the
+    # lock, the mint or the send.
+    assert _refused(_api(checkout, method, path)) == pods.CREDENTIAL_ROUTE
+    assert events == []
+    assert [(r["outcome"], r["error"]) for r in rows] == [("denied", pods.CREDENTIAL_ROUTE)]
+
+
+def test_every_listed_credential_route_is_refused_through_the_seam(
+    granted, rows, events, checkout, minted
+) -> None:
+    """The whole set a relayed pane may not reach, not a sample of it: a read of it is
+    refused as a credential route, and a write of it is refused as a write first."""
+    listed = sorted(r for r in _DENY_LISTED if r[1].startswith("/api/"))
+    assert any(method in ("GET", "*") for method, _canonical in listed)
+    for method, canonical in listed:
+        path = re.sub(r"\{[^{}]*\}", "x", canonical)
+        if method in ("GET", "*"):
+            for read in pods.READ_METHODS:
+                code = _refused(_api(checkout, read, path))
+                assert code == pods.CREDENTIAL_ROUTE, (read, canonical)
+        else:
+            code = _refused(_api(checkout, method, path))
+            assert code == pods.WRITE_NOT_ALLOWED, (method, canonical)
+    assert events == []
+
+
+def test_every_owner_only_read_is_refused_through_the_seam(
+    granted, rows, events, checkout, minted
+) -> None:
+    """A read whose answer no text pass bounds (a named file, a stored channel credential,
+    an MCP server's stored values, the config's env maps) is refused as a credential
+    route with nothing minted and nothing sent, for both reads and any spelling."""
+    assert OWNER_ONLY_READS and all(method == "GET" for method, _c in OWNER_ONLY_READS)
+    for _method, canonical in sorted(OWNER_ONLY_READS):
+        path = re.sub(r"\{[^{}]*\}", "x", canonical)
+        for read in pods.READ_METHODS:
+            short = path.removeprefix("/api")
+            for spelled in (path, short, "/api" + short.upper() + "/", path + "?path=/etc/x"):
+                code = _refused(_api(checkout, read, spelled))
+                assert code == pods.CREDENTIAL_ROUTE, (read, spelled)
+    assert events == []
+    assert {(r["outcome"], r["error"]) for r in rows} == {("denied", pods.CREDENTIAL_ROUTE)}
+
+
+def test_a_host_that_cannot_redact_hands_back_no_answer(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    def _uncomposed(_text: str) -> str:
+        raise PlatformCompositionError("the host's credential policy did not compose")
+
+    monkeypatch.setattr(rt, "pod_api", lambda *a, **kw: (200, '{"ok": true}'))
+    monkeypatch.setattr(crew_platform, "redact_via_context", _uncomposed)
+    with pytest.raises(pods.AppPodFailed) as caught:
+        _run(_api(checkout))
+    assert '"ok"' not in str(caught.value)
+    assert (rows[-1]["outcome"], rows[-1]["error"]) == ("failure", "PlatformCompositionError")
+
+
+def test_a_pod_that_cannot_answer_fails_with_a_failure_row(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    def _down(*_a: Any, **_kw: Any) -> None:
+        raise rt.PodError("pod 'wt' is not running, so there is nothing to call.")
+
+    monkeypatch.setattr(rt, "pod_api", _down)
+    with pytest.raises(pods.AppPodFailed) as caught:
+        _run(_api(checkout))
+    assert caught.value.code == pods.POD_FAILED and "is not running" in str(caught.value)
+    assert (rows[-1]["outcome"], rows[-1]["error"]) == ("failure", "PodError")
+
+
+def test_an_unproven_owner_of_the_port_withholds_the_credential(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    def _unproven(*_a: Any, **_kw: Any) -> None:
+        raise rt.PodOwnershipUnproven("could not prove ownership of :18423")
+
+    monkeypatch.setattr(rt, "pod_api", _unproven)
+    monkeypatch.setattr(rt, "mint_token", _unproven)
+    assert _refused(_api(checkout)) == pods.OWNERSHIP_UNPROVEN
+    assert _refused(_mint(checkout, _request("owner"))) == pods.OWNERSHIP_UNPROVEN
+    assert [(r["operation"], r["outcome"]) for r in rows] == [
+        ("pod.api", "denied"),
+        ("pod.token", "denied"),
+    ]
+
+
+# ── the owner's sign-in token ───────────────────────────────────────────────
+
+
+def test_the_owner_gets_the_token_for_that_one_response(
+    granted, rows, events, checkout, caplog
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    signin = _run(_mint(checkout, _request("owner")))
+    assert signin.token == MINTED
+    assert MINTED not in repr(rows) and MINTED not in caplog.text
+    assert rows == [
+        {
+            "caller": f"app:{APP}",
+            "operation": "pod.token",
+            "outcome": "allowed",
+            "source": "app_context",
+            "resources": f"name={POD} ttl={pods.TOKEN_TTL}",
+            "error": "",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("who", "code", "gate_rows"),
+    [("app", pods.APP_TOKEN, 0), ("stranger", pods.NOT_OWNER, 1), ("none", pods.NO_REQUEST, 0)],
+)
+def test_anyone_but_the_owner_is_refused_with_no_token_minted(
+    granted, rows, events, checkout, who: str, code: str, gate_rows: int
+) -> None:
+    request = None if who == "none" else _request(who)
+    assert _refused(_mint(checkout, request)) == code
+    assert not any(event.startswith("mint") for event in events)
+    gate = [r for r in rows if r["operation"] != "pod.token"]
+    assert len(gate) == gate_rows
+    assert all(r["resources"] == "non_owner_block" for r in gate)
+    seam = [r for r in rows if r["operation"] == "pod.token"]
+    assert [(r["caller"], r["outcome"], r["error"]) for r in seam] == [
+        (f"app:{APP}", "denied", code)
+    ]
+
+
+@pytest.mark.usefixtures("host_isolation")
+def test_a_teammate_who_passes_the_owner_gate_is_refused(
+    granted, rows, events, checkout, monkeypatch, tmp_path: Path
+) -> None:
+    enable_teammates(monkeypatch)
+    people.reset_for_tests()
+    crew_owner.set_owner_subject(OWNER)
+    try:
+        request = _request("teammate")
+        assert is_owner_dashboard_request(request), "premise: the shared gate admits them"
+        assert not is_host_owner_dashboard_request(request)
+        assert _refused(_mint(checkout, request)) == pods.NOT_OWNER
+    finally:
+        people.reset_for_tests()
+    assert not any(event.startswith("mint") for event in events)
+    assert [(r["operation"], r["outcome"], r["error"]) for r in rows] == [
+        ("pod.token", "denied", pods.NOT_OWNER)
+    ]
+
+
+# ── a hold of the pod's lock is bounded ─────────────────────────────────────
+
+#: How much a pacing pod sends before it hangs up: far past the budget on the test's
+#: clock and never a whole head, so a deadline that never fires fails the test instead of
+#: hanging it, however far ahead of the client the pod runs.
+_PACED_UNITS = 2_000
+#: The status of each pacing answer whose head arrives whole and whose body never ends.
+_STREAMED = {"body": b"200 OK", "error": b"500 Internal Server Error", "refused": b"403 Forbidden"}
+
+
+class _PacedPod(socketserver.StreamRequestHandler):
+    """A pod gateway that keeps its answer open a little at a time, on the test's clock.
+
+    ``body``, ``error`` and ``refused`` send a whole head (200, 500 and 403), wait until
+    the client reads the body, then send a frame every 5 s for as long as it listens, as
+    a server-sent-events route does. ``head`` sends the status line and headers one byte
+    every 19 s, inside the 20 s a mint's wait allows and the 30 s a request's does, so
+    the head never ends. Every pause is the clock's, never a real sleep.
+    """
+
+    clock: ManualClock
+    mode: str
+    body_read: threading.Event
+
+    def handle(self) -> None:
+        request = b""
+        while not request.endswith(b"\r\n\r\n"):
+            byte = self.rfile.read(1)
+            if not byte:
+                return
+            request += byte
+        method, target = request.decode("latin-1").split(" ", 2)[:2]
+        cast(Any, self.server).seen.append({"method": method, "target": target})
+        try:
+            if self.mode in _STREAMED:
+                status = _STREAMED[self.mode]
+                self._send(b"HTTP/1.1 " + status + b"\r\nContent-Type: text/event-stream\r\n\r\n")
+                if not self.body_read.wait(FALLBACK_TIMEOUT_SECS):
+                    return  # the client never read the body: the test fails, not hangs
+                for _ in range(_PACED_UNITS):
+                    self._send(b"data: tick\n\n", pause=5)
+            else:
+                for byte in b"HTTP/1.1 200 OK\r\nX-Paced: " + b"a" * _PACED_UNITS:
+                    self._send(bytes([byte]), pause=19)
+        except OSError:
+            return  # the caller hung up, which is what its deadline does
+
+    def _send(self, data: bytes, *, pause: float = 0.0) -> None:
+        self.wfile.write(data)
+        if pause:
+            self.clock.advance(pause)
+
+
+@pytest.fixture()
+def paced(
+    stub_gateway, granted, monkeypatch: pytest.MonkeyPatch, tmp_path: Path  # noqa: F811
+) -> SimpleNamespace:
+    """The stub pod answering through :class:`_PacedPod` on a clock only the pod moves.
+
+    Records the sockets the bounded hold opens and, as each hold lets go of the pod's
+    lock, which of them were still open.
+    """
+    clock = ManualClock()
+    clock.install(monkeypatch, pods)
+    clock.install(monkeypatch, loopback_http)
+    state = SimpleNamespace(
+        server=stub_gateway,
+        clock=clock,
+        body_read=threading.Event(),
+        opened=[],
+        open_at_unlock=[],
+        checkout=tmp_path / "wts" / POD,
+    )
+    state.checkout.mkdir(parents=True)
+    rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(state.checkout)})
+
+    class _Counted(loopback_http._DeadlineSocket):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            state.opened.append(self)
+
+    real_mutex, real_read, real_cause = rt.pod_name_mutex, rt._read_capped, rt._mint_403_cause
+
+    @contextlib.contextmanager
+    def _mutex(cfg: PodConfig, name: str) -> Iterator[None]:
+        with real_mutex(cfg, name):
+            try:
+                yield
+            finally:
+                state.open_at_unlock.append([s for s in state.opened if s.fileno() != -1])
+
+    def _read(stream: Any, *args: Any) -> str:
+        state.body_read.set()
+        return real_read(stream, *args)
+
+    def _cause(exc: Any, name: str) -> str:
+        state.body_read.set()
+        return real_cause(exc, name)
+
+    def _pace(mode: str) -> None:
+        handler = type("_Paced", (_PacedPod,), {})
+        handler.clock, handler.mode, handler.body_read = clock, mode, state.body_read
+        monkeypatch.setattr(stub_gateway, "RequestHandlerClass", handler)
+
+    def _taken_by_another_thread() -> bool:
+        taken = threading.Event()
+
+        def _take() -> None:
+            with real_mutex(PodConfig.load(), POD):
+                taken.set()
+
+        thread = threading.Thread(target=_take, daemon=True)
+        thread.start()
+        thread.join(FALLBACK_TIMEOUT_SECS)
+        return taken.is_set()
+
+    monkeypatch.setattr(loopback_http, "_DeadlineSocket", _Counted)
+    monkeypatch.setattr(rt, "pod_name_mutex", _mutex)
+    monkeypatch.setattr(rt, "_read_capped", _read)
+    monkeypatch.setattr(rt, "_mint_403_cause", _cause)
+    state.pace, state.taken_by_another_thread = _pace, _taken_by_another_thread
+    return state
+
+
+def _out_of_time(what: str) -> str:
+    return f"{pods.POD_FAILED}: {what} did not finish within {pods.HOLD_BUDGET_SECS:g} seconds"
+
+
+def _assert_bounded(
+    paced: SimpleNamespace, rows: list[dict[str, Any]], row: dict[str, Any]
+) -> None:
+    """The hold closed every socket before it let go, the lock is free, one row says so."""
+    assert paced.opened, "the hold went through the deadline socket"
+    assert paced.open_at_unlock == [[]]
+    assert paced.taken_by_another_thread()
+    assert rows == [{"caller": f"app:{APP}", "source": "app_context", **row}]
+    assert FIXTURE_TOKEN not in repr(rows)
+
+
+@pytest.mark.parametrize("mode", ["body", "error", "head"])
+def test_a_read_the_pod_keeps_open_fails_by_the_budget_and_frees_the_lock(
+    paced, rows, mode: str
+) -> None:
+    """(a) a body that streams forever, a non-2xx answer's included; (b) a head sent one
+    byte at a time."""
+    paced.pace(mode)
+    with pytest.raises(pods.AppPodFailed) as caught:
+        _run(_api(paced.checkout, "GET", "/stream"))
+    assert str(caught.value) == _out_of_time(f"GET /api/stream on pod {POD!r}")
+    assert "tick" not in str(caught.value) and FIXTURE_TOKEN not in str(caught.value)
+    assert [seen["target"].split("?", 1)[0] for seen in paced.server.seen] == ["/api/stream"]
+    assert paced.body_read.is_set() is (mode != "head")
+    _assert_bounded(
+        paced,
+        rows,
+        {
+            "operation": "pod.api",
+            "outcome": "failure",
+            "resources": f"name={POD} method=GET path=/api/stream status=0",
+            "error": "PodError",
+        },
+    )
+
+
+@pytest.mark.parametrize("answer", ["head", "refused"])
+@pytest.mark.parametrize("call", ["api", "sign-in"])
+def test_a_mint_the_pod_keeps_open_fails_by_the_budget_and_frees_the_lock(
+    paced, rows, monkeypatch, call: str, answer: str
+) -> None:
+    """(c) the pod's answer to the mint, the api's own and the owner's sign-in, kept
+    open: a head sent one byte at a time, or a refusal whose body never ends. The mint
+    is in the hold, so the budget bounds it too."""
+    monkeypatch.setattr(rt, "mint_token", _REAL_MINT)
+    monkeypatch.setattr(rt, "port_owner", lambda *a, **k: rt.OWNER_POD)
+    monkeypatch.setattr(rt, "_pod_mint_secret", lambda *a, **k: "pod-secret-for-the-test")
+    paced.pace(answer)
+    if call == "api":
+        coro = _api(paced.checkout, "GET", "/status")
+        what = f"GET /api/status on pod {POD!r}"
+        row = {
+            "operation": "pod.api",
+            "resources": f"name={POD} method=GET path=/api/status status=0",
+        }
+    else:
+        coro = _mint(paced.checkout, _request("owner"))
+        what = f"the sign-in for pod {POD!r}"
+        row = {"operation": "pod.token", "resources": f"name={POD} ttl={pods.TOKEN_TTL}"}
+    with pytest.raises(pods.AppPodFailed) as caught:
+        _run(coro)
+    assert str(caught.value) == _out_of_time(what)
+    assert [seen["target"].split("?", 1)[0] for seen in paced.server.seen] == ["/api/token/local"]
+    assert paced.body_read.is_set() is (answer == "refused")
+    _assert_bounded(paced, rows, {**row, "outcome": "failure", "error": "PodError"})
+
+
+@pytest.mark.parametrize("answer", ["head", "refused"])
+def test_the_mint_over_tcp_ends_by_its_deadline_with_its_socket_closed(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A host with no ``AF_UNIX`` mints over loopback TCP, and the deadline bounds that
+    exchange too: a head sent one byte at a time runs out of it, and a refusal ends the
+    call at once. Either way the call returns with every socket it opened closed."""
+    clock = ManualClock()
+    clock.install(monkeypatch, loopback_http)
+    opened: list[socket.socket] = []
+
+    class _Counted(loopback_http._DeadlineSocket):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            opened.append(self)
+
+    body_read = threading.Event()
+    handler = type("_Paced", (_PacedPod,), {"clock": clock, "mode": answer, "body_read": body_read})
+    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    cast(Any, server).seen = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(loopback_http, "_DeadlineSocket", _Counted)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(rt, "derive_port", lambda *a, **k: server.server_address[1])
+    monkeypatch.setattr(rt, "port_owner", lambda *a, **k: rt.OWNER_POD)
+    monkeypatch.setattr(rt, "_pod_mint_secret", lambda *a, **k: "pod-secret-for-the-test")
+    monkeypatch.setattr(rt, "_attested_gateway_tcp_verifier", lambda *a, **k: lambda sock: None)
+    deadline = clock.monotonic() + pods.HOLD_BUDGET_SECS
+    try:
+        with pytest.raises(rt.PodError) as caught:
+            _REAL_MINT(
+                PodConfig.load(),
+                POD,
+                deadline=deadline,  # flake-ok: a manual-clock instant
+            )
+    finally:
+        body_read.set()  # a refused pod waits for a body read the TCP mint never makes
+        server.shutdown()
+        server.server_close()
+        thread.join(FALLBACK_TIMEOUT_SECS)
+    assert opened and [s.fileno() for s in opened] == [-1] * len(opened)
+    assert [seen["target"].split("?", 1)[0] for seen in cast(Any, server).seen] == [
+        "/api/token/local"
+    ]
+    message = str(caught.value)
+    assert "pod-secret-for-the-test" not in message
+    if answer == "head":
+        assert "ran past its deadline" in message and clock.monotonic() >= deadline
+    else:
+        assert "HTTP Error 403" in message

@@ -643,6 +643,31 @@ internal caller are refused), fail closed on any state the page cannot show, kee
 undeclared key, refuse a stale revision, and write a fail-closed Security Event Log row
 before each publish.
 
+An app's calls into a running pod go through the in-process `ctx.pods`
+(`apps/pods_sdk.py`, App Kit seam level 79, [app-kit-platform](app-kit-platform.md)
+section 40), for an app that declares `permissions.pods`, whose enable is read from the
+sealed marker on this floor on every call. The seam changes no disposition and no fence:
+it adds no leaf, and the pod's own `/api/token/local` still refuses a caller outside its
+gateway's namespaces (`member_owner_token_refused`), so a sandboxed process, the app's
+spawned backend included, can no more mint a pod credential than before. What it adds is
+a gateway-side path that was app code reaching `pod.runtime` by private name: `api` sends
+reads only (a write would act as the pod's owner over the whole pod, so writes have no
+seam, and both reads go as `GET`, since a GET route's handler may take any other method as
+its write), mints the pod's credential in the gateway, spends it on one request over the pod's
+private socket and drops it, so the app never holds it; a route that mints, returns or
+manages a credential, or defines a process that could mint one, is refused with nothing
+sent, the listed routes a relayed instance pane may not reach
+(`instance_pane_route_class.is_credential_route`), since the pod answers its owner, and so
+is a read the pane keeps whose answer no text pass bounds (`is_owner_only_read`: a file at
+a named path, a stored channel credential, an MCP server's stored values, the config's env
+maps); and every other answer takes the app credential pass (`redacted_for_app`) before the app
+reads it; `mint_token` hands a two-hour token out only to the machine owner's own
+dashboard request (an app token, a Shared Crew teammate and an internal caller are
+refused); and both act only on a pod whose pin, read fail-closed under the pod's lock, is
+the checkout the app names, in one hold of that lock that ends within 60 seconds, mint
+included, however the pod paces its answer. Every call writes one Security Event Log row
+as `app:<name>` that never carries the credential.
+
 ### Member memory boundaries
 
 Cold subagent continuation restores app ownership from the canonical
