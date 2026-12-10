@@ -120,7 +120,7 @@ class TaskSnapshot:
     # claim stored ("" when there was no earlier brief).
     ledger_digest: str = ""
     previous_digest: str = ""
-    previous_facts: str = ""  # the newest delivered brief's facts.facts_digest
+    previous_facts: str = ""  # the newest delivered welcome's facts.facts_digest
     # Worker sessions this thread created or revived that are running now;
     # not part of ``fingerprint``.
     running_workers: int = 0
