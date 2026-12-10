@@ -360,8 +360,9 @@ unchanged. The option is set at construction and a theme change only swaps
    record. `GET /api/themes` gives every installed row `refreshable` and
    `install_source.type`; the recorded `url` or `path` is added only for the
    owner or a teammate (`is_owner_dashboard_request`, the same predicate the
-   theme write gate asks), so another dashboard session, an app token or an
-   internal caller does not learn a folder path on the owner's machine.
+   theme write gate asks) and never for a request the pane relay forwarded, so
+   another dashboard session, a relayed pane, an app token or an internal
+   caller does not learn a folder path on the owner's machine.
    `DELETE` removes the record with the pack. A pack installed before records
    existed has none until it is installed again; nothing is migrated.
 
