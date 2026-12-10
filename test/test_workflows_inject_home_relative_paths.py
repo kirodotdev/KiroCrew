@@ -11,6 +11,7 @@ An absolute path is listed as before, whatever punctuation stands before it.
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.workflow_inject import _collect_artifact_paths, _summarize
@@ -56,19 +57,6 @@ def test_a_relative_path_is_not_listed_cut_to_the_root(gateway, text: str) -> No
 @pytest.mark.parametrize(
     "text",
     [
-        "~/reports/q3.md /tmp/out/q3.md",
-        "(~/reports/q3.md, /tmp/out/q3.md)",
-        "`$(pwd)/q3.md` and `/tmp/out/q3.md`",
-        '["~/reports/q3.md","/tmp/out/q3.md"]',
-    ],
-)
-def test_an_absolute_path_after_a_relative_one_is_still_listed(gateway, text: str) -> None:
-    assert _paths(text) == ["/tmp/out/q3.md"]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
         "Saved the report to /tmp/out/q3.md",
         "(/tmp/out/q3.md)",
         "`/tmp/out/q3.md`",
@@ -76,6 +64,16 @@ def test_an_absolute_path_after_a_relative_one_is_still_listed(gateway, text: st
         "path=/tmp/out/q3.md",
         "[report](/tmp/out/q3.md)",
         "{/tmp/out/q3.md}",
+        *named_cases(
+            "test_an_absolute_path_after_a_relative_one_is_still_listed",
+            "text",
+            [
+                "~/reports/q3.md /tmp/out/q3.md",
+                "(~/reports/q3.md, /tmp/out/q3.md)",
+                "`$(pwd)/q3.md` and `/tmp/out/q3.md`",
+                '["~/reports/q3.md","/tmp/out/q3.md"]',
+            ],
+        ),
     ],
 )
 def test_an_absolute_path_is_still_listed(gateway, text: str) -> None:
