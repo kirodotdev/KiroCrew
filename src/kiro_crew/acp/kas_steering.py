@@ -13,7 +13,7 @@ scans. It is kept, exactly as before, unless Crew can show nothing is lost:
 
 * an ``inclusion: auto`` file is one KAS may never deliver (it skips one with no
   ``description``), while the entry delivers it. So every file that might be
-  ``auto``, read as text, not front matter, is named by its own path in the
+  ``auto``, judged by its ``inclusion`` value read as text, not parsed, is named by its own path in the
   entry's place, and KAS reads just those on every turn. A dot-named one is left
   out: the entry's glob never matched it. The entry stays when KAS might read a
   path otherwise, or with less of its resource budget than the entry gave it: a
@@ -31,6 +31,7 @@ that delay matters.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -94,7 +95,40 @@ def _may_be_auto(path: Path) -> bool:
     # KAS reads YAML and JSON escapes, so `inclusion: "\x61uto"` is `auto` with no
     # literal word. Any backslash before KAS's first closing `\n---` counts as maybe.
     front = text.split("\n---", 1)[0]
-    return len(data) > _MAX_FILE_BYTES or "\\" in front or ("inclusion" in text and "auto" in text)
+    return len(data) > _MAX_FILE_BYTES or "\\" in front or _inclusion_may_be_auto(front)
+
+
+def _inclusion_may_be_auto(front: str) -> bool:
+    """Whether an ``inclusion`` value in *front* may read ``auto``.
+
+    An ``inclusion`` is a key when it starts a line or follows a ``{``, ``,`` or
+    ``?``, its quote (if any) closes right after it, and a ``:`` follows past any
+    whitespace or line break. Its value is the next quoted string, or the text up
+    to a ``,``, ``}``, ``#`` or line end. A value that starts a YAML alias (``*``),
+    anchor (``&``), tag (``!``), block scalar (``|``, ``>``) or comment Crew does
+    not resolve, so it counts as maybe. A word such as "automatically" in the
+    body, or in another key's value, is no ``auto``.
+    """
+    at = front.find("inclusion")
+    while at >= 0:
+        before = front[:at].rstrip(" \t")
+        rest = front[at + len("inclusion") :]
+        at = front.find("inclusion", at + 1)
+        if before[-1:] in ('"', "'"):
+            if not rest.startswith(before[-1]):
+                continue
+            before, rest = before[:-1].rstrip(" \t"), rest[1:]
+        rest = rest.lstrip(" \t\r\n")
+        if before[-1:] not in ("", "\n", "{", ",", "?") or not rest.startswith(":"):
+            continue
+        rest = rest[1:].lstrip(" \t\r\n")
+        if rest[:1] in ('"', "'"):
+            value = rest[1:].split(rest[0], 1)[0]
+        else:
+            value = re.split(r"[,}#\n]", rest, maxsplit=1)[0]
+        if "auto" in value or rest[:1] in ("*", "&", "!", "|", ">", "#"):
+            return True
+    return False
 
 
 def _maybe_auto_files(tree: Path) -> list[Path] | None:

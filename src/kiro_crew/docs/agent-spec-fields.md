@@ -1136,7 +1136,9 @@ relative `file://.kiro/steering/...` entry that can match only `.md` files
 (`acp/kas_steering.py`). When the workspace tree holds files that may be
 `inclusion: auto` (KAS skips one with no `description`), the shipped
 `file://.kiro/steering/**/*.md` entry gives way to one entry per such file, by its
-own path, so KAS reads just those on every turn. The entry is kept as before when
+own path, so KAS reads just those on every turn. A file counts when its front
+matter's `inclusion` value may read `auto`, or that front matter holds a
+backslash; a word such as "automatically" elsewhere does not. The entry is kept as before when
 the tree holds a link or a folder it cannot read, or when KAS might read those
 paths otherwise or with less of its resource budget (a `*` or `?` in a name,
 another `file://` entry before it or another steering entry, more than 32 files or
