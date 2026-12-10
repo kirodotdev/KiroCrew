@@ -23,6 +23,9 @@ describe('a clicked memory\'s connected memories', () => {
     const drawn = withClickedLinks(view, items, 0, [{ id: 'b', sim: 0.9 }, { id: 'c', sim: 0.7 }, { id: 'gone', sim: 0.6 }])
     expect(drawn.map(l => `${l.a}-${l.b}${l.hub ? ' hub' : ''}`).sort()).toEqual(['0-1', '0-2', '0-3 hub', '1-2'])
     expect(drawn.filter(l => isClickedLink(l, 0)).map(l => `${l.a}-${l.b}`).sort()).toEqual(['0-1', '0-2'])
+    // A clicked memory with a higher index than its neighbours still starts each of its lines.
+    const fromC = withClickedLinks(view, items, 2, [{ id: 'a', sim: 0.9 }, { id: 'b', sim: 0.8 }])
+    expect(fromC.filter(l => isClickedLink(l, 2)).map(l => `${l.a}-${l.b}`)).toEqual(['2-0', '2-1'])
     expect(isClickedLink(view[3], 0)).toBe(false)
     expect(withClickedLinks(view, items, -1, [])).toBe(view)
   })

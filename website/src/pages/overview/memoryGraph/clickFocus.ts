@@ -64,7 +64,9 @@ export function withClickedLinks(links: DrawnLink[], items: readonly { id: strin
   const own: DrawnLink[] = []
   for (const c of connected) {
     const j = index.get(c.id)!
-    if (j >= 0 && j !== at) own.push({ a: Math.min(at, j), b: Math.max(at, j), sim: c.sim, cluster: items[at].cluster })
+    // The clicked memory is each line's `a`: cosmos.gl bows a link to the left of a -> b, so
+    // every one of its lines turns the same way around it instead of two ways by index order.
+    if (j >= 0 && j !== at) own.push({ a: at, b: j, sim: c.sim, cluster: items[at].cluster })
   }
   return [...links.filter(l => l.hub || (l.a !== at && l.b !== at)), ...own]
 }
