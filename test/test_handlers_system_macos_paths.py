@@ -74,7 +74,7 @@ def _collect_as_darwin(
 
     The collector reads ``sys.platform`` and ``subprocess.check_output`` through the
     module's own bindings, so substituting those runs the darwin branch hermetically:
-    no real ``sysctl``/``vm_stat``/``ps`` is spawned. Under xdist CPU saturation the
+    no real ``sysctl``/``ps`` is spawned. Under xdist CPU saturation the
     CPU block's real ``ps -A -o %cpu`` (timeout=2) gets SIGKILLed and the Popen-cleanup
     ``waitpid`` reap hangs past pytest-timeout.
     """
@@ -117,7 +117,7 @@ def _fake_trusted(monkeypatch: pytest.MonkeyPatch, lookup: Callable[[str], str |
     )
 
 
-_TOOL_CONSTANTS = ("_SYSCTL", "_VM_STAT", "_NETSTAT", "_PS")
+_TOOL_CONSTANTS = ("_SYSCTL", "_NETSTAT", "_PS")
 
 
 class TestMacOsSysctlPaths:
@@ -141,7 +141,6 @@ class TestMacOsSysctlPaths:
         """Each path constant is ``_resolve_tool(<its command>, <its fallback>)``."""
         assert {c: _resolver_args(c) for c in _TOOL_CONSTANTS} == {
             "_SYSCTL": ("sysctl", "/usr/sbin/sysctl"),
-            "_VM_STAT": ("vm_stat", "/usr/bin/vm_stat"),
             "_NETSTAT": ("netstat", "/usr/sbin/netstat"),
             "_PS": ("ps", "/bin/ps"),
         }
@@ -162,57 +161,24 @@ class TestMacOsSysctlPaths:
         assert None not in spawned
 
     def test_collect_metrics_returns_mem_on_darwin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """On macOS, _collect_system_metrics returns mem_used_gb when commands succeed.
+        """On macOS, free is the spawn floor's available figure and used is the rest.
 
         Subprocess output is faked per command so the test is hermetic.
         """
-        vm_stat_out = (
-            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
-            "Pages free:                          100000.\n"
-            "Pages inactive:                       50000.\n"
-            "Anonymous pages:                     200000.\n"
-            "Pages purgeable:                      10000.\n"
-            "Pages wired down:                     80000.\n"
-            "Pages occupied by compressor:         60000.\n"
-        )
+        from kiro_crew import subagent
+
+        spawned: list[str] = []
 
         def fake_check_output(cmd: list[str], **kwargs: Any) -> bytes:
-            exe = cmd[0]
-            if exe == handlers_system._SYSCTL:
+            spawned.append(cmd[0])
+            if cmd[0] == handlers_system._SYSCTL:
                 return b"34359738368"  # 32 GiB, hw.memsize
-            if exe == handlers_system._VM_STAT:
-                return vm_stat_out.encode()
             return b"%CPU\n0.0\n"  # ps -A -o %cpu and any other call
 
+        monkeypatch.setattr(subagent, "_macos_available_memory_gb", lambda: 19.8)
         data = _collect_as_darwin(monkeypatch, fake_check_output)
 
-        assert "mem_total_gb" in data
-        assert "mem_used_gb" in data
-        assert data["mem_total_gb"] > 0
-        assert data["mem_used_gb"] > 0
-
-    def test_collect_metrics_legacy_vm_stat_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Legacy vm_stat without 'Anonymous pages' falls back to 'Pages active'."""
-        # Legacy output: only Pages free/inactive/active — no Anonymous pages line.
-        vm_stat_out = (
-            "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n"
-            "Pages free:                          100000.\n"
-            "Pages inactive:                       50000.\n"
-            "Pages active:                        300000.\n"
-            "Pages wired down:                     80000.\n"
-        )
-
-        def fake_check_output(cmd: list[str], **kwargs: Any) -> bytes:
-            exe = cmd[0]
-            if exe == handlers_system._SYSCTL:
-                return b"17179869184"  # 16 GiB
-            if exe == handlers_system._VM_STAT:
-                return vm_stat_out.encode()
-            return b"%CPU\n0.0\n"
-
-        data = _collect_as_darwin(monkeypatch, fake_check_output)
-
-        assert "mem_used_gb" in data
-        # Legacy fallback: app_pages = Pages active (300000), wired = 80000
-        # used_bytes = (300000 + 80000) * 4096 = 1,556,480,000 ~ 1.4 GB > 0
-        assert data["mem_used_gb"] > 0
+        assert data["mem_total_gb"] == 32.0
+        assert data["mem_free_gb"] == 19.8
+        assert data["mem_used_gb"] == 12.2
+        assert "vm_stat" not in {Path(exe).name for exe in spawned if exe}
