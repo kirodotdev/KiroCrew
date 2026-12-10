@@ -13720,7 +13720,7 @@
         "folder_conductor": "Conductor de la carpeta",
         "folder_conductor_desc": "Coloca el chat que inició los demás chats de una carpeta al principio de esa carpeta, con una etiqueta conductor.",
         "kas_workflows": "Usar Kiro Workflows cuando Kiro Agent Server esté configurado",
-        "kas_workflows_desc": "Activa Kiro Workflows allí donde se ejecuta Kiro Agent: la pestaña Flujos de trabajo, el Task Runner, los flujos de trabajo iniciados desde un chat y la recuperación de ejecuciones interrumpidas al arrancar. Se guarda en este gateway, no por dispositivo; cada chat lo aplica al iniciar su siguiente sesión.",
+        "kas_workflows_desc": "Activa Kiro Workflows: la pestaña Flujos de trabajo, el Task Runner, los flujos de trabajo iniciados desde un chat y la recuperación de ejecuciones interrumpidas al arrancar. Se guarda en este gateway, no por dispositivo; cada chat lo aplica al iniciar su siguiente sesión.",
         "kas_workflows_desc_summary": "Ejecuta los flujos de trabajo propios de Kiro Agent en los chats del panel.",
         "kas_workflows_off_backend": "Ejecuta los flujos de trabajo propios de Kiro Agent en los chats del panel. No tiene efecto hasta que el backend de agentes sea Kiro Agent.",
         "kas_workflows_failed": "No se pudo guardar este ajuste.",

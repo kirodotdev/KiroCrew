@@ -3098,7 +3098,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.use-kiro-workflows-when-kiro-agent-server-is-configured",
     "label": "Use Kiro Workflows when Kiro Agent Server is configured",
     "labelKey": "pages.developer.featurePreviewsTab.kas_workflows",
-    "hint": "Turns on Kiro Workflows wherever Kiro Agent runs — the Workflows tab, the Task Runner, workflows started from a chat, and recovery of interrupted runs on boot. Saved on this gateway, not per device; each chat picks it up when its next session starts.",
+    "hint": "Turns on Kiro Workflows — the Workflows tab, the Task Runner, workflows started from a chat, and recovery of interrupted runs on boot. Saved on this gateway, not per device; each chat picks it up when its next session starts.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

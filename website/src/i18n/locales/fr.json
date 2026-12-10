@@ -13720,7 +13720,7 @@
         "folder_conductor": "Conducteur du dossier",
         "folder_conductor_desc": "Place le chat qui a lancé les autres chats d’un dossier en haut de ce dossier, avec une étiquette conductor.",
         "kas_workflows": "Utiliser Kiro Workflows quand Kiro Agent Server est configuré",
-        "kas_workflows_desc": "Active Kiro Workflows partout où Kiro Agent s'exécute — l'onglet Workflows, le Task Runner, les workflows lancés depuis un chat et la reprise des exécutions interrompues au démarrage. Enregistré sur cette passerelle et non par appareil. Chaque chat l'applique au démarrage de sa prochaine session.",
+        "kas_workflows_desc": "Active Kiro Workflows — l'onglet Workflows, le Task Runner, les workflows lancés depuis un chat et la reprise des exécutions interrompues au démarrage. Enregistré sur cette passerelle et non par appareil. Chaque chat l'applique au démarrage de sa prochaine session.",
         "kas_workflows_desc_summary": "Exécute les workflows propres à Kiro Agent dans les chats du tableau de bord.",
         "kas_workflows_off_backend": "Exécute les workflows propres à Kiro Agent dans les chats du tableau de bord. Sans effet tant que le backend d'agents n'est pas Kiro Agent.",
         "kas_workflows_failed": "Impossible d'enregistrer ce réglage.",
