@@ -354,6 +354,14 @@ def _register_config_watch(
         if change.touched(*sidebar_view_keys):
             state.push_refresh("config")
 
+    async def _stop_ended_installed_turns(change: ConfigChange) -> None:
+        # A preview write can withdraw an installed grant's access mid-turn.
+        if not change.touched("dashboard.feature_previews"):
+            return
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
+
+        await stop_ended_grant_turns(state)
+
     async def _sync_stale_wake(change: ConfigChange) -> None:
         # The `dashboard_stale_wake` preview's one cron job exists only while the
         # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
@@ -490,6 +498,11 @@ def _register_config_watch(
             "dashboard.feature_previews",
             callback=_push_feature_previews,
             name="dashboard.feature_previews",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            callback=_stop_ended_installed_turns,
+            name="dashboard.installed_app_crew_api",
         ),
         live.subscribe(
             "dashboard.feature_previews",

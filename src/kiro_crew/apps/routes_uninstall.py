@@ -302,6 +302,10 @@ async def _run_uninstall(
     pointer_flush_failed = False
     _uninstall_bot_chat_stop_failed: list[str] = []
     async with app_lifecycle_lock(name):
+        # Capture before teardown: the revoke may remove this lookup, or fail to write.
+        from kiro_crew.apps.crew_api_grant import installed_grant_id
+
+        crew_grant_id = await asyncio.to_thread(installed_grant_id, name)
         if retired_builtin:
             from kiro_crew.apps.manager import migrated_builtin_cleanup_applies
 
@@ -872,6 +876,24 @@ async def _run_uninstall(
         return web.json_response(result.to_dict(), status=400)
     invalidate_app_secret_cache(name)
     _unregister_notification_channels(request, name)
+    # The App is gone even if its grant's revoke could not be written. Stop the
+    # captured grant directly, without asking the stale record whether it ended.
+    from kiro_crew.dashboard.crew_api_response_cancel import (
+        stop_turns_of_ended_grants,
+        stop_turns_of_grant,
+    )
+
+    if crew_grant_id is not None:
+        try:
+            await stop_turns_of_grant(request, crew_grant_id)
+        except Exception as exc:  # noqa: BLE001 - the App is gone; its token is refused
+            logger.warning("could not stop %s's Crew API turns (%s)", name, type(exc).__name__)
+    # The captured id is only the latest live grant; an earlier install's grant
+    # whose revoke failed cannot run a turn either, so the sweep stops it.
+    try:
+        await stop_turns_of_ended_grants(request)
+    except Exception as exc:  # noqa: BLE001 - the App is gone; its token is refused
+        logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
     # Same reason as the line above, for the hook registries: uninstall is the
     # terminal path, so an entry left behind is a closure over a store this
     # handler is about to delete. A surviving slot-close hook makes the app's
