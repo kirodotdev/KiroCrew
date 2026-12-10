@@ -189,9 +189,9 @@ def clear_record_before_swap(slug: str) -> bool:
 
     ``True`` when no record can be read afterwards: it was removed, there was
     none, there is no ``.sources/``, or a link or file stands in its place (which
-    ``read_record`` never follows). ``False`` when the record is there and could
-    not be removed, including a real ``.sources/`` that would not open: that can
-    be a transient failure (``EMFILE``), after which the old record reads again.
+    ``read_record`` never follows). ``False`` when the record could not be
+    removed, or when a real ``.sources/`` would not open: that can be a transient
+    failure (``EMFILE``), after which an old record in it reads again.
     """
     safe = _safe_theme_slug(slug)
     if safe is None:
@@ -206,17 +206,11 @@ def clear_record_before_swap(slug: str) -> bool:
             return True
         except OSError:
             return False
-        if is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode):
-            return True  # read as "no record" for as long as it stands there
+        # A link or a file reads as "no record" for as long as it stands there.
         # A real directory that did not open may open next time, with the old
-        # record still in it: clear only if it holds no record for this slug.
-        try:
-            os.lstat(d / name)
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+        # record still in it; nothing in it is probed by name, since only the
+        # pinned descriptor may reach inside `.sources/`.
+        return is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode)
     try:
         if IS_POSIX:
             os.unlink(name, dir_fd=fd)

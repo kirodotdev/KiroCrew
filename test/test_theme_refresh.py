@@ -383,14 +383,13 @@ class TestSourceRecord:
         assert theme_sources.clear_record_before_swap("lcars") is True  # a file
         d.unlink()
         d.mkdir()
+        (d / "lcars.json").write_text("{}", encoding="utf-8")
         with monkeypatch.context() as m:
             m.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
-            # A real directory that would not open: cleared only when it holds no
-            # record for the slug.
-            assert theme_sources.clear_record_before_swap("lcars") is True
-            (d / "lcars.json").write_text("{}", encoding="utf-8")
+            # A real directory that would not open may open later with the record
+            # still in it, and nothing inside it is probed except through the pin.
             assert theme_sources.clear_record_before_swap("lcars") is False
-            assert theme_sources.clear_record_before_swap("other") is True
+        assert (d / "lcars.json").is_file()
         assert theme_sources.clear_record_before_swap("lcars") is True
         assert not (d / "lcars.json").exists()
         elsewhere = tmp_path / "elsewhere"

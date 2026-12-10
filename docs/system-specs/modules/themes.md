@@ -332,11 +332,11 @@ unchanged. The option is set at construction and a theme change only swaps
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
 5. **Record** — under the same per-slug lock, right before the swap, the install
-   removes the slug's older record (it names the previous source); if that
-   record is there and cannot be removed (for example `.sources/` will not open
-   under `EMFILE`), the install is refused with `503 theme_source_record_stuck`
-   and the old pack and record are left as they were. A missing `.sources/`, or
-   a link or file in its place, counts as no record. Right after the swap it
+   removes the slug's older record (it names the previous source); if it cannot
+   be removed, or a real `.sources/` will not open (for example under
+   `EMFILE`), the install is refused with `503 theme_source_record_stuck` and
+   the old pack and record are left as they were. A missing `.sources/`, or a
+   link or file in its place, counts as no record. Right after the swap it
    writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
    (`dashboard/theme_sources.py`; file `0600`, directory owner-only): schema `1`, the `type` (`github`, `local` or `zip`),
    the `url` exactly as accepted or the resolved local `path`, the commit the
