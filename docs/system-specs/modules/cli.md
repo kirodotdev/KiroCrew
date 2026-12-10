@@ -436,6 +436,7 @@ choice blob makes the usage line unreadable.
 | `kirocrew restore <file> --components X,Y` | Selective component restore |
 | `kirocrew restore <file> --dry-run` | Preview restore without writing |
 | `kirocrew restore --list-components` | Show available component names |
+| `kirocrew restore <file> --force` | Restore while a gateway listens. Without it the restore is refused when a loopback connect succeeds on the port the client chain resolves, or on the import-time default port as a floor. The default port, when no source of the target home named it, is probed only if the target is the default home or its `run/` holds `gateway-<port>.bin` or `.pid` (`snapshot_gateway_home.py`), so another home's gateway on that port does not refuse it |
 | `kirocrew snapshot --allow-unpinned-staging` | Stage by path name where a directory cannot be pinned by descriptor |
 | `kirocrew restore <file> --allow-unpinned-staging` | Same, for the restore side |
 | `kirocrew snapshot --max-archive-gib N` | Set the bound on a bundle's uncompressed content to N GiB (1-1024; default 4) for this run. Without it, a selection whose staged content is past the bound is refused before any tarball is written, nothing is pruned, and the message names the largest entry, `--components` and this flag |

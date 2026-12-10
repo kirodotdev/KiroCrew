@@ -186,6 +186,10 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     safe_tree_root,
     set_named_workspace_trees,
 )
+from kiro_crew.snapshot_gateway_home import (  # noqa: F401 - facade re-exports
+    _target_is_default_home,
+    home_may_serve_port,
+)
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _MERGE_ALLOWED_TABLES,
     _NOTIFICATION_RECORD_CAP,
@@ -1046,12 +1050,21 @@ def _gateway_probe_ports() -> list[tuple[int, str]]:
     the gateway never restarted) would let a restore run under a live gateway. When the
     two ports are the same, as they are whenever the chain fell through to its default or
     the chain itself failed, the port is probed once.
+
+    The chain's ``"default"`` port and the floor are named by no source of the target
+    home, so each is kept only when that home could be served there
+    (:func:`~kiro_crew.snapshot_gateway_home.home_may_serve_port`): a restore into an
+    empty test home is not refused because another home's gateway holds the default port.
     """
     port, source = _gateway_probe_port()
     ports = [(port, source)]
     if port != _DASHBOARD_PORT:
         ports.append((_DASHBOARD_PORT, _PROBE_PORT_FLOOR_SOURCE))
-    return ports
+    return [
+        (p, s)
+        for p, s in ports
+        if s not in ("default", _PROBE_PORT_FLOOR_SOURCE) or home_may_serve_port(p)
+    ]
 
 
 def _is_gateway_running() -> bool:
