@@ -2856,8 +2856,10 @@ checkout your app checked, such as the `checkout` of the handle
 the pod's pin with it, the compare `kirocrew pod down --expect-checkout` makes, and sends
 the request or mints the token in the same hold, so another clone's pod of the same name
 never answers and no `pod up` or `pod down` lands in between. That hold lasts at most 60
-seconds, the mint included, however slowly the pod answers. Pass the real path, never a
-link to it.
+seconds, the mint included, however slowly the pod answers. Your app's grant is read
+before the lock and again once it is held: disabling the app refuses every call still
+waiting for the lock; a hold already running ends within the budget. Pass the real path,
+never a link to it.
 
 A refused call raises `ctx.pods.Refused` (a `PermissionError`) with nothing sent or
 minted, with `code` `"checkout_mismatch"` (the pod is pinned elsewhere, or its pin is

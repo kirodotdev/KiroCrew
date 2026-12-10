@@ -665,8 +665,10 @@ reads it; `mint_token` hands a two-hour token out only to the machine owner's ow
 dashboard request (an app token, a Shared Crew teammate and an internal caller are
 refused); and both act only on a pod whose pin, read fail-closed under the pod's lock, is
 the checkout the app names, in one hold of that lock that ends within 60 seconds, mint
-included, however the pod paces its answer. Every call writes one Security Event Log row
-as `app:<name>` that never carries the credential.
+included, however the pod paces its answer. The app's grant is read before the lock and
+again once it is held, so disabling the app refuses every call still waiting for the
+lock; a hold already running ends within the budget. Every call writes one Security Event
+Log row as `app:<name>` that never carries the credential.
 
 ### Member memory boundaries
 

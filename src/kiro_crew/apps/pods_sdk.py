@@ -331,6 +331,11 @@ class AppPodsSDK:
             cfg = PodConfig.load()
             with rt.pod_name_mutex(cfg, pod):
                 deadline = time.monotonic() + HOLD_BUDGET_SECS
+                # The grant again, now the lock is held: a call that queued behind another
+                # hold acts only if the owner has not disabled the app in the meantime.
+                refusal = grant_refusal(self._app_name)
+                if refusal:
+                    raise _refuse(row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
                 # The pod sees GET for either read: a handler a GET route serves may branch
                 # on its method and take HEAD as its write (a migration's cancel), and a GET
@@ -439,6 +444,10 @@ class AppPodsSDK:
             cfg = PodConfig.load()
             with rt.pod_name_mutex(cfg, pod):
                 deadline = time.monotonic() + HOLD_BUDGET_SECS
+                # The grant again, now the lock is held, as a read takes it.
+                refusal = grant_refusal(self._app_name)
+                if refusal:
+                    raise _refuse(row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
                 token = rt.mint_token(cfg, pod, TOKEN_TTL, deadline=deadline)
                 base_url = read_json.url(pod, rt.derive_port(cfg, pod))["base_url"]

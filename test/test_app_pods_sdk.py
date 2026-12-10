@@ -2,19 +2,20 @@
 
 What is pinned, per the ruling on the pod seam ("no raw token in app code except for an
 owner request"): the capability exists only for a manifest that declares
-``permissions.pods`` as the literal ``true``, a staged flag grant an install approves and
-an update that adds it holds for the owner, and every call re-reads that grant; the pin
-is compared with ``expected_checkout`` under the pod's lock in the hold the call runs in,
-and a mismatch or a missing pin refuses with nothing sent; ``api`` returns the pod's
-answer with the credential the gateway minted scrubbed out, and the credential is in no
-log or audit row; a route that mints, returns or manages a credential is refused with
-nothing sent; ``api`` sends reads only, so a method outside ``API_READ_METHODS`` is
-refused before the lock, the mint or the send; a hold of the pod's lock ends by one
-budget however the pod paces its answer, the mint's included, with the socket closed and
-the lock free; ``mint_token`` hands the token only to the machine owner's own request,
-never to an app token, a teammate or a call with no request; every call writes one
-Security Event Log row under ``app:<name>``; and nothing of the seam is in the backend
-SDK, the sandboxed backend's surface.
+``permissions.pods`` as the literal ``true``, a staged flag grant an install approves
+and an update that adds it holds for the owner, and every call re-reads that grant,
+before the pod's lock and again once it holds it; the pin is compared with
+``expected_checkout`` under the pod's lock in the hold the call runs in, and a mismatch
+or a missing pin refuses with nothing sent; ``api`` returns the pod's answer with the
+credential the gateway minted scrubbed out, and the credential is in no log or audit
+row; a route that mints, returns or manages a credential is refused with nothing sent;
+``api`` sends reads only, so a method outside ``API_READ_METHODS`` is refused before the
+lock, the mint or the send; a hold of the pod's lock ends by one budget however the pod
+paces its answer, the mint's included, with the socket closed and the lock free;
+``mint_token`` hands the token only to the machine owner's own request, never to an app
+token, a teammate or a call with no request; every call writes one Security Event Log
+row under ``app:<name>``; and nothing of the seam is in the backend SDK, the sandboxed
+backend's surface.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import logging
 import re
 import socket
@@ -42,7 +44,7 @@ from test_pod_api import stub_gateway  # noqa: F401 - a fixture: the pod's priva
 import kiro_crew.platform as crew_platform
 from kiro_crew import loopback_http
 from kiro_crew.apps import backend_sdk as sdk
-from kiro_crew.apps import flag_grant, host_exec_grants, manager, pods_grant
+from kiro_crew.apps import execution, flag_grant, host_exec_grants, manager, pods_grant
 from kiro_crew.apps import pods_sdk as pods
 from kiro_crew.apps import point_grants
 from kiro_crew.apps.app_redaction import redacted_for_app
@@ -300,6 +302,113 @@ def test_every_grant_refusal_refuses_both_calls_before_the_pod(
         ("pod.api", "denied", refusal),
         ("pod.token", "denied", refusal),
     ]
+
+
+@pytest.fixture()
+def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """:data:`APP` installed, its pods grant approved and the app enabled, as an owner does."""
+    (tmp_path / "home" / "config.json").write_text(
+        json.dumps({"agent": {"apps_allow_third_party": True}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(execution, "third_party_ceiling_closed", lambda name: None)
+    source = tmp_path / "source" / APP
+    source.mkdir(parents=True)
+    declared = {"name": APP, "version": "1.0.0", "displayName": "Pod app"}
+    declared |= {"description": "reads its pod", "permissions": {"pods": True}}
+    (source / manager.APP_MANIFEST_FILENAME).write_text(json.dumps(declared), encoding="utf-8")
+    assert manager.install_app(source).ok
+    meta = manager._read_installed(APP)
+    assert meta is not None
+    meta.enabled = True
+    manager._write_installed(APP, meta)
+    consent = {pods_grant.GRANT_FAMILY: [pods_grant.GRANT_ENTRY]}
+    result = manager.enable_app(APP, grants_consent=consent)
+    assert result.ok, result.error
+    assert pods.grant_refusal(APP) == ""
+
+
+@pytest.mark.parametrize("disabled", [True, False], ids=["disabled", "kept"])
+@pytest.mark.parametrize("call", ["api", "sign-in"])
+def test_a_call_queued_on_the_pod_lock_reads_the_grant_again_once_it_holds_it(
+    installed, stub_gateway, tmp_path: Path, monkeypatch, call: str, disabled: bool  # noqa: F811
+) -> None:
+    """The grant holds when the call is checked; another thread holds the pod's real lock,
+    and the owner disables the app through the manager while the call waits for it. Read
+    again once the call holds the lock, the grant refuses it with nothing minted or sent.
+    Kept, the same queued call goes through, so the wait is real and the read under the
+    lock refuses only a grant the owner took back."""
+    checkout = tmp_path / "wts" / POD
+    checkout.mkdir(parents=True)
+    cfg = PodConfig.load()
+    rt.write_env_file(cfg, POD, {"CHECKOUT": str(checkout)})
+    minted: list[str] = []
+    stub_mint, real_mutex = rt.mint_token, rt.pod_name_mutex
+
+    def _counted_mint(config: PodConfig, name: str, *args: Any, **kw: Any) -> str:
+        minted.append(name)
+        return stub_mint(config, name, *args, **kw)
+
+    held, release, queued = threading.Event(), threading.Event(), threading.Event()
+    released: list[bool] = []
+
+    def _hold() -> None:
+        with real_mutex(cfg, POD):
+            held.set()
+            released.append(release.wait(FALLBACK_TIMEOUT_SECS))
+
+    @contextlib.contextmanager
+    def _queue(config: PodConfig, name: str) -> Iterator[None]:
+        queued.set()
+        with real_mutex(config, name):
+            yield
+
+    holder = threading.Thread(target=_hold, daemon=True)
+    holder.start()
+    assert held.wait(FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(rt, "mint_token", _counted_mint)
+    monkeypatch.setattr(rt, "pod_name_mutex", _queue)
+    coro = (
+        _api(checkout, "GET", "/echo-token")
+        if call == "api"
+        else _mint(checkout, _request("owner"))
+    )
+    ended: dict[str, Any] = {}
+
+    def _call() -> None:
+        try:
+            ended["answer"] = _run(coro)
+        except pods.AppPodRefused as exc:
+            ended["refused"] = exc.code
+
+    caller = threading.Thread(target=_call, daemon=True)
+    caller.start()
+    try:
+        assert queued.wait(FALLBACK_TIMEOUT_SECS)  # past the checks before the lock
+        assert not ended and minted == [] and stub_gateway.seen == []
+        if disabled:
+            assert manager.disable_app(APP).ok
+            assert pods.grant_refusal(APP) == pods.NOT_ENABLED
+        # The seam's own rows from here on: the manager writes rows of its own.
+        sink = _Rows()
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
+    finally:
+        release.set()
+    holder.join(FALLBACK_TIMEOUT_SECS)
+    caller.join(FALLBACK_TIMEOUT_SECS)
+    assert not holder.is_alive() and not caller.is_alive() and released == [True]
+    operation = "pod.api" if call == "api" else "pod.token"
+    outcomes = [(r["operation"], r["outcome"], r["error"]) for r in sink.rows]
+    if disabled:
+        assert ended == {"refused": pods.NOT_ENABLED}
+        assert minted == [] and stub_gateway.seen == []
+        assert outcomes == [(operation, "denied", pods.NOT_ENABLED)]
+        return
+    assert minted == [POD]
+    assert outcomes == [(operation, "allowed", "")]
+    if call == "api":
+        assert ended["answer"].status == 200 and len(stub_gateway.seen) == 1
+    else:
+        assert ended["answer"].token == FIXTURE_TOKEN and stub_gateway.seen == []
 
 
 def test_a_manifest_that_does_not_declare_it_refuses_through_the_real_reading(
