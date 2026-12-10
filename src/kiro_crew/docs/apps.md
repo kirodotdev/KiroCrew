@@ -119,7 +119,9 @@ that needs it stops working.
 Rather than finding `gh` on your `PATH`, an app can have the gateway run a fixed list
 of `gh` commands for it with your `gh` login (`permissions.githubCli`). The trust
 prompt lists those commands, a command added in an update waits on the app's page
-until you approve it, and the app never sees the token.
+until you approve it, and the app never sees the token. An app that opens pull requests
+also lists the branches it owns (`branches factory/*`); it can then open, mark ready and
+re-request review only on pull requests from those branches in the same repository.
 
 ## Permissions and trust
 

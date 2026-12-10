@@ -2833,8 +2833,32 @@ def pull(ctx, owner, repo, number):
 
 | Method | Returns | Description |
 |---|---|---|
-| `run(args, *, timeout=45.0, input_text=None, pin_host="")` | `GithubCliResult` | Runs `gh <args>` (the words after `gh`, as a list). The argv must match one of your listed commands whole: the endpoint's shape, and every flag and value the catalog holds for it (each `--jq` filter is one of the catalog's own, `--input` is only `-`, a `-F` value never starts with `@`). `input_text` is stdin for a command that reads `--input -`, required there and refused elsewhere, at most 1 MiB. A `--hostname`, or `pin_host` for an argv without one, must be `github.com` or a GitHub Enterprise host the operator listed in `dashboard.github_hosts`; with neither, the call goes to `github.com`. `timeout` is cut to 600 seconds. Never raises: `refused` is `"not_declared"`, `"not_enabled"`, `"command_not_allowed"`, `"command_not_approved"`, `"host_not_allowed"` or `"invalid_arguments"` and then nothing runs; `error` is `"gh_unavailable"`, `"timeout"`, `"not_started"`, `"undecodable_output"` or `"audit_unavailable"`. Otherwise `returncode`, `stdout` and `stderr`, with every credential the Gateway recognizes replaced, and `command`, the id the argv matched. `ok` is true for exit 0 |
+| `run(args, *, timeout=45.0, input_text=None, pin_host="")` | `GithubCliResult` | Runs `gh <args>` (the words after `gh`, as a list). The argv must match one of your listed commands whole: the endpoint's shape, and every flag and value the catalog holds for it (each `--jq` filter is one of the catalog's own, `--input` is only `-`, a `-F` value never starts with `@`). `input_text` is stdin for a command that reads `--input -`, required there and refused elsewhere, at most 1 MiB. A `--hostname`, or `pin_host` for an argv without one, must be `github.com` or a GitHub Enterprise host the operator listed in `dashboard.github_hosts`; with neither, the call goes to `github.com`. `timeout` is cut to 600 seconds. Never raises: `refused` is `"not_declared"`, `"not_enabled"`, `"command_not_allowed"`, `"command_not_approved"`, `"host_not_allowed"`, `"invalid_arguments"`, or for a pull request write `"branch_prefix_missing"`, `"branch_not_owned"` or `"ownership_unverified"`, and then the command does not run; `error` is `"gh_unavailable"`, `"timeout"`, `"not_started"`, `"undecodable_output"` or `"audit_unavailable"`. Otherwise `returncode`, `stdout` and `stderr`, with every credential the Gateway recognizes replaced, and `command`, the id the argv matched. `ok` is true for exit 0 |
 | `commands()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled. Blocking |
+
+**Your own pull requests.** Three commands write a pull request and run only on your
+app's own: `POST repos/{owner}/{repo}/pulls` (open one; `draft` is allowed),
+`GRAPHQL mutation markPullRequestReadyForReview` and
+`POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`. Your manifest names the
+branches you own with one more `permissions.githubCli` entry, `branches <prefix>*` (for
+example `branches factory/*`: one to four lowercase segments of letters, digits, `_` and
+`-`, each ending in `/`, the first not `refs`, `heads` or `tags`). The owner sees it at the trust prompt with the commands, and an
+update that adds or changes it waits for the owner's approval like a command. The Gateway
+checks every call itself:
+
+- With no approved prefix, the three refuse with `refused` `"branch_prefix_missing"`.
+- An open's JSON body must name a `head` branch under the prefix in the same repository
+  (no `owner:branch` form) and a `base` branch outside it, both short names (never
+  `refs/heads/...`), carry only `title`, `body`, `head`, `base`, `draft` and
+  `maintainer_can_modify`, and name no key twice; otherwise `"branch_not_owned"`.
+- For mark ready and re-request review, the Gateway first reads the pull request itself
+  and refuses with `"branch_not_owned"` unless its head branch is under the prefix and its
+  head repository is the pull request's own repository, or with `"ownership_unverified"`
+  when that read fails. That read is recorded under the write's command id.
+
+A branch is under the prefix when it starts with it exactly (case counts) and is a plain
+ref name after it: no `..`, no empty or `.`-led segment, no `.lock` end. `commands()` lists
+the commands only, never the `branches` entry.
 
 Every call writes a Security Event Log row under your app naming the command id, never your
 arguments or input; a refusal is a denial. The Gateway uses its own trusted `gh`
@@ -3714,7 +3738,9 @@ else:
 | `holds(slot, name)` | `bool` | Whether grant *name* is still live on your own *slot* (level 37; test for it with `getattr`). `False` once a person took the grant off the slot, your app was disabled, or the TTL or the 24h ceiling ran out, so a grant someone took away is not one you mint again. It only reads: nothing is granted, slid or recorded. |
 
 *name* is 1-128 letters, digits, `_`, `.` or `-` (first a letter or digit); a malformed
-name or TTL raises `ValueError`. The grant only skips the approval prompt: governance
+name or TTL raises `ValueError`. A grant is one per *name*, not per slot: holding the same
+name on two slots shares one grant, and releasing it ends it on both, so give each worker
+slot its own name. The grant only skips the approval prompt: governance
 still checks every tool call, and every grant is audited. It ends when your app is
 disabled, uninstalled or loses trust, and the owner sees the permission at the trust
 prompt. An update that adds it keeps running without it until the owner approves it on

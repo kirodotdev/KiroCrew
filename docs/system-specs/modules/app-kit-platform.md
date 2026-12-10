@@ -14875,7 +14875,8 @@ their deletion, and from the two calls Code Review Sage's poster session ran thr
 shell (`DELETE
 repos/{owner}/{repo}/pulls/{number}/reviews/{id}` for its own stale pending review, and
 `POST repos/{owner}/{repo}/pulls/{number}/reviews` for the new one): 23 REST reads, 13 REST
-writes, four GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`. A command id
+writes, four GraphQL reads, two GraphQL mutations and `search prs --review-requested=@me`.
+Three pull request writes held to the app's own pull requests sit beside them (below). A command id
 is its shape (`GET repos/{owner}/{repo}/pulls/{number}`, `POST
 repos/{owner}/{repo}/issues/{number}/comments`, `GRAPHQL mutation
 enablePullRequestAutoMerge`), which is also what the trust prompt shows. `match(args,
@@ -14950,6 +14951,39 @@ when none matched) as the resource. An admitted call writes `run_gh`'s critical 
 row before the spawn and its outcome row after, both with that source and with the command
 id and the pinned host as the resource (`audit_source`, `audit_target`):
 never an argument value, a path, a query or the input.
+
+**The app's own pull requests.** `POST repos/{owner}/{repo}/pulls`, `GRAPHQL mutation
+markPullRequestReadyForReview` and `POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`
+write a pull request with the person's login, which reaches every repository it can write,
+so the owner's ruling holds them to the app's own pull requests, decided by the gateway and
+never by the app's word (`apps/github_cli_ownership.py`, `OWNED_PULL_COMMANDS`). The app
+names the branches it owns with one more `githubCli` entry, `branches <prefix>*`
+(`github_cli_commands.branch_prefix_of`: one to four lowercase segments of letters, digits,
+`_` and `-`, each ending in `/`, the first not `refs`, `heads` or `tags`, so a prefix never
+stands for a full ref name); `declared_commands` keeps it after the command ids when it
+is the only one, so it is a grant entry like a command, shown at the trust prompt and in the
+install summary, approved by an install and held when an update adds or changes it, while
+`commands()` lists commands only. `GithubCliSDK.run` calls `ownership_refusal` after the
+host check, with the approved prefix (`approved_branch_prefix`) and a reader that runs the
+gateway's own fixed read through `run_gh`, recorded as `<command id> ownership read
+host=<host>`. No approved prefix refuses (`branch_prefix_missing`). An open's stdin is read
+as JSON: an object whose keys are only `title`, `body`, `head`, `base`, `draft` and
+`maintainer_can_modify` (no `head_repo`, no `issue`), whose `head` is a branch under the
+prefix (no `owner:` form) and whose `base` is a branch that is not, both short names
+(`refs/...` refuses, since GitHub may resolve a full name to a branch the check never
+saw), and which repeats no key (Python keeps a repeated key's last value and another
+parser may keep its first; the gateway's read is parsed the same way) (`branch_not_owned`). Mark ready names one
+`-F pr=<node id>` and re-request review an endpoint `owner/repo/number`; the gateway reads
+that node (GraphQL `node(id:)`) or that pull request (REST, `--jq` cut to the head ref, head
+repository and base repository) and refuses unless the head repository equals the pull
+request's repository (and, for REST, the endpoint's), case-insensitively, and the head ref is
+under the prefix (`branch_not_owned`); a read that fails or does not parse is
+`ownership_unverified`. A ref is under the prefix when it starts with it exactly, names
+something after it and is a plain short name of `[A-Za-z0-9._/-]`, not `refs/`-led, with no
+`..`, no empty or `.`-led segment, no `.lock` segment end and no trailing `/` or `.`. A pull request's head
+ref and head repository do not change after it opens, so the read and the write agree.
+`PATCH repos/{owner}/{repo}/pulls/{number}` is not held this way yet (#50492). A later
+Crew API endpoint that writes pull requests for an app calls the same `ownership_refusal`.
 
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes
 in-process. A Shared Crew teammate who approves a held command, and one who installs an app
