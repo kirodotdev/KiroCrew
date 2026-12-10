@@ -48,29 +48,41 @@ export function useChatFileDrop(
   }, ESCAPE_PRIORITY.menu)
 
   useEffect(() => {
+    let enteredInThisStep = false
+    let enteredTimer: number | undefined
+    const onWindowDragEnter = () => {
+      enteredInThisStep = true
+      window.clearTimeout(enteredTimer)
+      enteredTimer = window.setTimeout(() => { enteredInThisStep = false }, 0)
+    }
     const onWindowBlur = () => reset()
     const onDragEnd = () => reset()
-    // A drop outside the pane can end the browser drag without delivering the
-    // matching dragleave events. Defer cleanup until React has dispatched any
+    // A drop anywhere ends the drag, including one on another target that
+    // stops propagation. Defer cleanup until React has dispatched any
     // pane-level drop handler registered through its delegated event system.
     const onWindowDrop = () => window.setTimeout(reset, 0)
     // An element removed from under the drag takes its dragleave with it, so
-    // the depth stays above zero after the drag ends. The browser sends no
-    // pointer events while a drag is in progress, so a pointer move with no
-    // button held means the drag is over.
-    const onPointerMove = (event: PointerEvent) => {
-      if (event.buttons !== 0) return
-      if (depthRef.current > 0 || suppressedRef.current) reset()
+    // the depth count cannot tell when the drag has gone. A dragleave with no
+    // related target means the drag left the window or was cancelled, unless
+    // a dragenter came first in the same step: a crossing inside the page
+    // dispatches the dragenter on the new element before the dragleave on the
+    // old one, and WebKit builds can send that dragleave with no related target.
+    const onWindowDragLeave = (event: DragEvent) => {
+      if (event.relatedTarget != null || enteredInThisStep) return
+      reset()
     }
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('dragend', onDragEnd, true)
-    window.addEventListener('drop', onWindowDrop)
-    window.addEventListener('pointermove', onPointerMove, true)
+    window.addEventListener('drop', onWindowDrop, true)
+    window.addEventListener('dragenter', onWindowDragEnter, true)
+    window.addEventListener('dragleave', onWindowDragLeave, true)
     return () => {
+      window.clearTimeout(enteredTimer)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('dragend', onDragEnd, true)
-      window.removeEventListener('drop', onWindowDrop)
-      window.removeEventListener('pointermove', onPointerMove, true)
+      window.removeEventListener('drop', onWindowDrop, true)
+      window.removeEventListener('dragenter', onWindowDragEnter, true)
+      window.removeEventListener('dragleave', onWindowDragLeave, true)
     }
   }, [reset])
 

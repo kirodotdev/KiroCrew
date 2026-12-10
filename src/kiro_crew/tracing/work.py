@@ -82,7 +82,7 @@ _cont_lock = threading.Lock()
 _MAX_CONT_ITEMS = 4096
 
 #: Report spans a board's next patrol turn answers, by conductor ledger key (bounded).
-_answerable: "OrderedDict[str, list[tuple[str, str]]]" = OrderedDict()
+_answerable: "OrderedDict[str, list[runs.SpanRef]]" = OrderedDict()
 _MAX_BOARDS = 4096
 #: Links one patrol turn takes at most: the newest reports win.
 MAX_ANSWERED_LINKS = 64
@@ -446,7 +446,7 @@ _ANSWERABLE = frozenset({"report", ACTION_UNDELIVERED})
 def _note_answerable(conductor: str, trace_id: str, span_id: str) -> None:
     with _cont_lock:
         pending = _answerable.setdefault(conductor, [])
-        pending.append((trace_id, span_id))
+        pending.append(runs.SpanRef(trace_id, span_id))
         del pending[:-MAX_ANSWERED_LINKS]
         _answerable.move_to_end(conductor)
         while len(_answerable) > _MAX_BOARDS:

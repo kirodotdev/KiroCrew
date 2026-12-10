@@ -297,6 +297,24 @@ class WeComRenderer(Renderer):
         self._reasoning.clear()  # the answer supersedes the reasoning preview
         await self._push(force=False)
 
+    async def retract_text(self) -> None:
+        """Drop the forming text, so the bubble's next frame carries the replay's.
+
+        A stream frame REPLACES its bubble, so the replay's first frame, or the
+        final one, takes the notices off screen, unless the bubble ages or is
+        sealed before then: the rotation freezes it as it stands. No frame is sent from here: the
+        per-minute quota is spent by ``_push`` and ``on_done``. The delivered
+        offsets go back to zero with the text they index, or a later rotation
+        would resume the replay's answer past text never sent. Only while the
+        answer started in this bubble: once a rotation carried part of it, that
+        part sits in a sealed bubble and stays.
+        """
+        if self._carried:
+            return
+        self._buf.clear()
+        self._reasoning.clear()
+        self._prev_sent_abs = self._sent_abs = 0
+
     async def on_thinking(self, text: str) -> None:
         """Surface reasoning in WeCom's own collapsed ``<think>`` block.
 

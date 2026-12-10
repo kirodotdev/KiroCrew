@@ -344,7 +344,17 @@ when there is one, is one the bridge would serve (`crew_oauth.bridge_serves_entr
 no credential header of its own). Elsewhere it says the server did not ask
 for a sign-in and that connecting again will not change that, with no link; like every
 Connect failure line it is the card's one feedback line, replaced by the next
-Connect. A server that reports a failure, or asks for sign-in
+Connect. The chat's Connect card (`connection.connect`) keeps the mint's `reason`
+in its poll evidence, fails with the code `mint_no_sign_in_request` for that
+reason (every other failed poll keeps `authorization_not_completed`), and reads the provider's status row to choose what it offers
+(`noSignInOutcome` in `website/src/cards/ConnectionNoSignInNotice.tsx`): the
+switch's line and link on a `crewSignInOffered` row; the line that connecting
+again changes nothing, with no Try again, where a press runs the same kiro-cli
+mint again or the mint refuses it; its own recorded text with no Try again where
+the provider left the feed or got connected (the card's state check refuses the
+press); no line and Try again while the read is pending; and its recorded text
+with Try again when the read failed or Crew's own sign-in now holds the provider.
+Every refresh frame re-reads that row while the card stays shown. A server that reports a failure, or asks for sign-in
 with no usable URL, ends `failed` with `reason=mint_server_failed`; a kiro-cli
 process that exits first ends `mint_process_gone`; a server that never reports
 ends `mint_timeouterror`. When a check has disproved the stored grant, each of
@@ -1219,8 +1229,12 @@ governed, audited agent path.
 pipx/venv install, use that environment's interpreter). `--min-exercised 1`
 reproduces the lane's gate; `--concurrency`/`--timeout` are in `--help`. Both
 `l0_probe` and `l1_smoke` send each request through the proxy
-`http_proxy.resolve_proxy` picks for its URL (HTTPS, then HTTP, honouring the
-host's bypass list), so a probe behind a corporate proxy reaches the provider.
+`http_proxy.resolve_proxy` picks for its URL (the environment's HTTPS, HTTP or
+ALL entry, else the OS settings when no proxy variable is set, honouring the
+host's bypass list; a lone `NO_PROXY` keeps the probe direct), so a probe
+behind a corporate proxy reaches the provider. A configured route whose scheme
+is not HTTP or HTTPS raises a credential-redacted `ProxyUnavailable`; neither
+probe silently connects around it.
 
 ## The registry roster
 

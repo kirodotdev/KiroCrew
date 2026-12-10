@@ -52,6 +52,7 @@ export const FIELD_LABELS: Record<string, () => string> = {
   hook_command: () => i18nT('components.changeCards.field_hook_command'),
   hook_does: () => i18nT('components.changeCards.field_hook_does'),
   hook_effect: () => i18nT('components.changeCards.field_hook_effect'),
+  hook_block_message: () => i18nT('components.changeCards.field_hook_block_message'),
 }
 
 /** The import rows whose text the crewmate reads every turn: shown whole, line breaks kept. */

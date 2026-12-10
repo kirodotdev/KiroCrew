@@ -55,20 +55,20 @@ function importsOf(file: string): string[] {
 
 describe('SecurityPanel owners', () => {
   it('are the files the panel is made of', () => {
-    expect(OWNERS).toEqual([
-      'SecurityPanelApprovals.tsx',
-      'SecurityPanelBodyFields.tsx',
-      'SecurityPanelConfigPending.tsx',
-      'SecurityPanelDeniedCommands.tsx',
-      'SecurityPanelGovernance.tsx',
-      'SecurityPanelLayers.tsx',
-      'SecurityPanelPosture.tsx',
-      'SecurityPanelRedaction.tsx',
-      'SecurityPanelSafetySwitches.tsx',
-      'SecurityPanelSshAgent.tsx',
-      'SecurityPanelTailnet.tsx',
-      'SecurityPanelTrust.tsx',
-    ])
+    // Every owner on disk is part of the panel: reached from the facade through
+    // the facade's and the owners' own imports, so none is dead or stray.
+    expect(OWNERS.length).toBeGreaterThan(0)
+    const owners = new Set(OWNERS.map((f) => stem(join(DIR, f))))
+    const reached = new Set<string>()
+    const queue = importsOf(join(DIR, 'SecurityPanel.tsx'))
+    while (queue.length) {
+      const t = queue.shift() as string
+      if (!owners.has(t) || reached.has(t)) continue
+      reached.add(t)
+      const file = OWNERS.find((f) => stem(join(DIR, f)) === t) as string
+      queue.push(...importsOf(join(DIR, file)))
+    }
+    expect([...owners].filter((t) => !reached.has(t))).toEqual([])
   })
 
   it('include every sibling the facade imports under its name', () => {

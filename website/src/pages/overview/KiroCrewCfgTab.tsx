@@ -49,7 +49,8 @@ interface KiroCrewCfg {
   agent: { default_agent: string; provider: string; model: string; approval_mode: string; sandbox: string; subagent_max_turns?: number; max_subagents?: number; subagent_auto_max?: number; tool_search?: boolean; max_channels: number; max_channel_agents: number }
   session: { timeout_secs: number; pool_size: number; pool_agent: string; pool_ttl_secs: number }
   memory: { embedding_provider: string }
-  auto_update: boolean
+  /** Absent reads as on, as the backend's default. */
+  overnight_update?: boolean
 }
 
 function Tag({ children, active }: { children: React.ReactNode; active?: boolean }) {
@@ -260,7 +261,14 @@ export default function KiroCrewCfgTab() {
 
   const patchMut = useMutation({
     mutationFn: ({ path, value }: { path: string; value: unknown }) => api.patchConfig(path, value),
-    onSuccess: (updated) => { queryClient.setQueryData(['kirocrewConfig'], updated) },
+    onSuccess: (updated, { path, value }) => {
+      queryClient.setQueryData(['kirocrewConfig'], updated)
+      // The desktop app keeps a copy of this switch for its quit-time install,
+      // so it is told now, as the About switch tells it (useGatewayAutoUpdate).
+      if (path === 'overnight_update' && typeof value === 'boolean') {
+        void window.updateAPI?.setAutoDownload?.(value)?.catch(() => {})
+      }
+    },
     onError: (e: Error) => {
       setSaveErr(e.message)
       setTimeout(() => setSaveErr(''), 4000)
@@ -499,7 +507,7 @@ export default function KiroCrewCfgTab() {
           <CfgSelect key={`sandbox-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.sandbox')} path="agent.sandbox" value={cfg.agent.sandbox} options={['auto', 'strict', 'off']} hint={i18nT('pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change')} onSave={save} />
           </div>
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.embedding_provider')}</span><span className="text-text font-mono text-[13px]">{cfg.memory.embedding_provider}</span></div>
-          <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.auto_update')} path="auto_update" value={cfg.auto_update} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />
+          <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? true} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />
           <CfgToggle key={`toolsearch-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.mcp_tool_search')} path="agent.tool_search" value={cfg.agent.tool_search ?? true} hint={i18nT('pages.overview.kiroCrewCfgTab.enable_dynamic_mcp_tool_discovery_via_kiro_cli_t')} onSave={save} />
           <div className={readonlyCls}><span className="text-muted">{i18nT('pages.overview.kiroCrewCfgTab.max_channels')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.max_channels}</span></div>
           <div className={readonlyCls}><span className="text-muted">{i18nT('pages.overview.kiroCrewCfgTab.max_channel_agents')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.max_channel_agents}</span></div>

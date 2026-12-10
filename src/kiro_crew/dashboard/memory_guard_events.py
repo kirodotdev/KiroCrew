@@ -15,7 +15,7 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import session_memory_guard
+from kiro_crew import session_memory_guard, session_memory_guard_oom
 from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
 from kiro_crew.messaging.link import is_channel_session_key
 
@@ -33,6 +33,9 @@ def wire_memory_guard(self: DashboardState) -> None:
         notifier.memory_guard = lambda status, psi, trigger: session_memory_guard.request(
             sessions, status, psi, trigger
         )
+        notifier.kernel_oom = lambda kills, unnamed: session_memory_guard_oom.request(
+            sessions, kills, unnamed
+        )
 
     tasks: set[asyncio.Task[Any]] = set()
 
@@ -47,7 +50,9 @@ def wire_memory_guard(self: DashboardState) -> None:
         except Exception:
             logger.exception("Failed to deliver memory-guard notice to channel chat %s", key)
 
-    def _on_memory_guard_stop(key: str, message: str, summary: str | None) -> None:
+    def _on_memory_guard_stop(
+        key: str, message: str, summary: str | None, item_id: str | None = None
+    ) -> None:
         from kiro_crew import session_ledger
         from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
@@ -75,6 +80,19 @@ def wire_memory_guard(self: DashboardState) -> None:
             return
         from kiro_crew.dashboard.memory_guard_report import record_guard_report
 
-        _spawn(record_guard_report(self, session_ledger.ledger_key(slot_key or key), summary))
+        _spawn(
+            record_guard_report(
+                self, session_ledger.ledger_key(slot_key or key), summary, expect_item=item_id
+            )
+        )
+
+    def _binding(key: str) -> str | None:
+        """The item *key* is bound to now, or None. BLOCKING: one file read."""
+        from kiro_crew import session_ledger
+        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+        from kiro_crew.dashboard.memory_guard_report import bound_item
+
+        return bound_item(session_ledger.ledger_key(dashboard_slot_key(key) or key))
 
     sessions.on_memory_guard_stop = _on_memory_guard_stop
+    sessions.memory_guard_binding = _binding

@@ -71,7 +71,9 @@ def _wire_hold_settlement(orch, slot, mgr):
     settled: list[list[str]] = []
 
     async def _record_settle(deliveries):
-        settled.append([delivery.agent_id for delivery in deliveries])
+        # A held stopped or failed member rides for the give-up notice only, and
+        # the manager's settle skips it (``_settle_owed_reports``).
+        settled.append([delivery.agent_id for delivery in deliveries if not delivery.notice_only])
 
     mgr.settle_queued_delivery = MagicMock(side_effect=_record_settle)
     orch.dashboard_state.subagents = mgr

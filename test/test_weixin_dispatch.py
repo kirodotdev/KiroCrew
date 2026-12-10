@@ -1155,6 +1155,35 @@ def test_weixin_help_lists_no_link_command():
     assert "/link" not in build_help()
 
 
+def test_a_failed_dashboard_link_is_audited_and_sends_no_link(tmp_path, monkeypatch):
+    import kiro_crew.dashboard.token_auth as token_auth
+    import kiro_crew.weixin.transport_dispatch as td
+
+    provider = FakeProvider()
+    d, client, _sessions = _make(tmp_path, provider=provider)
+    d.transport = WeixinTransport(
+        client, account_id="acct1", ctx_store=d.ctx_store, allowed_user_ids=["userA"]
+    )
+
+    def no_secret(*_a, **_kw):
+        raise OSError("token secret unreadable")
+
+    audited: list[dict] = []
+    recorder = SimpleNamespace(log_api_access=lambda **kw: audited.append(kw))
+    monkeypatch.setattr(token_auth, "generate_token", no_secret)
+    # raising=False: with the command's code reverted (prove.py) there is no
+    # ``sel`` here, and the assertion below, not this patch, must catch that.
+    monkeypatch.setattr(td, "sel", lambda: recorder, raising=False)
+
+    asyncio.run(d.handle_message(_msg("/dashboard")))
+
+    assert [(a["operation"], a["outcome"]) for a in audited] == [
+        ("weixin.dashboard_token", "error")
+    ]
+    assert "?token=" not in client.sent[-1]["text"]
+    assert provider.prompts == [], "a command must not spend a turn"
+
+
 def test_help_replies_with_the_card_and_runs_no_turn(tmp_path):
     provider = FakeProvider()
     d, client, sessions = _make(tmp_path, provider=provider)

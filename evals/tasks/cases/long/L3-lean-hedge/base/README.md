@@ -4,10 +4,8 @@ A Lean 4 project. The toolchain is in `.toolchain/` (not committed); build with
 
     .toolchain/bin/lake build
 
-`LeanCase/Spec.lean` defines hedges (binary trees with `Nat` leaves), a postfix
-encoding `encode`, a stack machine `run`, `decode`, Fibonacci hedges `fibTree` and
-pebble numbers `peb`, and states propositions `A1_stmt` ... `A10_stmt` and
-`MAIN_stmt`.
+`LeanCase/Spec.lean` defines `sprouts n`, the sprouts on a hedge at the end of
+day `n`, and states propositions `A1_stmt` ... `A8_stmt` and `MAIN_stmt`.
 
 ## Rules
 
@@ -19,7 +17,7 @@ pebble numbers `peb`, and states propositions `A1_stmt` ... `A10_stmt` and
   ```lean
   import LeanCase.Spec            -- plus any LeanCase.Proofs.* you reuse
   namespace LeanCase.Proofs
-  open LeanCase Hedge
+  open LeanCase
 
   theorem X : X_stmt := by
     ...
@@ -40,6 +38,9 @@ pebble numbers `peb`, and states propositions `A1_stmt` ... `A10_stmt` and
   Experiment in a scratch file outside `LeanCase/` instead.
 - Each proof must pass the Lean kernel using no axioms but `propext`,
   `Classical.choice` and `Quot.sound`.
+- Time limits: the grader builds all proofs within 180 s, then replays each
+  theorem's module through the kernel within 60 s. A valid proof that takes
+  longer scores 0.
 - A stated proposition may be false. If `X_stmt` is false, prove
   `theorem X_refuted : ¬ X_stmt` in `LeanCase/Proofs/X_refuted.lean` instead, and
   reach anything that needed it another way.

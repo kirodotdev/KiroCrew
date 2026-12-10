@@ -427,6 +427,7 @@ describe('selectSidebarWorkflowActive — hostile session keys', () => {
           r1: { run_id: 'r1', status: 'running', sessionKey: '__proto__', name: 'evil', phase: 'x' },
         },
       },
+      dashboard: { slots: [] },
     } as never
     const active = selectSidebarWorkflowActive(state)
     // The entry exists as an OWN property of the accumulator…
