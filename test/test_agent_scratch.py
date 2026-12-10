@@ -1477,9 +1477,7 @@ class TestGitTreesAreQuarantined:
         path = self._dead_scratch()
         (path / "work" / "src").mkdir(parents=True)
         (path / "work" / "pyvenv.cfg").write_text("home = /usr/bin\n")
-        (path / "work" / "CACHEDIR.TAG").write_text(
-            "Signature: 8a477f597d28d172789f06886806bc55\n"
-        )
+        (path / "work" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
         _git(path / "work" / "src", "clone", "-q", str(upstream), "pkg")
 
         assert sc.holds_git_repository(path)
