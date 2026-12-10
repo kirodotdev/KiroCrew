@@ -3312,7 +3312,22 @@ is about 1.3 MB of JSON and 0.3 MB gzipped, so a whole 23,015-memory store is
 width is read again only when its files change.
 The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own
-group above a vertical +/− group, with a gap between them. A failed node, search or box read shows an error with Retry, never
+group above a vertical +/− group, with a gap between them. That fit view (the
+overview's bounds in the frame, whatever kind pill is on) is the farthest the camera
+rests (`memoryGraph/zoomFloor.ts`): − and its key stop on it, and − is drawn disabled
+there (`aria-disabled`, so it keeps focus); any flight that would end further out
+(a step, a search's fit) ends on it. A pinch or Ctrl/Cmd + wheel may pull past it
+against growing resistance (`stretchK`: in log zoom the overshoot is
+`ln(1/0.7) * (1 - e^(-input / ln(1/0.7)))`, so the first step moves at the input's
+pace and the graph never shows below 70% of its fit size), and when the hand lets go
+(the last finger or a pan drag lifts, or 200 ms pass with no wheel event, a zoom or a
+pan) the camera flies back over the usual 250 ms ease-out to exactly the fit view,
+never while a hand still holds the view; a new pinch, wheel or drag during that flight
+takes the camera at once, and its own release flies back again. A release, a resize or
+a new overview never stops a camera move already under way: that move's target is
+already held at the fit view or closer. Under reduced motion there is no stretch: a zoom out
+stops on the fit view. A resize, a rotation or a new overview that leaves the view at
+rest past the new fit view jumps to it. A failed node, search or box read shows an error with Retry, never
 an empty result, and Refresh reads the overview, the nodes in view and the search
 again. A change made in the detail panel reads no whole picture: a forget takes
 the dot out at once, and any other change reads the memory's own row again at its
