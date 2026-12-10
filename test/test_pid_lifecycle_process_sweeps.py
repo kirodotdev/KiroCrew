@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from non_utf8_comm import BAD_COMM, write_stat
+from own_thread_patch_helpers import patch_on_this_thread
 from pid_lifecycle_helpers import (  # noqa: F401 -- fixtures are requested by name
     _POSIX_ONLY,
     pid_file_fixture,
@@ -49,10 +50,10 @@ class TestKillOrphanMcps:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=500),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=500),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"python3\x00kirocrew_sandbox_x.py"),
         ):
@@ -67,10 +68,10 @@ class TestKillOrphanMcps:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=1000),
-            patch("os.kill") as mock_kill,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=1000),
+            patch_on_this_thread("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"python3\x00kirocrew_sandbox_x.py"),
         ):
@@ -132,12 +133,12 @@ class TestKillOrphanMcps:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"/usr/bin/bash\x00script.sh"),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
         ):
             mock_sys.platform = "linux"
             killed = kill_orphan_mcps([800])
@@ -163,10 +164,10 @@ class TestKillOrphanMcps:
             return b"python3 /tmp/kirocrew_sandbox_x.py"
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", side_effect=lambda p: p),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", side_effect=lambda p: p),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch("subprocess.check_output", side_effect=mock_check_output),
         ):
@@ -526,10 +527,10 @@ class TestMarkedLauncherSweepIntegration:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=720),
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=720),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"npx\x00@playwright/mcp\x00--headless"),
             patch("kiro_crew.session_pid._env_has_kirocrew_marker", return_value=True),
@@ -549,11 +550,11 @@ class TestMarkedLauncherSweepIntegration:
         from kiro_crew.session_pid import kill_orphan_mcps
 
         with (
-            patch("os.getpgrp", return_value=1000),
-            patch("os.getpgid", return_value=730),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
-            patch("os.getpid", return_value=1),
+            patch_on_this_thread("os.getpgrp", return_value=1000),
+            patch_on_this_thread("os.getpgid", return_value=730),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpid", return_value=1),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch.object(Path, "read_bytes", return_value=b"npx\x00@playwright/mcp\x00--headless"),
             patch("kiro_crew.session_pid._env_has_kirocrew_marker", return_value=False),

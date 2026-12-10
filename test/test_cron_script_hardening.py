@@ -17,6 +17,7 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
     _cron_caller_is_named,
     _crons_dir_tracks_patched_home,
 )
+from own_thread_patch_helpers import patch_on_this_thread
 from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat as pc
@@ -638,7 +639,7 @@ class TestKillBroadcastGuard:
 
         proc = MagicMock()  # bare mock pid — the original footgun
         with (
-            patch("os.killpg", create=True) as mock_killpg,
+            patch_on_this_thread("os.killpg", create=True) as mock_killpg,
             patch(
                 # Windows: _kill_proc_group reaps via taskkill before the
                 # single-process fallback. Stub it so the test never shells out.
@@ -660,7 +661,10 @@ class TestKillBroadcastGuard:
 
         from kiro_crew import platform_compat
 
-        with patch("os.killpg") as mock_killpg, patch("os.kill") as mock_kill:
+        with (
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
+        ):
             with _pytest.raises(ValueError):
                 platform_compat.kill_process_tree(MagicMock(), platform_compat.SIGKILL)
         mock_killpg.assert_not_called()
@@ -676,9 +680,9 @@ class TestKillBroadcastGuard:
 
         target = 2**22 + 31337
         with (
-            patch("os.getpgid", return_value=1),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpgid", return_value=1),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
         ):
             assert platform_compat.kill_process_tree(target, platform_compat.SIGKILL) is True
         mock_killpg.assert_not_called()
