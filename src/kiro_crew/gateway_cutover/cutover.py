@@ -574,25 +574,19 @@ async def _make_live_inner(
     # staged either way, and when we cannot bounce the gateway ourselves we hand
     # the operator the one command that finishes it. Refusing here instead would
     # make the whole feature unreachable on the most common Linux install.
-    svc = service._gateway_backend()
-    unit_status = await service._live_user_unit_status()
-    can_restart = svc is not None and unit_status == "ok"
-    # LAST RESORT (strictly systemd > launchd > foreground): when no manager is
-    # drivable at all, a detached `kirocrew restart` can still finish the
-    # cutover (see backends.ForegroundBackend). Probed ONCE per request,
-    # mirroring can_restart, so the plan and the act cannot disagree. Only the
-    # FOREGROUND_ELIGIBLE codes qualify — a mis-set-up manager keeps its named
-    # remedy instead of being bounced behind its back.
-    foreground: "backends.ForegroundBackend | None" = None
+    from kiro_crew import gateway_service_facts
+
+    # Strictly systemd > launchd > foreground, the foreground restart only as the
+    # LAST RESORT (``gateway_service_facts.restart_check``). Probed ONCE per request,
+    # so the plan and the act cannot disagree; the pointer read reports the same check.
+    check = await gateway_service_facts.restart_check()
+    svc = check.backend
+    unit_status = check.status
+    can_restart = svc is not None
+    foreground = check.foreground
     # The desktop app runs the gateway: the CLI refuses to restart it until the
     # app has quit, so the staged notice must say so.
-    desktop_app = False
-    if not can_restart and service._foreground_eligible(unit_status):
-        fg = service._foreground_backend()
-        fg_status = None if fg is None else await fg.status()
-        if fg_status == backends.STATUS_OK:
-            foreground = fg
-        desktop_app = fg_status == backends.STATUS_DESKTOP_SUPERVISED
+    desktop_app = check.desktop_app
 
     live = await _live_worktree_path()
     same_as_running = live is not None and await _off(

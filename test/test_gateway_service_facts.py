@@ -3,9 +3,9 @@
 Each field on each manager branch: a systemd user unit, a launchd agent, a gateway no
 manager owns that the foreground restart drives, a Windows host (where nothing here
 drives a gateway that a scheduled task starts), and a host with no manager at all.
-Every branch runs the real backends over a recorded ``run_tool``. The restart verdict
-is the cutover's own check, so a running agent whose definition the cutover refuses
-answers manual. The answer carries facts only: a start identity that is not a plain
+Every branch runs the real backends over a recorded ``run_tool``. The verdict is
+``restart_check``, the check the cutover acts on, so a running agent whose definition
+the cutover refuses answers manual, and a gateway the desktop app runs says to quit it. The answer carries facts only: a start identity that is not a plain
 number is dropped, so a token a probe printed never reaches it, no path is in it, and
 the restart command is the generic one. One read is reused, and shared while in flight.
 """
@@ -119,7 +119,9 @@ def _launchd_agent(
     monkeypatch.setattr(backends, "loaded_restart_contract_current", lambda _out: True)
 
 
-def _foreground(tmp_path: Path, *, confined: str | None = None) -> backends.ForegroundBackend:
+def _foreground(
+    tmp_path: Path, *, confined: str | None = None, desktop_app: bool = False
+) -> backends.ForegroundBackend:
     """A real foreground backend over one live run-marker whose launcher is ``kirocrew``."""
     launcher = tmp_path / "bin" / "kirocrew"
     launcher.parent.mkdir()
@@ -136,7 +138,7 @@ def _foreground(tmp_path: Path, *, confined: str | None = None) -> backends.Fore
         pid_exists=lambda pid: pid == PID,
         spawn=spawn,
         confinement=lambda: confined,
-        desktop_supervised=lambda port: False,
+        desktop_supervised=lambda port: desktop_app,
     )
 
 
@@ -277,6 +279,20 @@ async def test_a_confined_foreground_restart_is_manual_and_keeps_the_pid(
     assert (answer["manager"], answer["active"], answer["start_id"]) == (None, False, str(PID))
     assert answer["reason"] == plan._make_live_status_error("no_systemd")
     assert "confined" not in answer["reason"]
+
+
+@_POSIX_ONLY
+@pytest.mark.asyncio
+async def test_a_gateway_the_desktop_app_runs_says_to_quit_the_app(monkeypatch, tmp_path) -> None:
+    """The CLI's restart refuses that gateway while the app runs, so the remedy is the app."""
+    foreground = _foreground(tmp_path, desktop_app=True)
+    _host(monkeypatch, "linux", _Tools(), tools_present=(), foreground=foreground)
+    check = await facts_mod.restart_check()
+    assert (check.manager, check.desktop_app) == (None, True)
+    answer = await facts_mod.facts()
+    assert (answer["manager"], answer["active"], answer["start_id"]) == (None, False, str(PID))
+    assert answer["reason"] == facts_mod._DESKTOP_APP_REASON
+    assert "quit the app" in answer["reason"]
 
 
 @_POSIX_ONLY

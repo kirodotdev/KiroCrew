@@ -15734,7 +15734,10 @@ at the standard tier, the process tree killed on a timeout or a cancel); `leases
 removal-lease and checkout-start registries; `service` which checkout and unit the gateway runs as, its
 probes and the drop-in; `plan` the dry-run plan, the operator's text and the undo
 binding; `target` the target check; `cutover` the single-flight cutover (its restart a
-step of it), the committed latch, staged cancel, undo and the pointer state. The systemd,
+step of it), the committed latch, staged cancel, undo and the pointer state. The restart
+check the cutover asks once per request (systemd > launchd > foreground) is
+`gateway_service_facts.restart_check`, which also builds the pointer read's service
+facts; like `apps/checkout_start_sdk.py` it sits outside the package. The systemd,
 launchd and foreground restart backends it drives are `service/gateway_backends.py`,
 beside the installer that writes their units. The pointer stays hidden from every
 sandboxed process, as before: a process that is not the
@@ -15762,26 +15765,27 @@ app's namespace, so the trust prompt lists them in its host-path box at install,
 and update (§ 33, "The trust prompt names the host paths").
 
 **The service facts** (level 78). The pointer read answers the gateway as a service
-under `service`, built by `gateway_service_facts.facts`, which reads the cutover's own
-modules and sits outside their package:
+under `service`, built by `gateway_service_facts.facts` from `restart_check`, the check
+the cutover acts on:
 
 | Field | Value |
 |---|---|
 | `manager` | `"systemd"`, `"launchd"` or `"foreground"`, the `kind` of the backend a restart from the gateway runs through while one is automatic; `null` otherwise |
-| `active` | Whether a restart from the gateway is automatic, by the cutover's own check (`cutover._make_live_inner`): the live service's status (`service._live_user_unit_status`) is `ok`, or else that status allows the foreground last resort (`service._foreground_eligible`) and the foreground backend's `status()` is `ok`. A running agent or unit is not enough: a launchd agent whose definition lacks the restart contract runs, and still answers `false` with that remedy |
+| `active` | Whether a restart from the gateway is automatic, by `restart_check`: the live service's status (`service._live_user_unit_status`) is `ok`, or else that status allows the foreground last resort (`service._foreground_eligible`) and the foreground backend's `status()` is `ok`. A running agent or unit is not enough: a launchd agent whose definition lacks the restart contract runs, and still answers `false` with that remedy. The liveness probe the built-in copy's Restart reads (`service._gateway_service_active`) answers whether the gateway runs as a service, a different question |
 | `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`. Reported whether or not the restart is automatic, so a page can watch a manual one land |
-| `reason` | Why a restart is manual, in the cutover's own remedy text for the status it found (`plan._make_live_status_error`), or a generic sentence when the service manager could not be asked; `null` while a restart is automatic |
+| `reason` | Why a restart is manual: the cutover's own remedy text for the status the check found (`plan._make_live_status_error`); while the desktop app supervises the gateway, to quit the app first, as the cutover's staged notice says, because the CLI's restart refuses that gateway; or a generic sentence when the service manager could not be asked. `null` while a restart is automatic |
 | `manual_restart_command` | `"kirocrew restart"` (`plan._manual_restart_command`), the generic command, which names no file |
 
-Each check spawns the service manager and a page polls the pointer, so one verdict is
-reused for `service._GATEWAY_SERVICE_TTL` (30 seconds) with one read in flight, and the
-start identity is the health route's 2-second read; `?fresh=1` skips the pointer caches
-only. A read that raises answers `active: false` with the generic reason, is not kept,
-and the pointer still answers. The answer carries no secret and no path: a start
-identity that is not at most 20 ASCII digits is dropped, so no probe output but a number
-reaches it, and the reason names only a unit or a launchd label. Windows has no backend
-a restart from the gateway drives (`gateway_backends.backend` answers `None` there, and
-the foreground restart is POSIX-only), so a Windows gateway, one a scheduled task starts
+The cutover asks the check uncached, right before it acts. Each check spawns the service
+manager and a page polls the pointer, so `facts` reuses one verdict for
+`service._GATEWAY_SERVICE_TTL` (30 seconds) with one read in flight, and the start
+identity is the health route's 2-second read; `?fresh=1` skips the pointer caches only.
+A read that raises answers `active: false` with the generic reason, is not kept, and the
+pointer still answers. The answer carries no secret and no path: a start identity that
+is not at most 20 ASCII digits is dropped, so no probe output but a number reaches it,
+and the reason names only a unit or a launchd label. Windows has no backend a restart
+from the gateway drives (`gateway_backends.backend` answers `None` there, and the
+foreground restart is POSIX-only), so a Windows gateway, one a scheduled task starts
 included, answers `manager: null`, `active: false` and the `no_systemd` reason. The
 route keeps its exact-entry gate, action, tier and `read` row, and the field adds no
 permission. It is for an app's page: no agent tool or verb answers it.
@@ -15789,9 +15793,10 @@ permission. It is for an app's page: no agent tool or verb answers it.
 field, so a pin whose app reads `service` names level 78 itself (`--min-sdk-level`); on
 an older host the key is missing. Pinned by `test/test_gateway_service_facts.py` (each
 field on each manager branch over the real backends, a running agent the cutover would
-not bounce, one read reused and shared, a number-only start identity with a planted
-token, no path in the answer) and `test/test_gateway_cutover_routes.py` (the old keys
-unchanged, the action and tier, one `read` row, no facts for a refused caller).
+not bounce, a gateway the desktop app runs, one read reused and shared, a number-only
+start identity with a planted token, no path in the answer) and
+`test/test_gateway_cutover_routes.py` (the old keys unchanged, the action and tier, one
+`read` row, no facts for a refused caller).
 
 **The target check** (`target.verify_cutover_target`) is the gateway's, never the
 app's. The path is a SELECTOR: the gateway's own git and its own open of the directory
@@ -15970,7 +15975,7 @@ and that it takes no caller's check. Dev Fleet's cutover tests run `make_live` i
 the target check answered from the fleet's discovery stubs
 (`dev_fleet_app_helpers._cutover_targets_the_fleet`).
 
-Writers: `gateway_cutover/`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
+Writers: `gateway_cutover/`, `gateway_service_facts.py`, `service/gateway_backends.py`, `dashboard/handlers/gateway_cutover.py`,
 `dashboard/route_access.py`, `shared_crew/teammate_access.py`,
 `apps/core_route_grants.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`,
 `apps/checkout_start_sdk.py` and `apps/context.py` (`ctx.checkout_start_reservation`),

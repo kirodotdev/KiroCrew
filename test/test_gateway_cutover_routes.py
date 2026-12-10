@@ -360,9 +360,10 @@ async def test_the_service_facts_drop_a_start_identity_that_is_no_number(
             return_value=cutover.PointerState(live=None, staged=None, staged_cancel_available=False)
         ),
     )
-    monkeypatch.setattr(
-        gateway_service_facts, "_restart_verdict", AsyncMock(return_value=(True, "systemd", "ok"))
+    check = gateway_service_facts.RestartCheck(
+        backend=SimpleNamespace(kind="systemd"), status="ok", foreground=None, desktop_app=False
     )
+    monkeypatch.setattr(gateway_service_facts, "restart_check", AsyncMock(return_value=check))
     monkeypatch.setattr(service, "_cached_gateway_start_id", AsyncMock(return_value=planted))
     status, body = await _call("app", "GET", POINTER)
     assert status == 200
