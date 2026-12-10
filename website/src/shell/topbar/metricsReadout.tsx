@@ -124,9 +124,9 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   const metricsCardId = 'topbar-metrics-card'
   const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
   // A failing query that never produced a frame refetches through `pending`,
-  // which clears `isError` for the length of each retry: the readout and the
-  // failure notice would blink on every poll, and the desktop bar re-collapse
-  // with them. The last settled result is still the failure until a frame lands.
+  // which clears `isError` for the length of each retry: the card's
+  // failed-update line would blink on every poll. The last settled result is
+  // still the failure until a frame lands.
   const sysMetricsError = isError || (!sysMetrics && errorUpdatedAt > sysMetricsUpdatedAt)
   // Tick every 10s while widget is open so `sysMetricsStale` re-evaluates even when the query stops refetching (backgrounded tab, network drop).
   const [, setStaleTick] = useState(0)
@@ -378,9 +378,8 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
   if (!metricsCardAnchor) return null
   return <OverlayPortal>{
     // One card, two ways in: a click pins it as a dialog (the narrow band),
-    // and a hover previews it over any desktop form of the control. A clean
-    // hover preview is a tooltip; a stale-fetch hand-off is interactive, so
-    // that hover form is a non-modal dialog without moving focus into it.
+    // and a hover previews it over any desktop form of the control as a
+    // tooltip, since it holds nothing to press.
     <div
       ref={metricsPopoverRef}
       id={metricsCardId}
