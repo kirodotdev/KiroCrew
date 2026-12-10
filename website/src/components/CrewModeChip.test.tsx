@@ -266,8 +266,7 @@ describe('CrewModeWelcome', () => {
   })
 
   it('plays for a different chat', () => {
-    // Keys of its own: the played-once memory is module state, so sharing a key with
-    // the test above would make the outcome depend on the order they run in.
+    // Two keys, so this test shows a second chat still plays after the first did.
     render(<CrewModeWelcome chatKey="chat-different-a" />).unmount()
     render(<CrewModeWelcome chatKey="chat-different-b" />)
     expect(screen.getByTestId('crew-mode-welcome')).toHaveAttribute('data-motion', 'playing')

@@ -21,6 +21,7 @@ import { blockedLinkFor, type BlockedLink } from './blockedLinkRecords'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../hooks/useNearViewport'
 import { sliceCodePoints } from '../utils/codePoints'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // Upper bound on the text a single widget action may pre-fill into the
 // composer. A malicious LLM-emitted <script> can postMessage
@@ -90,6 +91,13 @@ export function staggeredBuildWait(baseWait: number, slot: number): number {
 const NO_FRAMES: ReadonlyArray<RefObject<HTMLIFrameElement | null>> = []
 let jumpBuildSlot = 0
 let jumpBuildResetAt = 0
+/** Test seam: no scroll jump seen and no build slot taken, as at load. */
+function __resetWidgetBuildTimingForTests(): void {
+  lastProgrammaticScrollAt = 0
+  jumpBuildSlot = 0
+  jumpBuildResetAt = 0
+}
+registerModuleStateReset(__resetWidgetBuildTimingForTests)
 
 
 interface WidgetFrameProps {

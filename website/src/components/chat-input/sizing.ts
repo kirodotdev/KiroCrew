@@ -6,6 +6,7 @@ import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import { useKeyboardLift } from '../../hooks/useKeyboardLift'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../../utils/panelSlide'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /* The composer's height: the content-driven autosize (measured on an
    off-screen twin), the persisted drag-to-resize preference, and the strips
@@ -44,6 +45,13 @@ function effectiveVh(): number {
 const TWIN_OFFSCREEN_PX = '-99999px'
 
 let measureTwin: HTMLTextAreaElement | null = null
+
+/** Test seam: the next measure builds its twin again, as at load. */
+function __resetMeasureTwinForTests(): void {
+  measureTwin?.remove()
+  measureTwin = null
+}
+registerModuleStateReset(__resetMeasureTwinForTests)
 
 /** Content height of `el`'s value, measured without mutating `el`. */
 function measuredContentHeight(el: HTMLTextAreaElement): number {
