@@ -17,7 +17,8 @@ superseded-by: []
 **Status:** accepted 2026-12-08 by bolichen97 on #48612. Phase 1 (KAS) is merged into
 main in #48888 (`0c4d8fb8a0`). Phase 2 is being built in two pull requests: Claude and
 Codex first, then Pi. The whole-array withholds found on Claude while planning Phase 2
-(D20, D21) are tracked in [#50268](https://github.com/kirodotdev/KiroCrew/issues/50268). It answers
+(D20, D21) are recorded by their own change, for
+[#50268](https://github.com/kirodotdev/KiroCrew/issues/50268). It answers
 [#48504](https://github.com/kirodotdev/KiroCrew/issues/48504). Every claim was checked at `origin/main` `c6372abb8e`;
 citations name a file and a symbol.
 
@@ -88,8 +89,8 @@ the worker's own chat, which the bot does not read.
 | D17 | dedicated client | `acp/client_mcp_array.py` `_pooled_mcp_servers` | A stub reserved for a name is missing at final assembly | — | No |
 | D18 | Pi | `client_mcp_array.py` `_broker_only_spec_mounts` | A per-tool restriction Pi cannot carry withholds the whole server | — | No |
 | D19 | Codex | `providers/mirrors/codex.py` `codex_projection`, `codex_withheld_servers` | A per-tool restriction codex has no deny channel for withholds the whole server | WARNING | No |
-| D20 | Claude | `providers/mirrors/claude_code.py` `session_projection`, `not permission_surface_owned` | Crew does not govern the session's `.claude/settings.local.json`: the whole array is withheld | WARNING | No; not covered by Phase 2 (#50268) |
-| D21 | Claude worker | `client_mcp_array.py` `_resolve_session_mcp_servers` `_worker_settings_lag`, and its twin in `runtime_session_setup.py` `_mirrored_session_mcp` | The worker's seeded deny rules lag its spec: the whole array is withheld | WARNING | No; not covered by Phase 2 (#50268) |
+| D20 | Claude | `providers/mirrors/claude_code.py` `session_projection`, `not permission_surface_owned` | Crew does not govern the session's `.claude/settings.local.json`: the whole array is withheld | WARNING | Yes (#50268): each server the array would carry, `settings_ungoverned` |
+| D21 | Claude worker | `client_mcp_array.py` `_resolve_session_mcp_servers` `_worker_settings_lag`, and its twin in `runtime_session_setup.py` `_mirrored_session_mcp` | The worker's seeded deny rules lag its spec: the whole array is withheld | WARNING | Yes (#50268): `failed` with a reason that says a new session helps |
 
 ## Design
 
@@ -97,7 +98,9 @@ the worker's own chat, which the bot does not read.
 code}`. Only Kiro Crew writes it, at a definite drop point. The reason codes are a
 closed list: `registry`, `switched_off`, `feature_off`, `insecure_url`,
 `stub_withdrawn`, `no_transport`, `name_refused`, `transport_refused`, `tool_limit`
-(D18, D19: a switched-off tool withholds the whole server). It is bounded
+(D18, D19: a switched-off tool withholds the whole server), `settings_ungoverned`
+(D20: Crew does not govern the settings file, so no server of the array is handed).
+It is bounded
 like the other buckets, and an overflow is counted in `withheld_omitted`, never in
 `left_out`. It is in memory
 only, like the rest of the report.
@@ -147,7 +150,8 @@ A changed projection replaces the list. The carrier comes back from each
 `session_extras` call and is never kept on a shared harness. Sub-agent target
 projections get no carrier. When D2 and D5 both fire for one server, the code from
 the spec read wins. D17 is recorded in `failed` with a restartable reason, not in
-`withheld`, because the next start may supply the stub.
+`withheld`, because the next start may supply the stub. D21 is recorded the same way,
+because the next start writes the worker's settings again from its spec.
 
 **Reader contract.**
 
@@ -206,6 +210,7 @@ The reason in words, by code:
 | `insecure_url` | its url is not https |
 | `stub_withdrawn` | removed by the worker's latest settings |
 | `feature_off` | its feature is off |
+| `settings_ungoverned` | the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; a new session in another folder gets it |
 | host or owner `disabled` | switched off |
 
 The `request_capabilities` sentence: "{server} is in your worker's kit, but its
