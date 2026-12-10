@@ -17,7 +17,9 @@ Scheduler. `<wt>` is a worktree name
 | `kirocrew pod up <wt>` | Bring up an isolated pod (auto-builds venv; fails if dist missing) |
 | `kirocrew pod up <wt> --provision` | Provision (venv + dist build) then bring up |
 | `kirocrew pod up <wt> --json` | Bring up and print `{base_url, token, port}` as JSON |
+| `kirocrew pod up <wt> --checkout PATH` | Boot PATH (resolved once to its real path) instead of the resolved worktree; refuses if the pod is pinned to another checkout |
 | `kirocrew pod ls` | List running pods |
+| `kirocrew pod ls --json --orphans` | Print `{pods, orphans}`: the usual rows plus every pod HOME left behind, with `age` (seconds) and `unused` |
 | `kirocrew pod status <wt>` | Up/down + health for one pod |
 | `kirocrew pod token <wt>` | (Re)mint a dashboard token for a running pod |
 | `kirocrew pod url <wt>` | Print the pod's base URL |

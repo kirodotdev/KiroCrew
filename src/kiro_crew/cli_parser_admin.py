@@ -540,6 +540,19 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Provision (venv + SPA dist) if needed before bringing the pod up",
     )
+    pod_up.add_argument(
+        "--checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Boot this checkout instead of the one the worktree name resolves to. "
+            "PATH is resolved once to its real path (every link followed), and that "
+            "path is the one pinned and booted; a path that does not resolve to a "
+            "directory refuses. The pin is written under the pod's lock, and a pod "
+            "already pinned to another checkout, or whose pin cannot be read, "
+            "refuses and nothing is started"
+        ),
+    )
     pod_up.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_up.add_argument(
         "--no-token",
@@ -680,6 +693,16 @@ def register_pod_parser(sub: _Commands) -> None:
     )
     pod_ls = pod_sub.add_parser("ls", help="List running pods")
     pod_ls.add_argument("--json", action="store_true", help="Emit rows as JSON")
+    pod_ls.add_argument(
+        "--orphans",
+        action="store_true",
+        help=(
+            "With --json, print {pods, orphans}: pods is the usual row array and "
+            "orphans lists every pod HOME left with no pod ({name, home, age, "
+            "unused}, age in seconds since its last activity or null). Without "
+            "--json the orphans are always listed"
+        ),
+    )
     pod_prune = pod_sub.add_parser(
         "prune", help="Reclaim orphaned pod HOMEs in bulk (the N-at-once `pod down`)"
     )

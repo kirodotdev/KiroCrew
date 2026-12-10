@@ -65,7 +65,12 @@ Push (new): gateway rekey() ─────────────────�
    the teardown pool, so wedged teardown work cannot spend a claim's budget.
    The first claim or binding builds that pool on a worker thread
    (`claim_pool.warm_claim_pool`), so the build's thread starts never run on
-   the loop.
+   the loop. When that pool cannot run the work (the host refuses it a
+   thread, `RuntimeError` or `MemoryError`, or it refuses new work after
+   shutdown at exit), the claim logs at WARNING and returns `False`, as an
+   unanswered claim does, and the next claim retries it. A binding's
+   confinement-tier read then runs again on the loop's default executor, and
+   a tier neither pool can read counts as confined.
    Fire-and-forget (`schedule_claim`), bounded at 5 s, no-ops cleanly when
    preconditions are missing. The ack is one of three: `claimed` (connections
    retargeted) returns `True` and logs at INFO; `claim-noop` (accepted,
