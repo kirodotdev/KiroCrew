@@ -2948,6 +2948,17 @@ surface, owner, deliver)`; a dispatcher supplies the session key, its bound
 `ReceiptSurface`, the caller's owner token and a `deliver` that sends one reply
 to the caller's own address and hands back what landed.
 
+**A Stop before the prompt reads as stopping.** Weixin, Feishu and iMessage pick
+their own reply from what the cancel returns, and WhatsApp from `stop_turn`'s
+outcome. A `no_turn` (`idle` from `stop_turn`) on a session that is still held gets
+the stopping reply, as on the channels that answer every held session that way:
+the usual holder is a turn still building its prompt, which the recorded Stop ends
+unprompted (`ChannelTurns`). Only a released session reads nothing-running. A
+session held with no provider turn for another reason reads as stopping too,
+though the Stop may end nothing there: a manual `/compact` waiting for its result,
+a turn whose reply is still being delivered, or a turn already past the pipeline's
+last Stop look whose prompt is about to go out.
+
 **The queue drop is the CALLER's, not the session's.** Under `unified` one queue
 holds several principals, so `clear_queue` takes an ownership predicate over an
 entry's kwargs and drops only the entries whose `queued_owner` matches. Everybody
