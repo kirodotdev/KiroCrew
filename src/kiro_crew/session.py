@@ -44,6 +44,8 @@ from pathlib import Path  # noqa: F401
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
     from kiro_crew.session_capabilities import LoadedCapabilities  # noqa: F401
     from kiro_crew.session_rss_rebound import RssHold
@@ -845,6 +847,8 @@ class SessionManager:
     _has_attached_subagents = _sweeps._has_attached_subagents
     set_injection_probe = _sweeps.set_injection_probe
     _has_pending_injection = _sweeps._has_pending_injection
+    set_idle_hold = _sweeps.set_idle_hold
+    _idle_held_keys = _sweeps._idle_held_keys
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -913,6 +917,9 @@ class SessionManager:
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
+        # Installed by the dashboard (set_idle_hold); None means the idle clock
+        # holds only the keys ``session.idle_exempt_keys`` lists.
+        self._idle_hold: "Callable[[], Iterable[str]] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None

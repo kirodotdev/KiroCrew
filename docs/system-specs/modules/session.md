@@ -2477,7 +2477,17 @@ against sweep completeness, and are torn down at `close_all`.
   cold start on every wake. `SessionCleanup._idle_exempt_keys()` reads the list
   at every sweep, so a config write applies at the next one. It exempts the idle
   axis only: the owner-gone axis below still reaps a listed session whose owning
-  slot has closed, and the RSS recycle never consults the list. A listed key that
+  slot has closed, and the RSS recycle never consults the list. A runtime source
+  adds to the list without writing the config: `SessionManager.set_idle_hold(fn)`
+  installs a callable naming the keys to hold right now, `_idle_exempt_keys()`
+  adds them (folded onto the live keys) at every sweep, and the sweep asks again
+  just before each idle reset, so a key the hold starts naming while the sweep
+  waits on its probes is kept. A held key is exempt on the idle axis only, as a
+  listed one is. A source that raises stops that sweep, which then expires
+  nothing. The hold is for the dashboard's chats whose Kiro Workflows run is
+  working or waiting on a person, and no code installs one yet
+  ([kas-workflows.md](kas-workflows.md)).
+  Tests: `test/test_session_idle_hold.py`. A listed key that
   no slot ever claimed, such as a cron job that runs without a tab, is reaped on
   neither axis, even after its job is deleted. The RSS recycle, when enabled, or
   a restart still ends it. So does the identity sweep
@@ -3949,6 +3959,21 @@ reservation taken after the clear, and the replacement session, start unflagged.
 reset keeps the stored directory. `arm_project_reset(..., clears_cwd=True)` sets
 that mark on every live alias, since aliases share one session.
 
+A consume spends a reset that only project changes armed with no teardown when the session under its key already runs in the chat's project (the provider's `cwd` equals `slot.project`): a new chat's first turn creates its session in the picked project after the pick armed the reset, and a teardown at that turn's end would stop what the turn started in the session, a Kiro Workflows run included. `transcript_binding.arm_project_reset` keeps the slot's `_pending_reset_project_only` mark only while no other reset is owed, and a model switch's reset (`arm_model_switch_reset`) and a session environment change clear it, so their teardown always lands.
+Pinned by `test/test_project_reset_spares_a_session_in_the_project.py`.
+
+**Earlier session ids.** A key's `sid` changes when its conversation moves to
+another native session (a rewind's fork, a discard, a provider switch). Something
+recorded against the earlier id would then name no key: a Kiro Agent workflow run's
+parent is the chat's session when the run started, and the run keeps that parent
+after a rewind ([kas-workflows](kas-workflows.md)).
+So `set` keeps the id it replaces, the mapped one or the one a clear left in
+`discarded_sid`, in the entry's `previous_sids` list, newest first and at most
+`MAX_PREVIOUS_SIDS` (8); mapping the same id again keeps no copy.
+`SessionMap.sids_by_key()` answers every key's ids, the mapped one first, then
+`discarded_sid`, then the earlier ones. Nothing resumes an earlier id, and nothing
+but that reader uses the list.
+
 **Module layout:** `kiro_crew.session_map` is the import path and defines `SessionMap`
 itself: the constructor, the resume rule and both stale paths (`get`, `prune`, the per-read
 repair), the session pointer and the per-conversation state, the privacy rows, and the
@@ -3961,6 +3986,7 @@ binds its other members by name from three owner modules:
 | `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
 | `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner` or, saved before it answers, `claim_app_owner`), the allocation's refusal (`require_app_conversation`, `AppConversationRefused`) and the per-thread agent and project overrides |
+| `session_map_sids.py` | each entry's earlier native session ids (`previous_sids`, written by `set` through `note_replaced_sid`) and `sids_by_key`, which reads them |
 
 New work goes to the module that owns its responsibility. A bound member reads as a method of
 the class: its `__qualname__`, `__module__` and signature are the ones it had when the class
