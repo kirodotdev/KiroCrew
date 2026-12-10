@@ -127,6 +127,28 @@ def test_the_owner_still_compacts_a_bot_conversation(monkeypatch: pytest.MonkeyP
     assert pickers.BOT_OWNER_ONLY not in _said(d.client)
 
 
+def test_compact_never_runs_on_a_key_the_gate_did_not_authorize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Authorized on the Bot's conversation, the route then moved to another
+    # agent's: the compaction is refused, even for the owner, rather than run on
+    # a conversation nobody authorized.
+    d = _gated(monkeypatch)
+    compact = AsyncMock()
+    d.sessions._gp.compact = compact
+    route = ("direct", str(_OWNER))
+    d._agent_picks.set(route, _BOT)
+    authorized = dispatch_commands._command_target(d, route, None)
+    d._agent_picks.set(route, "other-agent")
+    assert dispatch_commands._command_target(d, route, None).key != authorized.key
+
+    asyncio.run(d._handle_compact(route, _OWNER, target=authorized))
+
+    compact.assert_not_awaited()
+    assert d.sessions.acquired == []
+    assert dispatch_commands.TARGET_CHANGED in _said(d.client)
+
+
 def test_a_current_bot_pick_gates_compact_before_any_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

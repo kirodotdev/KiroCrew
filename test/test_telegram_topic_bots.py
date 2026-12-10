@@ -234,7 +234,7 @@ def test_a_session_with_an_execution_record_is_not_bound_again(
 def test_a_template_turn_passes_the_agent_through_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    d, sess, bound = _bot_turn(monkeypatch, None)
+    d, sess, bound = _bot_turn(monkeypatch, None, as_bot=False)
 
     (alloc,) = sess.alloc_kwargs
     assert alloc["agent"] == _BOT
@@ -242,6 +242,19 @@ def test_a_template_turn_passes_the_agent_through_unchanged(
     assert "cwd" not in alloc
     assert d.ctx_builder.build_calls[0]["agent"] == _BOT
     assert bound == []
+
+
+@pytest.mark.parametrize("allowed", [frozenset({7}), frozenset({7, 8})], ids=["owner", "shared"])
+def test_a_bot_pick_whose_bot_no_longer_resolves_is_refused(
+    monkeypatch: pytest.MonkeyPatch, allowed: frozenset[int]
+) -> None:
+    # The route still runs the Bot ``/bots`` picked, but the Bot was deleted: the
+    # turn must not run as a template of that name, which has no owner check.
+    d, sess, bound = _bot_turn(monkeypatch, None, allowed=allowed)
+
+    assert sess.alloc_kwargs == []
+    assert bound == []
+    assert pickers.BOT_GONE in _said(d.client)
 
 
 # ── owner-only ───────────────────────────────────────────────────────────────

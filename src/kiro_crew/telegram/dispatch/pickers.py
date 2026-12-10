@@ -478,6 +478,14 @@ BOT_BOUND_REFUSAL = (
     "bot with /bots."
 )
 
+#: The refusal for a turn whose ``/bots`` pick names a Bot that no longer
+#: resolves (deleted, or renamed in config). Running it as a template of that
+#: name would skip the owner check a Bot turn passes.
+BOT_GONE = (
+    "⚠️ The bot this chat was set to run as no longer exists. Pick a bot again "
+    "with /bots, or an agent with /agent."
+)
+
 #: The refusal for every Bot operation from anyone but the channel owner. A Bot
 #: pick binds the conversation to that Bot's memory and workspace, so in a shared
 #: forum Topic every allow-listed member would otherwise read and write it. The
