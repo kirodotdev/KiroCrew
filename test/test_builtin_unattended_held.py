@@ -14,7 +14,8 @@ copy with ``unattended`` declared:
   for the owner;
 - E9 passes a tree that declares it where the copy does, and the adoption swap's set
   carries it held, from the record or from a deleted copy's baseline;
-- a call that passes no stored set, or an unreadable one, approves none of it.
+- a call that passes no stored set, or an unreadable one, approves none of it;
+- and the shipped copy, which declares it, starts with it held.
 
 Owning spec: docs/system-specs/modules/app-kit-platform.md, "Unattended tasks (level 44)".
 """
@@ -171,3 +172,14 @@ def test_only_a_stored_approval_the_copy_still_declares_is_carried():
     assert manager.builtin_approved_grants(grants, {FAMILY: [ENTRY, "other"]})[FAMILY] == [ENTRY]
     undeclared = grant_source(_copy(declare=False))
     assert manager.builtin_approved_grants(undeclared, CONSENT)[FAMILY] == []
+
+
+def test_the_shipped_copy_declares_it_and_a_first_start_holds_it(start):
+    data = json.loads(SHIPPED.read_text(encoding="utf-8"))
+    assert data["permissions"].get(FAMILY) is True
+    start(data)
+    enabled = manager.enable_app(NAME)
+    assert enabled.ok, enabled.error
+    assert manager._read_approved_grants(NAME) == {**_ships(data), FAMILY: []}
+    assert UNATTENDED.refusal(NAME) == flag_grant.NOT_APPROVED
+    assert _row() == {"unattendedGrant": {"approved": False, "staged": True}}
