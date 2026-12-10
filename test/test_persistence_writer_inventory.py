@@ -120,6 +120,7 @@ EXEMPT = {
     "eval/bench/member_v2.py::_insert": "bench harness, isolated workspace",
     "eval/bench/member_v2.py::_edge_report": "bench harness, isolated workspace",
     "eval/bench/lesson_recall.py::_write_rules": "bench harness, isolated workspace",
+    "eval/bench/lesson_budget.py::_write": "bench harness, isolated workspace",
     # Auto-improvement's member test seeds each role's private memory store under its
     # own tmp path (never the live store) to prove an assignment reads only its own.
     "apps/builtins/auto_improvement/tests/test_auto_improvement_members.py"
