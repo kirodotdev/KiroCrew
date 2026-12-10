@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _CRON_STEP_NOT_REPLAYED_TEXT,
         _CRON_STEP_SESSION_IN_USE_TEXT,
         _FAILURE_REMINDER_SECS,
+        _TIMER_POLL_SECS,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         CronJob,
@@ -38,8 +39,11 @@ if TYPE_CHECKING:
         acp_error_is_session_not_found,
         append_fallback_story,
         channel_namespace_of,
+        cron_gate_budget,
+        effective_wake_budget,
         escape_mrkdwn,
         inject_cron_run_ending_to_dashboard,
+        jitter_bound,
         logger,
         payload_from_legacy,
         redact,
@@ -129,6 +133,38 @@ def _failure_alert_is_duplicate(self: GatewayOrchestrator, job: CronJob, failure
     return (
         failure_hash == job.last_failure_hash
         and time.time() - job.last_failure_at < _FAILURE_REMINDER_SECS
+    )
+
+
+def _sign_in_wait_slack(job: CronJob) -> float:
+    """How much later than its schedule a held run of *job* can reach the sign-in check.
+
+    A held run's anchor is written at (or after) its own check, and the next
+    slot is due one interval after the previous run's CLAIM (``last_run_ts``).
+    Between that claim and the check the run spends its jitter wait
+    (``jitter_bound``), the fire-time governance gate and the sign-in probe
+    (each bounded by ``cron_gate_budget``), and the timer may wake up to
+    ``_TIMER_POLL_SECS`` after the slot came due. So two held runs of one wait
+    reach the check at most their interval plus this apart. The capture and the
+    paused-Bot read in between are local reads with no bound of their own.
+    """
+    gate = cron_gate_budget(effective_wake_budget(job))
+    return _TIMER_POLL_SECS + jitter_bound(job) + 2 * gate
+
+
+def _sign_in_wait_continues(job: CronJob, failure_hash: str) -> bool:
+    """Whether a held run of *job* is the same wait as the last one it was told of.
+
+    A wait is held runs of one job no more than ``_FAILURE_REMINDER_SECS``
+    apart on their schedule. Measured at the check, that is up to
+    ``_sign_in_wait_slack`` more, so an hourly job is held inside one wait
+    instead of falling just outside the window at every slot.
+    """
+    window = _FAILURE_REMINDER_SECS + _sign_in_wait_slack(job)
+    return (
+        failure_hash == job.last_failure_hash
+        and job.last_failure_at > 0
+        and time.time() - job.last_failure_at <= window
     )
 
 
@@ -313,11 +349,13 @@ async def _alert_cron_failure(
     *awaiting_sign_in* is a run that was not started because the host's sign-in
     expired (the reason says how to sign in again). Nothing of the job runs
     until the person acts, so this is not run noise: it is sent whatever
-    ``silent`` and the threshold say. A repeat inside the reminder window is the
+    ``silent`` and the threshold say. A repeat no more than the reminder window
+    after the last one, plus how late a slot can reach the check
+    (:func:`_sign_in_wait_slack`, so an hourly job stays in one wait), is the
     same wait: it tells nothing, not even a bell row, and moves the window on,
     so a one-shot retried on every timer pass, or a tick every ten minutes, is
-    told once while the sign-in stays expired. A job held again more than
-    ``_FAILURE_REMINDER_SECS`` after it was last held (a nightly job, whose
+    told once while the sign-in stays expired. A job held again later than
+    that after it was last held (a nightly job, whose
     person may have signed in since and seen it expire again) is told again,
     and so is the first wait after a run that succeeded (``record_success``
     clears the anchor).
@@ -373,7 +411,11 @@ async def _alert_cron_failure(
                 )
             _log_held_alert(job)
             return False
-        if self._failure_alert_is_duplicate(job, fh):
+        if (
+            _sign_in_wait_continues(job, fh)
+            if awaiting_sign_in
+            else self._failure_alert_is_duplicate(job, fh)
+        ):
             if awaiting_sign_in:
                 # Still the same wait, and told: the window runs from this run on.
                 job.last_failure_at = time.time()

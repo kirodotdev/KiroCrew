@@ -37,7 +37,9 @@ from kiro_crew.platform.context import reset_context, set_context
 from kiro_crew.platform.defaults import DefaultIdentityProvider
 from kiro_crew.platform.interfaces import CredentialFreshness
 from kiro_crew.preflight import expired_host_credential
+from kiro_crew.slack import gateway as gateway_module
 from kiro_crew.slack.gateway_runtime.cron_verdict import _FAILURE_REMINDER_SECS
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import default_timeout
 
 _REMEDY = "Your sign-in on this machine has expired, so this run was not started. Sign in again."
@@ -426,3 +428,94 @@ async def test_a_waiting_bot_tick_writes_no_history_row(
     fire.assert_not_awaited()
     assert (await svc._history.get_job_history(job.id))[1] == 0
     assert _told(gw) == told
+
+
+_HOUR_SECS = 3600
+
+
+@pytest.fixture
+def clock(monkeypatch) -> ManualClock:
+    """One virtual clock on the gateway module, whose globals the alert path runs on."""
+    manual = ManualClock()
+    manual.install(monkeypatch, gateway_module)
+    return manual
+
+
+async def _hold_slots(gw, clock: ManualClock, jobs, gap: float, slots: int) -> None:
+    """Fire each of *jobs* at *slots* held slots, *gap* seconds apart at the check."""
+    for _ in range(slots):
+        for job in jobs:
+            await _fire(gw, job)
+        clock.advance(gap)
+
+
+def _every(job_id: str, every_secs: int):
+    return _make_llm_job(
+        id=job_id, name=job_id, schedule=CronSchedule(kind="every", every_secs=every_secs)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("every_secs", "slots", "jobs", "told"),
+    [
+        # Every 15 minutes, held for three hours: one wait.
+        (15 * 60, 12, 1, 1),
+        # Hourly, held for three hours: slots an hour apart are one wait.
+        (_HOUR_SECS, 3, 1, 1),
+        # Each waiting job tells on its own.
+        (_HOUR_SECS, 3, 2, 2),
+        # Six-hourly, held for twelve hours: each held slot is told.
+        (6 * _HOUR_SECS, 2, 1, 2),
+        # Daily, held two days running: told at each slot.
+        (_DAY_SECS, 2, 1, 2),
+    ],
+)
+async def test_held_slots_are_told_once_per_wait_per_job(
+    install_identity, clock, every_secs, slots, jobs, told
+) -> None:
+    install_identity(_Identity(_EXPIRED))
+    gw = _make_gw_for_llm()
+    held = [_every(f"job{i}", every_secs) for i in range(jobs)]
+
+    await _hold_slots(gw, clock, held, every_secs, slots)
+
+    assert _told(gw) == told
+
+
+@pytest.mark.asyncio
+async def test_an_hourly_slot_that_reaches_the_check_late_is_the_same_wait(
+    install_identity, clock
+) -> None:
+    install_identity(_Identity(_EXPIRED))
+    gw, job = _make_gw_for_llm(), _every("job0", _HOUR_SECS)
+    slack = gateway_module._sign_in_wait_slack(job)
+    # At least the timer's poll and the job's own jitter band.
+    assert slack >= gateway_module._TIMER_POLL_SECS + gateway_module.jitter_bound(job) > 0
+
+    # Every slot as late as its jitter, the timer and the gates allow: one wait.
+    await _hold_slots(gw, clock, [job], _HOUR_SECS + slack, 3)
+    assert _told(gw) == 1
+    # Later than that is a new wait, told again.
+    clock.advance(1)
+    await _fire(gw, job)
+    assert _told(gw) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_expires_again_after_a_run_is_told_once_more(
+    install_identity, clock
+) -> None:
+    identity = _Identity(_EXPIRED)
+    install_identity(identity)
+    gw, job = _make_gw_for_llm(), _every("job0", 15 * 60)
+
+    await _hold_slots(gw, clock, [job], 15 * 60, 2)
+    assert _told(gw) == 1
+    identity.reading = CredentialFreshness(expired=False, remedy=_REMEDY)
+    _, stream, _ = await _fire(gw, job)
+    stream.assert_awaited()
+    clock.advance(15 * 60)
+    identity.reading = _EXPIRED
+    await _hold_slots(gw, clock, [job], 15 * 60, 2)
+    assert _told(gw) == 2
