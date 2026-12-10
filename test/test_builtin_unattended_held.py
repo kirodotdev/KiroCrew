@@ -46,12 +46,12 @@ CONSENT = {FAMILY: [ENTRY]}
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch, sel_private_root):
+def _isolated_home(tmp_path, _floor_monkeypatch, sel_private_root):
     """Every test writes into its own data home and SEL root."""
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
     reset_degraded_observations()
     yield
     reset_degraded_observations()
