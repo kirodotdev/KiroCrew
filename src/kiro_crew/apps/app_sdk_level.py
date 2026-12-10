@@ -542,6 +542,11 @@ gateway starts, or ``null``; ``reason`` words why a restart is manual, ``null`` 
 automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, which names
 no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
 nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
+
+Level 80 adds the page's ``useGuideTarget``: a page marks a control its manifest
+declares in ``contributes.guideTargets``, and an ``app.show`` guide opens the app's
+page and points at it. It adds no backend SDK name
+and no permission.
 """
 
-APP_SDK_LEVEL = 78
+APP_SDK_LEVEL = 80

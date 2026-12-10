@@ -13,18 +13,20 @@ its tests read one rule:
 
 * an app's own session (its live slot carries the app's name, ``slot._app``) may
   start ``ui.show``, ``ui.find`` and ``app.show``, and ``app.show`` only for its
-  own app; every other action is refused as ``app_scoped_caller``. ``app.show``
-  itself is refused until the dashboard can walk it (:data:`APP_SHOW_AVAILABLE`);
-* any other session may not start ``app.show`` yet (``app_session_only``): the
-  dashboard cannot walk it until its page side exists.
+  own app (``foreign_app``); every other action is refused as
+  ``app_scoped_caller``;
+* the person's own dashboard session may start ``app.show`` for any installed,
+  enabled app, checked against that app's own declared targets.
 
 The pure part takes the app's declared targets from the caller
 (:func:`validate_app_show`), so this module reads no manifest itself;
-:func:`declared_targets` is the gateway's reader.
+:func:`declared_targets` and :func:`enabled_app_targets` are the gateway's
+readers.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Callable, Iterable
 
@@ -34,13 +36,9 @@ from kiro_crew.guide_catalog import ACTION_APP_SHOW, GuideCatalogError
 #: The actions an app's own session may start. Each only points.
 APP_SESSION_ACTIONS = frozenset({"ui.show", "ui.find", ACTION_APP_SHOW})
 
-#: Whether the dashboard can walk an ``app.show`` guide. While it cannot, the
-#: gateway validates one in full and then refuses it (``app_show_not_available``),
-#: ``find_ui`` offers no guide for a target, and agents are not shown the action,
-#: so nobody sees a card that cannot start.
-#: shortcut: the dashboard's side of ``app.show`` (finding the target inside the
-#: app's own root, the card naming the app) is not built; turn this on with it.
-APP_SHOW_AVAILABLE = False
+#: The most declared targets the person's session is told about in one answer
+#: (``enabled_app_targets``): a few apps' worth, so one search stays small.
+MAX_OWNER_APP_TARGETS = 200
 
 #: ``target id -> {"label", "page"}`` for one app, or ``None`` when the app is not
 #: installed and enabled.
@@ -56,28 +54,15 @@ class AppActionRefused(PermissionError):
         self.message = message
 
 
-def action_ids(raw: object) -> list[str]:
-    """The registered action ids *raw* names, in order; anything else is skipped.
-
-    The catalog refuses an unknown or malformed id itself; this only reads what
-    a caller check needs before it.
-    """
-    from kiro_crew.guide_catalog import ACTIONS
-
-    items = raw if isinstance(raw, list) else []
-    return [
-        i["id"]
-        for i in items
-        if isinstance(i, dict) and isinstance(i.get("id"), str) and i["id"] in ACTIONS
-    ]
-
-
 def check_app_session_actions(raw: object, caller_app: str) -> None:
-    """Refuse an action the calling session may not start. Raises :class:`AppActionRefused`.
+    """Refuse an action an app's session may not start. Raises :class:`AppActionRefused`.
 
     Reads only the ids and ``app`` params of well-formed items; the catalog
-    validates the rest and refuses anything malformed.
+    validates the rest and refuses anything malformed. A session that is not an
+    app's is not limited here.
     """
+    if not caller_app:
+        return
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
@@ -86,19 +71,14 @@ def check_app_session_actions(raw: object, caller_app: str) -> None:
             continue
         raw_params = item.get("params")
         params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
-        if caller_app:
-            if action_id not in APP_SESSION_ACTIONS:
-                raise AppActionRefused(
-                    "app_scoped_caller",
-                    "an app's session may start only ui.show, ui.find and app.show guides",
-                )
-            if action_id == ACTION_APP_SHOW and params.get("app") != caller_app:
-                raise AppActionRefused(
-                    "foreign_app", "app.show: an app's session may point only at its own app"
-                )
-        elif action_id == ACTION_APP_SHOW:
+        if action_id not in APP_SESSION_ACTIONS:
             raise AppActionRefused(
-                "app_session_only", "app.show: only the app's own session may start it"
+                "app_scoped_caller",
+                "an app's session may start only ui.show, ui.find and app.show guides",
+            )
+        if action_id == ACTION_APP_SHOW and params.get("app") != caller_app:
+            raise AppActionRefused(
+                "foreign_app", "app.show: an app's session may point only at its own app"
             )
 
 
@@ -153,9 +133,21 @@ def declared_targets(app: str) -> dict[str, dict[str, str]] | None:
 
     Blocking IO (the manifest read); async callers run it in a worker thread.
     """
-    from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
+    from kiro_crew.apps.manager import (
+        InstalledRecordShapeError,
+        get_app_manifest,
+        is_app_enabled,
+    )
 
-    if app_name_error(app or "") or not is_app_enabled(app):
+    if app_name_error(app or ""):
+        return None
+    try:
+        if not is_app_enabled(app):
+            return None
+    except InstalledRecordShapeError as exc:
+        logging.getLogger(__name__).warning(
+            "Skipping app %s guide targets: %s", app, type(exc).__name__
+        )
         return None
     manifest = get_app_manifest(app)
     if manifest is None or manifest.name != app:
@@ -165,16 +157,53 @@ def declared_targets(app: str) -> dict[str, dict[str, str]] | None:
     }
 
 
+def enabled_app_targets() -> tuple[list[dict[str, str]], bool]:
+    """Every enabled app's declared targets as ``[{"app", "id", "label", "page"}]``.
+
+    For the person's own session, so ``find_ui`` can offer ``app.show`` for any
+    app. At most
+    :data:`MAX_OWNER_APP_TARGETS` rows, apps in name order; the second value
+    says the rows stopped at that cap, so a search can say it saw only some.
+    Blocking IO (one manifest read per app); async callers run it in a worker
+    thread.
+    """
+    from kiro_crew.apps.manager import _recorded_app_names, apps_dir
+
+    rows: list[dict[str, str]] = []
+    for app in _recorded_app_names(apps_dir()):
+        for target_id, t in sorted((declared_targets(app) or {}).items()):
+            if len(rows) >= MAX_OWNER_APP_TARGETS:
+                return rows, True
+            rows.append({"app": app, "id": target_id, **t})
+    return rows, False
+
+
+def _startable(app: str, target_id: str, targets: dict[str, dict[str, str]]) -> bool:
+    """Whether the catalog would start ``app.show`` for this target (its label checks)."""
+    from kiro_crew.guide_catalog import validate_actions
+
+    try:
+        validate_actions(
+            [{"id": ACTION_APP_SHOW, "params": {"app": app, "target": target_id}}],
+            app_targets=lambda name: targets if name == app else None,
+        )
+    except GuideCatalogError:
+        return False
+    return True
+
+
 def matching_targets(
-    app: str, targets: dict[str, dict[str, str]], terms: Iterable[re.Pattern[str]]
+    app: str,
+    targets: dict[str, dict[str, str]],
+    terms: Iterable[re.Pattern[str]],
 ) -> list[dict[str, Any]]:
     """``find_ui`` rows for *app*'s targets that every query term matches.
 
     A row names the target, its label and the page inside the app that shows
-    it. It offers ``app.show`` as its ``guide_ref`` only once the dashboard can
-    walk one (:data:`APP_SHOW_AVAILABLE`); until then the agent answers in
-    words. Every term must match the label or the id, so a loose word never
-    puts an app's control ahead of the dashboard's own.
+    it. It offers ``app.show`` as its ``guide_ref`` when the catalog would start
+    it (:func:`_startable`); otherwise the agent answers in words. Every term
+    must match the label or the id, so a loose word never puts an app's control
+    ahead of the dashboard's own.
     """
     pats = list(terms)
     if not pats:
@@ -193,7 +222,7 @@ def matching_targets(
             "page": str(t.get("page") or ""),
             "match": "tokens",
         }
-        if APP_SHOW_AVAILABLE:
+        if _startable(app, target_id, targets):
             row["guide_ref"] = {
                 "action_id": ACTION_APP_SHOW,
                 "params": {"app": app, "target": target_id},

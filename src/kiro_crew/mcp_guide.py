@@ -185,9 +185,9 @@ _NO_GUIDE_NOTE = (
     "result. Never say you can show, point at or guide to it, and never offer a card."
 )
 #: The instruction when the best match is a control the calling app declares on its
-#: own page and the dashboard cannot point at it yet (``guide_app_show``).
+#: own page that no guide may point at (the catalog refuses its label).
 _APP_CONTROL_NOTE = (
-    "The first result is a control on this app's own page: answer in words with its "
+    "The first result is a control on an app's page: answer in words with its "
     "label and page. No guide or card is offered for it, so never say you can show, "
     "point at or guide to it."
 )
@@ -790,34 +790,65 @@ def _dashboard_language() -> dict[str, Any]:
 def _with_app_targets(
     d: dict[str, Any], answer: dict[str, Any], query: str, surface: str | None = None
 ) -> dict[str, Any]:
-    """*d* with the calling app's own declared controls that match *query* first.
+    """*d* with the declared app controls that match *query*.
 
-    *answer* is the gateway's language answer (``GET /api/guide/agent/language``),
-    which carries ``app`` and ``app_targets`` only for an app's own session; any
-    other answer leaves *d* as it was. A row offers ``app.show`` as its
-    guide_ref only once ``guide_app_show.APP_SHOW_AVAILABLE`` is on
-    (``guide_app_show.matching_targets``); until then ``_find_ui_next`` tells the
+    *answer* is the gateway's language or observe answer, which carries
+    ``app_targets`` (``dashboard.handlers.guide._app_target_fields``): for an
+    app's own session (``app`` set) its own app's targets, put first; for the
+    person's session (``app`` empty) every enabled app's, put after the
+    dashboard's own results so an app's label never outranks them. A row offers
+    ``app.show`` as its guide_ref when the catalog would start it
+    (``guide_app_show.matching_targets``); otherwise ``_find_ui_next`` tells the
     agent to answer in words. For an app's session it also drops every
-    guide_ref whose action that session may not start.
+    guide_ref whose action that session may not start. When the gateway cut the
+    person's rows at its cap the result carries ``app_targets_truncated``.
     """
     app, rows = answer.get("app"), answer.get("app_targets")
-    if d.get("error") or not isinstance(app, str) or not app or not isinstance(rows, list):
+    if d.get("error") or not isinstance(rows, list):
         return d
     from kiro_crew.guide_app_show import APP_SESSION_ACTIONS, matching_targets
 
-    targets = {
-        str(r["id"]): {"label": str(r.get("label") or ""), "page": str(r.get("page") or "")}
-        for r in rows
-        if isinstance(r, dict) and isinstance(r.get("id"), str)
-    }
+    caller_app = app if isinstance(app, str) else ""
+    by_app: dict[str, dict[str, dict[str, str]]] = {}
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        name = str(r.get("app") or caller_app)
+        if name and (not caller_app or name == caller_app):
+            by_app.setdefault(name, {})[str(r["id"])] = {
+                "label": str(r.get("label") or ""),
+                "page": str(r.get("page") or ""),
+            }
+    terms = _query_terms(query)
     # An app's own page is no dashboard surface: a search kept to one surface
     # ("settings", "chat") gets none of the app's targets.
-    found = [] if surface else matching_targets(app, targets, _query_terms(query))
+    found = (
+        []
+        if surface
+        else [
+            row
+            for name, targets in by_app.items()
+            for row in matching_targets(name, targets, terms)
+        ]
+    )
     results = d.get("results")
-    kept = _startable_refs_only(results if isinstance(results, list) else [], APP_SESSION_ACTIONS)
+    listed = results if isinstance(results, list) else []
+    kept = _startable_refs_only(listed, APP_SESSION_ACTIONS) if caller_app else listed
+    if answer.get("app_targets_truncated") is True and not surface:
+        # The gateway sent only the first apps' targets: a miss here is not proof.
+        d = {**d, "app_targets_truncated": True}
     if not found:
         return {**d, "results": kept} if isinstance(results, list) else d
-    return {**d, "status": "ok", "ambiguous": False, "results": found + kept}
+    if caller_app:
+        return {**d, "status": "ok", "ambiguous": False, "results": found + kept}
+    if not kept and len({row["app"] for row in found}) > 1:
+        return {**d, "status": "ok", "ambiguous": True, "tied": len(found), "results": found}
+    return {
+        **d,
+        "status": "ok",
+        "ambiguous": bool(kept) and d.get("ambiguous") is True,
+        "results": kept + found,
+    }
 
 
 def _startable_refs_only(rows: list[Any], allowed: frozenset[str]) -> list[Any]:
@@ -916,8 +947,8 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     probe = find_ui(query, lang, surface)
     ids = _observable_ids(probe)
     obs = _observe(ids)
-    # An app's own session is never observed, so it always asks here, and the
-    # answer carries its app's declared guide targets.
+    # An app's own session is never observed, so it always asks here. Either
+    # answer carries the declared app targets this caller may be offered.
     answer = {} if isinstance(obs.get("ui_lang"), str) else _dashboard_language()
     shown = _ui_lang_of(obs) or _ui_lang_of(answer)
     d = probe
@@ -926,7 +957,7 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
         # or writes the labels in another locale than the first search did.
         same = relabel(probe, lang, shown)
         d = same if same is not None else find_ui(query, lang, surface, label_lang=shown)
-    return _with_app_targets(_with_live(d, obs=obs), answer, query, surface)
+    return _with_app_targets(_with_live(d, obs=obs), answer or obs, query, surface)
 
 
 def _with_live(d: dict[str, Any], *, obs: dict[str, Any] | None = None) -> dict[str, Any]:

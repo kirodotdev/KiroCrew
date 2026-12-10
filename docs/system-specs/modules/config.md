@@ -3804,6 +3804,10 @@ Consequences, and they are the point:
 - The hint is computed over paths whose value actually **moved**. The dashboard
   sends every setting on each save, so "was applied" is not "was changed" — an
   untouched `restart=True` field must not make a live edit claim a restart.
+  `kirocrew config set` (`cli_config._print_restart_hint`) prints the same hint
+  for each marked leaf the write set or dropped whose value moved, leaf by leaf,
+  skipping those `config.local.json` shadows; a `--local` write compares the
+  value that loads, merged over `config.json`.
 - Adding a hot-appliable field is a schema change plus an applier, never a
   handler edit. Marking a field `restart=True` is the admission that no applier
   exists for it.

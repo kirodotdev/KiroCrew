@@ -7600,7 +7600,18 @@ wider one. The memory checks that stand apart from the gates are not touched: wh
 host memory is critical `resource_status.admission_check` defers background work (an
 `every` or `at` cron firing, a task-runner step, a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
-pre-warms as memory tightens. The narrower common runtime chokepoint adds
+pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
+would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,
+0.5 GB) is at least one, so the re-probe after registration does not end the session
+it just started. Between chat signals, `dashboard/prewarm_pressure.py` hands each
+resource-pressure sample (every 5 s while tight or critical) to
+`trim_prefetches_for_pressure`, which ends unclaimed pre-warms beyond that posture's
+allowance, oldest first, through `remove_if_unclaimed` (a claimed session, a running
+turn or one with children stays). After a trim that ended a session, or a re-probe that
+ended the start it followed, the gateway's `PrewarmHold` (`state.prewarm_hold`) lets no
+more pre-warms be live than that allowance until memory has read ample, without a break,
+for `PREWARM_REARM_HOLD_SECS` (120 s); an `unknown` reading neither breaks nor extends
+that run. The narrower common runtime chokepoint adds
 a gateway-wide `AcpRuntime.spawn()` coordinator capped at
 `agent.runtime_spawn_concurrency` concurrent spawn + `initialize` handshakes. Both
 default to `"auto"`, which `cold_start_sizing` derives from the effective

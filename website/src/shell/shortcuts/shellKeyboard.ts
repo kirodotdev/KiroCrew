@@ -122,9 +122,11 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
     // the offer: expiring it would unmount the banner while its create runs and
     // hide a failed create. A notice that offers to open a session started in
     // the background stays too: it is the one place that names that session,
-    // and the banner drops a plain one once the user is on it. A popout or embed frame
-    // shows no such offer, so there it expires like plain status.
-    if (!agentSwitchNotice || agentSwitchNotice.newChatAgent || (agentSwitchNotice.openSlot && !isPopout && !isEmbed)) return
+    // and the banner drops a plain one once the user is on it. An Undo for a
+    // closed session runs on the banner's own held undo clock. A popout or embed
+    // frame shows neither offer, so there both expire like plain status.
+    const offersInDashboard = !!(agentSwitchNotice?.openSlot || agentSwitchNotice?.undoClose) && !isPopout && !isEmbed
+    if (!agentSwitchNotice || agentSwitchNotice.newChatAgent || offersInDashboard) return
     const timer = window.setTimeout(() => dispatch(setAgentSwitchNotice(null)), 6000)
     return () => window.clearTimeout(timer)
   }, [agentSwitchNotice, dispatch, isPopout, isEmbed])

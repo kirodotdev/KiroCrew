@@ -63,6 +63,8 @@ function renderMenu(onReferenceInChat?: () => void, canStageSessionRef = true) {
     </QueryClientProvider>,
   )
   fireEvent.keyDown(utils.getByText('menu'), { key: 'Enter' })
+  // Both copy items sit in the Copy submenu; ArrowRight on its row opens it.
+  fireEvent.keyDown(utils.getByTestId('session-menu-copy'), { key: 'ArrowRight' })
   return utils
 }
 

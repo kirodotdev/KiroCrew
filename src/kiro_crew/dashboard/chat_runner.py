@@ -180,8 +180,10 @@ from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _slot_binding,
     _slot_claim,
     _slot_session_start,
+    prewarms_beyond,
     schedule_eager_spawn,
     stop_eager_spawns,
+    trim_prefetches_for_pressure,
 )
 from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
     ELICITATION_AUDIT_TOOL,

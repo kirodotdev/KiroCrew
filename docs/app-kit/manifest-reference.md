@@ -1051,10 +1051,27 @@ then gets no call. Event shape and timing:
 
 Names the controls on your app's own page that a Kiro Crew guide may point at.
 The guide names a control by its `id` only, never by a selector or a route, so
-your page decides how to find it. Today `find_ui` tells your app's agent where a
-declared control is (its label and page), and the agent answers in words; the
-dashboard cannot point at an app's control yet, so an `app.show` guide is refused
-as `app_show_not_available`.
+your page decides how to find it. An `app.show` guide opens your app's page and
+points at the control: your app's own agent may start one for your app, and the
+person's own chat may start one for any enabled app. `find_ui` tells your app's
+agent, and the person's agent, where a declared control is (its label and page)
+and offers that guide. The dashboard opens
+`/apps/<your app>?guide_page=<page>` (the declared `page`, percent-encoded, or
+no query without one); read `guide_page` from the location to show that part of
+your page. Mark the control with the page SDK's `useGuideTarget(id)` (level 80)
+and put the ref it returns on it:
+
+```tsx
+const exportRef = sdk.useGuideTarget?.('export')
+return <button ref={exportRef}>Export</button>
+```
+
+The guide points at the control only while exactly one marked copy of it is
+shown on your page. A control that is not marked, or not declared, is never
+pointed at. Your routed page sits inside a root the dashboard adds, a `div` with
+`display: contents`, so it draws no box and your layout is the same as without
+it; the dashboard's own search by a control's name (`ui.find`) does not look
+inside your page.
 
 ```json
 {
@@ -1071,10 +1088,11 @@ as `app_show_not_available`.
 |-------|------|---------|
 | `id` | string | Stable target id: starts with a lowercase letter, then `a-z 0-9 . _ -`, at most 64 characters, unique within the app |
 | `label` | string | The control's on-screen name, 1 to 80 characters of plain text: no control characters, no `<` or `>` |
-| `page` | string | Optional path inside your app's page that shows the control, starting with `/`, at most 200 characters, with no `//`, `\` or `..` |
+| `page` | string | Optional path inside your app's page that shows the control, starting with `/`, at most 200 characters. It is percent-decoded once and must then be a plain path: no `%` left (so `%252e` is refused), no `\`, `?`, `#`, `//`, `.` or `..` segment and no control character. The decoded path is what is stored |
 
-At most **50** targets per app. A malformed entry refuses the install. Only your
-app's own session sees its targets, and only for your app; a target whose label
+At most **50** targets per app. A malformed entry refuses the install. Your app's
+own session sees only your app's targets; the person's own chat sees every
+enabled app's. A target whose label
 names a control that widens what the agent may do (approve, grant, trust, allow) is
 refused when a guide names it. Targets of a disabled app are not offered.
 
