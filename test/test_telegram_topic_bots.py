@@ -1019,3 +1019,30 @@ def test_a_pick_of_the_same_kind_returns_to_its_waiting_turns_key(
     asyncio.run(d.handle_message(_dm("hello")))
 
     assert keys["landed"] == keys["frozen"]
+
+
+# ── a turn that starts waiting during the pick's record lookup ──────────────
+
+
+@pytest.mark.parametrize("as_bot", [True, False], ids=["bot-pick", "template-pick"])
+def test_a_pick_does_not_land_on_a_turn_that_froze_its_key_during_the_lookup(
+    monkeypatch: pytest.MonkeyPatch, as_bot: bool
+) -> None:
+    # Another member's message of the other kind freezes the destination key while
+    # the pick awaits that key's records, so the records read fresh but the key
+    # is held by the time the pick commits.
+    d, _client = _kind_switch(monkeypatch, held=set(), bound={})
+    asyncio.run(pickers._apply_pick(d, _ROUTE, "other", bot=False))
+    contended = pickers._destination_key(d, _ROUTE, _BOT, bot=as_bot)
+
+    def _freezes_during_lookup(key: str) -> str:
+        if key == contended:
+            d._pending_turn_keys[(key, not as_bot)] = 1
+        return ""
+
+    monkeypatch.setattr(turn_engine, "_bot_bound_store", _freezes_during_lookup)
+
+    out = asyncio.run(pickers._apply_pick(d, _ROUTE, _BOT, bot=as_bot))
+
+    assert out.startswith("✅")
+    assert d._session_key(_ROUTE) != contended

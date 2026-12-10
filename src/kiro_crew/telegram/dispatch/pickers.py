@@ -683,6 +683,22 @@ async def _landed_on_other_kind(self: TelegramDispatcher, key: str, *, bot: bool
     return await asyncio.to_thread(_saved)
 
 
+def _held_since_lookup(
+    self: TelegramDispatcher, route: tuple[str, str], target: str, key: str, *, bot: bool
+) -> bool:
+    """Whether *key* stopped being a fresh destination while its records were read.
+
+    The synchronous half of :func:`_landed_on_other_kind`, run after its awaits:
+    the destination moved off *key* (its generation was reseeded meanwhile), or a
+    message of the other kind froze *key* and waits for its turn (it registers
+    that hold before it allocates a session, so a turn that went live meanwhile
+    is caught here too). Either keeps the pick off *key*.
+    """
+    if _destination_key(self, route, target, bot=bot) != key:
+        return True
+    return bool(self._pending_turn_keys.get((key, not bot)))
+
+
 async def _apply_agent(
     self: TelegramDispatcher, route: tuple[str, str], agent_id: str, label: str = ""
 ) -> str:
@@ -760,11 +776,12 @@ async def _apply_pick(
     # carries only the name, so with a Bot and a template sharing it that can be
     # the OTHER kind's conversation (and its live provider, on its mode and
     # workspace). What that key records decides, and it is read BEFORE the pick
-    # moves: from the switch to the fresh generation nothing awaits, so no
+    # moves. The record lookup awaits, so the in-memory holds are read again
+    # after it: from that recheck to the fresh generation nothing awaits, so no
     # message can route to the other kind's key in between.
-    other_kind = await _landed_on_other_kind(
-        self, _destination_key(self, route, target, bot=bot), bot=bot
-    )
+    dest = _destination_key(self, route, target, bot=bot)
+    other_kind = await _landed_on_other_kind(self, dest, bot=bot)
+    other_kind = other_kind or _held_since_lookup(self, route, target, dest, bot=bot)
     outcome = switch_channel_agent(
         self._agent_picks,
         route,
