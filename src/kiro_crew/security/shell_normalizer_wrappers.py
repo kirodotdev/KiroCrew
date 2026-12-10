@@ -11,7 +11,8 @@ wrappers run, so every floor that walks nested payloads reads them too:
   ``--`` or ``/``, names it;
 * ``Start-Process <program> -ArgumentList a,b`` (``saps``, ``start``) runs the program
   with those arguments;
-* ``script -c <line>`` (util-linux; ``-qc``, ``-qec``, ``--command``) runs the line.
+* ``script -c <line>`` (util-linux; ``-qc``, ``-qec``, ``--command``) runs the last
+  command option's line; every such option contributes a payload.
 
 Every reading only ADDS payloads, so it adds refusals and never an allow. Like ``eval``'s
 argument join, the cmd / PowerShell join is made at most once per call and not at all
@@ -122,11 +123,11 @@ def _cmd_line_args(args: "list[str]") -> "list[str] | None":
         if not arg.startswith("/"):
             return None
         low = arg.lower()
-        for switch in ("/c", "/r", "/k"):
-            at = low.find(switch)
-            if at != -1:
-                tail = arg[at + 2 :]
-                return ([tail] if tail else []) + args[i + 1 :]
+        # The earliest switch in the word starts the line; later ``/r`` etc. are its text.
+        found = [at for at in (low.find(s) for s in ("/c", "/r", "/k")) if at != -1]
+        if found:
+            tail = arg[min(found) + 2 :]
+            return ([tail] if tail else []) + args[i + 1 :]
     return None
 
 
@@ -264,6 +265,29 @@ def _start_process_payloads(
     return payloads, i
 
 
+def _literal_list_tokens(tokens: "list[str]", start: int, end: int) -> "list[str] | None":
+    """An additional reading of literal PowerShell lists, including split-token values.
+
+    Dequoting cannot prove whether parentheses were syntax or data. Keep the original
+    reading too; this one groups each list once, with its delimiters read as spaces.
+    """
+    result: list[str] = []
+    parts: list[str] = []
+    depth = 0
+    found = False
+    for token in tokens[start:end]:
+        opens = token.count("(")
+        found |= bool(opens)
+        depth = max(0, depth + opens - token.count(")"))
+        parts.append(token.replace("@(", "(").replace("(", " ").replace(")", " "))
+        if depth == 0:
+            result.append(" ".join(parts))
+            parts.clear()
+    if parts:
+        result.append(" ".join(parts))
+    return result if found else None
+
+
 def wrapper_payloads(
     tokens: "list[str]",
     program_basename: "Callable[[str], str]",
@@ -289,8 +313,22 @@ def wrapper_payloads(
             joined_out.add(line)
 
     armed: "str | None" = None
+    script_armed = False
+    script_value_at = -1
     skip_to = 0
     for i, token in enumerate(tokens):
+        # A command value belongs to script, even when it names another wrapper or
+        # ends in an operator. Only its surrounding argv can end this invocation.
+        if script_armed and i != script_value_at:
+            command = _script_command_payload(token)
+            if command is not None:
+                if command:
+                    payloads.append(command)
+                elif i + 1 < len(tokens):
+                    payloads.append(tokens[i + 1])
+                    script_value_at = i + 1
+            elif _ends_command(token):
+                script_armed = False
         base = program_basename(token)
         base = base[:-4] if base.endswith((".exe", ".cmd", ".bat")) else base
         # A launcher inside a command already read opened its own level there; every
@@ -304,17 +342,28 @@ def wrapper_payloads(
             seen = set(nested)
             for line in nested + [line for line in flat if line not in seen]:
                 _add_joined(line)
+            literal = _literal_list_tokens(tokens, i + 1, skip_to)
+            if literal is not None:
+                seen.update(flat)
+                for nest in (True, False):
+                    lines, _ = _start_process_payloads(literal, 0, program_basename, nest)
+                    for line in lines:
+                        if line not in seen:
+                            seen.add(line)
+                            _add_joined(line)
             continue
         if base in _WRAPPER_PROGRAMS and not is_data_word(i):
-            armed = base
+            if base in _SCRIPT_PROGRAMS:
+                script_armed = True
+                armed = None
+            else:
+                armed = base
             continue
         if armed in _CMD_PROGRAMS:
             rest = _cmd_line_args([token])
             glued = None if rest is None else "".join(rest)
         elif armed in _POWERSHELL_PROGRAMS:
             glued = "" if _is_powershell_command_flag(token) else None
-        elif armed in _SCRIPT_PROGRAMS:
-            glued = _script_command_payload(token)
         else:
             glued = None
         if glued is not None:
@@ -322,11 +371,11 @@ def wrapper_payloads(
                 payloads.append(glued)
             elif i + 1 < len(tokens):
                 payloads.append(tokens[i + 1])
-            # ``script`` runs one word; cmd and PowerShell run the words that follow up to
-            # the end of their command (``cmd /c x && git y`` runs ``x`` only), joined once
-            # per frame and not in a joined frame, as ``eval``'s join is. A lone word
-            # after a bare flag is already its payload.
-            if armed not in _SCRIPT_PROGRAMS and allow_join and not joined:
+            # cmd and PowerShell run the words that follow up to the end of their
+            # command (``cmd /c x && git y`` runs ``x`` only), joined once per frame
+            # and not in a joined frame, as ``eval``'s join is. A lone word after a
+            # bare flag is already its payload.
+            if allow_join and not joined:
                 words = [glued] if glued else []
                 for word in tokens[i + 1 :]:
                     last = _ends_command(word)
