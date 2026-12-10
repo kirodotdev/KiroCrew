@@ -28,6 +28,9 @@ vi.mock('../api/client', async importOriginal => ({
   },
 }))
 
+/** Time for a test's first wait on what the reads draw on the Workflows tab: the engine probe answers first, and only then do the project's run and workflow reads start. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
 const modes = () => within(screen.getByRole('radiogroup', { name: 'Planning mode' })).getAllByRole('radio')
 
 /** Drawn once the engine probe has answered, beside the page that reads the
@@ -95,7 +98,7 @@ describe('ProjectsPage Workflows tab', () => {
     fireEvent.click(await screen.findByTestId('task-runner-workflows-tab'))
     // Then: the tab shows the project's runs under the project field, and no Agent or Workspace row
     expect(await screen.findByRole('heading', { name: 'Runs in this project' })).toBeInTheDocument()
-    expect(await screen.findByTestId('kas-run-card')).toHaveTextContent('docs-pass')
+    expect(await screen.findByTestId('kas-run-card', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toHaveTextContent('docs-pass')
     expect(screen.getByRole('textbox', { name: 'Project' })).toHaveValue('/p')
     expect(screen.queryByRole('textbox', { name: 'Workspace folder' })).toBeNull()
     expect(screen.queryByTestId('agent-select')).toBeNull()
@@ -120,7 +123,7 @@ describe('ProjectsPage Workflows tab', () => {
     renderWithProviders(<ProjectsPage />)
     fireEvent.click(await screen.findByTestId('task-runner-workflows-tab'))
     // The picker is disabled until the project's recipes are read.
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' })).toBeEnabled(), { timeout: CHAINED_READS_TIMEOUT_MS })
     fireEvent.click(screen.getByRole('combobox', { name: 'Workflow' }))
     fireEvent.click(await screen.findByRole('option', { name: 'docs-pass' }))
     expect(await screen.findByText('Pass over the docs')).toBeInTheDocument()

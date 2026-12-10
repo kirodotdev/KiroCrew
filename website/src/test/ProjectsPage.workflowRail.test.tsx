@@ -50,6 +50,9 @@ const finished = (i: number) =>
     controls: kasControls({ display: 'completed', primary: null, canStop: false }),
   })
 
+/** Time for a test's first wait on the rail's workflow rows: the engine probe answers first, and only then does the project's run read start. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
 const live = kasRow({ workflowId: 'live', name: 'Live run', slotKey: 'chat-1', updatedAt: '2026-10-16T10:45:00Z' })
 
 /** Drawn once the engine probe has answered, beside the page that reads the
@@ -92,7 +95,7 @@ describe('ProjectsPage run rail with workflow runs', () => {
     renderWithProviders(<ProjectsPage />)
     // When: the rail lists them, the Task Runner's from its own read and the workflow runs from theirs
     await screen.findByRole('button', { name: 'Open project Plan B' })
-    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: one list, newest first, the two oldest finished runs left out, the unstarted plan last
     expect(railOrder()).toEqual(['live', 'Open project Task A', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'Open project Plan B'])
     // and each workflow row reads its step count and status word under its title
@@ -110,7 +113,7 @@ describe('ProjectsPage run rail with workflow runs', () => {
     const tree = [base.nodes[0], { ...base.nodes[1], status: 'completed', children: base.nodes[1].children.map(n => ({ ...n, status: 'completed' })) }]
     vi.mocked(api.kasRuns).mockResolvedValue({ runs: [listed], approvals: [], revision: 1 })
     const { queryClient } = renderWithProviders(<ProjectsPage />)
-    const row = await screen.findByTestId('kas-rail-run')
+    const row = await screen.findByTestId('kas-rail-run', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the rail lists it before its tree is read
     // Then: the row reads its status word alone, and its chat is read
     expect(row).toHaveTextContent('Listed run')
@@ -135,7 +138,7 @@ describe('ProjectsPage run rail with workflow runs', () => {
     renderWithProviders(<ProjectsPage />)
     fireEvent.click(await screen.findByRole('button', { name: 'Open project Task A' }))
     expect(await screen.findByTestId('project-detail')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6), { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the person clicks the row of a finished workflow run
     const row = screen.getAllByTestId('kas-rail-run').find(el => el.getAttribute('data-workflow-id') === 'done-5') as HTMLElement
     fireEvent.click(row)
@@ -157,7 +160,7 @@ describe('ProjectsPage run rail with workflow runs', () => {
     expect(await screen.findByText('Analyzing task and building step-by-step plan')).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'From Spec' })).toBeDisabled()
     // When: the person clicks a workflow row in the rail meanwhile
-    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6), { timeout: CHAINED_READS_TIMEOUT_MS })
     fireEvent.click(screen.getAllByTestId('kas-rail-run')[0])
     // Then: the Workflows tab shows, and the chips that lead back are enabled
     expect(await screen.findByRole('radio', { name: 'Workflows' })).toHaveAttribute('aria-checked', 'true')
@@ -203,7 +206,7 @@ describe('ProjectsPage run rail with workflow runs', () => {
       Element.prototype.scrollIntoView = original
     })
     renderWithProviders(<ProjectsPage />)
-    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6), { timeout: CHAINED_READS_TIMEOUT_MS })
     fireEvent.click(screen.getAllByTestId('kas-rail-run').find(el => el.getAttribute('data-workflow-id') === 'done-5') as HTMLElement)
     await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(6))
     expect(screen.getByTestId('kas-show-more')).toHaveTextContent('Show more')

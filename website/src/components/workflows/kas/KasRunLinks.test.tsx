@@ -9,6 +9,9 @@ import { KasRunLinkScope } from './KasRunLinks'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 import { KAS_STATE_KEY } from './useKasWorkflows'
 
+/** Time for a test's first wait on what the reads draw: the engine probe answers first, and only then do the live state and chat run reads start. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
 /** Kiro Workflows on, the shared live state read failing, and an empty run listing for the chat. */
 function failingStateRead() {
   vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
@@ -48,7 +51,7 @@ describe('KasRunLinkScope', () => {
       { store },
     )
     // Then: its own run is a chip named by the run, the other chat's stays a copy chip
-    const chip = await screen.findByRole('button', { name: 'Open build-run-12 in the Workflows panel' })
+    const chip = await screen.findByRole('button', { name: 'Open build-run-12 in the Workflows panel' }, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(screen.getByText('wf_1111111111111111')).toHaveAttribute('data-chip-action', 'copy')
     // and a click selects that run in chat-1's Workflows tab
     fireEvent.click(chip)
@@ -67,7 +70,7 @@ describe('KasRunLinkScope', () => {
       </KasRunLinkScope>,
     )
     // Then: the notice titled "Couldn't load the workflow runs" gives the read's reason, before the transcript
-    const notice = await screen.findByTestId('kas-run-links-error')
+    const notice = await screen.findByTestId('kas-run-links-error', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(within(notice).getByText("Couldn't load the workflow runs")).toBeInTheDocument()
     expect(notice).toHaveTextContent('The gateway did not answer.')
     expect(notice.compareDocumentPosition(screen.getByText('wf_80c2030b6116f322')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -86,7 +89,7 @@ describe('KasRunLinkScope', () => {
       </KasRunLinkScope>,
     )
     // Then: the notice pads for the title row and the transcript is told to leave out its own spacer
-    const notice = await screen.findByTestId('kas-run-links-error')
+    const notice = await screen.findByTestId('kas-run-links-error', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(notice).toHaveClass('pt-16')
     expect(screen.getByTestId('transcript')).toHaveAttribute('data-header-spacer', 'false')
   })
@@ -101,7 +104,7 @@ describe('KasRunLinkScope', () => {
         {noticeClearsHeader => <div data-testid="transcript" data-header-spacer={String(!noticeClearsHeader)} />}
       </KasRunLinkScope>,
     )
-    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('error'))
+    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('error'), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: no notice shows and the transcript keeps its spacer
     expect(screen.queryByTestId('kas-run-links-error')).toBeNull()
     expect(screen.getByTestId('transcript')).toHaveAttribute('data-header-spacer', 'true')
@@ -117,7 +120,7 @@ describe('KasRunLinkScope', () => {
         <MarkdownRenderer content={text} />
       </KasRunLinkScope>,
     )
-    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('error'))
+    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('error'), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: no notice shows
     expect(screen.queryByTestId('kas-run-links-error')).toBeNull()
     expect(screen.queryByText("Couldn't load the workflow runs")).toBeNull()

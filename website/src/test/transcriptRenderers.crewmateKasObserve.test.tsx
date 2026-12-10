@@ -21,11 +21,14 @@ import { renderWithProviders } from './helpers'
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <div data-testid="words">{content}</div> }))
 vi.mock('../hooks/useSmoothStream', () => ({ useSmoothStream: (content: string) => content }))
 
+/** Time for the first load of the lazy `KasTurnMarkerRow` (kasChatParts.tsx, `import('./KasTurnMarker')`) on a loaded worker. */
+const LAZY_MARKER_TIMEOUT_MS = 5000
+
 // The marker row is a lazy part: load it once, so a marker row an observe row
 // drew would be in the DOM when each test's synchronous checks run.
 beforeAll(async () => {
   renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'reconnect' }} />)
-  expect(await screen.findByTestId('kas-turn-marker')).toBeInTheDocument()
+  expect(await screen.findByTestId('kas-turn-marker', {}, { timeout: LAZY_MARKER_TIMEOUT_MS })).toBeInTheDocument()
   cleanup()
 })
 

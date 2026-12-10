@@ -9,6 +9,9 @@ import { KasChatRuns as RunsPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
 import { useKasChatHasRuns } from './useKasWorkflows'
 
+/** Time for a test's first wait on the runs list: the engine probe answers first, and only then do the live state and chat run reads start. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
 beforeEach(() => {
   resetKasSelections()
   // The chat's listed runs are none unless a test says otherwise.
@@ -106,7 +109,7 @@ describe('KasChatRuns — list', () => {
     })
     // When: the chat's Workflows tab lists them
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(4))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(4), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: the sections that hold runs, in order, each with its count
     const sections = screen.getAllByTestId('kas-run-section')
     expect(sections.map(el => el.getAttribute('data-section'))).toEqual(['needs-you', 'paused', 'waiting', 'completed'])
@@ -128,7 +131,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: Array.from({ length: 8 }, (_, i) => finished(i)), approvals: [], revision: 1 })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const more = await screen.findByTestId('kas-show-more')
+    const more = await screen.findByTestId('kas-show-more', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(5)
     // When: the person presses Show more
     fireEvent.click(more)

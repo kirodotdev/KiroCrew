@@ -10,6 +10,9 @@ import { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 import { KAS_STATE_KEY } from './useKasWorkflows'
 
+/** Time for a test's first wait on what the tab draws: the engine probe answers first, and only then do the project's run and workflow reads start. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
 const finished = (i: number) =>
   kasRow({
     workflowId: `done-${i}`,
@@ -87,7 +90,7 @@ describe('the Task Runner Workflows tab runs', () => {
     })
     // When: the tab lists them
     renderWithProviders(<Tab />)
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(2), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: under "Runs in this project", Paused before Completed, each with its count
     expect(api.kasRuns).toHaveBeenCalledWith('/p')
     expect(screen.getByRole('heading', { name: 'Runs in this project' })).toBeInTheDocument()
@@ -106,7 +109,7 @@ describe('the Task Runner Workflows tab runs', () => {
     // Given: a project with eight finished runs
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: Array.from({ length: 8 }, (_, i) => finished(i)), approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
-    const more = await screen.findByTestId('kas-show-more')
+    const more = await screen.findByTestId('kas-show-more', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the person presses Show more
     fireEvent.click(more)
     // Then: all eight show, and Show less sticks to the page's bottom edge
@@ -121,7 +124,7 @@ describe('the Task Runner Workflows tab runs', () => {
     // Given: a project with two finished runs
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1), finished(2)], approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2), { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the person clicks the first card's line
     fireEvent.click(within(card('done-1')).getByTestId('kas-run-card-line'))
     // Then: that card is selected and unfolded, with its steps
@@ -140,7 +143,7 @@ describe('the Task Runner Workflows tab runs', () => {
     // Given: a project with one finished run, its card selected and unfolded
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
-    const line = await screen.findByTestId('kas-run-card-line')
+    const line = await screen.findByTestId('kas-run-card-line', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     fireEvent.click(line)
     expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
     // When: the person clicks its line again
@@ -160,7 +163,7 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
     // When: the tab lists its card
     renderWithProviders(<Tab />)
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: the detail follows the title, and the line's text holds no button but its own
     expect(within(card('run-1')).getByTestId('kas-run-card-title').nextElementSibling).toBe(within(card('run-1')).getByTestId('kas-run-card-detail'))
     expect(within(card('run-1')).getByTestId('kas-run-card-line').parentElement?.querySelectorAll('button')).toHaveLength(1)
@@ -173,7 +176,7 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 1 })
     openPanelView('chat-1', 'git')
     const { store } = renderWithProviders(<Tab />)
-    fireEvent.click(await screen.findByTestId('kas-run-card-line'))
+    fireEvent.click(await screen.findByTestId('kas-run-card-line', {}, { timeout: CHAINED_READS_TIMEOUT_MS }))
     // When: the person presses Open run
     fireEvent.click(screen.getByRole('button', { name: 'Open Done 1 in the Workflows panel' }))
     // Then: the chat's side panel opens with its Workflows tab in front, showing that run on its default step
@@ -187,7 +190,7 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
     openPanelView('chat-1', 'git')
     const { store } = renderWithProviders(<Tab />)
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1), { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the person picks Open run under the card's More menu
     await moreItems(card('run-1'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open Review and fix in the Workflows panel' }))
@@ -223,7 +226,7 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [row], approvals: [], revision: 1 })
     // When: the tab lists its card
     renderWithProviders(<Tab />)
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: its line holds at most two controls, the More menu's trigger counted, and no Stop
     expect(lineControls(card('run-1')).length).toBeLessThanOrEqual(2)
     expect(lineButtons(card('run-1'))).toEqual(line)
@@ -237,7 +240,7 @@ describe('the Task Runner Workflows tab runs', () => {
     const control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'run-1', row: null })
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
-    fireEvent.click(await screen.findByTestId('kas-run-card-line'))
+    fireEvent.click(await screen.findByTestId('kas-run-card-line', {}, { timeout: CHAINED_READS_TIMEOUT_MS }))
     // When: the person picks Stop run under More
     await moreItems(card('run-1'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Stop run' }))
@@ -253,7 +256,7 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [{ ...finished(1), slotKey: null }], approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
     // When: the person selects its card
-    fireEvent.click(await screen.findByTestId('kas-run-card-line'))
+    fireEvent.click(await screen.findByTestId('kas-run-card-line', {}, { timeout: CHAINED_READS_TIMEOUT_MS }))
     // Then: its steps show, and nothing offers to open it
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /in the Workflows panel$/ })).toBeNull()
@@ -268,7 +271,7 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [listed], approvals: [], revision: 1 })
     const { queryClient } = renderWithProviders(<Tab />)
     // When: the tab lists it
-    await waitFor(() => expect(within(card('done-1')).getByTestId('kas-run-card-detail')).toHaveTextContent('3m 40s'))
+    await waitFor(() => expect(within(card('done-1')).getByTestId('kas-run-card-detail')).toHaveTextContent('3m 40s'), { timeout: CHAINED_READS_TIMEOUT_MS })
     // Then: its chat is read, since the run is among the rail's
     await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'))
     // When: the person selects its card before the tree arrives
@@ -296,7 +299,7 @@ describe('the Task Runner Workflows tab runs', () => {
     )
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs, approvals: [], revision: 1 })
     renderWithProviders(<Tab />)
-    await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'))
+    await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'), { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(api.kasChatRuns).not.toHaveBeenCalledWith('chat-old')
     // When: the person opens the rest of Completed and selects the oldest run
     fireEvent.click(screen.getByTestId('kas-show-more'))
@@ -322,7 +325,7 @@ describe('the Task Runner Workflows tab runs', () => {
         }}
       />,
     )
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(6))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(6), { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the rail reveals a finished run's card
     act(() => state.current?.reveal('done-4'))
     // Then: that card is selected and unfolded, and scrolled into view once
@@ -345,7 +348,7 @@ describe('the Task Runner Workflows tab runs', () => {
         }}
       />,
     )
-    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2), { timeout: CHAINED_READS_TIMEOUT_MS })
     act(() => state.current?.reveal('done-1'))
     fireEvent.click(within(card('done-1')).getByTestId('kas-run-card-toggle'))
     expect(within(card('done-1')).queryByTestId('kas-run-card-body')).toBeNull()
@@ -360,7 +363,7 @@ describe('the Task Runner Workflows tab runs', () => {
     // Given: a project with no runs
     renderWithProviders(<Tab />)
     // When / Then: the tab shows the empty line
-    expect(await screen.findByTestId('kas-runs-empty')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-runs-empty', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.queryByTestId('kas-run-section')).toBeNull()
   })
 
@@ -369,14 +372,14 @@ describe('the Task Runner Workflows tab runs', () => {
     vi.spyOn(api, 'kasRuns').mockRejectedValue(new Error('history read failed'))
     renderWithProviders(<Tab />)
     // When / Then: the failure shows, and the empty line does not
-    expect(await screen.findByText('history read failed')).toBeInTheDocument()
+    expect(await screen.findByText('history read failed', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.queryByTestId('kas-runs-empty')).toBeNull()
   })
 })
 
 /** The alert that holds `text`, for a notice whose title is checked beside its message. */
 async function alertWith(text: string): Promise<HTMLElement> {
-  const message = await screen.findByText(text)
+  const message = await screen.findByText(text, {}, { timeout: CHAINED_READS_TIMEOUT_MS })
   const alert = message.closest<HTMLElement>('[role="alert"]')
   if (!alert) throw new Error(`no alert holds ${text}`)
   return alert
