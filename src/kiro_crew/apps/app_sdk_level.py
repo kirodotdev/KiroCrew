@@ -503,8 +503,8 @@ starts it once, unchanged, under the ``tool`` or ``build`` resource-limit profil
 returning the ``asyncio`` process; any other value, a changed plan or a second start is
 refused with nothing started. ``kill_and_reap(proc, tree=True)`` takes only a process
 ``spawn_limited`` returned: on POSIX it reads the child's descendants first, each tied to
-its start, then kills each one only while its pid still names it, and the child with its
-group, so one that left the group is ended too; on Windows it drains the tree through
+its start and only while the child's pid still names the process that started, then kills
+each one only while its pid still names it, and the child with its group, so one that left the group is ended too; on Windows it drains the tree through
 exact process handles. The child
 runs in the plan's own sandbox, under a ceiling never above the caller's own; it gains no
 reach the plan did not give it.

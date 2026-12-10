@@ -12347,7 +12347,7 @@ that wants one helper does not pay for the security stack.
 | Git hooks (level 17; `git` level 70) | `git_hook_disable_args(cwd, *, mode, env, git)`, `git_hook_disable_args_async(cwd, *, mode, env, git)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner and `backend_sdk.git_hooks._checked_git` vetting `git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
-| Process and locks (`tree` level 74) | `kill_and_reap(proc, *, timeout, tree)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak set of `spawn_limited` children: on POSIX, while the child is unreaped, `platform_compat.pinned_descendants` on a worker thread, then `terminate_pids_pinned` (Linux) and `_signal_pinned_pid` for each `(pid, start id)`, leaf first; on Windows `platform_compat.terminate_windows_asyncio_tree`; then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded` |
+| Process and locks (`tree` level 74) | `kill_and_reap(proc, *, timeout, tree)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak map of `spawn_limited` children, each with the start id `platform_compat.get_process_start_id` read as it started: on POSIX, while the child is unreaped, `platform_compat.pinned_descendants` on a worker thread, kept only when the child's pid still carries that start id after the walk, then `terminate_pids_pinned` (Linux) and `_signal_pinned_pid` for each `(pid, start id)`, leaf first; on Windows `platform_compat.terminate_windows_asyncio_tree`; then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded` |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
 | Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
 | Process liveness (level 27) | `current_process_identity()`, `pid_identity_alive(pid, pid_domain, start_id)` | the `dashboard.crash_dump_store` names of the same spelling, after a type check of the key |
@@ -13671,12 +13671,18 @@ refused call leaves the plan usable, and nothing starts on any refusal. The call
 removes the plan's cleanup path once the child has exited.
 `kill_and_reap(proc, *, timeout=None, tree=False)` gains `tree`: `False` is the level-7
 call, unchanged, and `True` takes only a `Process` `spawn_limited` returned (exactly that
-type, in the module's weak set) and raises `TypeError` for anything else, a pid, a handle
+type, in the module's weak map) and raises `TypeError` for anything else, a pid, a handle
 `asyncio` started for the app, or a subclass, before anything is signalled. On POSIX,
 while the child is unreaped, its descendants are read first, off the loop, before any
 signal reparents one, each as a `(pid, start id)` pair bound to the parent it was listed
 under (`platform_compat.pinned_descendants`, which drops a pid recycled during the walk
-with its subtree). Then each is killed, leaves first, only while its pid still names that
+with its subtree). The walk starts only from the child `spawn_limited` started:
+`spawn_limited` reads the child's start id (`platform_compat.get_process_start_id`)
+before it yields, and the walk counts only when the child's pid still carries it after
+the walk. A pid is not handed on while its process is unreaped and a start id never
+recurs, so a root pid that went to another process before or during the walk signals
+nothing of that process's tree, and a start id unreadable at the start walks nothing.
+Then each is killed, leaves first, only while its pid still names that
 process: `terminate_pids_pinned` holds a pidfd across the identity check and the signal on
 Linux, and a target it could not pin, and every one on macOS, goes through
 `_signal_pinned_pid`, which reads the start id again just before the signal (the route

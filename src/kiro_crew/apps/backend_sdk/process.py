@@ -30,8 +30,9 @@ async def kill_and_reap(proc: Process, *, timeout: float | None = None, tree: bo
 
     ``tree=True`` (seam level 74) also reaches a descendant that left the child's
     group. On POSIX, while the child is unreaped, its descendants are read first, each
-    bound to its start, then each is killed only while its pid still names it, then the
-    child and its group. On Windows the tree is drained through exact process handles.
+    bound to its start, and only while the child's pid still names the process that
+    started, then each is killed only while its pid still names it, then the child and
+    its group. On Windows the tree is drained through exact process handles.
     It takes only a ``Process`` that ``spawn_limited`` returned and raises
     ``TypeError``, signalling nothing, for any other value, a pid included. A *tree*
     that is not a ``bool`` raises ``TypeError``.

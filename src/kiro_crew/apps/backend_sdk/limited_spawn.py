@@ -22,11 +22,15 @@ may hold the governance ceilings as they were when it was prepared), so a second
 prepares again.
 
 **Stopping the tree.** ``kill_and_reap(proc, tree=True)`` accepts only a ``Process``
-:func:`spawn_limited` returned, never a pid or another handle. On POSIX, while the child
-is still unreaped, it reads the child's descendants first, before any signal reparents
-one, each as a ``(pid, start id)`` pair bound to the parent it was listed under
-(``platform_compat.pinned_descendants``), and kills each of them, leaves first, only
-while its pid still names that process: through a held pidfd on Linux, by a fresh
+:func:`spawn_limited` returned, never a pid or another handle. :func:`spawn_limited`
+reads the child's start id as soon as the child starts, and the tree is read only from
+that process. On POSIX, while the child is still unreaped, it reads the child's
+descendants first, before any signal reparents one, each as a ``(pid, start id)`` pair
+bound to the parent it was listed under (``platform_compat.pinned_descendants``). The
+walk counts only when the child's pid still carries that start id after it, so a root
+pid handed to another process before or during the walk signals nothing of that
+process's tree. Then it kills each descendant, leaves first, only while its pid still
+names that process: through a held pidfd on Linux, by a fresh
 start-id read just before the signal on macOS. No group is signalled by a descendant's
 number. Last, ``platform_compat.kill_and_reap`` kills the child and its group and reaps
 it. A POSIX child already reaped is only reaped again, since its pid may name another
@@ -93,8 +97,11 @@ _LOCK = threading.Lock()
 #: Token -> what its plan may start, or :data:`_SPENT`. Weak, so a dropped plan
 #: takes its entry with it.
 _ISSUED: weakref.WeakKeyDictionary[_Token, _Issued | object] = weakref.WeakKeyDictionary()
-#: Every ``Process`` :func:`spawn_limited` returned, for ``kill_and_reap(tree=True)``.
-_SPAWNED: weakref.WeakSet[asyncio.subprocess.Process] = weakref.WeakSet()
+#: Every ``Process`` :func:`spawn_limited` returned, for ``kill_and_reap(tree=True)``, with
+#: the start id its pid carried as it started (``None`` when it could not be read).
+_SPAWNED: weakref.WeakKeyDictionary[asyncio.subprocess.Process, str | None] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def issue_sandboxed_plan(
@@ -234,8 +241,11 @@ async def spawn_limited(
         start_new_session=start_new_session and platform_compat.IS_POSIX,
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP if start_new_session else 0,
     )
+    # Read at once, before this coroutine yields, so the pid is still the child just
+    # started. The read is in-process and does not block.
+    start_id = platform_compat.get_process_start_id(proc.pid)
     with _LOCK:
-        _SPAWNED.add(proc)
+        _SPAWNED[proc] = start_id
     return proc
 
 
@@ -244,6 +254,24 @@ def _spawned_here(proc: object) -> bool:
         return False
     with _LOCK:
         return proc in _SPAWNED
+
+
+def _descendants_of(pid: int, start_id: str | None) -> list[tuple[int, str]] | None:
+    """The tree under the child :func:`spawn_limited` started as *pid*, or ``None``.
+
+    The walk counts only when *pid* still carries *start_id* after it. A pid is not
+    handed on while its process is unreaped, and a start id never recurs, so the root
+    the walk read was that child and every descendant it found is bound to it.
+    Otherwise the child is gone and its pid may name another process, whose tree is
+    never signalled. A start id that could not be read when the child started walks
+    nothing.
+    """
+    if start_id is None:
+        return None
+    descendants = platform_compat.pinned_descendants(pid)
+    if platform_compat.get_process_start_id(pid) != start_id:
+        return None
+    return descendants
 
 
 def _kill_pinned(descendants: list[tuple[int, str]]) -> None:
@@ -279,6 +307,8 @@ async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float
             "kill_and_reap(tree=True) takes only a Process spawn_limited returned, "
             f"not {type(proc).__name__}"
         )
+    with _LOCK:
+        start_id = _SPAWNED.get(proc)
 
     async def _cleanup() -> None:
         if platform_compat.IS_WINDOWS:
@@ -290,7 +320,7 @@ async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float
         elif proc.returncode is None:
             descendants: list[tuple[int, str]] | None = None
             with contextlib.suppress(Exception):
-                descendants = await asyncio.to_thread(platform_compat.pinned_descendants, proc.pid)
+                descendants = await asyncio.to_thread(_descendants_of, proc.pid, start_id)
             if descendants:
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(_kill_pinned, descendants)

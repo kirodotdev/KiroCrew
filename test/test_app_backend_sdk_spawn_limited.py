@@ -7,8 +7,9 @@ chokepoint's own answer, under the ``tool`` or ``build`` profile, and every forg
 that plan (a list, a tuple, another call path's answer, a hand-built plan, a copy, a
 deep copy, a pickle, a subclass, a moved or forged token) is refused with nothing
 started; ``kill_and_reap(tree=True)`` acts only on a ``Process`` ``spawn_limited``
-returned, never a pid, reads the descendants before it signals anything, ends each of
-them before the child, and goes through ``platform_compat`` alone on both platforms.
+returned, never a pid, reads the descendants before it signals anything and only from
+the child it started, ends each of them before the child, and goes through
+``platform_compat`` alone on both platforms.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ def chokepoint(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
 
 class _Started:
     """What the recording start hands back: weakly referenceable, like a ``Process``."""
+
+    pid = UNALLOCATABLE_PID
 
 
 @pytest.fixture
@@ -397,11 +400,12 @@ def signals(monkeypatch: pytest.MonkeyPatch) -> tuple[list[tuple[Any, ...]], dic
     """Every read and kill ``platform_compat`` would make, recorded; nothing is signalled.
 
     ``tree["descendants"]`` is what the read answers (a list, ``None`` or an exception to
-    raise); a pid in ``tree["unpinned"]`` still names its process after the pidfd route.
+    raise); a pid in ``tree["unpinned"]`` still names its process after the pidfd route;
+    ``tree["root"]`` is the start id the child's own pid carries.
     A kill by a bare pid or group is recorded as ``"bare"``, which no test expects.
     """
     seen: list[tuple[Any, ...]] = []
-    tree: dict[str, Any] = {"descendants": [], "unpinned": set()}
+    tree: dict[str, Any] = {"descendants": [], "unpinned": set(), "root": "s-root"}
 
     def pinned(pid: int) -> list[tuple[int, str]] | None:
         seen.append(("read", pid))
@@ -415,6 +419,8 @@ def signals(monkeypatch: pytest.MonkeyPatch) -> tuple[list[tuple[Any, ...]], dic
         return len(targets)
 
     def start_id(pid: int) -> str | None:
+        if pid == UNALLOCATABLE_PID:
+            return tree["root"]
         listed = tree["descendants"] if isinstance(tree["descendants"], list) else []
         return dict(listed).get(pid) if pid in tree["unpinned"] else None
 
@@ -484,6 +490,41 @@ def test_a_tree_that_cannot_be_read_leaves_only_the_child_and_its_group(
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     _run(sdk.kill_and_reap(proc, tree=True))
     assert seen == [("read", proc.pid), ("reap", proc, None)]
+
+
+def test_the_start_records_the_childs_start_id(chokepoint, signals, monkeypatch) -> None:
+    _seen, tree = signals
+    tree["root"] = "s-started"
+    proc = _spawned(monkeypatch, _Transport())
+    assert limited_spawn._SPAWNED[proc] == "s-started"
+
+
+@pytest.mark.parametrize("when", ["at the start", "before the walk", "during the walk"])
+def test_a_root_pid_that_is_not_the_started_child_has_no_tree_killed(
+    chokepoint, signals, monkeypatch, when
+) -> None:
+    seen, tree = signals
+    if when == "at the start":
+        # Unreadable as the child started: no tree can be tied to it.
+        tree["root"] = None
+    proc = _spawned(monkeypatch, _Transport())
+    tree["descendants"] = [(unallocatable_pids(2)[1], "s-stranger-child")]
+    if when == "before the walk":
+        tree["root"] = "s-stranger"
+    elif when == "during the walk":
+        walk = platform_compat.pinned_descendants
+
+        def recycled(pid: int) -> list[tuple[int, str]] | None:
+            answer = walk(pid)
+            tree["root"] = "s-stranger"
+            return answer
+
+        monkeypatch.setattr(platform_compat, "pinned_descendants", recycled)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    _run(sdk.kill_and_reap(proc, tree=True))
+    walked = [] if when == "at the start" else [("read", proc.pid)]
+    assert seen == [*walked, ("reap", proc, None)]
 
 
 def test_a_kill_that_raises_still_reaps_the_child(chokepoint, signals, monkeypatch) -> None:
