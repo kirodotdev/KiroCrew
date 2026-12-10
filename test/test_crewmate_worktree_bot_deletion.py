@@ -73,6 +73,9 @@ class _KeyedLog:
         self.meta.setdefault(self._stored(key), {}).update(fields)
         return True
 
+    def update_metadata(self, key: str, fields: dict) -> None:
+        self.meta.setdefault(self._stored(key), {}).update(fields)
+
 
 class _UnreadableLog(_KeyedLog):
     """A log whose transcript stays unreadable after its retries: empty metadata, as the real one."""
@@ -229,3 +232,113 @@ async def test_bot_deletion_saves_a_shared_worktree_workers_project_before_the_w
         assert log.meta[key]["project"] == shared.cwd
     elif held != "no worker":
         assert os.path.isdir(shared.cwd) and log.meta[key]["project"] == shared.cwd
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held",
+    [
+        "nothing",
+        "a crash after the move",
+        "an edit",
+        "an open session",
+        "an unreadable transcript",
+        "facts naming another Bot's folder",
+        "the old workspace gone",
+        "facts holding a NUL",
+        "no gateway state",
+    ],
+)
+async def test_bot_deletion_removes_a_workers_worktree_left_in_the_workspace_it_was_rebound_from(
+    repo, tmp_path, monkeypatch, edition_runtime, held
+):
+    """A worker ran in workspace A, its Bot was rebound to B, and it never moved into B.
+
+    Its recorded worktree facts still name A, so deleting the Bot removes its clean
+    worktree there too, after moving its saved project to the checkout, as it does
+    in B. A worker whose close moved its project and then crashed before the
+    removal goes the same way. Another Bot's worktree in A always stays, and so does
+    one a transcript's facts name for a folder outside this Bot's layout. An edit,
+    an open session, a transcript that cannot be read, or the CLI (no slot map)
+    keeps the worker's worktree in A, and an A gone from disk removes nothing there.
+    Facts that name no usable path leave A alone and still let the deletion finish.
+    The worker in B, whose facts name B, goes with the current workspace's sweep.
+    """
+    import shutil
+
+    import kiro_crew.config.loader as loader
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+
+    edition_runtime(_PerWorker())
+    ws_a, ws_b = str(tmp_path / "ws-a"), str(tmp_path / "ws-b")
+    docs = os.path.join(repo, "docs")
+    left = cw.ensure("atlas", ws_a, docs, worker="w1")
+    others = cw.ensure("other", ws_a, docs, worker="w1")
+    here = cw.ensure("atlas", ws_b, docs, worker="w2")
+    scope, config = _scope_env(monkeypatch, ws_a)
+    worker = {"agent": MATE_WORKER_AGENT, "created_by": "member-atlas"}
+    checkout = os.path.join(os.path.realpath(repo), "docs")
+    saved = checkout if held == "a crash after the move" else left.cwd
+    log = _KeyedLog(
+        {
+            "dashboard:w1": {"project": saved, **worker},
+            "dashboard:w2": {"project": here.cwd, **worker},
+        },
+        ("dashboard:w1",) if held == "an unreadable transcript" else (),
+    )
+    scope._record_worktree_facts(log, "dashboard:w1", config, "Atlas", "w1")
+    if held == "facts naming another Bot's folder":
+        log.meta["dashboard:w1"][scope._WT_FOLDER] = cw.worker_folder_for(
+            "Atlas", config, "w1"
+        ).replace(os.sep + "atlas" + os.sep, os.sep + "other" + os.sep)
+    if held == "facts holding a NUL":
+        log.meta["dashboard:w1"][scope._WT_WORKSPACE] = ws_a + "\0"
+    monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: ws_b)  # the rebind
+    scope._record_worktree_facts(log, "dashboard:w2", config, "Atlas", "w2")
+    monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
+    monkeypatch.setattr(history, "ConversationLog", lambda: log)
+    if held == "an edit":
+        with open(os.path.join(left.cwd, "a.md"), "w", encoding="utf-8") as fh:
+            fh.write("unsaved work\n")
+    if held == "the old workspace gone":
+        shutil.rmtree(ws_a)
+    slots = {"w1": SimpleNamespace(key="w1")} if held == "an open session" else {}
+    state = SimpleNamespace(_slots=slots, conversation_log=log)
+
+    if held == "no gateway state":
+        await agents_mod._remove_member_leftovers("Atlas", config, "", None, "cli")
+    else:
+        await agents_mod._remove_member_leftovers(
+            "Atlas", config, "", None, "dashboard", state=state
+        )
+
+    meta = log.meta["dashboard:w1"]
+    if held in ("nothing", "a crash after the move"):
+        assert not os.path.exists(left.path)
+        assert not os.path.exists(os.path.join(ws_a, "worktrees", "atlas"))
+        assert meta["project"] == checkout and os.path.isdir(checkout)
+    elif held == "the old workspace gone":
+        assert meta["project"] == left.cwd and "worker_checkout_repo" not in meta
+    else:
+        assert os.path.isdir(left.cwd) and meta["project"] == left.cwd
+    if held != "the old workspace gone":
+        assert os.path.isdir(others.cwd)
+    assert os.path.exists(here.path) == (held == "no gateway state")
+
+
+def test_a_left_worker_folder_reached_through_a_link_is_not_followed(
+    repo, tmp_path, edition_runtime
+):
+    """A link where the Bot's worker folder sits in the old workspace removes nothing behind it."""
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+
+    edition_runtime(_PerWorker())
+    ws_a = str(tmp_path / "ws-a")
+    target = cw.ensure("other", str(tmp_path / "ws-t"), os.path.join(repo, "docs"), worker="w1")
+    workers = os.path.join(os.path.realpath(ws_a), cw.WORKTREES_DIR, "atlas", cw.WORKERS_DIR)
+    os.makedirs(workers)
+    os.symlink(os.path.dirname(os.path.dirname(target.path)), os.path.join(workers, "w1"))
+
+    assert scope._remove_left_worker(ws_a, "atlas", "w1") == ([], [])
+    assert os.path.isdir(target.cwd)

@@ -744,6 +744,9 @@ def remove_for_deleted_bot(
     (:func:`_save_shared_projects`); *open_transcripts* are the transcript keys and
     stems every open slot could be reading
     (:func:`~kiro_crew.dashboard.handlers.sessions._open_slot_transcript_keys`).
+    A worker folder in a workspace the Bot was rebound away from, named by its
+    worker's recorded facts, is saved and removed the same way
+    (:func:`_save_left_workers`).
     A worktree the removal keeps gets its saved project back, as after a close.
     *live* ``None`` (a process with no slot map, the CLI) moves nothing: every worker's own folder stays, and so does every shared worktree a
     session's saved project names. Returns what
@@ -793,18 +796,38 @@ def remove_for_deleted_bot(
         elif move is not None:
             moves.append((history_key, entry.path, move))
     keep_shared: set[str] = set()
+    left: list[tuple[str, str]] = []
+    slug = ""
     if workers:
         open_keys = open_transcripts | {_history_key_for(key) for key in live or ()}
         slug = member_slug(name, config)
         keep_shared = _save_shared_projects(
             log, os.path.dirname(workers), slug, open_keys, live is not None, moves
         )
+        if live is not None:
+            try:
+                left = _save_left_workers(
+                    log, os.path.dirname(workers), slug, open_keys, open_folders, moves
+                )
+            except Exception:  # noqa: BLE001 - never blocks the Bot's removal
+                logger.warning("Bot %s: its workers in other workspaces were not read", name)
     trees = cw.remove_for_member(
         name,
         config,
         None if live is None else frozenset(keep),
         keep_shared=frozenset(keep_shared),
     )
+    for workspace, worker in left:
+        try:
+            gone, stayed = _remove_left_worker(workspace, slug, worker)
+        except Exception:  # noqa: BLE001 - never blocks the Bot's removal
+            logger.warning(
+                "worker %s: its worktrees in %s were not removed", worker, workspace, exc_info=True
+            )
+            continue
+        if trees is not None:
+            trees[0].extend(gone)
+            trees[1].extend(stayed)
     for history_key, own, (saved, checkout) in moves:
         kept = _kept_worktree_holding(saved, own)
         if kept is None:
@@ -934,6 +957,110 @@ def _save_shared_projects(
         elif move is not None:
             moves.append((key, root, move))
     return keep
+
+
+def _save_left_workers(
+    log: Any,
+    root: str,
+    slug: str,
+    open_keys: frozenset[str],
+    open_folders: set[str],
+    moves: list[tuple[str, str, tuple[str, str]]],
+) -> list[tuple[str, str]]:
+    """The worker folders Bot *slug* left in other workspaces, as ``(workspace, worker)``. Blocking.
+
+    *root* is the Bot's worktrees folder in its current workspace. A worker that ran
+    in another workspace and never moved into this one (the Bot was rebound) still
+    has worktree facts naming that workspace (:func:`_record_worktree_facts`), and
+    so does one whose close cleanup a crash cut short there. The transcripts the
+    listing says may be the Bot's workers (:func:`_may_be_bots_worker`) are read;
+    a folder counts when its facts name this slug and the very folder where that
+    workspace lays out this Bot's worker, outside *root*, and it is still on disk.
+    Its saved project is moved to the checkout first (:func:`_move_to_checkout`),
+    each move added to *moves*. A folder an open session names (*open_keys*,
+    *open_folders*) or one whose project cannot be moved is left out. A transcript
+    that cannot be read names no folder, and a listing that is not complete
+    leaves every folder out.
+    """
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.history_files import transcript_stem, transcript_stems
+
+    listing = getattr(log, "list_sessions_status", None)
+    try:
+        rows, complete = listing() if listing is not None else ([], False)
+    except Exception:  # noqa: BLE001 - an unlisted worker's folder stays
+        rows, complete = [], False
+    if not complete:
+        return []
+    open_stems = {stem for key in open_keys for stem in transcript_stems(key)}
+    canonical = getattr(log, "_canonical_key", None) or (lambda stem: stem)
+    here = os.path.realpath(root)
+    found: dict[str, tuple[str, str]] = {}
+    held: set[str] = set()
+    for row in rows:
+        key = row.get("key")
+        if not isinstance(key, str) or not _may_be_bots_worker(row, slug):
+            continue
+        try:
+            meta, readable = _metadata_status(log, key)
+            facts = _recorded_worktree(log, key) if readable else None
+            if facts is None or facts["slug"] != slug:
+                continue
+            folder = facts["folder"]
+            worker = os.path.basename(folder)
+            workspace = facts["workspace"]
+            # The very folder that workspace lays out for this Bot's worker, reached
+            # through no link below the workspace, and outside the current one.
+            own = cw._worker_dir(workspace, slug, worker)
+            if (
+                own != folder
+                or os.path.realpath(own) != own
+                or os.path.realpath(cw._root(workspace, slug)) == here
+                or not os.path.isdir(own)
+            ):
+                continue
+        except Exception:  # noqa: BLE001 - facts that cannot be read name no folder
+            continue
+        stem = transcript_stem(key)
+        if worker in open_folders or stem in open_stems or canonical(stem) in open_stems:
+            held.add(folder)
+            continue
+        saved = meta.get("project")
+        may_remove, move = _move_to_checkout(
+            log, worker, key, saved if isinstance(saved, str) else "", folder
+        )
+        if not may_remove:
+            held.add(folder)
+            continue
+        if move is not None:
+            moves.append((key, folder, move))
+        found[folder] = (workspace, worker)
+    return [place for folder, place in sorted(found.items()) if folder not in held]
+
+
+def _remove_left_worker(workspace: str, slug: str, worker: str) -> tuple[list[str], list[str]]:
+    """Remove deleted Bot *slug*'s *worker* folder in *workspace*; ``(removed, kept)``. Blocking.
+
+    For a folder :func:`_save_left_workers` found. Each worktree goes as a deleted
+    Bot's closed worker's does: on any branch, only when ``is_provably_disposable``
+    clears it. The folder is tidied once empty, then the Bot's folders above it.
+    Links are not followed, and a folder that is gone removes nothing.
+    """
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    root = cw._root(workspace, slug)
+    base = cw._worker_dir(workspace, slug, worker)
+    above = (os.path.dirname(root), root, os.path.dirname(base), base)
+    if any(is_link_or_junction(p) for p in above) or not os.path.isdir(base):
+        return [], []
+    removed: list[str] = []
+    kept: list[str] = []
+    cw._remove_worker_dir(cw._wt(), base, removed, kept, cw._unless_disposable(None))
+    for folder in (os.path.dirname(base), root):
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)  # only once empty; rmdir never follows a link
+    return removed, kept
 
 
 def _first_line_is_corrupt(log: Any, history_key: str) -> bool:
