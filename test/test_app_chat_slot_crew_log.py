@@ -743,6 +743,10 @@ def test_a_counterless_cursor_is_proved_by_the_bytes_its_walk_read(monkeypatch):
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
         path.write_text("".join(lines[:-1]), encoding="utf-8")
         _append_own({"n": 9})
+        # The append adopts a counter (`store_cuts._adopt_cuts`), which would answer this
+        # read with a count and restart it. Dropped again so the walk's own digest, the
+        # proof this test is about, is the only evidence left.
+        (path.parent / crew_log_store._CUTS_FILE).unlink(missing_ok=True)
 
     def _cuts(self: CrewLog) -> Any:
         if seen["walked"] and not seen["cut"]:
