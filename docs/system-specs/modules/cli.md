@@ -2226,6 +2226,13 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    `platform_compat.run_killing_tree_on_timeout`, so on Windows a timeout also
    ends the real `git.exe` behind Git for Windows' `cmd\git.exe` launcher, and
    the update exits with its timed-out message instead of waiting for that child.
+   The reset itself has no timeout: a kill lands mid-checkout, after git has
+   removed the old revision's files and before it writes the new ones, which
+   leaves HEAD where it was, `.git/index.lock` behind and a package that fails
+   to import, so `kirocrew update` cannot even start again to repair it. The
+   env pins and the driver refusal leave the reset no program of the
+   repository's to run, so it waits only on the disk, and a reset that stalls
+   there is the operator's to interrupt with Ctrl-C.
    The reset only runs for a FAST-FORWARDABLE checkout — behind its upstream
    and not ahead of it (`git rev-list --count --left-right
    HEAD...<oid>` shows behind > 0, ahead = 0) — mirroring the
