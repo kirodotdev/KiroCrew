@@ -4302,6 +4302,10 @@ the owner's card for your app's missing host-exec grant;
 and level 75 adds the backend SDK's `spawn_limited`, which starts a plan from
 `sandboxed_argv_async` under the Gateway's resource limits, and `tree=` on its
 `kill_and_reap`, which also ends a descendant that left the child's process group;
+and level 76 adds `--json` on `pod down`, one object naming whether the pod was stopped,
+reclaimed, handed over to a new pod or not stopped, and `--expect-missing`, which refuses
+while the expected checkout is still on disk, and `provisioned` on each `pod ls --json`
+row with `--usage` for the unit's measured memory, CPU time and task count;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

@@ -9285,7 +9285,9 @@ which only the owner's own yes writes the app's missing host-exec grant (§40);
 level 75 adds the backend SDK's `spawn_limited`, which starts the plan only
 `sandboxed_argv_async` issues, once and unchanged, under the `tool` or `build` resource-limit
 profile, and `tree=` on its `kill_and_reap`, which reads a `spawn_limited` child's
-descendants first and ends each of them with the child (§40).
+descendants first and ends each of them with the child (§40);
+level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
+`--usage` on `pod ls --json` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
@@ -13525,7 +13527,7 @@ route, and no backend SDK name, since a spawned backend holds no dashboard reque
 (`apps/builtins/dev_fleet/grant_card.py`) is unchanged and leaves with the copy. Pinned by
 `test/test_app_host_exec_grant_card.py`.
 
-**Pod CLI read JSON** (levels 31, 49, 56 and 73, ruling D9 A on #26967: drive the public
+**Pod CLI read JSON** (levels 31, 49, 56, 73 and 76, ruling D9 A on #26967: drive the public
 `kirocrew pod` CLI with a JSON mode on its read verbs, and no pod SDK). An app that runs pods
 spawns the CLI (`python -m kiro_crew pod ...`) and parses one JSON document per read, built
 in `pod/read_json.py`, instead of importing `pod.runtime`, `pod.provision` or `pod.config`.
@@ -13621,9 +13623,66 @@ clears the pin when the name is to boot another checkout. Without the flag `pod 
 unchanged. Pinned by `test/test_pod_read_json.py`, `test/test_pod_orphans.py` and
 `test/test_pod_up_checkout.py`.
 
+Level 76 adds what an app that removes a worktree after stopping its pod needs to act on
+the stop, and two facts its pod list read privately. `pod down <name> --json` prints one
+object, `{name, outcome, pin, checkout, was_up, had_home, refused, error}`, every key
+always present (`pod/cli_down.py`, `DownReport`). `outcome` is `stopped` (the pod was
+running; it is stopped, its home deleted and verified gone, its pin cleared),
+`reclaimed` (nothing ran under the name; the home it left, if `had_home`, is deleted and
+verified gone, and the pin cleared), `handed_over` (the stop finished, but a writer that
+took no pod lock started a new pod under the name during the teardown, which the launchd
+and Task Scheduler teardowns detect, so that pod's home and pin were left as they were) or
+`failed`: a guard refused before anything was stopped, `refused` naming it
+(`expect_checkout` or `expect_missing`), or the stop did not complete, so the pod may
+still run or its home survive, and the env file is left as it was. On Linux that includes
+the failed stop of a name that was not running and left no home, which the text form
+keeps calling nothing to stop with exit 0: a caller that acts on the outcome must never
+read an unconfirmed stop as done. `pin` and `checkout` are the `read_json.pin` read taken
+under the lock before anything is stopped, the same read `--expect-checkout` is judged
+against, so the compare and the report cannot disagree; `was_up` and `had_home` are read
+after the guards and before the stop, `null` when a guard refused; `error` is the reason,
+`null` on success. The exit status is the contract and the outcome agrees with it: 0
+only for `stopped` and `reclaimed`; 1 for `failed` and `handed_over`, the object on
+stdout and the `pod:` line on stderr, and for a refusal raised before the pod is judged
+(an invalid name, an unreachable backend or lock), which prints no object; 2 for a usage
+error, argparse's own or `--expect-missing` without `--expect-checkout`, which prints no
+object either. A caller therefore treats a nonzero exit, a missing object or any outcome
+but those two as "not torn down". `pod down <name> --expect-checkout <path>
+--expect-missing` also refuses while the path is still on disk (`missing_refusal`): one
+`os.lstat` of `<path>`, so any entry there, a link wherever it points or a dangling one
+included, is present, and only `FileNotFoundError` or `NotADirectoryError` is absent; any
+other error refuses, since "could not look" is not "gone". It runs in the same hold of
+`pod_name_mutex` as the pin compare, after it and before anything is stopped, so the pin
+compare decides first and a pod pinned elsewhere refuses as that, and a refusal writes the
+same `pod.down` denial row (error `the expected checkout is still on disk`) and exits 1
+with `pod: <name>: <reason>; nothing was stopped`. `--expect-missing` without
+`--expect-checkout` is a usage error, never ignored, since ignoring it would stop a pod
+the caller asked to spare. Each `pod ls --json` row adds `provisioned`
+(`read_json.provisioned`): `{venv, dist}`, `provision.has_venv` and `provision.has_dist`,
+the checks `pod up` makes, on the checkout the pod's env file pins, read fail-closed by
+`read_json.pin`; `null` when the pin is not `pinned`, the checkout is not a directory or a
+probe raises, so no checkout is guessed for a running pod and a basename shared with
+another clone never borrows that clone's answer. `pod ls --json --usage` adds `usage`
+(`read_json.usage`) to each row: on Linux one `systemctl --user show` over every listed
+unit, each block paired with its pod by the `Id` systemd echoes, never by position, as
+`{memory_current, memory_max, cpu_usage_nsec, tasks_current, invocation_id}`:
+`MemoryCurrent` and `CPUUsageNSec` only while `MemoryAccounting` and `CPUAccounting` are
+on, `MemoryMax`, `TasksCurrent`, and `InvocationID`, which changes on every start, so two
+`cpu_usage_nsec` readings measure one process only while it is the same; `[not set]`,
+`infinity` and the all-ones value are `null`. A pod the query printed no block for, every
+pod on macOS and Windows (launchd and Task Scheduler offer no readout this cheap), and every
+pod when the query raises, times out (10 s) or exits nonzero read `usage: null`. Without
+`--usage` no row carries the key and nothing is asked. The bare `pod ls --json` output
+stays an array, and `--orphans` keeps its `{pods, orphans}` document with the same rows.
+The text forms of `pod down` and `pod ls` are unchanged. Pinned by
+`test/test_pod_down_json.py` and `test/test_pod_ls_provisioned_usage.py`.
+
 *Security.* Apart from `pod up --checkout`, nothing here starts, stops, mints or writes,
 and no verb gains reach: each field is a fact the CLI already read for its own verbs, now
-printed. `--checkout` writes the same `CHECKOUT` pin `pod up` writes for the checkout it
+printed. `pod down --json` prints what its own hold of the lock read and did, and
+`--expect-missing` only adds a refusal before the stop. `provisioned` runs the probes
+`pod up` already runs on the same pinned checkout, and `usage` is one read-only
+`systemctl --user show` of the caller's own units. `--checkout` writes the same `CHECKOUT` pin `pod up` writes for the checkout it
 resolves, into the agent-writable pods directory whose pin `pod up` already boots, so it
 adds no checkout a caller could not already boot; what it adds is the one real-path
 resolution and the refusal of a pod pinned elsewhere. The pin read is the
@@ -13851,8 +13910,8 @@ backend), `provider_check_settings.py` (`provider_check_env`, `qualify_path`,
 `is_fully_qualified`),
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`, `_CONTEXT_SEAM_METHODS`,
-`_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`), `pod/read_json.py` and `pod/cli.py`
-(the pod CLI read JSON).
+`_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`), `pod/read_json.py`, `pod/cli.py` and
+`pod/cli_down.py` (the pod CLI read JSON).
 Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.py`,
 `test/test_app_backend_sdk_urls.py`, `test/test_app_backend_sdk_media.py`,
 `test/test_app_backend_sdk_pinned.py`, `test/test_app_backend_sdk_content.py`,

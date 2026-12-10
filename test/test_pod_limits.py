@@ -277,6 +277,8 @@ class TestCli:
                 "cpu": "200%",
                 "unit": rt.pod_unit(c, "demo"),
                 "home": str(c.home_dir("demo")),
+                # The pin names no directory, so there is no checkout to look in.
+                "provisioned": None,
             }
         ]
 

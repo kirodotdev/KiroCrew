@@ -1107,20 +1107,24 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
     # `ls`/`down` make them visible. The bare `--json` array keeps its shape (three
     # callers parse it), so orphans reach JSON only in the `--orphans` document.
     if args.json:
+        # `usage` costs a service-manager query, so only `--usage` pays for it.
+        usage = read_json.usage(cfg, names) if getattr(args, "usage", False) else None
         # An unpinned port shells `cksum`, so deriving it twice per row would
         # double the subprocess count for the same answer.
         rows: list[dict[str, object]] = []
         for n in names:
             p = rt.derive_port(cfg, n)
-            rows.append(
-                {
-                    "name": n,
-                    "port": p,
-                    "health": rt.health(cfg, n, p),
-                    **_limits_of(cfg, n).as_json(),
-                    **read_json.identity(cfg, n),
-                }
-            )
+            row: dict[str, object] = {
+                "name": n,
+                "port": p,
+                "health": rt.health(cfg, n, p),
+                **_limits_of(cfg, n).as_json(),
+                **read_json.identity(cfg, n),
+                "provisioned": read_json.provisioned(cfg, n),
+            }
+            if usage is not None:
+                row["usage"] = usage.get(n)
+            rows.append(row)
         if getattr(args, "orphans", False):
             print(json.dumps({"pods": rows, "orphans": read_json.orphans(cfg, live)}))
         else:

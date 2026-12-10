@@ -6,8 +6,9 @@ Each builder only names or reads what its verb already shows; none starts, stops
 mints anything. ``ls``, ``status``, ``prune`` and ``scenarios`` already printed JSON,
 and their shapes are unchanged but for the fields :func:`identity` adds to ``status``
 and to each ``ls`` row, the ones :func:`pin`, :func:`build` and :func:`backend_present`
-add to ``status``, and the ``{pods, orphans}`` document ``ls --json --orphans`` prints
-with :func:`orphans`, which leaves the plain ``ls --json`` array as it was. The pin
+add to ``status``, :func:`provisioned` on each ``ls`` row and :func:`usage` on each row
+of ``ls --json --usage``, and the ``{pods, orphans}`` document ``ls --json --orphans``
+prints with :func:`orphans`; each leaves the plain ``ls --json`` array an array. The pin
 compares the verbs that act on a pod's checkout make, :func:`pin_refusal` and
 :func:`repin_refusal`, read the pin here too.
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,26 @@ PIN_UNREADABLE = "unreadable"
 
 #: A pod env file holds a handful of short lines; anything larger is not one.
 _PIN_MAX_BYTES = 64 * 1024
+
+#: The unit properties ``pod ls --json --usage`` reads in one ``systemctl --user show``.
+#: ``Id`` pairs each block with its unit, and each accounting switch says whether the
+#: counter it gates is a measurement.
+_USAGE_PROPS = (
+    "Id",
+    "MemoryAccounting",
+    "MemoryCurrent",
+    "MemoryMax",
+    "CPUAccounting",
+    "CPUUsageNSec",
+    "TasksCurrent",
+    "InvocationID",
+)
+
+#: How long the one usage query may take; a slower answer reads as no readout.
+_USAGE_TIMEOUT_SECS = 10
+
+#: The all-ones 64-bit value systemd prints for a counter or limit with no value.
+_UNSET_UINT = 0xFFFFFFFFFFFFFFFF
 
 
 def identity(cfg: PodConfig, name: str) -> dict[str, str]:
@@ -130,7 +152,9 @@ def pin(cfg: PodConfig, name: str) -> dict[str, str | None]:
     return {"pin": PIN_PINNED, "checkout": expanded}
 
 
-def pin_refusal(cfg: PodConfig, name: str, expected: str) -> str | None:
+def pin_refusal(
+    cfg: PodConfig, name: str, expected: str, pinned: dict[str, str | None] | None = None
+) -> str | None:
     """Why pod *name* is not pinned to the checkout *expected*, or ``None`` when it is.
 
     The compare-and-act half of ``pod down --expect-checkout``, called under the pod's
@@ -141,11 +165,13 @@ def pin_refusal(cfg: PodConfig, name: str, expected: str) -> str | None:
     is case-sensitive. Only when one of the two does not exist is it the resolved paths,
     compared exactly and never case-folded. An absent, unset or unreadable pin, another
     checkout, an empty *expected* and a path whose identity cannot be read each answer the
-    reason, so the caller refuses before it stops anything.
+    reason, so the caller refuses before it stops anything. *pinned* is a :func:`pin`
+    read the caller already took under the same lock, so the compare judges the read it
+    reports instead of a second one.
     """
     if not expected:
         return "no checkout was named to expect"
-    return _pin_mismatch(pin(cfg, name), expected)
+    return _pin_mismatch(pin(cfg, name) if pinned is None else pinned, expected)
 
 
 def repin_refusal(cfg: PodConfig, name: str, checkout: str) -> str | None:
@@ -315,3 +341,100 @@ def build(cfg: PodConfig, name: str, pinned: dict[str, str | None]) -> dict[str,
         }
     except (OSError, RuntimeError, ValueError, rt.PodError):
         return None
+
+
+def provisioned(cfg: PodConfig, name: str) -> dict[str, bool] | None:
+    """``provisioned`` on each ``pod ls --json`` row: whether the pod's checkout is built.
+
+    ``venv`` and ``dist`` are :func:`prov.has_venv` and :func:`prov.has_dist`, the checks
+    ``pod up`` makes before it boots a checkout, on the checkout the pod's env file pins,
+    the one a running pod was booted from, read fail-closed by :func:`pin`. ``None`` when
+    the pin is not :data:`PIN_PINNED`, when the pinned checkout is not a directory, and
+    when a probe raises: no other checkout is guessed for a running pod, so a basename
+    shared with another clone never borrows that clone's answer.
+    """
+    pinned = pin(cfg, name)
+    path = pinned["checkout"]
+    if pinned["pin"] != PIN_PINNED or not path:
+        return None
+    try:
+        checkout = Path(path)
+        if not checkout.is_dir():
+            return None
+        return {"venv": prov.has_venv(checkout), "dist": prov.has_dist(checkout)}
+    except (OSError, RuntimeError, ValueError, rt.PodError):
+        return None
+
+
+def _usage_uint(raw: str | None) -> int | None:
+    """A systemd counter or limit as a non-negative int, or ``None`` when it has no value.
+
+    ``[not set]`` and ``infinity`` are not digits, and the all-ones value is systemd's
+    own "unset", so none of them is ever printed as a measurement.
+    """
+    raw = (raw or "").strip()
+    if not raw.isdigit():
+        return None
+    value = int(raw)
+    return None if value >= _UNSET_UINT else value
+
+
+def _usage_blocks(text: str) -> list[dict[str, str]]:
+    """The property blocks of a ``systemctl show`` over several units, one dict each."""
+    blocks: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if current:
+                blocks.append(current)
+                current = {}
+            continue
+        key, sep, value = line.partition("=")
+        if sep:
+            current[key.strip()] = value.strip()
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+def usage(cfg: PodConfig, names: list[str]) -> dict[str, dict[str, Any]]:
+    """``usage`` on each ``pod ls --json --usage`` row, by pod name: what its unit measures.
+
+    Linux only, from ONE ``systemctl --user show`` over every listed pod's unit, each
+    block paired with its pod by the ``Id`` systemd echoes, never by position, since a
+    unit systemd does not know prints no block. ``memory_current`` is ``MemoryCurrent``
+    and ``cpu_usage_nsec`` is ``CPUUsageNSec``, each only while its accounting switch is
+    on; ``memory_max`` is ``MemoryMax`` and ``tasks_current`` is ``TasksCurrent``; any
+    of the four with no value is ``None``. ``invocation_id`` is ``InvocationID``, which
+    changes on every start, so two ``cpu_usage_nsec`` readings of one pod measure one
+    process only while it is the same. A pod with no readout is left out, and its row
+    reads ``null``: launchd and Task Scheduler offer none this cheap, and a query that
+    raises, times out or exits nonzero gives none for any pod.
+    """
+    if not names or not rt.IS_LINUX:
+        return {}
+    units = {rt.pod_unit(cfg, n): n for n in names}
+    argv = ["show", *units]
+    for prop in _USAGE_PROPS:
+        argv += ["-p", prop]
+    try:
+        cp = rt.systemctl(*argv, timeout=_USAGE_TIMEOUT_SECS)
+    except (rt.PodError, OSError, subprocess.SubprocessError):
+        return {}
+    if cp.returncode != 0:
+        return {}
+    readouts: dict[str, dict[str, Any]] = {}
+    for block in _usage_blocks(cp.stdout or ""):
+        name = units.get(block.get("Id", ""))
+        if name is None:
+            continue
+        memory_on = block.get("MemoryAccounting") == "yes"
+        cpu_on = block.get("CPUAccounting") == "yes"
+        readouts[name] = {
+            "memory_current": _usage_uint(block.get("MemoryCurrent")) if memory_on else None,
+            "memory_max": _usage_uint(block.get("MemoryMax")),
+            "cpu_usage_nsec": _usage_uint(block.get("CPUUsageNSec")) if cpu_on else None,
+            "tasks_current": _usage_uint(block.get("TasksCurrent")),
+            "invocation_id": block.get("InvocationID") or None,
+        }
+    return readouts
