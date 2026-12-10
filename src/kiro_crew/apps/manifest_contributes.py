@@ -1773,11 +1773,9 @@ class Contributes:
                 "author is never told one was dropped"
             )
         if len(self.commands) > _MAX_COMMANDS_PER_APP:
-            # Mirrors the frontend's slice. The fourth of four bounds to be mirrored
-            # and the last one missed, which is the same failure the title cap had:
-            # the manifest installed clean and the launcher then dropped the overflow,
-            # so a thirty-command app lost ten rows with no error its author could see.
-            # A cap that only one side enforces is not a cap; it is a silent truncation.
+            # Mirrors the frontend's slice. A cap that only one side enforces is a
+            # silent truncation: the manifest installs clean and the launcher drops
+            # the overflow, with no error its author can see.
             errors.append(
                 f"contributes.commands: {len(self.commands)} commands exceeds the "
                 f"limit of {_MAX_COMMANDS_PER_APP}"

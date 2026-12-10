@@ -568,7 +568,6 @@ def handler(event, context):
             print(json.dumps({"retry_next_run": slug, "error": str(exc)}))
             continue
 
-        # Check if this deployment has a backend stack.
         stack_name = f"kirocrew-deploy-app-{slug}"
         has_stack = False
         stack_tags = {}

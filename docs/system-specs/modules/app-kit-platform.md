@@ -9265,10 +9265,14 @@ absolute path of the git the sandboxed hook listing runs, and a listing the sand
 launcher did not start raises `GitHookScanError` (§40);
 level 71 adds `hide_data_home` on the backend SDK's spawn names and `start_sandboxed_child`,
 the whole data home hidden from the child but the four ceilings and a working directory
-strictly inside the app's own `data_dir` (§40).
+strictly inside the app's own `data_dir` (§40);
+level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
+`refresh=` on its `node_bin_dirs`, for an app that drives the install it runs under: the
+argv of a locked frontend build, the running package's directory, and a Node search walked
+again after a Node install (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61 and 72, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12332,7 +12336,8 @@ that wants one helper does not pay for the security stack.
 | Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
 | Process liveness (level 27) | `current_process_identity()`, `pid_identity_alive(pid, pid_domain, start_id)` | the `dashboard.crash_dump_store` names of the same spelling, after a type check of the key |
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
-| Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
+| Host tools (level 22; `refresh` level 72) | `node_bin_dirs(*, refresh)`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, after `env.node_bin_dirs.cache_clear()` when `refresh` is `True`; `env.find_node_tool`, `platform_compat.isolated_python_argv` |
+| Host install (level 72) | `frontend_build_argv(repo, *, npm, git)`, `running_package_dir()` | `platform_compat.isolated_python_argv("-P", "-c", <program>, repo, npm, git)`, the program `backend_sdk.host_install._FRONTEND_BUILD_PROGRAM` calling `frontend.build_and_stage(repo, npm=npm, git=git)`, each path checked by `provider_check_settings.is_fully_qualified`; `Path(kiro_crew.__file__).resolve().parent` |
 | Host tools (level 46) | `vetted_executable(path)` | `github_runner.validate_provider_executable`, called with the path, plus `require_protected=True` in a process Kiro Crew started that was not told the strict mode; a refusal (`ValueError`, `OSError`, `RuntimeError`) answered as `None` |
 | Host tools (level 60) | `aws_executable()` | `deploy.engine.resolve_aws_bin`, imported at call time; its bare-name fallback and any relative answer are `None` |
 | Host tools (level 52) | `provider_executable_candidates(executable)`, `apply_session_bus_address(env)` | `github_runner.provider_executable_candidates`, after a type check and with a name holding a `/` or `\` answered `()`; `github_runner.apply_session_bus_address`, after a check that *env* is a `dict` |
@@ -12685,6 +12690,40 @@ calling thread, so an app builds it once, at load. `join_at_exit` is not offered
 is joined at interpreter exit as the stdlib's are. It adds no reach: it runs the caller's
 own callables in the caller's own process. Pinned by
 `test/test_app_backend_sdk_blocking_pool.py`.
+The install names (level 72, ungated) are for an app that drives the Kiro Crew install it
+runs under: it rebuilds the dashboard of a checkout it manages, or tells which checkout
+holds the running code. Each answers with a list or a path and starts nothing, and no
+environment comes with the argv: the caller runs it through a spawn of its own
+(`run_sandboxed_async` and the other spawn names) with the environment it builds, under
+that spawn's sandbox, or under a grant it already holds. Running the operator's CLI needs
+no install name: `isolated_python_argv("-P", "-m", "kiro_crew", *args)` (level 22) is
+already the argv the gateway gives its own CLI children (`cli_jail`, `cli_server_restart`),
+this interpreter running the package's `__main__`, never a `kirocrew` found on `PATH`, with
+`-P` keeping the child's working directory off its import path.
+`frontend_build_argv(repo, *, npm, git)` is this interpreter running a fixed program,
+`_FRONTEND_BUILD_PROGRAM`, that calls `frontend.build_and_stage(repo, npm=npm, git=git)` and
+exits 0 only when the new bundle is staged: `npm run build` in `<repo>/website` and the
+stage into `<repo>/src/kiro_crew/static/dist` both inside `frontend._staging_lock`, the
+cross-process lock every build and stage the gateway starts holds, which an app cannot take
+with a copy of the function. The three paths reach the child as `sys.argv` entries, never
+as program text, and each must be a `str` or `os.PathLike` (`TypeError`) that
+`provider_check_settings.is_fully_qualified` accepts and that holds no NUL (`ValueError`);
+`npm` and `git` are required, so the child searches no `PATH` for either. No file is read:
+a missing `npm` or a folder that is no checkout is the child's own failure, exit 1. The
+program is imported from this interpreter, not from the checkout, so a checkout at an older
+revision builds the same way. `running_package_dir()` is
+`Path(kiro_crew.__file__).resolve().parent`, the package this process imported
+(`<checkout>/src/kiro_crew` for an editable install); `installed_package_origin` remains the
+question for another interpreter. `refresh=True` on `node_bin_dirs` clears
+`env.node_bin_dirs`'s process cache and walks the Node search again, reading only what the
+first walk reads (the operator's override, the data-home marker `ensure-node.sh` writes,
+the version managers' folders), so a Node installed after the first walk is found without
+a restart; the new answer is the process's, so in a hooks backend the gateway's own
+`find_node_tool` reads it too, as it does after `env.ensure_node` and `kirocrew update`
+clear the same cache, and a non-`bool` raises `TypeError`. None of the three adds
+reach: the caller's own child could already run this interpreter and import the same
+functions, and the build runs with only what the caller's spawn gives it.
+Pinned by `test/test_app_backend_sdk_host_install.py`.
 `stricter_sandbox_mode(mode, floor)` (level 48, ungated: it only answers) is the clamp itself,
 `_clamp_sandbox_mode_to_floor`, with a floor the caller names instead of the governed one, so
 an app runs a child of its own at least as strictly as the agent
@@ -13344,6 +13383,12 @@ app that passes `git=` checks `SDK_LEVEL >= 70` itself; an older gateway refuses
 keyword with `TypeError`.
 Level 71 adds the keyword `hide_data_home` on the four spawn names and
 `start_sandboxed_child` (`_KEYWORD_LEVELS`) and no backend SDK name.
+Level 72 adds `frontend_build_argv` and `running_package_dir`, and the
+keyword `refresh` on `node_bin_dirs`, which
+`_KEYWORD_LEVELS` does not list for level 70's reason: nearly every app tree names the word
+(a page or a list it refreshes), so listing it would pin each of them at 72. An app that
+passes `refresh=` checks `SDK_LEVEL >= 72` itself; an older gateway refuses the keyword
+with `TypeError`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13559,7 +13604,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
@@ -13597,6 +13642,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_blocking_pool.py`,
 `test/test_app_backend_sdk_install_sandbox_mode.py`,
+`test/test_app_backend_sdk_host_install.py`,
 `test/test_app_backend_sdk_git_hooks_absolute_git.py`,
 `test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,

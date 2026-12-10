@@ -593,7 +593,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # Both destinations take the key check, BEFORE the split: the
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
-            # (kirodotdev/KiroCrew#9909: `config set --local memory.enabled false`).
+            # (e.g. `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
             model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:

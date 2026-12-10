@@ -242,5 +242,8 @@
  * Level 71 adds the backend SDK's `hide_data_home` on its spawn names, which hides the
  * whole data home from a sandboxed child but the governance ceilings and a working
  * directory inside the app's own data directory; a page gains nothing at that level.
+ * Level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
+ * `refresh=` on its `node_bin_dirs`, for a backend that drives the install it runs under;
+ * a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 71
+export const APP_SDK_LEVEL = 72

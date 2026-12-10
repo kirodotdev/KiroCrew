@@ -29,9 +29,8 @@ from kiro_crew.timed_out_call import timed_out_call_body
 # owns the complete envelope; every delivery surface passes it through unchanged.
 MONITOR_WAKE_PREFIX = "[Monitor wake]"
 
-# A wake for a subscription: an MCP resource subscription today
-# (rfc-mcp-resource-subscriptions.md §4.9.2), the webhook subscriptions'
-# ``session`` consumer once rfc-webhook-subscriptions PR 1 lands and reuses it.
+# A wake for a subscription: an MCP resource subscription
+# (rfc-mcp-resource-subscriptions.md §4.9.2).
 WEBHOOK_WAKE_PREFIX = "[Webhook wake]"
 WEBHOOK_WAKE_END = "[End of webhook wake]"
 
@@ -106,10 +105,9 @@ STALE_RECOVERY_PREFIX = "[Stalled turn — automatic recovery]"
 
 
 # Synthetic continuation injected after the per-session watchdog judged an
-# in-flight tool dead/stuck and cancelled the session. Unlike the legacy path
-# (which re-queued the ORIGINAL user message verbatim — restarting the whole
-# task from scratch), this hands the model the stall context so it can check
-# partial results and continue. Rendered as an "inject" message (not a user
+# in-flight tool dead/stuck and cancelled the session. It hands the model the
+# stall context so it can check partial results and continue rather than
+# restart the task. Rendered as an "inject" message (not a user
 # bubble) and never mirrored to a linked Slack thread as user input.
 TOOL_STALL_RECOVERY_PREFIX = _TOOL_STALL_RECOVERY_PREFIX
 

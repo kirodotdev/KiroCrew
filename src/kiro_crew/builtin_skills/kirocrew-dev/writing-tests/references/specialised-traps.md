@@ -4,7 +4,7 @@ Moved verbatim from the writing-tests `SKILL.md` core (Checklist).
 
 - [ ] Nothing outlives the run: no temp residue, no write to `~/.kiro` or the real data
       home, no cron job, no service change, no file in the checkout
-- [ ] Every `mkdtemp` has `addCleanup` on the next line (or uses `tmp_path`)
+- [ ] No bare `mkdtemp`: temp dirs come from `tmp_path` (semgrep `kirocrew.test-shared-tmp-dir`)
 - [ ] Every child that may create a file gets `cwd=` under `tmp_path`, and every
       assertion is scoped to where that child actually ran
 - [ ] Anything whose default directory is `Path.cwd()` (`TaskRunner(work_dir=...)`) is
@@ -313,7 +313,7 @@ Moved verbatim from the writing-tests `SKILL.md` core (Checklist).
 - [ ] A test that hands the reaper a reset that never returns (`_hanging_reset`) pins
       `_RESET_TIMEOUT` the way its sibling classes do; a passing test whose wall time lands on a
       product constant (30.0 s, 60.0 s) with the CPU idle is spending that constant, not
-      measuring it -- `classify.py`'s TIMEOUT-SHAPED rows name them
+      measuring it
 - [ ] `monkeypatch.delenv(key, raising=False)` on a key that is ABSENT records no undo: when the
       product then `os.environ.setdefault`s it, `setenv` the key first so the fixture's undo
       removes whatever the product leaves

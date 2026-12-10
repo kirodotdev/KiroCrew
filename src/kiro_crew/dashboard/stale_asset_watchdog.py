@@ -62,8 +62,8 @@ _CONFIRM_DELAY_SECS = 2.0
 AUTO_RESTART_ENV = "KIROCREW_AUTO_RESTART"
 AUTO_RESTART_OFF_FILE = "auto-restart.disabled"
 
-# Process exit status the watchdog used when IT initiated a shutdown. It no
-# longer does, so ``shutdown_exit_code`` reads 0 here; the name stays because the
+# Process exit status for a shutdown the watchdog initiates. It initiates none,
+# so ``shutdown_exit_code`` returns 0; the name stays because the
 # gateway's exit path combines it with the other self-initiated shutdowns.
 STALE_ASSET_EXIT_CODE = 75
 
