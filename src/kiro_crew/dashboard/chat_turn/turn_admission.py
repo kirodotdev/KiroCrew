@@ -127,7 +127,10 @@ if TYPE_CHECKING:
         _begin_local_turn_marker,
         _local_turn_generation_for,
     )
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _steer_segment_cut
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notice_segment_cut,
+        _steer_segment_cut,
+    )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
         _fallback_turn_project,
         _notice_seed_declined,
@@ -1615,6 +1618,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # segment at the steer boundary (see _steer_segment_cut). Same
     # lifecycle as _acp_client.
     slot._steer_segment_cut = functools.partial(_steer_segment_cut, turn)
+    # The cut a session notice makes while the reply goes on (_notice_segment_cut).
+    slot._notice_segment_cut = functools.partial(_notice_segment_cut, turn)
     withheld_pin = await _settle_session_model(
         slot,
         client,

@@ -4428,6 +4428,15 @@ chunk-entry leak: without it, `_flush_segment`'s trailing-run walk stops at the
 mid-run steer user message and the pre-steer `chunk` entries stay in
 `slot.messages` for the life of the process.
 
+**Backend — segment cut before a stuck-turn notice.** The turn also publishes
+`slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
+lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it
+before it appends its row: the reply goes on after the notice, so this is the
+cut a tool call makes inside the reply (`_cut_segment`), which keeps the run
+the wire redactor withholds for the text after the notice and sends its own
+`chat_segment`. With no streamed text it only sends `chat_segment`. A cut that
+raises is logged and the notice is still posted.
+
 **Frontend — finalize-on-steer.** Every path that INSERTS a steer bubble first
 finalizes the live `streaming` message in place via `finalizeTrailingStreaming`
 (streaming → assistant; placeholder-only content is dropped, same rule as the

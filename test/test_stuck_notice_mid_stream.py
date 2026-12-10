@@ -27,6 +27,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.dashboard.state import stuck_turn_notice
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 _BEFORE = "Running the full test suite now; it takes a while."
 _AFTER = " All 412 tests passed."
@@ -140,7 +141,7 @@ def test_stuck_notice_on_a_tab_with_no_dashboard_turn_only_appends_its_row(tmp_p
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("chat-1")
     slot.append("user", "hello", "msg msg-u", broadcast=False)
-    assert slot._steer_segment_cut is None
+    assert slot._notice_segment_cut is None
     frames: list[tuple[str, dict]] = []
     state.broadcast_ws = lambda kind, data: frames.append((kind, data))
     hooks = _wire_hooks(state)
@@ -156,16 +157,62 @@ def test_a_failed_segment_cut_still_posts_the_stuck_notice(tmp_path):
     slot = state.get_or_create_slot("chat-1")
     slot.append("user", "hello", "msg msg-u", broadcast=False)
 
-    def _cut(**_kwargs) -> None:
+    def _cut() -> None:
         raise RuntimeError("cut failed")
 
-    slot._steer_segment_cut = _cut
+    slot._notice_segment_cut = _cut
     state.broadcast_ws = lambda kind, data: None
     hooks = _wire_hooks(state)
 
     hooks.on_stuck_turn("dashboard:chat-1", 600.0)
 
     assert slot._messages[-1]["content"] == stuck_turn_notice(600.0)
+
+
+@pytest.mark.asyncio
+async def test_a_credential_split_by_the_stuck_notice_is_saved_masked():
+    # The reply goes on after the notice, so the run the wire redactor withholds
+    # at the cut must wait for the text after it: a token whose first part
+    # streamed before the notice and whose rest came after is still one value.
+    key = github_classic(seed=58)
+    head, tail = key[:18], key[18:]
+    script = TurnScript(
+        events=[
+            _text("The token is " + head),
+            _notice("stuck"),
+            _text(tail + " and nothing else."),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+        ]
+    )
+    record = await run_turn(script, slot=_SLOT)
+    assert record.stop_reason == STOP_REASON_END_TURN
+    contents = [str(row.get("content")) for row in record.window]
+    assert stuck_turn_notice(600.0) in contents, contents
+    assert not [c for c in contents if head in c or tail in c], contents
+    saved = "\n".join(str(r.get("content")) for r in record.rows("assistant"))
+    assert "[REDACTED: credential]" in saved, saved
+    assert "and nothing else." in saved, saved
+    # Nor does either piece reach an open tab or the crew log.
+    sent = [repr(frame) for frame in record.ws_frames] + [repr(c) for c in record.crew_log]
+    assert not [s for s in sent if head in s or tail in s]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_ends_at_the_stuck_notice_is_not_an_empty_response():
+    # The text streamed before the notice is the turn's answer: a turn that ends
+    # right after it, with nothing more to say, must not be re-run as empty.
+    script = TurnScript(
+        events=[
+            _text(_BEFORE),
+            _notice("stuck"),
+            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+        ]
+    )
+    record = await run_turn(script, slot=_SLOT)
+    assert record.successors == ()
+    assert [r for r in record.window if r.get("role") == "inject"] == []
+    saved = [str(r.get("content")) for r in record.rows("assistant")]
+    assert sum(_BEFORE in c for c in saved) == 1, saved
 
 
 @pytest.mark.asyncio
