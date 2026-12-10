@@ -15833,17 +15833,24 @@ cannot stage through descriptors (Windows) it refuses, as `kirocrew snapshot` do
 gateway's chat transcripts under `crew/` and, with `cli`, kiro-cli's session files under
 `cli/`: a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file past 64 MiB
 when inspected or when read, a folder that cannot be opened or listed, and a tree past 32
-levels left out and counted in `leftOut`), each file UTF-8 text and redacted
+levels left out and counted in `leftOut`), each file text the redactor reads and redacted
 (`apps.app_redaction.redacted_for_app`, the pass every app seam uses: the active credential
 policy under `always_scan`, a loaded companion's patterns included, failing closed) before
-it is archived, a member name the redactor would change left out. A session's pictures
+it is archived, a member name the redactor would change left out. Text is one rule for
+every reader of this export, the `crew/` and `cli/` halves and the pictures alike
+(`host_exports_sdk._redacted_text`): strict UTF-8 holding no NUL. UTF-16 or UTF-32 text
+with no byte order mark decodes as UTF-8 around its NULs while no redactor reads it, so
+on the `crew/` and `cli/` halves a file that holds a NUL is left out and counted whatever
+its first bytes (those walks never carry an image), and so is one that does not decode.
+Only the pictures reader lets a NUL stand inside bytes that open as a raster image (the
+shared `messaging.raster.sniff_raster_mime`), which it judges as an image. A session's pictures
 folder beside its transcript (`sessions/<stem>.attachments/`, `chat_attachments`) is not
 walked as text, whatever an app passes: without a true `attachments` (any false value,
 `None` included) every entry in it is left out and counted.
 `export.sessions.attachments` (level 67) lets `sessions(attachments=True)` carry those
-pictures under `crew/<stem>.attachments/`. A file among them that decodes as UTF-8 (an
+pictures under `crew/<stem>.attachments/`. A file among them that is text by that rule (an
 SVG, or text under a picture's name, since a picture's type is its extension alone) is
-text, and is redacted like a transcript. Otherwise its bytes go byte for byte only when
+redacted like a transcript. Otherwise its bytes go byte for byte only when
 they open as a raster format the chat stores (PNG, JPEG, GIF, WebP or BMP, by their
 opening bytes, through the shared `messaging.raster.sniff_raster_mime`), since no text
 redactor can read an image; anything else is not an image and is left out and counted:
@@ -15924,7 +15931,10 @@ its snapshot fallback), and the install surfaces (the CLI summary, the store dis
 and the pin tool at 39, 41 and 67). `test/test_app_host_exports.py` pins the exports: each entry's
 grant; the snapshot always redacted, a redaction that cannot complete refusing with nothing
 written; the sessions walk leaving out a link, a hard link, a non-UTF-8 file and a name the
-redactor changes, and redacting every file; the chat pictures carried byte for byte in
+redactor changes, and redacting every file; UTF-16LE and UTF-16BE text with no byte order
+mark left out and counted by every reader (`crew/`, `cli/` and the pictures) while UTF-8
+text beside it is redacted and carried, and the same text behind a `BM` or `GIF89a`
+opening left out and counted on the `crew/` and `cli/` halves; the chat pictures carried byte for byte in
 each raster format, an SVG and text under a picture's name redacted, a picture whose
 bytes read as UTF-8 carried whole when clean and left out when they spell a credential
 (text opening with `BM` among them), UTF-16 text and bytes of no image format left out, only
