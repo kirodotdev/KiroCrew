@@ -571,16 +571,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["coding", "research", "writing", "review"],
                         "description": (
-                            "Optional. What the work IS: 'coding' (writing or changing "
-                            "code), 'research' (looking things up, reading), 'writing' "
-                            "(drafting prose) or 'review' (judging a change or a draft). "
-                            "The owner can set a default model and reasoning effort per "
-                            "kind; a kind the owner has not set "
-                            "changes nothing. It never names a model or a level: an "
-                            "explicit 'model' / 'reasoning_effort' here, the configured "
-                            "sub-agent role pins, a crew's own defaults and an agent "
-                            "template's pin all outrank it. Batch-wide; a tasks[] object "
-                            "can override it per task."
+                            "Optional. What the work is. Picks the owner's default model "
+                            "and effort for that kind, if set; an explicit or configured "
+                            "pin outranks it. Batch-wide; a tasks[] object can override it."
                         ),
                     },
                     "label": {

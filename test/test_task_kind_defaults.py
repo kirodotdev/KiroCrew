@@ -428,6 +428,7 @@ class TestSubagentPlacement:
             is_yolo=lambda: True,
         )
 
+    @pytest.mark.usefixtures("close_subagent_managers")
     def test_pinned_kind_rules_out_the_shared_runtime(self) -> None:
         pinned = self._manager()._run_events._task_kind_pinned
         cfg = KiroCrewConfig(agent=AgentConfig(task_kind_efforts={"coding": "high"}))
@@ -437,6 +438,7 @@ class TestSubagentPlacement:
         assert pinned("review", cfg2) is True
         assert pinned("review", KiroCrewConfig(agent=AgentConfig())) is False
 
+    @pytest.mark.usefixtures("close_subagent_managers")
     def test_a_spawn_naming_a_pinned_kind_plans_a_dedicated_start(self) -> None:
         """Through the manager's ``_sharing_plan``, as a spawn reaches it: the plan's body
         runs on ``kiro_crew.subagent``'s globals, so a helper it reads unqualified that

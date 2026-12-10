@@ -250,8 +250,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
 #: facade and had no room left, so it rose by the same one file (384 to 385). The other
 #: servers had room.
+#: Raised by 1 for ``mcp-core`` (531 to 532): the per-task-kind model and effort fields
+#: live in the new owner ``kiro_crew.config.sections_agent_task_kind`` (``sections_agent``
+#: sits at the line cap), which ``sections_agent`` imports for its ``AgentConfig`` base;
+#: the module count rose by that one file and nothing new loads. The other servers had
+#: room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 531,
+    "mcp-core": 532,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

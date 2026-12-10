@@ -216,7 +216,7 @@ class TestExplicitBackendBeforePinCheck:
         _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
         seen: list[str | None] = []
 
-        def resolve(config, crew, *, app_name, backend):
+        def resolve(config, crew, *, app_name, backend, task_kind=None):
             seen.append(backend)
             return "saved-model"
 
