@@ -5,7 +5,9 @@ import { api } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
 import { KasChatRuns, runsOfChat } from './KasChatRuns'
+import { KasChatRuns as RunsPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
+import { useKasChatHasRuns } from './useKasWorkflows'
 
 beforeEach(() => {
   resetKasSelections()
@@ -204,5 +206,22 @@ describe('KasChatRuns: a refused control', () => {
     const notice = await screen.findByTestId('kas-control-error')
     expect(notice).toHaveTextContent('Workflow request failed')
     expect(notice).toHaveTextContent('The run is not running.')
+  })
+})
+
+const HasRuns = () => (useKasChatHasRuns('chat-1') ? <p data-testid="has-runs" /> : null)
+
+describe("KasChatRuns: the tab's first open", () => {
+  it('loads under a skeleton, never the Crew empty state, in a chat with runs', async () => {
+    // Given: Kiro Workflows on and the chat's run already read by the page
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
+    const { rerender } = renderWithProviders(<HasRuns />)
+    await screen.findByTestId('has-runs')
+    // When: the chat's Workflows tab draws for the first time
+    rerender(<><HasRuns /><RunsPart slotKey="chat-1">{crew}</RunsPart></>)
+    // Then: no Crew content shows while its code loads, then the runs show
+    expect(screen.queryByTestId('crew')).toBeNull()
+    expect(await screen.findByTestId('kas-chat-runs')).toBeInTheDocument()
   })
 })

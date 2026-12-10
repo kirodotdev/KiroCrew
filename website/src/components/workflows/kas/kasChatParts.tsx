@@ -15,9 +15,11 @@ import type { ChatMessage } from '../../../types'
 import { isToolCallRow, stripToolCallLead } from '../../../lib/toolRowContract'
 import { i18nT } from '../../../i18n/t'
 import { lazyRetry } from '../../lazyRetry'
+import { ContentSkeleton } from '../../ui'
 import { KasEngineGate } from './KasEngineGate'
 import { servedByMcp } from './kasModel'
-import { useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
+import { useKasSelection } from './kasSelection'
+import { useKasChatHasRuns, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
 
 const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
 /** The opening of Kiro Agent's `run_workflow` result (`startedSummary` in kiro-agent
@@ -192,9 +194,14 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
 
 /** The side panel's Kiro Workflows runs above the Crew runs `children` draws (`KasChatRuns.tsx`). */
 export function KasChatRuns({ slotKey, children }: { slotKey: string; children: (hasKasRuns: boolean) => ReactNode }) {
+  const hasRuns = useKasChatHasRuns(slotKey)
+  const [selection] = useKasSelection(slotKey)
+  // A chat with runs to show loads under the panel's skeleton, never under an
+  // empty state or a list that the loaded runs would replace.
+  const loading = hasRuns || selection ? <ContentSkeleton rows={6} /> : children(false)
   return (
     <KasEngineGate fallback={children(false)}>
-      <Runs slotKey={slotKey} loading={children(false)}>{children}</Runs>
+      <Runs slotKey={slotKey} loading={loading} keepOnFailure={children(true)}>{children}</Runs>
     </KasEngineGate>
   )
 }
@@ -204,10 +211,10 @@ export function KasInlineRunCard({ workflowId, fallback }: { workflowId: string;
   const { enabled, loading } = useKasWorkflowsEnabled()
   const { kasBackend } = useKasWorkflowsSetting()
   if (loading || !(enabled || kasBackend)) return <>{fallback}</>
-  return <RunCard workflowId={workflowId} fallback={fallback} loading={fallback} />
+  return <RunCard workflowId={workflowId} fallback={fallback} loading={fallback} keepOnFailure={fallback} />
 }
 
 /** A workflow tool's line, the generic `fallback` line until it loads (`KasWorkflowToolLine.tsx`). */
 export function KasWorkflowToolLine(props: ComponentProps<typeof ToolLine>) {
-  return <ToolLine {...props} loading={props.fallback} />
+  return <ToolLine {...props} loading={props.fallback} keepOnFailure={props.fallback} />
 }

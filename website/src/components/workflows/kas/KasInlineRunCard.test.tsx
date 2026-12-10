@@ -9,8 +9,21 @@ import { kasApproval, kasAwaitingRow, kasControls, kasIncludeRow, kasRow, mapKas
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
 import { KasInlineRunCard, KasRunCardCompact, planMetaLine, runFooterLine } from './KasInlineRunCard'
-import { extractKasWorkflowId, isKasRunWorkflowTool } from './kasChatParts'
+import { extractKasWorkflowId, isKasRunWorkflowTool, KasInlineRunCard as RunCardPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections } from './kasSelection'
+
+// On, the chat's lazy card fails to load its code.
+const cardLoad = vi.hoisted(() => ({ fails: false }))
+vi.mock('./KasInlineRunCard', async load => {
+  const real = await load<typeof import('./KasInlineRunCard')>()
+  return {
+    ...real,
+    get KasInlineRunCard() {
+      if (cardLoad.fails) throw new Error('chunk failed')
+      return real.KasInlineRunCard
+    },
+  }
+})
 
 // The exact message the dev gateway persisted for a chat's run_workflow call.
 const launch = (output: unknown, content = '🔧 Run Workflow'): ChatMessage =>
@@ -444,6 +457,21 @@ describe('KasInlineRunCard', () => {
     renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
     expect(await screen.findByText('generic')).toBeInTheDocument()
     expect(screen.queryByTestId('kas-inline-card')).toBeNull()
+  })
+
+  it('keeps the tool line beside the notice when the card fails to load', async () => {
+    // Given: Kiro Workflows on, and the card's code fails to load
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    cardLoad.fails = true
+    try {
+      // When: the chat draws a run_workflow row
+      renderWithProviders(<RunCardPart workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
+      // Then: the failure notice shows and the row keeps its tool line
+      expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+      expect(screen.getByText('generic')).toBeInTheDocument()
+    } finally {
+      cardLoad.fails = false
+    }
   })
 })
 
