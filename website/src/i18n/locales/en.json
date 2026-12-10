@@ -6510,6 +6510,7 @@
       "switch_crewmate": "Switch bot",
       "roster_show": "Show the full roster",
       "roster_hide": "Hide the roster",
+      "roster_keep_open": "Always keep it open",
       "no_crewmate_match": "No bot matches",
       "profile_about": "About",
       "held_limits_heading": "Asks you first",
