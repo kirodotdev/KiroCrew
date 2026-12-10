@@ -4978,7 +4978,10 @@
         "auto_approve_kept_timed_body": "{{productName}} a redémarré sans être arrêté, donc l’approbation automatique est toujours active, avec le temps qu’il lui restait ({{minutes}} min).",
         "auto_approve_dropped_title": "Approbation automatique arrêtée par un redémarrage",
         "auto_approve_dropped_hours_body": "L’approbation automatique (YOLO) est DÉSACTIVÉE : l’autorisation venant de {{source}} avait encore {{hours}} h quand {{productName}} a redémarré. Les autorisations ne vivent qu’en mémoire, donc un redémarrage y met fin. Réactive-la si tu la veux toujours.",
-        "auto_approve_dropped_minutes_body": "L’approbation automatique (YOLO) est DÉSACTIVÉE : l’autorisation venant de {{source}} avait encore {{minutes}} min quand {{productName}} a redémarré. Les autorisations ne vivent qu’en mémoire, donc un redémarrage y met fin. Réactive-la si tu la veux toujours."
+        "auto_approve_dropped_minutes_body": "L’approbation automatique (YOLO) est DÉSACTIVÉE : l’autorisation venant de {{source}} avait encore {{minutes}} min quand {{productName}} a redémarré. Les autorisations ne vivent qu’en mémoire, donc un redémarrage y met fin. Réactive-la si tu la veux toujours.",
+        "auto_approve_expired_unattended_title": "L’approbation automatique a expiré pendant une exécution sans surveillance",
+        "auto_approve_expired_unattended_body": "Réactive l’approbation automatique pour reprendre : {{loops}} boucle(s) de moniteur tournent encore, et tout cycle qui en dépendait attend maintenant une approbation d’outil. Les sessions qui ont reçu leur propre confiance ne sont pas concernées. Pour les exécutions de nuit, règle agent.yolo_duration sur until_shutdown dans Paramètres.",
+        "auto_approve_expired_unattended_policy_body": "Contacte ton administrateur si cela te semble inattendu : une règle de l’organisation maintient l’approbation automatique désactivée. {{loops}} boucle(s) de moniteur tournent encore, et tout cycle qui en dépendait attend maintenant une approbation d’outil. Les sessions qui ont reçu leur propre confiance ne sont pas concernées."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

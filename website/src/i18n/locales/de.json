@@ -4890,7 +4890,10 @@
         "auto_approve_kept_timed_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an, mit der Zeit, die ihr noch blieb ({{minutes}} Min.).",
         "auto_approve_dropped_title": "Automatische Genehmigung durch einen Neustart beendet",
         "auto_approve_dropped_hours_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{hours}} Std. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
-        "auto_approve_dropped_minutes_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{minutes}} Min. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest."
+        "auto_approve_dropped_minutes_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{minutes}} Min. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
+        "auto_approve_expired_unattended_title": "Automatische Genehmigung lief während eines unbeaufsichtigten Laufs ab",
+        "auto_approve_expired_unattended_body": "Schalte die automatische Genehmigung wieder ein, um fortzufahren: {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen. Für Läufe über Nacht setze agent.yolo_duration in den Einstellungen auf until_shutdown.",
+        "auto_approve_expired_unattended_policy_body": "Wende dich an deinen Administrator, wenn du das nicht erwartet hast: Eine Richtlinie der Organisation hält die automatische Genehmigung ausgeschaltet. {{loops}} Monitor-Schleife(n) laufen noch, und jeder Durchlauf, der darauf angewiesen war, wartet jetzt auf eine Tool-Freigabe. Sitzungen mit eigener Vertrauensfreigabe sind nicht betroffen."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",

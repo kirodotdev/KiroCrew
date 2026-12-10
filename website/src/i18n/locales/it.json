@@ -4978,7 +4978,10 @@
         "auto_approve_kept_timed_body": "{{productName}} si è riavviato senza essere fermato, quindi l’approvazione automatica è ancora attiva, con il tempo che le restava ({{minutes}} min).",
         "auto_approve_dropped_title": "Approvazione automatica interrotta da un riavvio",
         "auto_approve_dropped_hours_body": "L’approvazione automatica (YOLO) è DISATTIVATA: alla concessione da {{source}} restavano {{hours}} h quando {{productName}} si è riavviato. Le concessioni restano solo in memoria, quindi un riavvio le termina. Riattivala se la vuoi ancora.",
-        "auto_approve_dropped_minutes_body": "L’approvazione automatica (YOLO) è DISATTIVATA: alla concessione da {{source}} restavano {{minutes}} min quando {{productName}} si è riavviato. Le concessioni restano solo in memoria, quindi un riavvio le termina. Riattivala se la vuoi ancora."
+        "auto_approve_dropped_minutes_body": "L’approvazione automatica (YOLO) è DISATTIVATA: alla concessione da {{source}} restavano {{minutes}} min quando {{productName}} si è riavviato. Le concessioni restano solo in memoria, quindi un riavvio le termina. Riattivala se la vuoi ancora.",
+        "auto_approve_expired_unattended_title": "L’approvazione automatica è scaduta durante un’esecuzione non presidiata",
+        "auto_approve_expired_unattended_body": "Riattiva l’approvazione automatica per riprendere. Cicli di monitor ancora in esecuzione: {{loops}}; ogni giro che dipendeva dall’approvazione automatica ora attende l’approvazione di uno strumento. Le sessioni con la propria fiducia concessa non sono interessate. Per le esecuzioni notturne, imposta agent.yolo_duration su until_shutdown nelle Impostazioni.",
+        "auto_approve_expired_unattended_policy_body": "Contatta il tuo amministratore se ti sembra inatteso: una policy dell’organizzazione mantiene disattivata l’approvazione automatica. Cicli di monitor ancora in esecuzione: {{loops}}; ogni giro che dipendeva dall’approvazione automatica ora attende l’approvazione di uno strumento. Le sessioni con la propria fiducia concessa non sono interessate."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",

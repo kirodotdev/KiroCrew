@@ -4978,7 +4978,10 @@
         "auto_approve_kept_timed_body": "{{productName}} se reinició sin haberse detenido, así que la aprobación automática sigue activa, con el tiempo que le quedaba ({{minutes}} min).",
         "auto_approve_dropped_title": "Un reinicio desactivó la aprobación automática",
         "auto_approve_dropped_hours_body": "La aprobación automática (YOLO) está DESACTIVADA: a la autorización de {{source}} le quedaban {{hours}} h cuando {{productName}} se reinició. Las autorizaciones solo se guardan en memoria, así que un reinicio las termina. Vuelve a activarla si todavía la quieres.",
-        "auto_approve_dropped_minutes_body": "La aprobación automática (YOLO) está DESACTIVADA: a la autorización de {{source}} le quedaban {{minutes}} min cuando {{productName}} se reinició. Las autorizaciones solo se guardan en memoria, así que un reinicio las termina. Vuelve a activarla si todavía la quieres."
+        "auto_approve_dropped_minutes_body": "La aprobación automática (YOLO) está DESACTIVADA: a la autorización de {{source}} le quedaban {{minutes}} min cuando {{productName}} se reinició. Las autorizaciones solo se guardan en memoria, así que un reinicio las termina. Vuelve a activarla si todavía la quieres.",
+        "auto_approve_expired_unattended_title": "La aprobación automática caducó durante una ejecución desatendida",
+        "auto_approve_expired_unattended_body": "Vuelve a activar la aprobación automática para continuar: {{loops}} bucle(s) de monitor siguen en ejecución, y cualquier ciclo que dependía de la aprobación automática ahora espera una aprobación de herramienta. Las sesiones con su propia confianza concedida no se ven afectadas. Para ejecuciones nocturnas, pon agent.yolo_duration en until_shutdown en Configuración.",
+        "auto_approve_expired_unattended_policy_body": "Contacta con tu administrador si esto no debería pasar: la política de la organización mantiene desactivada la aprobación automática. {{loops}} bucle(s) de monitor siguen en ejecución, y cualquier ciclo que dependía de la aprobación automática ahora espera una aprobación de herramienta. Las sesiones con su propia confianza concedida no se ven afectadas."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

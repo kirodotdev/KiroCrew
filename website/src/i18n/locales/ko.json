@@ -4802,7 +4802,10 @@
         "auto_approve_kept_timed_body": "{{productName}}이(가) 중지되지 않고 다시 시작되어 자동 승인이 남은 시간({{minutes}}분) 그대로 여전히 켜져 있습니다.",
         "auto_approve_dropped_title": "다시 시작하면서 자동 승인이 꺼졌습니다",
         "auto_approve_dropped_hours_body": "자동 승인(YOLO)이 꺼져 있습니다: {{source}}에서 켠 자동 승인은 {{productName}}이(가) 다시 시작될 때 {{hours}}시간 남아 있었습니다. 승인은 메모리에만 저장되므로 다시 시작하면 끝납니다. 계속 쓰려면 다시 켜세요.",
-        "auto_approve_dropped_minutes_body": "자동 승인(YOLO)이 꺼져 있습니다: {{source}}에서 켠 자동 승인은 {{productName}}이(가) 다시 시작될 때 {{minutes}}분 남아 있었습니다. 승인은 메모리에만 저장되므로 다시 시작하면 끝납니다. 계속 쓰려면 다시 켜세요."
+        "auto_approve_dropped_minutes_body": "자동 승인(YOLO)이 꺼져 있습니다: {{source}}에서 켠 자동 승인은 {{productName}}이(가) 다시 시작될 때 {{minutes}}분 남아 있었습니다. 승인은 메모리에만 저장되므로 다시 시작하면 끝납니다. 계속 쓰려면 다시 켜세요.",
+        "auto_approve_expired_unattended_title": "무인 실행 중에 자동 승인이 만료되었습니다",
+        "auto_approve_expired_unattended_body": "다시 진행하려면 자동 승인을 다시 켜세요. 모니터 루프 {{loops}}개가 아직 실행 중이며, 자동 승인에 의존하던 주기는 이제 도구 승인을 기다립니다. 자체 신뢰를 받은 세션은 영향을 받지 않습니다. 밤새 돌릴 실행이라면 설정에서 agent.yolo_duration을 until_shutdown으로 바꾸세요.",
+        "auto_approve_expired_unattended_policy_body": "예상하지 못한 일이라면 관리자에게 문의하세요. 조직 정책이 자동 승인을 꺼 둔 상태로 유지합니다. 모니터 루프 {{loops}}개가 아직 실행 중이며, 자동 승인에 의존하던 주기는 이제 도구 승인을 기다립니다. 자체 신뢰를 받은 세션은 영향을 받지 않습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",

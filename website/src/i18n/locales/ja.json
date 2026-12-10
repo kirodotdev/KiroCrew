@@ -4802,7 +4802,10 @@
         "auto_approve_kept_timed_body": "{{productName}} は停止されずに再起動したため、自動承認は残り時間（{{minutes}} 分）のまま引き続きオンです。",
         "auto_approve_dropped_title": "再起動で自動承認がオフになりました",
         "auto_approve_dropped_hours_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{hours}} 時間でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。",
-        "auto_approve_dropped_minutes_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{minutes}} 分でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。"
+        "auto_approve_dropped_minutes_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{minutes}} 分でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。",
+        "auto_approve_expired_unattended_title": "無人実行中に自動承認の期限が切れました",
+        "auto_approve_expired_unattended_body": "再開するには自動承認をもう一度オンにしてください。モニターループが {{loops}} 件まだ実行中で、自動承認に頼っていたサイクルはツールの承認を待っています。個別に信頼を許可されたセッションには影響しません。夜通しの実行には、設定で agent.yolo_duration を until_shutdown にしてください。",
+        "auto_approve_expired_unattended_policy_body": "想定外だと思われる場合は、管理者に連絡してください。組織のポリシーにより自動承認はオフのままです。モニターループが {{loops}} 件まだ実行中で、自動承認に頼っていたサイクルはツールの承認を待っています。個別に信頼を許可されたセッションには影響しません。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

@@ -345,6 +345,11 @@ per unit of that time under one shared title (`auto_approve_dropped_hours` with 
 `hours` param, `auto_approve_dropped_minutes` with the `minutes` param, each with the
 grant's `source`; a record that names no source keeps its English,
 `safety_override.py::dropped_grant_note_copy`);
+and the note on `safety_override` that auto-approve expired while monitor loops were
+running, one id per body under one shared title (`auto_approve_expired_unattended`, and
+`auto_approve_expired_unattended_policy` after a policy revocation, each with the `loops`
+count, `dashboard/server_runtime/safety_grants.py::_notify_unattended_expiry`; the owner DM
+stays in English);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -366,6 +371,7 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_chat_trust_restart_notice.py` pins each restart mode id, its param and its English;
 `test_kept_grants.py` pins both kept auto-approve ids, the param and their English;
 `test_safety_override_restart_drop.py` pins both dropped auto-approve ids, their params and their English;
+`test_override_expiry_notice.py` pins both unattended-expiry ids, the param and their English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

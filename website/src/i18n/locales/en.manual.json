@@ -2616,7 +2616,10 @@
         "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min).",
         "auto_approve_dropped_title": "Auto-approve was dropped by a restart",
         "auto_approve_dropped_hours_body": "Auto-approve (YOLO) is OFF: the grant from {{source}} had {{hours}}h left when {{productName}} restarted. Grants live in memory only, so a restart ends them. Re-enable it if you still want it.",
-        "auto_approve_dropped_minutes_body": "Auto-approve (YOLO) is OFF: the grant from {{source}} had {{minutes}}min left when {{productName}} restarted. Grants live in memory only, so a restart ends them. Re-enable it if you still want it."
+        "auto_approve_dropped_minutes_body": "Auto-approve (YOLO) is OFF: the grant from {{source}} had {{minutes}}min left when {{productName}} restarted. Grants live in memory only, so a restart ends them. Re-enable it if you still want it.",
+        "auto_approve_expired_unattended_title": "Auto-approve expired while an unattended run was in progress",
+        "auto_approve_expired_unattended_body": "Re-enable auto-approve to resume: {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected. For overnight runs, set agent.yolo_duration to until_shutdown in Settings.",
+        "auto_approve_expired_unattended_policy_body": "Contact your administrator if this is unexpected: organization policy keeps auto-approve off. {{loops}} monitor loop(s) are still running, and any cycle that relied on it now waits for a tool approval. Sessions with their own trust are unaffected."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
