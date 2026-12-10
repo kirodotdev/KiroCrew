@@ -107,6 +107,7 @@ def _ssh_stand_in(monkeypatch: pytest.MonkeyPatch, stderr: str, status: int) -> 
     argv = [sys.executable, "-c", f"import sys; sys.stderr.write({stderr!r}); sys.exit({status})"]
     monkeypatch.setattr(diagnostics, "ssh_spawn_argv_env", lambda _argv: (argv, dict(os.environ)))
     monkeypatch.setattr(diagnostics, "refused_plugin_message", lambda: "")
+    monkeypatch.setattr(diagnostics, "left_off_plugin_message", lambda: "")
 
 
 def _ssh_fake(monkeypatch: pytest.MonkeyPatch, stderr: str, status: int) -> None:

@@ -563,7 +563,7 @@ class ScriptedProvider(LLMProvider):
     async def reject_tool(self, request_id: str | int) -> None:
         self.record("reject_tool", request_id)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.record("steer", message)
         self._last_steer = time.monotonic()
         return True
@@ -728,7 +728,9 @@ def _link_answers(sessions: Any, helper: Any) -> None:
     """Answer the reverse lookups from the same link stores the setters write."""
     slack_keys: list[str] = []
 
-    def _set_slack_link(key: str, thread_ts: str, channel_id: str | None) -> None:
+    def _set_slack_link(
+        key: str, thread_ts: str, channel_id: str | None, *, owner_dm_mark: str = ""
+    ) -> None:
         if key not in slack_keys:
             slack_keys.append(key)
         helper.set_slack_link.side_effect(key, thread_ts, channel_id)

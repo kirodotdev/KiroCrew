@@ -182,8 +182,7 @@ def render_reply_text(
     then the note carries no prompt. MAY BLOCK: run it off the loop.
     """
     # Lazy: the shared display scrub and the input cut live with Telegram's renderer.
-    from kiro_crew.telegram.renderer_approval import _APPROVAL_INPUT_CHARS
-    from kiro_crew.telegram.renderer_display import _display_safe
+    from kiro_crew.telegram.renderer import _APPROVAL_INPUT_CHARS, _display_safe
 
     shown = " ".join(_display_safe(" ".join(detail.split())).split())
     lead = f"{head}\n{identity}" if identity else head

@@ -11,6 +11,7 @@ which handler each command reaches and with what.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import importlib
 import sys
@@ -184,6 +185,7 @@ _STATUS_HANDLERS = [
     (("perf", "sample"), None, "perf_cmd", set()),
     (("bench", "list"), None, "bench_cmd", set()),
     (("desktop", "metrics"), None, "desktop_cmd", set()),
+    (("security", "report"), "kiro_crew.cli_security_report", "security_report_cmd", set()),
     (("snapshot",), "kiro_crew.snapshot", "snapshot_main", {"parsed"}),
     (("restore",), "kiro_crew.snapshot", "restore_main", {"parsed"}),
 ]
@@ -282,6 +284,22 @@ def test_chat_reaches_the_chat_runner_with_its_flags(
     assert "jail:chat" in booted
 
 
+@pytest.mark.parametrize(
+    ("argv", "error"),
+    [((), "--json needs -m"), (("-m", ""), "--json needs -m"), (("-m", "hi"), None)]
+    + [(("-m", "hi", "--until-done"), "--until-done needs --headless")],
+)
+def test_chat_json_needs_a_message(booted, monkeypatch, capsys, argv, error) -> None:
+    from kiro_crew.cli_chat_runs import ChatRun
+
+    calls: list[Call] = []
+    monkeypatch.setattr(cli, "_run_chat", _recorder(calls))
+    with pytest.raises(SystemExit, match="2") if error else contextlib.nullcontext():
+        _run(monkeypatch, "chat", *argv, "--json")
+    sent = [(("hi", None), {"agent": None, "run": ChatRun(), "json_result": True})]
+    assert calls == ([] if error else sent) and (error or "") in capsys.readouterr().err
+
+
 def test_doctor_runs_even_when_the_platform_cannot_compose(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,6 +316,17 @@ def test_doctor_runs_even_when_the_platform_cannot_compose(
         ((), {"platform_boot_error": failure, "bundle": True, "reconcile_memory": False})
     ]
     assert "repair_legacy_member_stores" not in booted
+
+
+@pytest.mark.parametrize(
+    ("action", "repaired"), [("report", False), ("verify", True)], ids=["report", "verify"]
+)
+def test_only_security_report_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, action: str, repaired: bool
+) -> None:
+    monkeypatch.setattr("kiro_crew.cli_commands._security", lambda args: None)
+    _run(monkeypatch, "security", action)
+    assert ("repair_legacy_member_stores" in booted) is repaired
 
 
 def test_an_unexpected_boot_error_does_not_stop_a_standalone_command(
@@ -357,6 +386,30 @@ def test_computer_forwards_its_remaining_arguments(
     monkeypatch.setattr(computer_cli, "run_computer", _recorder(calls))
     _run(monkeypatch, "computer", "doctor", "--json")
     assert calls == [((["doctor", "--json"],), {})]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--crew", "frontdesk", "--out", "bundle"),
+        ("plan", "--crew", "frontdesk", "--out", "work", "--allow", "plan.json"),
+        ("--help",),
+        (),
+    ],
+    ids=["default-verb", "plan", "help", "bare"],
+)
+def test_crew_bundle_hands_every_argument_to_the_bundle_builder(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    """The builder's own parser reads the whole line, option-first and ``--help`` included,
+    and its status is the exit status."""
+    calls: list[Call] = []
+    builder = importlib.import_module("kiro_crew.crew_packaging.build")
+    monkeypatch.setattr(builder, "main", _recorder(calls, result=2))
+    with pytest.raises(SystemExit) as exited:
+        _run(monkeypatch, "crew-bundle", *argv)
+    assert exited.value.code == 2
+    assert calls == [((list(argv),), {"prog": "kirocrew crew-bundle"})]
 
 
 @pytest.mark.parametrize(

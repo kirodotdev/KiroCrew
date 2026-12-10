@@ -160,6 +160,7 @@ class TestVictimChoice:
         host.add(110, b"/bin/zsh\x00-c\x00npm run build", 5.0, 104)
         host.add(111, b"/usr/bin/node\x00build.js", 6000.0, 110)
         host.add(120, b"/usr/bin/node\x00/npm/bin/npx-cli.js\x00some-mcp", 50.0, 104)
+        host.unmarked.add(120)  # an MCP launcher carries no shell-tool marker
         host.add(121, b"/bin/sh\x00-c\x00some-mcp", 5.0, 120)  # npx runs the bin via sh
         host.add(122, b"/usr/bin/node\x00some-mcp/server.js", 7000.0, 121)
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
@@ -175,6 +176,7 @@ class TestVictimChoice:
         host.add(110, b"/bin/bash\x00-c\x00make", 5.0, 104)
         host.add(111, b"/usr/bin/node\x00build.js", 6000.0, 110)
         host.add(120, b"/usr/bin/node\x00/npm/bin/npx-cli.js\x00some-mcp", 50.0, 104)
+        host.unmarked.add(120)  # an MCP launcher carries no shell-tool marker
         host.add(121, b"/bin/sh\x00-c\x00some-mcp", 5.0, 120)
         host.add(122, b"/usr/bin/node\x00server.js", 7000.0, 121)
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
@@ -209,6 +211,7 @@ class TestVictimChoice:
         host.add(103, b"/usr/bin/kiro-cli\x00acp", 300.0, 100)
         host.add(110, b"/bin/bash\x00-c\x00ls", 5.0, 103)
         host.add(120, b"/usr/bin/node\x00/npm/bin/npx-cli.js\x00some-mcp", 50.0, 103)
+        host.unmarked.add(120)
         host.add(121, b"/bin/sh\x00-c\x00some-mcp", 5.0, 120)
         host.add(122, b"/usr/bin/node\x00some-mcp/server.js", 7000.0, 121)
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
@@ -225,6 +228,7 @@ class TestVictimChoice:
         host = FakeHost()
         _runtime(host, 100)
         host.add(110, b"/usr/bin/node\x00server.js", 6000.0, 100)  # not a shell
+        host.unmarked.add(110)  # and no shell-tool marker: an MCP server
         _shell_tree(host, 100, 200, 400.0)  # a shell tree of 405 MB
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
         assert [c.root_pid for c in found] == [200]
@@ -413,9 +417,14 @@ class FakeManager:
         }
         self._memory_guard = MemoryGuardState()
         self.told: list[tuple[str, str, str | None]] = []
-        self.on_memory_guard_stop = lambda key, notice, summary: self.told.append(
-            (key, notice, summary)
-        )
+        #: The item each report was fenced to (kernel kills only), in ``told`` order.
+        self.told_items: list[str | None] = []
+
+        def _told(key: str, notice: str, summary: str | None, item: str | None = None) -> None:
+            self.told.append((key, notice, summary))
+            self.told_items.append(item)
+
+        self.on_memory_guard_stop = _told
 
     def _pool_pids(self) -> set[int]:
         return set()

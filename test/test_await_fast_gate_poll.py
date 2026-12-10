@@ -57,6 +57,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -273,7 +274,7 @@ class _Harness:
         gh.write_text(
             textwrap.dedent(f"""\
                 #!/usr/bin/env bash
-                printf '%s\\n' "$*" >> {self._calls}
+                printf '%s\\n' "$*" >> {shlex.quote(str(self._calls))}
                 fixed() {{
                   if [ ! -f "$1" ]; then echo "gh: unexpected call: $2" >&2; exit 1; fi
                   if [ "$(cat "$1")" = "__FAIL__" ]; then
@@ -285,33 +286,33 @@ class _Harness:
                 }}
                 case "$*" in
                   *"/cancel"*)
-                    if [ -f {cancel_fail} ]; then
+                    if [ -f {shlex.quote(str(cancel_fail))} ]; then
                       echo "gh: HTTP 409: Cannot cancel a workflow run" >&2
                       exit 1
                     fi
                     exit 0
                     ;;
-                  *"/jobs"*) fixed {jobs_file} jobs ;;
-                  *"rate_limit"*) fixed {rate_limit_file} rate_limit ;;
-                  *"/check-runs"*) fixed {check_runs_file} check-runs ;;
+                  *"/jobs"*) fixed {shlex.quote(str(jobs_file))} jobs ;;
+                  *"rate_limit"*) fixed {shlex.quote(str(rate_limit_file))} rate_limit ;;
+                  *"/check-runs"*) fixed {shlex.quote(str(check_runs_file))} check-runs ;;
                   *"/actions/runs/"*) a="$*"; id="${{a##*/actions/runs/}}"; fixed "{runs_dir}/${{id%% *}}" run ;;
                   *"head_sha="*) ;;
                   *"fast-gate.yml/runs"*)
-                    if [ -f {group_seq} ]; then
-                      n="$(cat {group_cursor})"
-                      total="$(wc -l < {group_seq})"
-                      if [ $((n + 1)) -lt "$total" ]; then echo $((n + 1)) > {group_cursor}; fi
-                      sed -n "$((n + 1))p" {group_seq}
+                    if [ -f {shlex.quote(str(group_seq))} ]; then
+                      n="$(cat {shlex.quote(str(group_cursor))})"
+                      total="$(wc -l < {shlex.quote(str(group_seq))})"
+                      if [ $((n + 1)) -lt "$total" ]; then echo $((n + 1)) > {shlex.quote(str(group_cursor))}; fi
+                      sed -n "$((n + 1))p" {shlex.quote(str(group_seq))}
                       exit 0
                     fi
-                    fixed {group_file} listing ;;
+                    fixed {shlex.quote(str(group_file))} listing ;;
                   *) echo "gh: unexpected call" >&2; exit 1 ;;
                 esac
-                i="$(cat {self._cursor})"
-                line="$(sed -n "$((i + 1))p" {self._responses})"
+                i="$(cat {shlex.quote(str(self._cursor))})"
+                line="$(sed -n "$((i + 1))p" {shlex.quote(str(self._responses))})"
                 next=$((i + 1))
-                total="$(wc -l < {self._responses})"
-                if [ "$next" -lt "$total" ]; then echo "$next" > {self._cursor}; fi
+                total="$(wc -l < {shlex.quote(str(self._responses))})"
+                if [ "$next" -lt "$total" ]; then echo "$next" > {shlex.quote(str(self._cursor))}; fi
                 if [ "$line" = "__FAIL__" ]; then
                   echo "gh: simulated API failure" >&2
                   exit 1
@@ -337,9 +338,9 @@ class _Harness:
         now.write_text(
             textwrap.dedent(f"""\
                 #!/usr/bin/env bash
-                t="$(cat {self._clock})"
+                t="$(cat {shlex.quote(str(self._clock))})"
                 echo "$t"
-                echo "$((t + {tick}))" > {self._clock}
+                echo "$((t + {tick}))" > {shlex.quote(str(self._clock))}
                 """),
             encoding="utf-8",
         )
@@ -371,7 +372,9 @@ class _Harness:
             APPEAR_BUDGET=str(appear_budget),
             TOTAL_BUDGET=str(total_budget),
             STALL_BUDGET=str(stall_budget),
-            AWAIT_FG_NOW=str(self._now),
+            # The script splits each seam into words, so a stub is named bare and
+            # found on PATH: its path could hold a space.
+            AWAIT_FG_NOW=self._now.name,
             AWAIT_FG_SLEEP=":",
             TMPDIR=str(self._dir),
         )
@@ -564,7 +567,9 @@ def _sleep_recorder(tmp_path: Path) -> tuple[Path, Path]:
     log = tmp_path / "naps"
     log.write_text("", encoding="utf-8")
     rec = tmp_path / "record-nap"
-    rec.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$1\" >> {log}\n", encoding="utf-8")
+    rec.write_text(
+        f"#!/usr/bin/env bash\nprintf '%s\\n' \"$1\" >> {shlex.quote(str(log))}\n", encoding="utf-8"
+    )
     rec.chmod(0o755)
     return rec, log
 
@@ -577,8 +582,8 @@ def _advancing_sleep(tmp_path: Path) -> tuple[Path, Path]:
     rec = tmp_path / "advance-nap"
     rec.write_text(
         "#!/usr/bin/env bash\n"
-        f"printf '%s\\n' \"$1\" >> {log}\n"
-        f'echo "$(( $(cat {clock}) + $1 ))" > {clock}\n',
+        f"printf '%s\\n' \"$1\" >> {shlex.quote(str(log))}\n"
+        f'echo "$(( $(cat {shlex.quote(str(clock))}) + $1 ))" > {shlex.quote(str(clock))}\n',
         encoding="utf-8",
     )
     rec.chmod(0o755)
@@ -622,7 +627,7 @@ class TestThePollInterval:
             ],
             tick=1,
         )
-        proc = h.run(extra_env={"AWAIT_FG_SLEEP": str(rec)})
+        proc = h.run(extra_env={"AWAIT_FG_SLEEP": rec.name})
         assert proc.returncode == 0, proc.stdout
         assert log.read_text(encoding="utf-8").split() == [
             str(_STARTUP_NAP),
@@ -643,7 +648,7 @@ class TestThePollInterval:
         # The STALL budget is put out of reach, so the clamp to it stays out of
         # these waits and the one under test is the clamp to the deadline.
         proc = h.run(
-            total_budget=budget, stall_budget=budget * 10, extra_env={"AWAIT_FG_SLEEP": str(rec)}
+            total_budget=budget, stall_budget=budget * 10, extra_env={"AWAIT_FG_SLEEP": rec.name}
         )
         assert proc.returncode == 1, proc.stdout
         naps = [int(n) for n in log.read_text(encoding="utf-8").split()]
@@ -666,7 +671,7 @@ class TestThePollInterval:
         rec, _log = _advancing_sleep(tmp_path)
         h = _Harness(tmp_path, [_page(_run(18, status, None))], tick=0)
         proc = h.run(
-            total_budget=budget, stall_budget=budget * 10, extra_env={"AWAIT_FG_SLEEP": str(rec)}
+            total_budget=budget, stall_budget=budget * 10, extra_env={"AWAIT_FG_SLEEP": rec.name}
         )
         assert proc.returncode == 1, proc.stdout
         assert _elapsed_at_exit(proc.stdout, f"still '{status}' after") == budget
@@ -689,7 +694,7 @@ class TestThePollInterval:
         )
         (tmp_path / "clock").write_text(str(_CLOCK_LATER), encoding="utf-8")
         proc = h.run(
-            stall_budget=stall, total_budget=stall * 3, extra_env={"AWAIT_FG_SLEEP": str(rec)}
+            stall_budget=stall, total_budget=stall * 3, extra_env={"AWAIT_FG_SLEEP": rec.name}
         )
         assert proc.returncode == 0, proc.stdout
         assert _elapsed_at_exit(proc.stdout, "still reads 'in_progress' after") == stall
@@ -706,7 +711,7 @@ class TestThePollInterval:
             tick=1,
         )
         proc = h.run(
-            extra_env={"AWAIT_FG_SLEEP": str(rec), "SUPERSEDED_FILE": str(tmp_path / "proof")}
+            extra_env={"AWAIT_FG_SLEEP": rec.name, "SUPERSEDED_FILE": str(tmp_path / "proof")}
         )
         assert proc.returncode == 0, proc.stdout
         assert log.read_text(encoding="utf-8").split() == [str(_PROBE_POLL), str(_PROBE_POLL)]
@@ -1208,7 +1213,7 @@ class TestASupersededPushGateIsCancelledNotFailed:
             jobs=_NO_JOBS,
             group=_page(_gate(), _OLDER),
         )
-        proc = h.run(event="push", branch=_MAIN, extra_env={"AWAIT_FG_SLEEP": str(nap)})
+        proc = h.run(event="push", branch=_MAIN, extra_env={"AWAIT_FG_SLEEP": nap.name})
         assert proc.returncode == 1, proc.stdout
         assert "concluded 'cancelled'" in proc.stdout
         # Only the sleep moves the clock, so the listing is read once at the start
@@ -1531,7 +1536,7 @@ class TestTheTwoBudgets:
             ["__FAIL__"] * 6 + [_page(_run(25, "completed", "success"))],
             tick=1,
         )
-        proc = h.run(extra_env={"AWAIT_FG_SLEEP": str(rec)})
+        proc = h.run(extra_env={"AWAIT_FG_SLEEP": rec.name})
         assert proc.returncode == 0, proc.stdout
         assert log.read_text(encoding="utf-8").split() == ["10", "20", "40", "60", "60", "60"]
 

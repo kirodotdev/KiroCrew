@@ -93,6 +93,14 @@ Channel turns are refused. Those non-user dashboard turns can still use the
 read tools. (Amended 2026-10-13: in a crewmate's own thread, its own goal,
 milestones and check-ins cards are admitted from any turn; see
 [rfc-crewmate-goals.md](rfc-crewmate-goals.md) § 3.5.)
+(Amended 2026-12-10, accepted by a maintainer in
+[#50334](https://github.com/kirodotdev/KiroCrew/pull/50334#issuecomment-7576669774): any turn in the
+person's dashboard session may start a guide, because a guide does nothing
+until the person presses Start. An installed app's own session may start only
+`ui.show` and `ui.find` guides; an `app.show` guide is checked and then refused
+with 409 `app_show_not_available`. Cards and `guide.observe` keep the rule
+above. A turn the person did not send cannot replace or cancel a guide the
+person started (409 `guide_in_progress`).)
 
 **Where the rules live.** The safety rules live in each tool's description and
 in the server's `next` hints, not in an agent prompt. They hold for every

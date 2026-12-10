@@ -59,6 +59,7 @@ import {
   type ResolvedMessageAction,
 } from './messageActionRegistry'
 import { messageTextFor } from './messageText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** An invocation with no resize and no accepted offer for this long ends. */
 export const INVOCATION_DEADLINE_MS = 120_000
@@ -88,6 +89,7 @@ let mintForActions: Mint = defaultMint
 export function setMessageActionMintForTest(mint?: Mint): void {
   mintForActions = mint ?? defaultMint
 }
+registerModuleStateReset(() => setMessageActionMintForTest())
 
 interface Open extends MessageActionRequest {
   /** Bumped per click, so the same action opened twice gets a fresh popover. */

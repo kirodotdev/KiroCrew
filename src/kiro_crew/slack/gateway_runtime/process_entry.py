@@ -648,6 +648,13 @@ async def run_gateway(
                 logging.getLogger(__name__).warning(
                     "aggregate cgroup ceiling apply failed", exc_info=True
                 )
+            # Answered here so the first runtime spawn can already carry OOMPolicy=.
+            from kiro_crew.sandbox import probe_scope_oom_policy
+
+            try:
+                await asyncio.to_thread(probe_scope_oom_policy)
+            except Exception:
+                logging.getLogger(__name__).warning("scope OOMPolicy probe failed", exc_info=True)
 
         _SLICE_LIMITS_TASK = asyncio.create_task(_apply_slice_limits(), name="agents-slice-limits")
 
@@ -747,7 +754,7 @@ async def run_gateway(
                 try:
                     await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
                 except Exception:
-                    logging.getLogger(__name__).debug("agent-scratch sweep failed", exc_info=True)
+                    logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather
                 # than a scheduler of its own: it reclaims on an idle window
                 # with no correctness deadline either, and a second timer would
@@ -822,6 +829,19 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("read-only spec reap failed", exc_info=True)
+                # The agents-dir janitor again: kiro-cli keeps a new numbered copy of
+                # one of Crew's own specs each time another tool changes it at a
+                # session start, so on a gateway that stays up the boot sweep alone lets them
+                # pile up until the engine can start no process. Foreign backups stay
+                # with the boot sweep: this wake must not act on a setting read at boot.
+                try:
+                    await asyncio.to_thread(
+                        lambda: sweep_agents_dir(kiro_agents_dir(), sweep_backups=False)
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "hourly agents-dir janitor sweep failed", exc_info=True
+                    )
 
         _AGENT_SCRATCH_SWEEP_TASK = asyncio.create_task(
             _run_agent_scratch_sweep(), name="agent-scratch-sweep"

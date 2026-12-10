@@ -306,9 +306,10 @@ class TestSessionAdvertisedCommands:
         assert description.startswith("Post with ")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("case", ["no slot", "replaced session", "foreign app", "kiro"])
+    @pytest.mark.parametrize("case", ["no slot", "replaced session", "foreign app", "kiro", "kas"])
     async def test_the_list_stays_with_its_own_session(self, case):
-        provider = await _provider_after_frame("" if case == "kiro" else "claude")
+        """A KAS session keeps its list for the slash gate only, never for the menu."""
+        provider = await _provider_after_frame({"kiro": "", "kas": "kas"}.get(case, "claude"))
         if case == "replaced session":
             provider._client._session_id = "claude-session-2"
         payload, _ = await _get_for_slot(

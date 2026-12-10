@@ -33,7 +33,6 @@ from kiro_crew.acp import runtime_wire as _rt_wire
 from kiro_crew.acp.client import CLIENT_NAME
 from kiro_crew.acp.frame_payload_sharing import RepeatedPayloads
 from kiro_crew.acp.harness import HarnessAdapter, harness_for
-from kiro_crew.acp.harness.kas_cloud import KasCloudSandboxHarness
 from kiro_crew.acp.kas_mcp_lazy_sign_in import LazySignInFlows
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
@@ -42,6 +41,8 @@ from kiro_crew.acp.runtime_process_tree import EMPTY_WALK_RETRY_DELAY, ChildReco
 from kiro_crew.acp.runtime_start import _INIT_NOTIFICATION_BUFFER_LIMIT, StartCollector
 from kiro_crew.acp.runtime_wire import _PendingRequests
 from kiro_crew.acp.types import ACP_BACKEND_KIRO, JsonRpcMessage, backends_retired_by_host_logout
+from kiro_crew.acp.workflow_sink import WorkflowFrameSink
+from kiro_crew.acp.workflow_sink import sink_for as workflow_sink_for
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.validation import MODEL_ID_RE
 
@@ -174,6 +175,8 @@ class AcpRuntime:
     session_activity_at = _rt_registry.session_activity_at
     unregister_session = _rt_registry.unregister_session
     mark_turn_active = _rt_registry.mark_turn_active
+    session_prompt_unanswered = _rt_registry.session_prompt_unanswered
+    forget_routed_request = _rt_registry.forget_routed_request
     terminate_session = _rt_registry.terminate_session
     evict_session = _rt_registry.evict_session
     can_release = _rt_registry.can_release
@@ -223,6 +226,8 @@ class AcpRuntime:
     send_error = _rt_wire.send_error
     _one_at_a_time_ahead = _rt_wire._one_at_a_time_ahead
     _send_and_await = _rt_wire._send_and_await
+    set_workflow_sink = _rt_wire.set_workflow_sink
+    extension_request = _rt_wire.extension_request
     # Alive, busy, dead or due to recycle: ``kiro_crew.acp.runtime_liveness``.
     is_alive = _rt_liveness.is_alive
     stdin_reader_may_live = _rt_liveness.stdin_reader_may_live
@@ -290,8 +295,6 @@ class AcpRuntime:
     _write_remote_token = _rt_remote._write_remote_token
     _remote_session_servers = _rt_remote._remote_session_servers
     _remote_workspace_agents = _rt_remote._remote_workspace_agents
-    set_cloud_sandbox = _rt_remote.set_cloud_sandbox
-    hold_cloud_resume = _rt_remote.hold_cloud_resume
 
     #: See ``__init__``. Set on the class too, so a runtime built without
     #: ``__init__`` (a test double, a restored instance) reads as having none.
@@ -410,6 +413,10 @@ class AcpRuntime:
         # declared ``secretStorage`` (``agent.kas_persist_mcp_sign_in``); None
         # otherwise, and those requests then get -32601. Set at each handshake.
         self._mcp_secret_server: kas_secret_storage.SecretStorageServer | None = None
+        # Whether this process's handshake declared ``mcpApps`` (``kas_mcp_apps``),
+        # so its engine names MCP Apps and takes ``_kiro/mcp/callTool``. Set at each
+        # handshake.
+        self._mcp_apps_declared = False
         # Per MCP OAuth client (url, client id), the digest (never the value) of the
         # last secret this process's engine took through ``setClientSecret``
         # (``kas_client_secret``). Reset at each handshake.
@@ -444,6 +451,9 @@ class AcpRuntime:
         # Per session, the hook offered its consent frame before it is queued, so
         # a link that lands between turns reaches the chat -- see set_mcp_consent_hook.
         self._mcp_consent_hooks: dict[str, Callable[[JsonRpcMessage], bool]] = {}
+        # Per (session, app tool call), the route that takes the elicitations an
+        # MCP App view's calls raise off the queue -- see AppChannel.ask_route.
+        self._mcp_app_ask_routes: dict[tuple[str, str], Callable[[JsonRpcMessage], None]] = {}
         if model is not None:
             if not MODEL_ID_RE.fullmatch(model):
                 raise ValueError(
@@ -615,6 +625,8 @@ class AcpRuntime:
         # Maps req_id → sessionId for responses that should be routed to a session queue
         # (e.g. session/prompt response signals turn completion and must reach the session)
         self._routed_requests: dict[int, str] = {}
+        # The routed ids that are ``session/prompt`` requests (runtime_wire.send_request).
+        self._prompt_request_ids: set[int] = set()
         self._session_queues: dict[str, asyncio.Queue[JsonRpcMessage | None]] = {}
         # Whether the host's MCP connect queue is moving, across every session
         # on this process. Fed by the reader loop; read by the managed-readiness
@@ -872,6 +884,10 @@ class AcpRuntime:
         self._announced_children: dict[str, str] = {}
         # Announcements refused at that cap since the map was last emptied.
         self._announced_overflow: int = 0
+        # The router that owns a harness-native workflow engine's frames
+        # (kiro_crew.acp.workflow_sink). None on a backend without one, which
+        # keeps the demux below byte-identical to a runtime that never had one.
+        self._workflow_sink: WorkflowFrameSink | None = workflow_sink_for(self, acp_backend)
         # How many ids the LAST roster named past NATIVE_CHILD_ROSTER_CAP.
         # Non-zero means an announced child may be unrecognisable here, so a
         # permission request for an unknown session is audited under
@@ -955,10 +971,6 @@ class AcpRuntime:
     @property
     def pid(self) -> int | None:
         return self._pid
-
-    @property
-    def is_cloud_sandbox(self) -> bool:
-        return isinstance(self._harness_resolved, KasCloudSandboxHarness)
 
     @property
     def _unclaimed_new_sessions(self) -> set[str]:

@@ -44,7 +44,7 @@ vi.mock('../api/client', () => ({
     }
   },
   api: {
-    listInstances: vi.fn().mockResolvedValue({
+    listInstances: vi.fn(async () => ({
       instances: [
         {
           id: 'cd-1',
@@ -58,24 +58,23 @@ vi.mock('../api/client', () => ({
         },
       ],
       warm_set_cap: 5,
-    }),
-    connectInstance: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7777, token: 'tok' }),
-    disconnectInstance: vi.fn().mockResolvedValue({}),
-    updateInstance: vi.fn().mockResolvedValue({}),
-    addInstance: vi.fn().mockResolvedValue({ id: 'added-1' }),
-    refreshInstanceToken: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' }),
-    themes: vi.fn().mockResolvedValue({ themes: [] }), // unmocked, the theme catalog read retries forever
-    relayViewerCrews: vi.fn().mockResolvedValue({ crews: [] }),
+    })),
+    connectInstance: vi.fn(async () => ({ state: 'connected', local_port: 7777, token: 'tok' })),
+    disconnectInstance: vi.fn(async () => ({})),
+    updateInstance: vi.fn(async () => ({})),
+    addInstance: vi.fn(async () => ({ id: 'added-1' })),
+    refreshInstanceToken: vi.fn(async () => ({ state: 'connected', local_port: 7778, token: 'tok' })),
+    themes: vi.fn(async () => ({ themes: [] })), // unmocked, the theme catalog read retries forever
+    relayViewerCrews: vi.fn(async () => ({ crews: [] })),
   },
 }))
 import { api } from '../api/client'
 
-const defaultConnectInstance = vi.mocked(api.connectInstance).getMockImplementation()!
-
 beforeEach(() => {
-  vi.clearAllMocks()
-  // clearAllMocks keeps implementations, so restore the connect default between tests.
-  vi.mocked(api.connectInstance).mockReset().mockImplementation(defaultConnectInstance)
+  // resetAllMocks, not clearAllMocks: clearing keeps the answer an earlier case set
+  // (a down tunnel, say), and the next case would read it. Resetting goes back to
+  // each mock's own vi.fn(impl) default.
+  vi.resetAllMocks()
   vi.mocked(isEmbeddedPane).mockReturnValue(false)
   // Module-level state in the failure recorder: without this the de-dup from an
   // earlier test would suppress the report a later one asserts on.
@@ -519,6 +518,45 @@ describe('InstancesViewport', () => {
     await waitFor(() => expect(store.getState().instances.warm['cd-1']).toBeUndefined())
     expect(store.getState().instances.warm['cd-2']).toBeDefined()
     expect(api.disconnectInstance).not.toHaveBeenCalled()
+  })
+
+  it('K-cap eviction drops a re-warmable pane before a relayed one, whose drafts live only in its document', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [], warm_set_cap: 2 })
+    const store = createTestStore({
+      instances: {
+        warm: {
+          'cd-1': { port: 7778, token: 'a', relayCapability: 'cap-1', relayCapabilityPort: 7778 },
+          'cd-2': { port: 7779, token: 'b' },
+          'cd-3': { port: 7780, token: 'c' },
+        },
+        activeId: 'cd-3',
+        mru: ['cd-3', 'cd-2', 'cd-1'],
+        unread: {},
+      },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+
+    // cd-1 is the least recently used, but it is relayed: cd-2 goes instead.
+    await waitFor(() => expect(store.getState().instances.warm['cd-2']).toBeUndefined())
+    expect(store.getState().instances.warm['cd-1']?.relayCapability).toBe('cap-1')
+  })
+
+  it('K-cap eviction still keeps the cap when only relayed panes are over it', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [], warm_set_cap: 1 })
+    const store = createTestStore({
+      instances: {
+        warm: {
+          'cd-1': { port: 7778, token: 'a', relayCapability: 'cap-1', relayCapabilityPort: 7778 },
+          'cd-2': { port: 7779, token: 'b', relayCapability: 'cap-2', relayCapabilityPort: 7779 },
+        },
+        activeId: 'cd-2',
+        mru: ['cd-2', 'cd-1'],
+        unread: {},
+      },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(store.getState().instances.warm['cd-1']).toBeUndefined())
+    expect(store.getState().instances.warm['cd-2']).toBeDefined()
   })
 
   it('shows a loading overlay WITH the tab strip for an active warm pane that has not announced readiness', async () => {

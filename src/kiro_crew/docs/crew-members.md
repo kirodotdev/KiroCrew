@@ -45,16 +45,17 @@ opens the Bot as clicking its roster row does.
 
 A per-session pick wins over the Bot's model and reasoning effort, and the
 Bot's values win over the global defaults. In the Bot's own chat your latest
-choice wins: saving the Bot's model clears the model that chat picked for
-itself (with `/model`, for example), and saving its reasoning effort clears
-the chat's own effort, so the chat's next reply uses the Bot's values. This
-happens on every save from the Bot's editor, which always sends both fields,
-so renaming the Bot or saving it unchanged resets them too. A change of the
+choice wins: changing the Bot's model clears the model that chat picked for
+itself (with `/model`, for example), and changing its reasoning effort clears
+the chat's own effort, so the chat's next reply uses the Bot's values. Only a
+change does this: saving the Bot's name, description, folder or color, or saving
+the model or effort it already has, keeps the chat's own picks. A change of the
 Bot's model or effort made outside the dashboard, with
 `kirocrew agent update --model` or by editing `config.json`, resets them the
 same way once the running Kiro Crew picks up the file; a change made while Kiro
-Crew is stopped does not, so save the Bot in its editor. A `/model` typed in the chat
-after the save wins again until the next save.
+Crew is stopped does not, so pick the model again with `/model` in the chat. A
+`/model` typed in the chat after the change wins again until the Bot's model
+next changes.
 Other chats and the sessions the Bot starts keep their own picks.
 
 ## The roster
@@ -77,10 +78,25 @@ count above leaves out. It carries:
   schedule). Picking two shows a Bot in either state.
 
 Each row shows the Bot's face, the last message in its thread, and a
-**Stopped** chip when you stopped that turn yourself. A Bot whose own
-thread has a live monitor or goal loop running shows an **on watch** mark — a
-faint accent ring with one dot orbiting its avatar, and the word beside it —
-until the loop stops.
+**Stopped** chip when you stopped that turn yourself. A Bot shows an
+**on watch** mark — a faint accent ring with one dot orbiting its avatar,
+and the words **On watch** in its chat header — while a live monitor or
+goal loop runs in its own thread, or while its **Heartbeat** is on. So a
+Bot with the Heartbeat on keeps the mark while it is idle between wakes.
+The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
+is the first switch under [Proactive](#proactive) on the Bot's
+**Schedules** tab.
+**Settings → Display → Appearance → Bot status mark** swaps the moving dot for a
+**Colored dot**: one still dot on the face's corner whose color says what the Bot
+is doing (working, needs you, last turn failed, on watch), with the state named
+when you point at it. The choice is saved on this browser only.
+
+On a wide screen, opening a chat on the Bots page folds the roster into the
+switcher at the top of the thread. **Show the full roster** in that switcher
+brings the column back beside the chat for that browser tab. To keep it open in
+every tab and window of the browser, choose **Always keep it open** under it. It
+turns on Settings → Display → Sidebar →
+**Keep the roster open on the Bots page**, where you can turn it off again.
 
 ## The standing thread
 
@@ -95,7 +111,11 @@ page is their only home. The right-hand side panel is the chat page's panel with
 two standing tabs: **Dashboard** (the page the Bot publishes itself) and
 **Files** (its workspace). The Dashboard's **Download as HTML** button saves the
 page as it looks now as one file you can open anywhere, offline, or send to
-someone; it does not update after it is saved. In the tab, a link on the page
+someone; it does not update after it is saved. Its **Refresh** button asks the
+Bot, in its own thread, to update its page: at once when **Send replies in one
+click** is on for the Bot, or put in your chat box to send when it is off. The
+button spins until the Bot's turn ends, and a line above the page says when
+the Bot last updated it. In the tab, a link on the page
 to a saved artifact or to a file in the Bot's workspace opens in this side
 panel, as the same link in the Bot's chat does. A link to another dashboard page
 opens in place, and any other link opens in your browser. A link to a file
@@ -104,7 +124,10 @@ Links on the page do not open from the saved file: the page runs with the same
 limits it has in the tab, where links open through the dashboard, and a saved
 file has no dashboard. The Artifacts list is not offered here, though an artifact
 a link opens shows as its own panel tab; Terminal, Browser and
-the other views open from the panel's **+** menu.
+the other views open from the panel's **+** menu. The Preview tab shows the
+live browser of the Bot's workers too: it opens on the session browsing now,
+and a Sessions row whose worker is browsing offers **Live** to show that
+browser there.
 
 The identity pill in the thread header opens the Bot's **Profile** card,
 with four tabs: **Profile**, **Schedules**, **Sessions** (the ones it is driving)
@@ -140,17 +163,22 @@ Tapping it opens a page with two cards:
   current pause began (a Resume that could not hand the Bot's own turn back
   starts it again). A turn the pause stops records its usage as it stops, so
   Last used can fall just after Paused since, and what the card does not count
-  can run without moving Last used.
+  can run without moving Last used. **By model** lists every model the counted
+  turns ran on, with its credits and, on an agent that bills in dollars, its
+  dollar cost (both when a model has both); a turn that recorded no model reads
+  **Model not reported**. Models with credits come first, most credits first,
+  then the ones billed only in dollars. One model can show under two names when
+  its turns were recorded by different agents. The list is left out while the
+  figures read **At least**.
 
-The sessions a Bot opens are listed in its **Sessions** tab and, by default,
-in your own Sessions list too. Two switches at the top of that tab decide:
-**Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, on by
-default) lists that Bot's sessions, and turning it off leaves them out of your
-list. **Show all bots in my Sessions**
-(`dashboard.show_bot_sessions_in_list`, off by default, also in
-Settings > Chat > Sessions) lists every Bot's. While the global switch is on, no Bot's own
-switch applies.
-A listed session sits in its Bot's folder in your Sessions list.
+The sessions a Bot opens are listed in its **Sessions** tab. To see them on
+the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the
+top of that tab (the Bot's `show_sessions_in_list`, off by default).
+**Show every bot's sessions in Sessions**
+(`dashboard.show_bot_sessions_in_list`, off by default, in
+Settings > Chat > Sessions) lists every Bot's. While that Settings switch is on,
+no Bot's own switch applies, and the Bot's switch says so.
+A listed session sits in its Bot's folder on the Sessions page.
 
 A few situations make Kiro Crew refuse to open a thread rather than guess:
 
@@ -190,6 +218,18 @@ made up.
 A pause does not hold a scheduled run already going, a schedule that runs several
 agents in turn, or chats that run the Bot elsewhere (the agent picker, a folder
 default, a channel thread run as the Bot). The confirm says so before you pause.
+
+To pause or resume several Bots at once, use the **Pause or resume bots** button
+at the right end of the Bots page's count line ("3 bots"): **Pause bots…** or
+**Resume bots…** (each offered only while a listed Bot is in that state; the menu
+is the owner's). The dialog lists the Bots the page lists in that state, in the
+page's order, read fresh when it opens, with nothing ticked; tick the ones you
+want (or **Select all**) and press
+**Pause N bots** or **Resume N bots**. That press is the confirmation, and each
+ticked Bot gets the same pause its profile card gives, one Bot after another. The
+dialog then names which Bots were paused (or resumed), which were paused but are
+still finishing a turn the stop could not end, and which could not be; the
+roster shows each **Paused** chip. A Bot on another crew is not listed.
 
 ## Creating and editing
 
@@ -274,6 +314,17 @@ from the Bot's next new session.
 shaped like a model id, and a registry spelling kiro-cli does not serve (it
 names the served one). It cannot check whether your account serves an id, since
 that needs a running session; the crew editor in the dashboard does check.
+
+Click the face on the Profile card to change the Bot's avatar there:
+pick in the avatar builder, and **Apply** saves it, with no editor to open.
+
+Each Bot has a **Soul** of its own, in the crew editor's Soul section: who the
+Bot is in your words, its personality and how it talks, up to 4,000 characters.
+It is read as a description, not as rules, so the Bot's permanent rules come
+first. With **This Soul sets how it talks** on, the Bot talks the way its Soul
+says instead of the reply style in Settings; your reply language still applies.
+Off, it uses the Settings reply style like every other chat. Only you can write
+a Bot's Soul; an empty Soul removes it.
 
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes
@@ -442,6 +493,20 @@ memory, and the crew manager says so on the field when that is the case.
 [memory-and-learning.md](memory-and-learning.md) covers what a member's database
 holds, what is injected at the start of a conversation, and how backup and
 restore treat it.
+
+To give another Bot some of what one Bot remembers, select memories in its
+memory list or graph and press **Copy to…**, then pick the Bot. The gateway
+copies them a group at a time with no page open, and picks up again after a
+restart. The copy's row counts what was copied, what was already there and
+what the other Bot kept as its own. **Undo** removes only the copies that are
+still unchanged. A copy stops if the other Bot's memory is restored from a
+backup or the Bot is deleted.
+
+A chat can also offer a set of its memories to another Bot on a card (the
+`memory.send` kind of `propose_change`, up to 100 rows). Every row starts
+ticked; untick what should stay, then press **Send** to run the same copy. A row
+edited after the card showed it is not copied. When the copy ends, the other
+Bot is told once, with counts only. **Undo** is the copy's own.
 
 ## Three things called "crew"
 

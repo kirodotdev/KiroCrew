@@ -73,9 +73,7 @@ pytestmark = [
     pytest.mark.usefixtures("fresh_darwin_libc_handles"),
 ]
 
-# ---------------------------------------------------------------------------
 # Windows / macOS fakes
-# ---------------------------------------------------------------------------
 
 
 def _fake_clock(monkeypatch: pytest.MonkeyPatch, ticks: list[float]) -> list[float]:
@@ -103,9 +101,7 @@ def _fake_clock(monkeypatch: pytest.MonkeyPatch, ticks: list[float]) -> list[flo
     return slept
 
 
-# ---------------------------------------------------------------------------
 # macOS TCC walk pruning
-# ---------------------------------------------------------------------------
 
 
 class TestTccWalkPruning:
@@ -167,9 +163,7 @@ class TestTccWalkPruning:
         assert pc.tcc_prune_walk_dirs(root, root, names) == names
 
 
-# ---------------------------------------------------------------------------
 # Windows console encoding
-# ---------------------------------------------------------------------------
 
 
 class _ReconfigurableStream:
@@ -280,9 +274,7 @@ class TestEnsureUtf8Console:
         assert pc.sys.stdout is None and pc.sys.stderr is None
 
 
-# ---------------------------------------------------------------------------
 # Windows locking
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsLocking:
@@ -476,9 +468,7 @@ class TestWindowsLocking:
             assert pc.try_acquire_lock(handle.fileno()) is False
 
 
-# ---------------------------------------------------------------------------
 # get_ppid / get_process_start_id — macOS libproc and Windows Toolhelp
-# ---------------------------------------------------------------------------
 
 
 def _bsdinfo(ppid: int = 0, sec: int = 0, usec: int = 0) -> bytes:
@@ -669,9 +659,7 @@ def test_windows_tcp_peer_table_refuses_uncertain_identity(monkeypatch, scenario
     assert result == (2468 if scenario == "unique" else None)
 
 
-# ---------------------------------------------------------------------------
 # Trusted system-binary resolution
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsSystemDirs:
@@ -756,7 +744,7 @@ class TestUnpinnedToolDiagnostic:
         monkeypatch.setattr(pc.shutil, "which", lambda _n: None)
         with caplog.at_level(logging.WARNING, logger=pc.logger.name):
             pc._log_tool_outside_trusted_dirs("lsof", ("/usr/bin",))
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == pc.logger.name] == []
 
     def test_warns_once_when_the_pin_is_what_hid_a_present_tool(self, monkeypatch, caplog):
         monkeypatch.setattr(pc, "_UNPINNED_TOOL_PROBED", set())
@@ -764,8 +752,9 @@ class TestUnpinnedToolDiagnostic:
         with caplog.at_level(logging.WARNING, logger=pc.logger.name):
             pc._log_tool_outside_trusted_dirs("lsof", ("/usr/bin",))
             pc._log_tool_outside_trusted_dirs("lsof", ("/usr/bin",))
-        assert len(caplog.records) == 1
-        assert "/run/current-system/sw/bin/lsof" in caplog.records[0].getMessage()
+        records = [r for r in caplog.records if r.name == pc.logger.name]
+        assert len(records) == 1
+        assert "/run/current-system/sw/bin/lsof" in records[0].getMessage()
 
     def test_an_unresolvable_tool_is_none_and_diagnosed(self, monkeypatch):
         # The pin decides; the miss is reported so the answer can be explained.
@@ -783,9 +772,7 @@ class TestUnpinnedToolDiagnostic:
         assert pc.tool_outside_trusted_dirs("lsof") == "/opt/brew/bin/lsof"
 
 
-# ---------------------------------------------------------------------------
 # Windows process handles
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsHandleAcquisition:
@@ -1126,9 +1113,7 @@ class TestWindowsImageNameMatching:
         assert pc.process_matches(5, ("kiro-cli",)) is False
 
 
-# ---------------------------------------------------------------------------
 # Command line / owner / liveness
-# ---------------------------------------------------------------------------
 
 
 class TestProcessCommandLine:
@@ -1280,9 +1265,7 @@ class TestPidExistsWindows:
         assert pc.pid_liveness(7) == pc.PID_UNSIGNALABLE
 
 
-# ---------------------------------------------------------------------------
 # /proc readers
-# ---------------------------------------------------------------------------
 
 
 class TestProcReaders:

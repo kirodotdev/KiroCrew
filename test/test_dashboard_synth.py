@@ -206,9 +206,7 @@ def _same_shape(real: Any, fake: Any, path: str = "read") -> None:
             assert len(real) == len(fake), path
 
 
-# --------------------------------------------------------------------------- #
 # 1. The shape
-# --------------------------------------------------------------------------- #
 
 
 def test_the_copy_has_exactly_the_shape_of_the_record():
@@ -357,9 +355,7 @@ def test_a_combining_mark_is_replaced_by_a_combining_mark():
     assert "\u0323" not in fake
 
 
-# --------------------------------------------------------------------------- #
 # 2. The content
-# --------------------------------------------------------------------------- #
 
 
 def test_no_value_of_the_record_is_in_the_copy():
@@ -624,9 +620,7 @@ def test_a_type_json_cannot_carry_becomes_null():
     assert fake["fields"]["thing"] is None and fake["fields"]["stamp_object"] is None
 
 
-# --------------------------------------------------------------------------- #
 # 3. What is kept so the page takes the same path
-# --------------------------------------------------------------------------- #
 
 
 def test_the_words_of_a_closed_vocabulary_are_kept():
@@ -709,9 +703,7 @@ def test_distinct_values_never_become_one():
     assert len(set(fields["counts"])) == 300
 
 
-# --------------------------------------------------------------------------- #
 # 4. Keys
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fields_a_read_carries_and_the_keys_the_page_names_are_kept():
@@ -900,9 +892,7 @@ def test_a_key_that_is_a_field_of_a_known_shape_stays():
     assert list(fake) == ["spawned", "completed"] and fake["spawned"] != 4821
 
 
-# --------------------------------------------------------------------------- #
 # 5. Bounds
-# --------------------------------------------------------------------------- #
 
 
 def test_the_copy_is_no_larger_than_the_record():

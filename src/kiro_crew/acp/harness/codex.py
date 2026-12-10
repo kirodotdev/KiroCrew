@@ -177,10 +177,13 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
+from kiro_crew.agent_sdk import codex_transcripts
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.providers.mirrors.codex import codex_name, drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
 __all__ = ["PROTOCOL_VERSION_CODEX", "CodexHarness"]
@@ -211,6 +214,15 @@ _CODEX_HOME_ENV = "CODEX_HOME"
 #: the command or URL of a server that ``enabled = false`` stops codex starting.
 _DISABLED_STDIO_COMMAND = "true"
 _DISABLED_HTTP_URL = "http://127.0.0.1/"
+
+#: Codex's switch for its checklist tool, ``update_plan``, as the ``CODEX_CONFIG``
+#: table that turns it on. Codex does not offer the model the tool unless
+#: ``tools.update_plan.enabled`` is set, and answers a call with "unsupported call:
+#: update_plan" (measured on Codex 0.164.0 through codex-acp 2.3.0, and on the Codex
+#: codex-acp 2.13.0 bundles). With it on, the adapter sends each plan the model writes
+#: as the legacy ACP ``plan`` update ``acp.plan_checklist`` reads
+#: (``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``).
+CODEX_PLAN_TOOL_CONFIG: dict[str, Any] = {"tools": {"update_plan": {"enabled": True}}}
 
 #: The ``config.toml`` files already logged as skipped: the read runs on every
 #: helper spawn, and one line per file per process is enough to trace it.
@@ -316,6 +328,49 @@ def _read_codex_helper_disable_overrides(
     for config_file in (codex_home / "config.toml", *_codex_project_config_files(work_dir)):
         overrides.update(_read_codex_mcp_disable_overrides(config_file))
     return overrides
+
+
+def drop_config_transport_clashes(
+    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(kept, left_out)``: *servers* split on each element whose name the user's
+    codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
+    that server itself.
+
+    codex merges a session element into the ``config.toml`` entry of the same
+    name key by key. A stdio element over a ``url`` entry, or an http one over a
+    ``command`` entry, gives one entry with both keys, and codex then fails the
+    whole session start (``url is not supported for stdio``). Crew asks codex-acp
+    to keep same-name elements (``DISABLE_MCP_CONFIG_FILTERING``), so such an
+    element is left out here. A Kiro Crew server (``KIROCREW_BIN_MCP_SERVERS``) is
+    always kept, so no entry of the file takes its name's place. A project's
+    ``.codex/config.toml`` is not read. Read at every session start, as codex
+    reads its config. *env_overrides* is the runtime's ``extra_env``
+    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    """
+    root = codex_transcripts.codex_home(env_overrides)
+    if root is None or not servers:
+        return servers, []
+    configured = _read_codex_mcp_disable_overrides(root / "config.toml")
+    kept: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
+    for element in servers:
+        name = codex_name(str(element.get("name") or ""))
+        key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
+        entry = configured.get(name)
+        if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
+            kept.append(element)
+            continue
+        left_out.append(element)
+        logger.warning(
+            "codex session MCP: not mounting server %r -- codex's config.toml defines it "
+            "with %r and this element has %r, which codex would merge into one entry and "
+            "refuse, failing the whole session. Rename one of them to mount both",
+            name,
+            "url" if key == "command" else "command",
+            key,
+        )
+    return kept, left_out
 
 
 def _spawn_spec_is_toolless(agent: str, work_dir: str | Path | None) -> bool:
@@ -954,24 +1009,35 @@ class CodexHarness(MembershipHarness):
         # every unwrapped tier, so this child always runs inside Crew's wrap. An
         # adapter that does not know the flag ignores it and keeps read-only.
         env["CODEX_ACP_EXTERNAL_SANDBOX"] = "true"
-        # Inject CODEX_CONFIG to disable the per-session MCP fleet for helper
-        # sessions. apply_spawn_env runs after agent.env and extra_env are merged,
-        # so env holds the child's own CODEX_HOME and any operator CODEX_CONFIG,
-        # which is never overwritten. A skipped injection is logged: without it
-        # the helper runtime starts the full MCP fleet per session again.
-        # Blocking file reads; the runtime calls this on its off-loop hop.
+        # CODEX_CONFIG carries two defaults, built here as one table. apply_spawn_env
+        # runs after agent.env and extra_env are merged, so env holds the child's own
+        # CODEX_HOME and any operator CODEX_CONFIG, which is never overwritten or
+        # merged into: the operator's table is the whole override, and leaving
+        # tools.update_plan out of it is how an operator turns the checklist off.
+        operator_config = bool(env.get("CODEX_CONFIG"))
+        config: dict[str, Any] = {}
+        # Codex's checklist tool, whose list the adapter sends as the plan the task
+        # progress bar draws (CODEX_PLAN_TOOL_CONFIG).
+        if ACP_BACKEND_CODEX in ACP_BACKENDS_PLAN_CHECKLIST:
+            config.update(CODEX_PLAN_TOOL_CONFIG)
+        # Disable the per-session MCP fleet for helper sessions. A skipped
+        # injection is logged: without it the helper runtime starts the full MCP
+        # fleet per session again. Blocking file reads; the runtime calls this on
+        # its off-loop hop.
         if self._helper_spawn is not None:
             home, work_dir = self._helper_spawn
             codex_home = Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex"))
             overrides = _read_codex_helper_disable_overrides(codex_home, work_dir)
-            if overrides and env.get("CODEX_CONFIG"):
+            if overrides and operator_config:
                 logger.warning(
                     "codex helper runtime: CODEX_CONFIG is already set, so the "
                     "MCP-server disable override was not applied; configured MCP "
                     "servers will start for every helper session"
                 )
             elif overrides:
-                env["CODEX_CONFIG"] = json.dumps({"mcp_servers": overrides}, separators=(",", ":"))
+                config["mcp_servers"] = overrides
+        if config and not operator_config:
+            env["CODEX_CONFIG"] = json.dumps(config, separators=(",", ":"))
 
     @property
     def verifies_agent_activation(self) -> bool:
@@ -1047,7 +1113,7 @@ class CodexHarness(MembershipHarness):
         are measured (``test_real_codex_acp_accepts_the_crew_stdio_element``). An
         element that parses as its transport -- an sse element carrying the
         schema-required ``headers`` array, which is the shape Crew's translation
-        emits -- is named and refused with ``-32600``, and the refusal fails the
+        emits -- is named and refused (``-32602`` on 2.12.1), and the refusal fails the
         WHOLE ``session/new``: every server in the array lost over one entry. An
         element that does not parse as its transport (the same sse without
         ``headers``) falls to the untagged variant and is accepted with no error at

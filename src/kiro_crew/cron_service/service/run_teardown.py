@@ -31,6 +31,7 @@ from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
 from kiro_crew.cron_service.execution import run_parks_one_shot
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS
+from kiro_crew.cron_service.service.run_kill import without_fenced_start
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.process_identity import MAX_ERROR_DETAIL_LEN, failure_name, with_kill_failure
 
@@ -386,8 +387,12 @@ async def _force_reap(
 # ── User-initiated cancellation ──
 
 
-async def cancel(self: CronService, job_id: str) -> bool:
+async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -> bool:
     """Cancel a running cron execution (user-initiated).
+
+    *job_removed* says the caller has already removed the job from the store:
+    the run is ended the same way, but no job state or history entry is written,
+    and a copy still in this service's cached job list is disabled.
 
     Kills the sandboxed subprocess (script/command crons) or the kiro-cli
     session (agent crons), cancels the asyncio task, records a
@@ -432,6 +437,14 @@ async def cancel(self: CronService, job_id: str) -> bool:
 
     job = next((j for j in self._jobs if j.id == job_id), None)
     is_agent_job = job is None or not (job.script or job.command)
+    if job_removed:
+        # The caller removed the job, and its history with it: record nothing.
+        # A cached view not yet re-read from the store may still hold it, so
+        # disable that copy in place (as defer_removal does) and a tick that
+        # cannot lock the store does not start the removed job again.
+        if job is not None:
+            job.enabled = False
+        job = None
 
     # Steps 1-2 are the kill awaits; step 3 finishes the claim in a
     # ``finally``, as in _force_reap, so a raised kill never leaves the claim
@@ -492,9 +505,12 @@ async def cancel(self: CronService, job_id: str) -> bool:
         pause_not_saved: CronPauseNotSaved | None = None
         if job:
             last_error = f"Cancelled by user after {int(elapsed)}s"
-            if kill_failed is not None:
+            # The record leaves out a start the fence itself refused and
+            # hard-killed; the audit below still names it.
+            shown_failure = without_fenced_start(kill_failed)
+            if shown_failure is not None:
                 # Same bound as the reaper's (``with_kill_failure``).
-                last_error = with_kill_failure(last_error, kill_failed)
+                last_error = with_kill_failure(last_error, shown_failure)
             last_run_ts = seams.time.time()
             # Drawn here, in the same loop step as the release in step 3 (no
             # await between them), so a replacement claim always draws a higher
@@ -638,7 +654,7 @@ async def cancel(self: CronService, job_id: str) -> bool:
                     # The keys this cancel actually ended, newest first --
                     # only those every session of which was answered; a key
                     # whose kill was refused or failed is not listed (it
-                    # stays registered, named in last_error). None for a
+                    # stays registered, named in kill_failed). None for a
                     # script or command job, whose sessions step 2 never
                     # touches, or when step 2 raised.
                     "session_keys": ended,

@@ -8,7 +8,7 @@ The heartbeat service (`kiro_crew/heartbeat.py`) runs periodic background tasks 
 
 1. **Task processing** — reads `~/.kiro/crew/workspace/HEARTBEAT.md`, sends non-empty tasks to the agent
 2. **FTS index rebuild** — every `_FTS_REBUILD_TICKS` ticks (~15 min at the default interval)
-3. **Daily retention prune** — every `_PRUNE_TICKS` ticks (~24h at the default interval): `prune_history(keep_days=memory.history_max_days)` plus `sel().prune()`. Both run on the maintenance executor, never on the event loop, and a failed SEL prune increments the `kirocrew.sel.prune_failed.count` counter rather than aborting the beat.
+3. **Daily retention prune** — `_PRUNE_OFFSET` (10) ticks into each start and then every `_PRUNE_TICKS` ticks (~24h at the default interval): `prune_history(keep_days=memory.history_max_days)` plus `sel().prune()`. The tick counter is in memory and starts at 0 with the process, so without the offset a gateway restarted at least once a day would never reach the prune tick and retention would never be enforced. Both run on the maintenance executor, never on the event loop, and a failed SEL prune increments the `kirocrew.sel.prune_failed.count` counter rather than aborting the beat.
 4. **Idle-session consolidation** — `HistoryConsolidator.check_idle_sessions()` on **every** tick, not on a multiple
 5. **Rotating memory backup** — scheduled on the first beat and then every `_MEMORY_BACKUP_TICKS` (1440) ticks at offset `_MEMORY_BACKUP_OFFSET` (30), so it never lands on the prune tick; it copies every active memory store on the maintenance executor and runs only when `memory.backup_enabled` is on, keeping `memory.backup_keep` copies
 
@@ -43,7 +43,7 @@ While `require_memory_ready()` raises `MemoryStartupUnavailable` (Global memory 
 5. Tasks without the sentinel are removed (complete)
 6. Tasks that raise exceptions are retained automatically (retry)
 7. Tasks whose turn times out, or that Shared Crew fair admission refuses, are retained (they did not finish): the gateway returns `HEARTBEAT_KEEP` for both
-8. Tasks whose turn ends with an empty or whitespace-only reply are retained the same way: the gateway delivers a notice that the turn wrote no reply and the task runs again next beat, then returns `HEARTBEAT_KEEP`. An empty reply says nothing about whether the work is done, so it is never read as a completion
+8. Tasks whose turn ends with an empty or whitespace-only reply are retained the same way: the gateway delivers a notice that the turn wrote no reply and the task runs again next beat, then returns `HEARTBEAT_KEEP`. An empty reply says nothing about whether the work is done, so it is never read as a completion. A turn the engine cut short (a stop reason other than `end_turn` or none, such as `max_turn_requests`, `max_tokens`, `refusal` or `cancelled`) is retained too: its partial text is delivered behind a note naming the stop, and the task runs again next beat
 
 ### Task Retention (`HEARTBEAT_KEEP`)
 
@@ -92,6 +92,12 @@ On `asyncio.TimeoutError`:
 4. The `finally` block calls `release(HEARTBEAT_KEY)` ONLY — no per-task reset.
    Cycle-end recycle is owned by `SessionManager.recycle_heartbeat`, called
    once via `HeartbeatService.on_cycle_end` after `asyncio.gather` completes.
+
+Each heartbeat turn writes its per-turn usage row through `_persist_turn_row`
+when it returns, when it times out, and when it raises after the turn started,
+then re-raises the same exception: `stream_and_collect` publishes the billed
+total before the error leaves it, so a billed turn that failed still reaches the
+Usage page. A raise before the turn started and a run cancel write no row.
 
 Background approvals additionally deny-fast (see security / slack-gateway specs),
 so the common "non-allowlisted tool" case resolves in minutes; this hard timeout
@@ -155,7 +161,7 @@ When a legitimate new read tool needs to run in heartbeat, operators observe SEL
 |----------|-------|----------|
 | `_DEFAULT_INTERVAL` | 60 | `heartbeat.py` |
 | `_FTS_REBUILD_TICKS` | 15 | `heartbeat.py` |
-| `_PRUNE_TICKS` | 1440 | `heartbeat.py` |
+| `_PRUNE_TICKS` / `_PRUNE_OFFSET` | 1440 / 10 | `heartbeat.py` |
 | `_MEMORY_BACKUP_TICKS` / `_MEMORY_BACKUP_OFFSET` | 1440 / 30 | `heartbeat.py` |
 | `_KEEP_SENTINEL` | `HEARTBEAT_KEEP` | `heartbeat.py` |
 | `_KEEP_LADDER_SECS` | 60, 120, 240, 480, 900 | `heartbeat.py` |
@@ -216,4 +222,4 @@ Slot resolution: `chat-0` → first active slot, `chat-3` → fourth slot. A bus
 
 ### Slack Suppression for Incomplete Tasks
 
-When a task response contains `HEARTBEAT_KEEP`, Slack delivery is suppressed. The task is retained for the next tick without notifying the user. Only completed tasks (no `HEARTBEAT_KEEP`) trigger Slack/dashboard delivery, plus the timeout notice and the no-reply notice, which are delivered even though the task is retained. With `heartbeat.keep_backoff` off, a task whose turns keep ending with no reply delivers that notice on every tick.
+When a task response contains `HEARTBEAT_KEEP`, Slack delivery is suppressed. The task is retained for the next tick without notifying the user. Only completed tasks (no `HEARTBEAT_KEEP`) trigger Slack/dashboard delivery, plus the timeout notice, the no-reply notice and the stopped-early note, which are delivered even though the task is retained. With `heartbeat.keep_backoff` off, a task whose turns keep ending with no reply delivers that notice on every tick.

@@ -10,7 +10,7 @@ Orchestrator fields read: ``_approval_mode``, ``_background_tasks``, ``_bot_toke
 ``_owner_id``, ``_port_override``, ``_runner_admission_adopted``, ``_slack_enabled``,
 ``_test_mode``,
 ``_tracking_channels``, ``autonudge_svc``, ``cron_svc``, ``subagent_mgr``.
-Orchestrator fields written: ``_configured_host``, ``_dashboard_port``,
+Orchestrator fields written: ``_app_update_task``, ``_configured_host``, ``_dashboard_port``,
 ``_dashboard_runner``, ``_feature_video_task``, ``_local_only``, ``_marker_write_task``,
 ``_member_reconcile_task``, ``_memory_startup``, ``_persistence_watchdog_task``,
 ``_profile_watch_task``, ``_session_environments_ready``, ``_sign_in_refresher_task``,
@@ -684,8 +684,8 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
                     if ch:
                         await self.slack.post_message(ch, notice)
             except Exception as exc:
-                # Not "to Slack DM" any more: the try now spans the channel
-                # ladder as well, so naming one surface would misdirect
+                # Names no single surface: the try spans the channel ladder
+                # as well as the DM, so naming one surface would misdirect
                 # whoever reads this line.
                 logger.warning("Failed to send task approval notification: %s", exc)
 
@@ -1223,9 +1223,12 @@ async def run(self: GatewayOrchestrator) -> None:
     # task, never awaited: write_marker does atomic file writes plus a
     # prune scan over prior runs' markers, so on a slow filesystem an
     # await here would gate READY on file-count-scaled maintenance. The
-    # marker is best-effort discovery metadata — nothing at boot depends
-    # on it, and write_marker never raises. The guard keeps startup alive
-    # even when dashboard init was skipped and no port was ever resolved.
+    # marker is best-effort discovery metadata, and write_marker never
+    # raises. The pid record the CLI's peer check reads is not waited for
+    # here: the credential publication wrote it, best-effort, before the
+    # dashboard answered ready (run_marker.write_identity_record). The
+    # guard keeps startup alive even when dashboard init was skipped and no
+    # port was ever resolved.
     try:
         from kiro_crew.instances import run_marker
 
@@ -1413,6 +1416,10 @@ async def run(self: GatewayOrchestrator) -> None:
         # it while the probe is missing -- which would let the repair close a
         # child that is still running.
         self._register_child_liveness()
+    # Past readiness too, and before the dashboard workers and cron start, so the slot
+    # carry of the first session they open can ask the session map. Not gated on the
+    # subagent manager: every slot that moves to a new session id needs it.
+    self._register_session_key_probe()
     # Past the store-ready pass: with no adoption sweep armed, none will
     # decide the runs a restart recovered, so fair admission stops holding them.
     if self.task_runner is not None and not self._runner_admission_adopted:
@@ -1646,6 +1653,20 @@ async def run(self: GatewayOrchestrator) -> None:
     self._update_check_task.set_name("update-coordinator")
     self._background_tasks.add(self._update_check_task)
     self._update_check_task.add_done_callback(self._background_tasks.discard)
+
+    # Installed-app updates (``app_updates``): their own loop, because an app
+    # update restarts one app's backend, not the gateway, and waits on that
+    # app's own work rather than the gateway-wide drain. It needs the
+    # dashboard state for its notes, its idle check and the cron scheduler.
+    if self.dashboard_state is not None:
+        from kiro_crew.apps import auto_update as _app_auto_update
+
+        _app_auto_update.reset_for_boot()
+        self._app_update_task = asyncio.create_task(
+            _app_auto_update.run_forever(self.dashboard_state), name="app-auto-update"
+        )
+        self._background_tasks.add(self._app_update_task)
+        self._app_update_task.add_done_callback(self._background_tasks.discard)
 
     # ── Announce the dashboard URL — deliberately NOT behind the probe ──
     # The HTTP port is already listening (bound by _init_dashboard above), and

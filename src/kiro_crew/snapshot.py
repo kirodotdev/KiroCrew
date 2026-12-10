@@ -131,6 +131,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CONFIG_SETTINGS_DOCUMENTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
@@ -144,19 +145,24 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _NAMED_WORKSPACE_TREES,
     _OPT_IN_COMPONENTS,
     _REPLACE_ONLY_COMPONENTS,
+    _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
     COMPONENT_HELP,
+    COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
     COMPONENT_TREES,
     COMPONENTS,
     CORE_FILES,
     CORE_FILES_FLAT,
+    CRONS_ARCHIVE_FILE,
+    CRONS_HOME_FILE,
     NAMED_WORKSPACES,
     NEVER_SNAPSHOT_FILES,
     PRODUCT_TREE_DATABASES,
     SECURITY_SENSITIVE_FILES,
     VALID_COMPONENTS,
+    ArchiveCronsUnplaceable,
     ComponentRefused,
     ComponentSpec,
     Purpose,
@@ -169,9 +175,12 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _never_ships,
     _tree_roots_replace_clears,
     _want,
+    adopt_archive_crons_name,
+    archive_member_path,
     component_trees,
     is_named_workspace_tree,
     is_product_tree_database,
+    name_crons_for_archive,
     named_workspace_scope,
     resolve_components,
     safe_tree_root,
@@ -210,7 +219,6 @@ from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_order import newest_first
 from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
-    _OWNER_ONLY_SETTINGS_FILES,
     NamedStoresInUse,
     RollbackIncomplete,
     SourceComponentUnsound,
@@ -220,16 +228,16 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _clear_store_directories,
     _component_payload_absent,
     _components_absent_from_bundle,
+    _db_sidecars,
     _discard_partial_rollback,
     _do_replace,
     _do_replace_mutations,
     _drop_derived_indexes_absent_from_bundle,
-    _endorse_restored,
     _install_locked_document,
     _lock_down_restored,
-    _read_at,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
+    _refuse_unless_json_list,
     _refuse_unless_json_object,
     _refuse_unless_sound,
     _refuse_unless_valid_tree_document,
@@ -241,6 +249,12 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _save_locked_document_to,
     _trees_absent_from_bundle,
     host_local_installable,
+)
+from kiro_crew.snapshot_restore_files import (  # noqa: F401 - facade re-exports
+    _OWNER_ONLY_SETTINGS_FILES,
+    _endorse_restored,
+    _read_at,
+    _restore_files_at,
 )
 
 if TYPE_CHECKING:
@@ -951,7 +965,8 @@ def snapshot_main(
     # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
     # so a new reason counts as incomplete by default.
     omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
-    omitted_paths = [str(s["path"]) for s in omitted]
+    # Older bundles name the cron store as an archive does, not as the data home does.
+    omitted_paths = [archive_member_path(str(s["path"])) for s in omitted]
     held: list[Path] = []
     for old in snaps[args.keep :]:
         if omitted and not _bundle_lacks_all(old, omitted_paths):
@@ -1089,12 +1104,12 @@ def _hold_back_executables(
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
         held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
-            snap / "crons.json", drop_malformed=False
+            snap / CRONS_HOME_FILE, drop_malformed=False
         )
         if mode == "merge":
             # A merge skips a bundle job whose name the home already has, so those
             # names are not the bundle's and must not be reported as restored.
-            held["kept_crons"] = sorted(_cron_names(mc / "crons.json"))
+            held["kept_crons"] = sorted(_cron_names(mc / CRONS_HOME_FILE))
     if _want(components, "config"):
         # Merge keeps an existing hooks.json, so the bundle's hooks only land where
         # there is none. Still switched off either way; only named when installed.
@@ -1112,8 +1127,8 @@ def _cron_names(path: Path) -> set[str]:
     name cannot hang the restore, and anything but one regular file is refused.
     """
     try:
-        text, _seen, _fd = _read_cron_store_once(path, what="cron store")
-        data = json.loads(text)
+        raw, _seen, _fd = _read_cron_store_once(path, what="cron store")
+        data = json.loads(raw)
     except (OSError, ValueError, RecursionError):
         return set()
     jobs = data.get("jobs") if isinstance(data, dict) else None
@@ -1130,7 +1145,7 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     cron file, and neither installs anything to switch on.
     """
     if held["paused"] or held["unrunnable"]:
-        installed = _cron_names(mc / "crons.json") - set(held["kept_crons"])
+        installed = _cron_names(mc / CRONS_HOME_FILE) - set(held["kept_crons"])
         for key in ("paused", "unrunnable"):
             held[key] = [name for name in held[key] if name in installed]
     if held["dropped"]:
@@ -1434,6 +1449,12 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             _audit("state_restore_rejected", f"reason=multiple_roots from={snap_path.name}")
             return 1
         snap = snap_dirs[0]
+        try:
+            adopt_archive_crons_name(snap)
+        except ArchiveCronsUnplaceable as e:
+            print(f"❌ Restore refused: {e}", file=sys.stderr)
+            _audit("state_restore_rejected", f"reason=crons_unplaceable from={snap_path.name}")
+            return 1
         partial_root = snap.name.startswith("kirocrew-partial-")
 
         _print_manifest(snap)
@@ -1571,6 +1592,17 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             )
             _audit("state_restore_rejected", f"reason=unsafe_archive_entries from={snap_path.name}")
             return 1
+        # Only a restore that will install cron state is refused while an old-location
+        # store waits to be moved, once the components are known and before anything live
+        # changes: a second store beside the old one would set the original jobs aside.
+        if _want(components, "crons") and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                print(f"❌ Restore refused: {unmoved}", file=sys.stderr)
+                _audit("state_restore_rejected", f"reason=cron_store_unmoved from={snap_path.name}")
+                return 1
         if components:
             print(f"🔧 Components: {','.join(components)}")
         _warn_if_transcripts_left_behind(mc, components)
@@ -1623,6 +1655,29 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
+        # The first project-MCP scan treats every folder in the recent list as approved,
+        # so a bundle's list must not become this install's before that record exists.
+        # The record stays even if the restore then fails: removing it again cannot be
+        # made safe against a concurrent approval, and a stray seal only means this
+        # install's own project servers ask once.
+        if (
+            _want(components, "dashboard")
+            and (snap / "recent_projects.json").is_file()
+            and (mode == "replace" or not os.path.lexists(mc / "recent_projects.json"))
+        ):
+            from kiro_crew.project_mcp_approvals import seal_without_migration
+
+            try:
+                if seal_without_migration(mc):
+                    print(
+                        "  🔒 Wrote an empty project MCP approvals record, so the restored "
+                        "recent projects approve no server. It stays even if this restore stops."
+                    )
+            except OSError as exc:
+                _audit("state_restore_rejected", f"reason=approvals_record_failed detail={exc}")
+                print(f"❌ Could not write the project MCP approvals record: {exc}")
+                print("   Nothing was restored; your current state is unchanged.")
+                return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
@@ -1638,7 +1693,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ {exc}")
             return 1
         except UnsafeComponentRoot as e:
-            # Raised before anything was written, so this is a clean refusal. Report it
+            # Raised before any bundle data was written (the approvals seal above may
+            # remain), so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
             print(f"❌ {e}")
@@ -1673,7 +1729,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         except SourceComponentUnsound as e:
             # `_allocate_rollback_dir` raises this when every candidate name for the current
             # timestamp is taken. Rare, and still a refusal rather than a crash: it happens
-            # before any mutation, so the data home is untouched and the operator needs a
+            # before any bundle data is written (the approvals seal above may remain), so
+            # the bundle left nothing behind and the operator needs a
             # sentence rather than a stack trace. The pre-flight validator raises the same
             # type and is caught above; this handler covers the execution boundary, which
             # had no catch for it at all.

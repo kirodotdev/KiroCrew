@@ -7,6 +7,8 @@ export interface Slot {
   key: string
   title?: string
   running: boolean
+  /** Shared Crew: the running turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).

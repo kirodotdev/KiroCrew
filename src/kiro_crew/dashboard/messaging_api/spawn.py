@@ -304,6 +304,7 @@ async def _requested_backend(
                 "backends": names,
                 # "" when the probe names no installer for this backend.
                 "install_command": state.install_command,
+                "install_instructions": state.install_instructions,
                 "failover_chain": list(tried),
             },
             status=400,

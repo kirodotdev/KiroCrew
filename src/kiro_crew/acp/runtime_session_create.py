@@ -15,7 +15,7 @@ Instance fields written: ``_entitlement_probe_attempt_at``, ``_entitlement_probe
 ``_session_inits_in_flight``, ``_session_queues``, ``_start_collectors``, ``_stderr_lines``,
 ``recording_allowed``.
 
-Instance fields read: ``_agent``, ``_agent_capabilities``, ``_agent_version``,
+Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_crew_agent``, ``_dead``, ``_entitlement_probe_lock``, ``_expect_mcp_reports``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
 ``_kas_telemetry_sent``,
@@ -24,7 +24,7 @@ Instance fields read: ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
 ``_session_label_elements``, ``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``,
-``_work_dir``, ``_write_remote_token``.
+``_work_dir``, ``_workflow_sink``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -49,7 +49,9 @@ from kiro_crew.acp._dispatch import (
     parse_session_modes,
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
+from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
+from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_startable import PrunedServer
@@ -61,6 +63,7 @@ from kiro_crew.acp.runtime_session_setup import (
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
+    registry_record_waits,
 )
 from kiro_crew.acp.runtime_start import _START_COLLECT_TIMEOUT_DEFAULT, StartCollector, StartPermit
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue, set_parked
@@ -81,12 +84,15 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
     ACP_BACKENDS_APPROVE_FOR_ME,
+    ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
     METHOD_SESSION_NEW,
     JsonRpcMessage,
 )
 from kiro_crew.agent_files import kas_wire_agent_id
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
+from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.bot_chat_ending_fence import (
     abandoned_start,
     capture_start_snapshot,
@@ -95,6 +101,10 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import kas_offered, unavailable_mode_explanation
+from kiro_crew.kas_workflows.chat import note_workflow_session as note_kas_workflow_session
+from kiro_crew.kas_workflows.chat import wants_workflows as kas_chat_wants_workflows
+from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflow_tools
+from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -116,12 +126,17 @@ class AcpSessionStartTimeout(AcpRequestTimeout):
     collector tear it down. Re-queuing the task, or starting a dedicated
     process in its place, would leave that session running unowned.
     ``collector`` is None when the request never reached the wire (nothing to
-    own).
+    own). ``start_sample`` is the adaptive controller's id for this start's
+    timed-out sample (0 when none was recorded): the run that owned the start
+    keeps it, so its failure while starting counts once with the start.
     """
 
-    def __init__(self, message: str, *, collector: "StartCollector | None") -> None:
+    def __init__(
+        self, message: str, *, collector: "StartCollector | None", start_sample: int = 0
+    ) -> None:
         super().__init__(message)
         self.collector = collector
+        self.start_sample = start_sample
         # Every instance of this type is by definition a session start that did
         # not answer in time; see AcpRequestTimeout.session_start_failed.
         self.session_start_failed = True
@@ -149,6 +164,16 @@ _SUBSTITUTION_RESENDS = 2
 #: Closes of ``session/new`` requests their caller abandoned (asyncio keeps only
 #: weak task references).
 _ABANDONED_NEW_CLOSES: set[asyncio.Task[Any]] = set()
+
+
+def _add_start_phase(phases: dict[str, float] | None, name: str, started: float) -> None:
+    """Add the time since *started* (``time.monotonic``) to ``phases[name]``, in ms.
+
+    *phases* is the provider start's map, one ``kirocrew.session.startup.duration``
+    point per entry; ``None`` times nothing.
+    """
+    if phases is not None:
+        phases[name] = phases.get(name, 0.0) + (time.monotonic() - started) * 1000.0
 
 
 async def _kept_to_its_end(
@@ -236,6 +261,7 @@ async def create_session(
     harness_state: Any = None,
     crew_web_port: int = 0,
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
+    phases: dict[str, float] | None = None,
 ) -> AcpSessionHandle:
     """Create a new ACP session on this runtime. Returns a session handle.
 
@@ -299,6 +325,13 @@ async def create_session(
     starts its own task and awaits it after this returns. A config-option write
     such a task sends waits for its answer until that wait ends, if that is later
     than its own bound (``START_WAIT_END``). A late adoption never calls it.
+
+    ``phases`` is the provider start's phase map. The start adds its own steps to it,
+    inside the provider's ``session_new``: ``session_new.compose`` (building the
+    request), ``.gate_wait`` (the start gate above), ``.rpc`` (the request and its
+    answer), ``.mode`` (activating the agent) and ``.mcp_ready`` (the MCP readiness
+    wait). Each step after composing is added in a ``finally``, so a start that fails
+    keeps the steps it entered.
     """
     if memory_mode not in {"persistent", "incognito", "temporary"}:
         raise ValueError("Invalid session memory mode")
@@ -325,7 +358,9 @@ async def create_session(
             harness_options=harness_options,
             crew_web_port=crew_web_port,
             on_mode_set=on_mode_set,
+            phases=phases,
         )
+    compose_t0 = time.monotonic()
     agent = await self._source_agent(agent)
     if memory_mode != "persistent":
         # A mixed runtime cannot attribute every raw diagnostic frame to a
@@ -636,13 +671,29 @@ async def create_session(
         )
     from kiro_crew.acp import kas_memory
 
-    kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
+    kas_memory_mode = kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
+    # KAS's own workflow surface, for a dashboard chat the operator opted in
+    # (kiro_crew.kas_workflows.chat). Only a runtime with a workflow sink can
+    # route the runs it would start, so no sink means the setting stays off.
+    # The agent's allowlist filters KAS's native tools too, so the wire copy
+    # of the active agent names the workflow tools the setting turns on.
+    # Asked only on a harness that brings the engine (Kiro Agent): every other
+    # harness's start is the one it was without workflows (harness-parity H13).
+    native_workflows = self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS
+    kas_wants = native_workflows and await kas_chat_wants_workflows(session_key)
+    kas_workflows_on = self._workflow_sink is not None and kas_wants
     params = build_session_new_params(
         session_work_dir,
         mcp_servers=wire_servers,
-        kas_custom_agents=kas_agents,
+        kas_custom_agents=(
+            kas_with_workflow_tools(kas_agents, active_agent) if kas_workflows_on else kas_agents
+        ),
         kas_memory_mode=kas_memory_mode,
     )
+    if kas_workflows_on:
+        params = with_client_meta_settings(params, kas_workflow_settings(True))
+    # Switched off, a new session carries no workflow key: it has nothing
+    # persisted to clear, so its frame is main's byte for byte.
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except
     # that KAS names the customAgents batch's first entry, the session's own
@@ -702,6 +753,11 @@ async def create_session(
                     )
 
     budget = await self._session_start_budget()
+    # KAS itself holds session/new while a server the array asks it to wait for
+    # connects; only that request's own timeout grows by it.
+    session_new_budget = budget + waited_start_secs(params)
+    _add_start_phase(phases, "session_new.compose", compose_t0)
+    gate_t0 = time.monotonic()
     # The init scope opens BEFORE the admission gate, not after: the gate's
     # queue is unbounded in practice, and ``has_active_or_initializing_
     # sessions`` is the predicate every recycle and displacement decision
@@ -732,6 +788,8 @@ async def create_session(
     except BaseException:
         self._finish_session_init("")
         raise
+    finally:
+        _add_start_phase(phases, "session_new.gate_wait", gate_t0)
     session_id = ""
     # Start latency is measured from gate EXIT: the queue wait is admission's
     # cost, not the runtime's, and the adaptive controller reads these
@@ -745,7 +803,7 @@ async def create_session(
         try:
             resp = await _kept_to_its_end(
                 self,
-                self._send_and_await(METHOD_SESSION_NEW, params, timeout=budget),
+                self._send_and_await(METHOD_SESSION_NEW, params, timeout=session_new_budget),
                 harness_state,
             )
         except AcpRuntimeError as first_refusal:
@@ -786,7 +844,9 @@ async def create_session(
                 try:
                     resp = await _kept_to_its_end(
                         self,
-                        self._send_and_await(METHOD_SESSION_NEW, params, timeout=budget),
+                        self._send_and_await(
+                            METHOD_SESSION_NEW, params, timeout=session_new_budget
+                        ),
                         harness_state,
                     )
                     break
@@ -799,6 +859,8 @@ async def create_session(
         if not session_id:
             # One failed start, one sample: the ``except`` below records it.
             raise AcpRuntimeError(f"session/new did not return sessionId: {resp}")
+        if kas_workflows_on:
+            note_kas_workflow_session(session_id, on=True)
         runtime_start._record_session_start(start_t0, ok=True)
     except AcpFrameTooLarge as exc:
         # The reply was dropped as oversize: a start that failed, never one
@@ -812,7 +874,7 @@ async def create_session(
     except AcpRequestTimeout as exc:
         # A start that outlived its budget is the congestion signal the
         # controller keys its decrease on (attributable timeout).
-        runtime_start._record_session_start(start_t0, ok=False, attributable_timeout=True)
+        sample = runtime_start._record_session_start(start_t0, ok=False, attributable_timeout=True)
         # Read the staged MCP reports before the finally below clears them.
         stalled = self._session_start_stalled(exc, METHOD_SESSION_NEW, wire_servers)
         collector = self._collect_late_start(
@@ -834,6 +896,8 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
+            withheld=getattr(kas_extras, "withheld_servers", ())
+            or (mirrored.withheld if mirrored is not None else ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -854,12 +918,15 @@ async def create_session(
         )
         if collector is None:
             permit.release()
-        raise AcpSessionStartTimeout(str(stalled), collector=collector) from exc
+        raise AcpSessionStartTimeout(
+            str(stalled), collector=collector, start_sample=sample
+        ) from exc
     except BaseException:
         permit.release()
         runtime_start._record_session_start(start_t0, ok=False)
         raise
     finally:
+        _add_start_phase(phases, "session_new.rpc", start_t0)
         buffered_init = self._finish_session_init(session_id)
 
     # session/new succeeded: the session exists on the host and, until the
@@ -908,6 +975,8 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
+            withheld=getattr(kas_extras, "withheld_servers", ())
+            or (mirrored.withheld if mirrored is not None else ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -921,6 +990,22 @@ async def create_session(
             start_priority=start_priority,
             prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
             on_mode_set=on_mode_set,
+            phases=phases,
+            # Only a host that re-injects compares it; every other host computes none.
+            mcp_fingerprint=(
+                projection_fingerprint(
+                    params,
+                    stub_token,
+                    projection=kas_agents,
+                    spec=ref_spec,
+                    prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
+                    vault_identity=request_identity,
+                    member_mounted=member_mounted,
+                    helper_parent=getattr(kas_extras, "shipped_helper_parent", ""),
+                )
+                if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT
+                else ""
+            ),
         )
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
@@ -985,6 +1070,7 @@ def _collect_late_start(
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
+    withheld: tuple[tuple[str, str], ...] = (),
     active_agent: str,
     session_work_dir: str | Path,
     projected_sources: dict[str, str],
@@ -1087,6 +1173,7 @@ def _collect_late_start(
                 mcp_json=mcp_json,
                 pruned=pruned,
                 spec_dropped=spec_dropped,
+                withheld=withheld,
                 active_agent=active_agent,
                 session_work_dir=session_work_dir,
                 projected_sources=projected_sources,
@@ -1161,6 +1248,7 @@ async def _finish_create_session(
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
+    withheld: tuple[tuple[str, str], ...] = (),
     active_agent: str,
     session_work_dir: str | Path,
     projected_sources: dict[str, str],
@@ -1176,6 +1264,8 @@ async def _finish_create_session(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     prereg_clients: Mapping[str, Any] | None = None,
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
+    phases: dict[str, float] | None = None,
+    mcp_fingerprint: str = "",
 ) -> AcpSessionHandle:
     """Everything after a successful ``session/new``: queue, handle, mode, drain.
 
@@ -1184,7 +1274,9 @@ async def _finish_create_session(
     staged the frames while this id was unknown: the runtime's in-flight
     scope on the direct path, the collector on an adoption. *prereg_clients*
     (``SessionExtras.mcp_prereg_clients``) go to the engine before the session
-    is claimed (``kas_client_secret.deliver_prereg_clients``).
+    is claimed (``kas_client_secret.deliver_prereg_clients``). *phases* takes the
+    ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
+    adoption passes none.
     """
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
@@ -1195,6 +1287,12 @@ async def _finish_create_session(
         report,
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
+    )
+    # What the projection decided not to hand this session, with why. On a mirrored
+    # host a registry record waits only where the host can start the server itself.
+    report.record_withheld(
+        withheld,
+        wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
     )
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
@@ -1232,6 +1330,8 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
+    # The set the request carried, for a live MCP re-inject; "" on an adoption.
+    handle.mcp_projection_fingerprint = mcp_fingerprint
     # A later load of this session then replaces its loopback record, not adds one.
     kas_registry_loopback.name_session(stub_token, session_id)
     handle.member_dispatch_mounted = member_dispatch_mounted
@@ -1375,14 +1475,18 @@ async def _finish_create_session(
         reported_before_switch = handle.mcp_session_report().fold_mark()
         # Only the frame THIS activation sends may be judged afterwards.
         self._switched_model_record().pop(session_id, None)
-        activated_alias = await self._activate_mode_bracketed(
-            session_id,
-            mode_agent,
-            budget=budget,
-            payload_snapshot=payload_snapshot,
-            wire_registered=kas_agents is not None,
-            mode_id=mode_wire,
-        )
+        mode_t0 = time.monotonic()
+        try:
+            activated_alias = await self._activate_mode_bracketed(
+                session_id,
+                mode_agent,
+                budget=budget,
+                payload_snapshot=payload_snapshot,
+                wire_registered=kas_agents is not None,
+                mode_id=mode_wire,
+            )
+        finally:
+            _add_start_phase(phases, "session_new.mode", mode_t0)
         set_mode_ran = True
         handle.active_agent = mode_agent
         await self._served_default_after_mode(handle, session_id)
@@ -1441,6 +1545,7 @@ async def _finish_create_session(
             on_mode_set(handle)
         finally:
             START_WAIT_END.reset(context_token)
+    mcp_t0 = time.monotonic()
     try:
         if self._harness.notification_aliases.mcp_readiness:
             readiness_params: dict[str, Any] = {"mcpServers": mcp_servers}
@@ -1463,6 +1568,7 @@ async def _finish_create_session(
         else:
             await handle.drain_init(no_report_ceiling=0.0)
     finally:
+        _add_start_phase(phases, "session_new.mcp_ready", mcp_t0)
         if drain_done is not None:
             drain_done.set()
     # The start has read every frame it counts: the queue now waits for a turn.

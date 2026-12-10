@@ -30,6 +30,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import crew_teams
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
@@ -533,15 +534,19 @@ def declared_store_names() -> list[str]:
     return [DEFAULT_MEMORY_STORE, *sorted(declared - {DEFAULT_MEMORY_STORE})]
 
 
-def active_store_names() -> list[str]:
-    """Routine maintenance targets include every existing member store."""
+def active_store_names(config: Any = None) -> list[str]:
+    """Routine maintenance targets include every existing member store.
+
+    *config* is one already loaded, so a caller that also reads it loads it once.
+    """
     from kiro_crew.config.loader import KiroCrewConfig
 
-    try:
-        config = KiroCrewConfig.load()
-    except Exception:
-        logger.warning("could not enumerate active memory stores", exc_info=True)
-        return [DEFAULT_MEMORY_STORE]
+    if config is None:
+        try:
+            config = KiroCrewConfig.load()
+        except Exception:
+            logger.warning("could not enumerate active memory stores", exc_info=True)
+            return [DEFAULT_MEMORY_STORE]
     bindings: dict[str, list[str]] = {}
     for member, agent in config.agents.items():
         if isinstance(agent.memory_store, str):
@@ -661,16 +666,25 @@ def memory_store_version(store: str) -> int:
     """Use the explicit declaration; an invalid member store never becomes V1."""
     if store in ("", DEFAULT_MEMORY_STORE):
         return 1
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    record = KiroCrewConfig.load().memory_stores.get(validate_memory_store_name(store))
-    if (
-        record is None
-        or type(record.memory_version) is not int
-        or record.memory_version not in (1, 2)
-    ):
+    # Served from the config memo while the config files are unchanged: a full
+    # ``KiroCrewConfig.load()`` rebuilds every section to answer for one field.
+    versions = load_memo.memoized("memory_stores.versions", KiroCrewConfig.load, _declared_versions)
+    version = versions.get(validate_memory_store_name(store))
+    if version is None:
         raise UnknownMemoryStore("Memory store declaration is unavailable")
-    return record.memory_version
+    return version
+
+
+def _declared_versions(config: Any) -> dict[str, int]:
+    """``{store name: version}`` for every declaration whose version is exactly 1 or 2."""
+    return {
+        name: record.memory_version
+        for name, record in config.memory_stores.items()
+        if type(record.memory_version) is int and record.memory_version in (1, 2)
+    }
 
 
 def _require_legacy_store_files(store: str, target: Path) -> None:
@@ -707,9 +721,12 @@ def require_memory_store(store: str, *, config=None, require_directory: bool = T
     """Validate a declared store and its exact persisted database identity."""
     validate_memory_store_name(store)
     if config is None:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        config = KiroCrewConfig.load()
+        # The whole-tree entry the context builders share: only ``memory_stores`` and
+        # ``agents`` are read below, and nothing here writes to the config.
+        config = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     if store == DEFAULT_MEMORY_STORE:
         return store
     record = config.memory_stores.get(store)

@@ -424,7 +424,13 @@ async def api_version(request: web.Request) -> web.Response:
     that was not exposed before, and the fingerprint decision at
     :func:`_liveness_payload` stands unchanged.
     """
-    return web.json_response({"version": kiro_crew.__version__})
+    # The pane-relay protocol rides along: a hub relays a pane only to a remote
+    # that enforces the relay marker's restrictions (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_PROTOCOL
+
+    return web.json_response(
+        {"version": kiro_crew.__version__, "pane_relay_protocol": PANE_RELAY_PROTOCOL}
+    )
 
 
 async def api_live(request: web.Request) -> web.Response:
@@ -754,6 +760,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_default_profile_is_saved,
         _ConfigKeyAlreadySet,
         _drop_dangling_default_profile,
+        _drop_retired_keys,
         _keep_omitted_session_environment_keys,
         _keep_saved_profiles,
         _profile_ids,
@@ -764,6 +771,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_kirocrew_config_patch,
     )
     from kiro_crew.dashboard.handlers.core_config_schema import (
+        _APP_AUTO_UPDATE_SPEC,
         _APP_MODEL_SPEC,
         _APP_MUTE_SESSIONS_SPEC,
         _EDITABLE_CONFIG,
@@ -1218,7 +1226,9 @@ async def api_shutdown(request: web.Request) -> web.Response:
     the Squirrel bundle swap never races a live gateway, and on Quit, when the
     body carries ``{"user_stop": true}``: that is a stop the user chose, so it
     writes the user-stop mark first and the next boot ends the kept YOLO and chat
-    trust (``kept_grants``). Requires loopback (or a
+    trust (``kept_grants``). ``{"restart": true}`` is the desktop app's stop before
+    its own relaunch: the chats the stop cuts resume at the next start, as after
+    ``POST /api/restart``. Requires loopback (or a
     kernel-attested same-user AF_UNIX peer, ``_unix_peer_is_self``, which is how
     ``kirocrew stop``'s owner-verified socket send arrives, with an empty
     ``request.remote``) plus the local secret (same auth as
@@ -1254,13 +1264,21 @@ async def api_shutdown(request: web.Request) -> web.Response:
     # grants this gateway holds end with it (``kept_grants``). Any other body -- the
     # desktop's stop before an update, the CLI's fallback, which marks the stop itself
     # -- keeps them, as every exit the user did not choose does.
+    # ``{"restart": true}`` says the desktop app relaunches right after this stop:
+    # the chats it cuts are recorded as a planned restart's, so the next start
+    # resumes them on the same build too (``restart_resume``).
     user_stop = False
+    restart = False
     if request.can_read_body:
         try:
             body = await request.json()
         except Exception:
             body = None
         user_stop = isinstance(body, dict) and body.get("user_stop") is True
+        restart = not user_stop and isinstance(body, dict) and body.get("restart") is True
+    state = request.app.get("state")
+    if restart and state is not None:
+        state._shutdown_is_restart = True
     _sel().log_api_access(
         caller=request.remote or "unknown",
         operation="shutdown",

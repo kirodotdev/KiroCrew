@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
@@ -48,6 +49,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.validation import (
+    BROADCAST_DELIVERY_BUDGET_SECS,
     BROADCAST_TARGET_ALLOWANCE_SECS,
     MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
@@ -1027,6 +1029,12 @@ BROADCAST_MODES = ("queue", "steer")
 #: each need different caller guidance. See :func:`broadcast_to_targets`.
 BROADCAST_TIMEOUT_CODE = "delivery_timeout"
 
+#: The refusal code of a target the broadcast never started, because
+#: ``BROADCAST_DELIVERY_BUDGET_SECS`` had less than one per-target allowance left
+#: when its turn came.
+#: Nothing was handed to that target, so the row says sending to it again is safe.
+BROADCAST_OUT_OF_TIME_CODE = "broadcast_out_of_time"
+
 
 _TIMEOUT_RETAINED = "retained"
 
@@ -1097,6 +1105,20 @@ def _too_many_targets(count: int) -> SessionControlError:
     )
 
 
+def _out_of_time_row(target: str) -> dict[str, Any]:
+    """The row of a target the broadcast never started: its caller's budget ran out."""
+    return {
+        "target": target,
+        "ok": False,
+        "not_sent": True,
+        "code": BROADCAST_OUT_OF_TIME_CODE,
+        "error": (
+            "not sent: the broadcast ran out of time before this target's turn, so "
+            "nothing was handed to it. Sending to it again is safe"
+        ),
+    }
+
+
 async def broadcast_to_targets(
     state: "DashboardState",
     *,
@@ -1106,8 +1128,19 @@ async def broadcast_to_targets(
     targets: "list[str] | None" = None,
     all_created: bool = False,
     caller_fenced: bool | None = None,
+    before_delivery: "Callable[[str], Awaitable[Any]] | None" = None,
+    after_delivery: "Callable[[Any, dict[str, Any]], Awaitable[object]] | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to several sessions at once, one at a time.
+
+    *before_delivery* and *after_delivery* are the route's per-target bookkeeping
+    (the work-ledger hand-back a ``session_send`` makes): the first is awaited with
+    the target right before its delivery, the second with that answer and the
+    delivered reply once a delivery succeeded. Neither fails a delivery or changes
+    its row. Each waits at most one target allowance and stays inside the delivery
+    budget below, so a stalled one costs the targets behind it no more than a stalled
+    delivery would; a stamp still writing then finishes in the background instead of
+    being cancelled.
 
     Two modes, and they are the whole point of the verb being separate from a loop
     of :func:`send_to_target` calls the model writes itself: ``queue`` lets every
@@ -1158,7 +1191,17 @@ async def broadcast_to_targets(
     absence cannot reconstruct delivery history. A target whose slot disappeared
     or was replaced also gets an unknown row. None of the rows claims delivery or
     certain execution.
+
+    The whole fan-out also runs inside ``BROADCAST_DELIVERY_BUDGET_SECS``, counted
+    from when this call starts. A full audience of slow targets takes ``cap x
+    allowance`` seconds, longer than the MCP tool call that asked for it lives, and
+    a call cut off there returns no report, so its caller's retry delivers to every
+    target again. So a target is started only while a whole allowance is left in
+    the budget; the targets left when it runs out each get a
+    ``broadcast_out_of_time`` row. Nothing was handed to them, so those rows say
+    sending to them again is safe.
     """
+    started_at = time.monotonic()
     if mode not in BROADCAST_MODES:
         raise SessionControlError(
             f"mode must be one of {', '.join(BROADCAST_MODES)}",
@@ -1288,12 +1331,29 @@ async def broadcast_to_targets(
     timeout_prompt = _SEND_PROVENANCE.format(
         caller=caller_key or "unknown", via=BROADCAST_VIA
     ) + _neutralize_send_provenance(sanitize_outbound(body))
-    for name in audience:
+    for index, name in enumerate(audience):
+        elapsed = time.monotonic() - started_at
+        if BROADCAST_DELIVERY_BUDGET_SECS - elapsed < BROADCAST_TARGET_ALLOWANCE_SECS:
+            results.extend(_out_of_time_row(unsent) for unsent in audience[index:])
+            break
         try:
             timeout_slot = _resolve_slot(state, name)
         except SessionControlError:
             timeout_slot = None
         delivery_progress = _DeliveryProgress()
+        answered: Any = None
+        # The read leaves this target's delivery its whole allowance.
+        read_window = min(
+            BROADCAST_TARGET_ALLOWANCE_SECS,
+            BROADCAST_DELIVERY_BUDGET_SECS
+            - (time.monotonic() - started_at)
+            - BROADCAST_TARGET_ALLOWANCE_SECS,
+        )
+        if before_delivery is not None and read_window > 0:
+            try:
+                answered = await asyncio.wait_for(before_delivery(name), timeout=read_window)
+            except Exception:  # noqa: BLE001 - bookkeeping never fails a delivery
+                logger.warning("session_broadcast: read before %s failed", name, exc_info=True)
         try:
             # Each delivery gets its OWN bound. Without one a single unresponsive
             # target starves every target behind it: the steer arm suspends on
@@ -1444,6 +1504,20 @@ async def broadcast_to_targets(
                 ),
             }
         )
+        if after_delivery is not None and answered is not None:
+            # Held and shielded: a ledger write cut off halfway can commit a stamp
+            # it never records, so one that outlasts its wait runs to its end.
+            stamp = asyncio.ensure_future(after_delivery(answered, sent))
+            state._background_tasks.add(stamp)
+            stamp.add_done_callback(state._background_tasks.discard)
+            stamp_window = min(
+                BROADCAST_TARGET_ALLOWANCE_SECS,
+                BROADCAST_DELIVERY_BUDGET_SECS - (time.monotonic() - started_at),
+            )
+            try:
+                await asyncio.wait_for(asyncio.shield(stamp), timeout=max(stamp_window, 0.0))
+            except Exception:  # noqa: BLE001 - the delivery already happened
+                logger.warning("session_broadcast: stamp after %s unfinished", name, exc_info=True)
 
     delivered = sum(1 for row in results if row.get("ok"))
     _audit(

@@ -252,6 +252,8 @@ LEARN_ADD_SCHEMA = ToolSchema(
         # those separates a standing rule from a past finding. Absent leaves the
         # row unstated, which is served as a standing rule.
         FieldSpec("applies", str, allowed=ALLOWED_LESSON_APPLIES),
+        # Checked by ``lesson_triggers.parse_trigger`` before anything is written.
+        FieldSpec("trigger", dict),
         # scope/workspace: the /api/lessons handler stores and lists
         # workspace-scoped lessons, but that tier does NOT reach a prompt -- the
         # context builder gates injected lessons on repo_scope instead. The
@@ -302,6 +304,26 @@ LEARN_UPDATE_SCHEMA = ToolSchema(
         # The tier the caller read, checked before anything is written.
         FieldSpec("current", str, required=True, allowed=ALLOWED_LESSON_APPLIES),
         FieldSpec("applies", str, required=True, allowed=ALLOWED_LESSON_APPLIES),
+    ],
+)
+
+# ``pinned_memory``: the memories this chat pins. ``id`` is a record id as the Memory
+# page shows it (bounded as memory_edit bounds one); ``content`` is a memory to save
+# and pin, bounded as one sent entry is. The route checks which fields each op needs.
+PINNED_MEMORY_SCHEMA = ToolSchema(
+    tool_name="pinned_memory",
+    fields=[
+        FieldSpec(
+            "op",
+            str,
+            required=True,
+            allowed=frozenset({"list", "pin", "unpin", "remember_and_pin"}),
+        ),
+        FieldSpec("kind", str, allowed=frozenset({"fact", "directive", "episode"})),
+        FieldSpec("id", str, max_len=512),
+        FieldSpec("content", str, max_len=2000),
+        # The worker a starter acts on: a session key session_create returned.
+        FieldSpec("chat", str, max_len=512),
     ],
 )
 

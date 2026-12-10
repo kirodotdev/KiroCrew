@@ -31,6 +31,7 @@ import { AppQueryClientProvider } from './appQueryClient'
 import { useCtx, AppScopedApiProvider, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 // Re-exported as TYPES: the barrel<->vendor-stub parity gate counts value
 // exports, and a type vanishes at runtime, so an app author keeps these names
 // without the stub needing an entry it could not provide.
@@ -130,6 +131,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   notification_dismiss: 'notification',
   notifications_clear: 'notification',
   notification_channel_settings: 'notification',
+  notification_dnd: 'notification',
   sessions_restarting: 'sessions',
   // Bare {ts} refresh signal: the session-health verdict moved. Carries no slot,
   // session key or counts, so it rides the same `sessions` declaration.
@@ -237,6 +239,12 @@ export function checkSubscribeAllowed(event: string, allowed: string[]): Subscri
 
 /** app+event pairs already reported as own-slot-only, to keep the console useful. */
 const ownOnlyLogged = new Set<string>()
+
+/** Test seam: no own-slot-only notice logged yet, as at load. */
+function __resetOwnOnlyLogForTests(): void {
+  ownOnlyLogged.clear()
+}
+registerModuleStateReset(__resetOwnOnlyLogForTests)
 
 export function useAppEvents(event: string, callback: (data: unknown) => void): void {
   const { subscribe, info } = useCtx()
@@ -643,6 +651,8 @@ export function AppApiProvider({
 
 export { useChatSession } from './useChatSession'
 export { default as ChatPanel } from './ChatPanel'
+// What `ChatPanel`'s `onStatus` reports.
+export type { ChatPanelStatus } from './ChatPanel'
 // The marker protocol, so an embedding app can interpret `[OPTIONS:]` /
 // `[STEERING …]` without rendering our transcript components.
 export * from './protocol'
@@ -652,6 +662,7 @@ export type { ChatEmbedHideKey } from './chatEmbedHide'
 // The keys `ChatPanel`'s `hide` prop accepts. The list is a runtime value too, so an
 // app reads it to tell a host that honors a key from an older one.
 export type { ChatPanelHideKey } from './chatEmbedHide'
+export type { ChatEmbedRead } from './ChatEmbed'
 export { default as ChatMessageList } from './ChatMessageList'
 // The dashboard's pull-request panel. An external app's panel reaches only the
 // source endpoints its `permissions.api` declares (see ./PullRequestPanel).

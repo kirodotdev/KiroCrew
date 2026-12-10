@@ -257,6 +257,14 @@ def _agent_roster_row(
     ``scope`` and ``owns_mate_file`` are never masked: each is a literal, not
     record content. ``owns_mate_file`` starts ``False`` here; the roster handler
     sets it for a row whose binding resolves to its own mate file.
+    ``own_model`` starts ``""`` here; the roster handler sets it to the model the
+    agent sets itself (``config.loader.resolve_agent_tier_model``: its crew
+    ``model``, the user's ``templates.<name>.model`` or its template file's
+    ``model``) on the harness its chats start on (its harness pin or worker-spec
+    KAS, else its member route if it has a member id, else Settings), masked like
+    ``model`` because a template file is agent- and package-writable. A project
+    row keeps ``""``: it carries no config. It is read-only: ``model`` stays the
+    crew pin the editor writes back, and a crew PUT reads no ``own_model`` key.
     The annotation is ``dict[str, object]`` rather than ``dict[str, str]`` because
     of two fields: ``avatar`` is a structured ``dict`` the dashboard needs verbatim
     (see ``_roster_avatar``), and ``owns_mate_file`` is a ``bool``. Every other
@@ -306,6 +314,10 @@ def _agent_roster_row(
         "workspace": _roster_mask(agent_cfg.workspace),
         "memory_store": _roster_mask(agent_cfg.memory_store),
         "model": _roster_mask(agent_cfg.model),
+        # The model the agent sets itself, whichever tier set it. ``""`` here;
+        # the roster handler sets it for a ``cfg.agents`` row, so the Bots list
+        # says Inherited only for a Bot that follows the Default Model.
+        "own_model": "",
         "reasoning_effort": _roster_mask(agent_cfg.reasoning_effort),
         # Presentation label only — masked like every other user-authored string.
         # The picker and roster render it in place of ``name`` when non-empty;

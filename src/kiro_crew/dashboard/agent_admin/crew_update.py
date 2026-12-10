@@ -458,7 +458,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
     harness_changed = False
     harness_refreshed = False
-    from kiro_crew.dashboard.bot_chat_follow import clear_tab_on_line, follow_bot_save, follow_mark
+    from kiro_crew.dashboard.bot_chat_follow import (
+        clear_tab_on_line,
+        follow_bot_save,
+        follow_mark,
+        follow_reload,
+    )
 
     # Before the write: the config watcher sees it too, and a follow it makes after
     # this mark means the chat is already on the saved value.
@@ -566,6 +571,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
         # Captured BEFORE any mutation: what the effort chain reads today.
         effort_inputs_before = _effort_inputs(agent)
+        effort_before = agent.reasoning_effort
         conducts_before = agent.worker_conducts
         # Best-effort per-member event log: snapshot the config-derived roster
         # fields before mutation so member/config can report which changed.
@@ -1013,6 +1019,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async def _reload(index: int) -> web.Response | None:
                 if index == len(order):
                     await _persist()
+                    # The respawn below starts on the saved effort: no follow restarts it.
+                    follow_reload(state, name, agent)
                     await _refresh_session_defaults(request, name)
                     for s in slots:
                         # The chat's own picks were made for the old harness.
@@ -1096,7 +1104,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             from kiro_crew.dashboard.mate_folders import follow_display_name
 
             await follow_display_name(
-                request.app.get("state"), agent.memory_store, member_label(name, agent)
+                request.app.get("state"), name, agent.memory_store, member_label(name, agent)
             )
         if agent.worker_conducts is not conducts_before:
             # A running worker keeps what its session start gave it, the kit and the
@@ -1181,11 +1189,21 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         effort_inputs_after != effort_inputs_before or harness_changed or model_changed
     ) and not harness_refreshed:
         await _refresh_session_defaults(request, name)
-    if {"model", "reasoning_effort"} & set(changed):
-        # On every save that carries the field, an unchanged value included. After
-        # the refresh, so a turn that consumes the chat's reset restarts through a
-        # factory that already holds the saved effort.
-        await follow_bot_save(request.app.get("state"), name, cfg, changed, since=follow_since)
+    # Only a field whose value changed: a save that repeats the stored model or
+    # effort (a rename in the editor, a card naming the current model) keeps the
+    # chat's own pick. After the refresh, so a turn that consumes the chat's reset
+    # restarts through a factory that already holds the saved effort.
+    followed = [
+        field
+        for field, before in (
+            # A hand-edited "auto" is stored back as "", the same inherit.
+            ("model", normalize_agent_model(_ev_before["model"])),
+            ("reasoning_effort", effort_before),
+        )
+        if field in changed and getattr(agent, field) != before
+    ]
+    if followed:
+        await follow_bot_save(request.app.get("state"), name, cfg, followed, since=follow_since)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="agent.update",

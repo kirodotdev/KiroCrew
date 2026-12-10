@@ -308,11 +308,11 @@ _MAX_STT_WORKERS = 2
 # for want of a free child.  ``scripts/measure_path_gate_under_load.py`` with 32 busy threads and 16
 # callers making 20 checks each admitted 111 of 320 with 2 children, 229 with 4, and all 320 with 8
 # or 16, so the GATEWAY's default is 8, the smallest count that cleared the lease wait.  Each child
-# is about 9 to 13 MiB resident and stays alive while its process idles, so every other process
-# (each ``mcp-*`` server, app backend) defaults to the floor of 2, kept for wedge isolation: while
-# one child is stuck on a dead mount (until the deadline reclaims it), another serves every healthy
-# prefix.  Read at import and again at gateway boot (the pool is a singleton); a bad value keeps the
-# default, since a gateway that will not start is worse than one with the shipped size.
+# is about 9 to 13 MiB resident while in use (an idle pool stops it until a request), so every other
+# process (each ``mcp-*`` server, app backend) defaults to the floor of 2, kept for wedge isolation:
+# while one child is stuck on a dead mount (until the deadline reclaims it), another serves every
+# healthy prefix.  Read at import and again at gateway boot (the pool is a singleton); a bad value
+# keeps the default, since a gateway that will not start is worse than one with the shipped size.
 _PATH_RESOLVE_WORKERS_ENV = "KIROCREW_PATH_RESOLVE_WORKERS"
 _PATH_RESOLVE_WORKERS_DEFAULT = _PATH_RESOLVE_WORKERS_MIN = 2
 _PATH_RESOLVE_WORKERS_GATEWAY_DEFAULT = 8
@@ -672,7 +672,7 @@ def stt_executor() -> ThreadPoolExecutor:
     Here it can only starve other STT work, which is the containment we want.
 
     Callers bound their own wait (``stt.timeout_secs``); that releases the CALLER,
-    never the thread — see :func:`kiro_crew.transcribe._transcribe_faster`.
+    never the thread — see :func:`kiro_crew.transcribe_local._transcribe_local`.
     """
     global _stt_pool
     if _stt_pool is None:

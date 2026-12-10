@@ -24,6 +24,7 @@ from kiro_crew.acp import client_lifecycle as _client_lifecycle
 from kiro_crew.acp import client_mcp_array as _client_mcp_array
 from kiro_crew.acp import client_model_selection as _client_model_selection
 from kiro_crew.acp import client_native_children as _client_native_children
+from kiro_crew.acp import client_new_conversation_base as _client_new_conversation_base
 from kiro_crew.acp import client_permissions as _client_permissions
 from kiro_crew.acp import client_spawn_env as _client_spawn_env
 from kiro_crew.acp import client_start as _client_start
@@ -77,7 +78,6 @@ from kiro_crew.acp.types import (
     model_registry_namespace,
 )
 from kiro_crew.agent import DerivedSpecSnapshot
-from kiro_crew.agent_sdk.backends import POLICY_ID_BY_BACKEND
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.paths import KEYLESS_WORK_DIR_NAME, config_dir
 from kiro_crew.mcp_gateway.claim import mint_stub_session_token
@@ -118,6 +118,7 @@ class AcpClient:
     _session_mcp_excludes_local: bool
     _session_mcp_inline_settings: dict[str, Any] | None
     _stdin_lock: asyncio.Lock
+    _steering_request_text_map: dict[int, tuple[int, str]]
     _steering_waiter_map: dict[int, asyncio.Future[Any]]
     _unanswered_steering_id_set: set[int]
     _windows_tree_cleanup_failed: bool
@@ -334,6 +335,9 @@ class AcpClient:
         # their per-tool rule in force (``SessionProjection.unhonoured_servers``). No
         # member mount may re-add one, whatever the backend's PerToolDeny says.
         self._session_mcp_unhonoured: frozenset[str] = frozenset()
+        # ``(server, reason code)`` for each spec server the array leaves out, recorded
+        # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
+        self._mcp_withheld: tuple[tuple[str, str], ...] = ()
         # Tool ids the projection asks the harness itself to deny
         # (``SessionProjection.harness_deny_rules``), seeded by the opencode routing.
         self._session_harness_deny_rules: tuple[str, ...] = ()
@@ -389,6 +393,13 @@ class AcpClient:
         # of denied calls, which must never reach ``completed``.
         self._pi_gate_request_tool: dict[str, str] = {}
         self._pi_gate_denied_ids: set[str] = set()
+        # Google Antigravity's asked new-file prompts (prompt id -> path) and the
+        # step each one vouches for (step id -> prompt id); acp.antigravity_new_file_ask.
+        self._antigravity_new_file_prompts: dict[str, str] = {}
+        self._antigravity_new_file_steps: dict[str, str] = {}
+        # Google Antigravity only: allowed toolCallIds it reported ``failed`` while
+        # the call may still be running; each vouches for one later ``completed``.
+        self._pi_gate_flushed_ids: set[str] = set()
         self._session_key = session_key
         # Set by ``runtime_ownership.acquire_session_lease`` once the gateway
         # registers this client's session: the one tenant of its own process,
@@ -398,8 +409,8 @@ class AcpClient:
         # one object a fake; the module's ``time`` stays the shared binding.
         self._turn_clock: Callable[[], float] = time.monotonic
         # When set, this client emits a per-tool-call SEL audit from the ACP
-        # dispatch loop. Used by app/worker-pool clients (e.g. code-review-sage,
-        # knowledge llm_pool) that have no external audit loop. Left None for
+        # dispatch loop. Used by worker-pool clients (e.g. the knowledge llm_pool)
+        # that have no external audit loop. Left None for
         # chat / subagent clients, which already audit via chat_runner /
         # SubagentManager, so they never double-log.
         self._audit_source = audit_source
@@ -684,6 +695,9 @@ class AcpClient:
         self.accepts_elicitation: bool = False
         self._pending_elicitations: dict[str | int, ElicitationRequest] = {}
         self._stderr_lines: deque[str] = deque(maxlen=20)
+        # When and what the newest stderr line was that classify_provider_error
+        # calls retryable; the stale-turn cutoff ends a turn with it.
+        self._retryable_stderr_line: tuple[float, str] | None = None
         # Latched on this process's FIRST non-thinking text chunk, tool call or
         # tool result, cleared with the rest of the process state on respawn:
         # the registration-throttle death classification is refused once work
@@ -756,6 +770,7 @@ class AcpClient:
         # serialized here; if that ever changes, the readuntil race could recur.
         self._turn_lock: asyncio.Lock = asyncio.Lock()
         self._stale_eligible: bool = False  # set by _dispatch_events after text chunks
+        self._stale_idle_secs: float | None = None
         # Set when a tool_call is yielded, cleared when the tool resolves
         # (tool_call_update result) or the turn starts/completes.  NOT cleared
         # on arbitrary inbound frames — that would disarm the watchdog after a
@@ -1052,6 +1067,12 @@ class AcpClient:
         "extension dialogs, and pi must honour an extension's block."
     )
 
+    #: What the same tripwire tells the person on a session armed with
+    #: ``_unasked_shell_tripwire`` instead of a gate extension. Only the advice every
+    #: such harness shares; a harness that knows how its own approvals get answered
+    #: or switched off names that on its own client.
+    _unasked_call_tripwire_remedy: str = "Start a new chat."
+
     #: True on a backend that forwards the provider's tool-call id verbatim, so two
     #: calls of one turn can share an id; the harness tool name that id names is then
     #: read as unknown rather than as either call's.
@@ -1195,15 +1216,6 @@ class AcpClient:
         """Fork *source_sid* at *message_id*: the new sid, or None for none. This
         class forks nothing, so the caller starts a fresh session."""
         return None
-
-    async def new_conversation(self) -> None:
-        """Replace this session with a fresh one on the same process. This class has
-        no such reset: its sessions are reset by kill and respawn."""
-        backend = POLICY_ID_BY_BACKEND.get(self.backend, self.backend)
-        raise NotImplementedError(
-            f"the {backend!r} backend has no fresh-conversation reset on its live "
-            "process; it is reset by kill and respawn"
-        )
 
     async def confirm_member_projection(self) -> None:
         """Confirm the projection this session consumed. Blocking.
@@ -1484,6 +1496,8 @@ class AcpClient:
     ensure_ready = _client_start.ensure_ready
     _harness_read_back = _client_start._harness_read_back
     _adapter_session_mcp_servers = _client_start._adapter_session_mcp_servers
+    # A fresh conversation on the live process: ``kiro_crew.acp.client_new_conversation_base``.
+    new_conversation = _client_new_conversation_base.new_conversation
     # Run an ``AcpClient`` prompt turn and dispatch the frames it reads: ``kiro_crew.acp.client_turn``.
     _process_message = _client_turn._process_message
     _defer_mimocode_shell_permission = _client_turn._defer_mimocode_shell_permission
@@ -1526,6 +1540,7 @@ class AcpClient:
     steer = _client_turn_control.steer
     _steering_request_ready = _client_turn_control._steering_request_ready
     _steering_waiters = _client_turn_control._steering_waiters
+    _steering_request_texts = _client_turn_control._steering_request_texts
     _unanswered_steering_ids = _client_turn_control._unanswered_steering_ids
     _settle_steering_answer = _client_turn_control._settle_steering_answer
     _steer_via_steering_request = _client_turn_control._steer_via_steering_request
@@ -1666,9 +1681,11 @@ class AcpClient:
         A ``_session/steering`` steer (``ACP_BACKENDS_STEERING_REQUEST``) and a
         concurrent-prompt steer (``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``) are
         reported consumed only when their turn ends cleanly, so a cancelled or
-        failed turn leaves them for the caller to queue. goose discards a steer
-        still queued when its run ends, so its accepted steer is reported
-        consumed only on goose's echo, and the caller requeues it otherwise.
+        failed turn leaves them for the caller to queue; a stopped claude turn
+        still reports the steers a model cycle had started on, which claude
+        keeps. goose discards a steer still queued when its run ends, so its
+        accepted steer is reported consumed only on goose's echo, and the caller
+        requeues it otherwise.
         Only the dashboard composer keeps such an entry; kiro-cli's
         ``_session/steer`` keeps every steer delivered into the turn.
         """

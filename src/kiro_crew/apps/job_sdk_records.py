@@ -249,14 +249,11 @@ class JobRun:
     updated_at: str = ""
     finished_at: str = ""
     error: str = ""
-    #: Set only by ``reconcile``: the status this run held when a process that no
-    #: longer exists was executing it. Structured because a CONSUMER acts on it --
+    #: Set only by ``reconcile``: the status this run held when the process that
+    #: was executing it exited. Structured because a CONSUMER acts on it --
     #: a run interrupted from ``running`` may have side effects already committed,
     #: while one interrupted from ``queued`` or ``starting`` provably has none, and
-    #: those need different recovery. Before this field the pass overwrote
-    #: ``status`` in place and chose ``error`` from whether a runner was
-    #: registered, so all three collapsed into one record that read "while this was
-    #: running" even for a run whose worker thread was never started.
+    #: those need different recovery.
     interrupted_from: str = ""
     #: Set only by ``reconcile``: why the run could not be resumed, from the
     #: ``CAUSE_*`` set. Orthogonal to ``interrupted_from`` -- that says how far the
@@ -419,10 +416,7 @@ class JobHandle:
         #: field: the ONLY writer is the runner thread (in ``checkpoint``) and the
         #: ONLY reader is ``_execute`` on that SAME thread after the runner
         #: returns, so there is no cross-thread read to make consistent and no
-        #: lock to justify. A count and a note rode here in an earlier revision
-        #: "for a future progress surface"; they had no reader, so by P1's own
-        #: doctrine -- a payload stays out until the consumer that reads it exists
-        #: -- they are gone and return in P2 with that consumer.
+        #: lock to justify.
         self._reached_checkpoint = False
 
     @property

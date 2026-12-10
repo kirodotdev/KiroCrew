@@ -259,15 +259,51 @@ def test_approve_admits_then_revoke_withdraws(app_home, tmp_path, no_confinement
     assert _row()["state"] == "needs-approval"
 
 
-def test_approval_is_refused_under_agent_confinement(app_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("approve", [True, False], ids=["approve", "withdraw"])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "the KIROCREW_SANDBOX_ACTIVE marker is set (agent-sandboxed process)",
+        "the kernel reports this process is Seatbelt-confined",
+        "this process is in the kirocrew-agents.slice cgroup scope",
+    ],
+)
+def test_approval_is_refused_under_agent_confinement(
+    app_home, tmp_path, monkeypatch, approve, evidence
+):
     _install(tmp_path)
-    monkeypatch.setattr(
-        "kiro_crew.sandbox.agent_confinement_evidence", lambda: "running inside the agent sandbox"
-    )
-    assert startup_modules.set_approval("ghost", True) == {
-        "error": "refused: running inside the agent sandbox"
+    before = '{"existing": "owner record"}\n'
+    protected_app_state.write_startup_text("ghost", before)
+    monkeypatch.setattr("kiro_crew.sandbox.agent_confinement_evidence", lambda: evidence)
+    assert startup_modules.set_approval("ghost", approve) == {"error": f"refused: {evidence}"}
+    assert protected_app_state.read_startup_text("ghost") == before
+
+
+def test_reading_startup_state_never_writes_owner_approval(
+    app_home, tmp_path, no_confinement, monkeypatch
+):
+    _install(tmp_path)
+    _write_startup("export default () => null\n")
+    assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
+    before = protected_app_state.read_startup_text("ghost")
+
+    def refuse_write(*args):
+        pytest.fail("reading startup state must not write owner approval")
+
+    monkeypatch.setattr(protected_app_state, "write_startup_text", refuse_write)
+    assert _row()["state"] == "admitted"
+    assert _row(owner=False) == {
+        "entry": "startup.mjs",
+        "state": "denied",
+        "reason": "only the owner's dashboard runs it",
     }
-    assert protected_app_state.read_startup_text("ghost") is None
+    _write_startup("export default () => 'updated'\n")
+    assert _row() == {
+        "entry": "startup.mjs",
+        "state": "needs-approval",
+        "reason": "the owner has not approved this code",
+    }
+    assert protected_app_state.read_startup_text("ghost") == before
 
 
 def test_ineligible_app_stays_denied_after_approval(app_home, tmp_path, no_confinement):

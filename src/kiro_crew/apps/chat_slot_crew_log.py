@@ -17,8 +17,13 @@ identity, which the host takes from ``ctx.name`` and the app never passes:
   never a search of the log for an equal entry.
 * **Read** (:func:`read_entries`). The app's own entries across the units the slot ran
   under, in the slot's durable succession (not its header clock), and nothing else: no
-  entry of the turn history, no other app's. A slot the app owns is a live one stamped with its name or, with none live, a
-  saved conversation whose metadata records it. The app folds them itself, so no app
+  entry of the turn history, no other app's. A slot the app owns is a live one stamped
+  with its name or, with none live, a saved conversation whose metadata records it. A
+  former built-in's pin row may name the core entry types its ledger writer appended
+  before the seam existed (``legacyLogEntryTypes``, seam level 53); a read that asks for
+  them (``legacy``) also returns the entries of those types the gateway's own writer
+  signed, from the same units, so the app keeps the record it already holds. Nothing is
+  appended under such a type. The app folds them itself, so no app
   code runs inside the gateway's fold machinery and no fold, memo or savepoint of the
   app's is kept under the crew-log root. A cursor continues a read over what landed
   since, and a read that cannot be continued in order says so (``restarted``).
@@ -92,6 +97,8 @@ CODE_UNREADABLE = "crew_log_unreadable"
 #: The SEL denial reasons this seam adds; the rest, :data:`FOREIGN_SESSION_DENIED`
 #: among them, are the chat slot seam's own.
 FOREIGN_LOG_DENIED = "the slot's live crew log names another slot"
+#: A legacy read refused because the app's pin row could not be read (seam level 53).
+LEGACY_TYPES_UNREADABLE = "app's pin row for legacy crew log entries could not be read"
 BUDGET_DENIED = "app crew log append budget exhausted"
 
 #: The reason a read finds no saved conversation under a key at all.
@@ -124,6 +131,9 @@ class SlotLogEntry:
 
     ``action`` is the type's last part (the app's namespace is implied), ``time`` the
     log's own epoch-millisecond clock, and ``unit`` and ``seq`` where the entry sits.
+    ``legacy_type`` is ``""`` for the app's own entry, and for an entry of one of its pin
+    row's legacy types (seam level 53) the whole core type it carries, so the two are told
+    apart.
     """
 
     action: str
@@ -131,6 +141,7 @@ class SlotLogEntry:
     time: int
     unit: str
     seq: int
+    legacy_type: str = ""
 
 
 @dataclass(frozen=True)
@@ -168,11 +179,16 @@ class _UnitMark:
 
 @dataclass(frozen=True)
 class SlotLogCursor:
-    """Where a read stopped, for the next read of the same app and slot to continue."""
+    """Where a read stopped, for the next read of the same app and slot to continue.
+
+    ``legacy`` is the legacy entry types the read included, sorted; a read that includes
+    another set starts over.
+    """
 
     app: str
     key: str
     marks: tuple[_UnitMark, ...] = field(default=())
+    legacy: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -361,19 +377,27 @@ async def append_entry(
 
 
 def _json_object(data: object) -> tuple[dict[str, Any], int]:
-    """*data* as a fresh JSON object and its encoded size, or ``ValueError``.
+    """*data* as a fresh, redacted JSON object and its encoded size, or ``ValueError``.
 
     A JSON round trip, so the entry the writer serializes later is not the caller's own
     object (a container changed after the call cannot change what lands). A non-finite
-    number is refused: it is not valid JSON for a reader of the log.
+    number is refused: it is not valid JSON for a reader of the log. Every string key and
+    value then goes through the emitter's own redaction (``emit._safe_work_value``), as
+    the work ledger's entries do, so no credential an app passes rests in the log; the
+    size is the redacted entry's. A mapping that cannot be redacted safely is refused.
     """
+    emit = importlib.import_module("kiro_crew.crew_log.emit")
     if not isinstance(data, Mapping):
         raise ValueError("data must be a JSON object")
     try:
         text = json.dumps(dict(data), ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"data must be JSON-serializable: {exc}") from exc
-    return json.loads(text), len(text)
+    try:
+        payload = emit._safe_work_value(json.loads(text))
+    except emit.WorkFieldError as exc:
+        raise ValueError(f"data cannot be redacted safely: {exc}") from exc
+    return payload, len(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
 
 
 def _append_blocking(
@@ -466,9 +490,14 @@ def _mark_holds(handle: Any, unit: str, mark: _UnitMark) -> bool:
     return bool(mark.witness.holds(handle.path.parent, unit))
 
 
-def _as_entry(entry: Any, unit: str, action: str) -> SlotLogEntry:
+def _as_entry(entry: Any, unit: str, action: str, legacy_type: str = "") -> SlotLogEntry:
     return SlotLogEntry(
-        action=action, data=dict(entry.data), time=int(entry.time), unit=unit, seq=int(entry.seq)
+        action=action,
+        data=dict(entry.data),
+        time=int(entry.time),
+        unit=unit,
+        seq=int(entry.seq),
+        legacy_type=legacy_type,
     )
 
 
@@ -482,12 +511,16 @@ async def read_entries(
     *,
     since: SlotLogCursor | None = None,
     limit: int = READ_LIMIT,
+    legacy: bool = False,
 ) -> SlotLogRead:
     """*sdk*'s app's own entries in the crew log of its slot *key*, oldest first.
 
     The slot is the app's when the live slot under *key* is stamped with its name, or,
     with none live, when the saved conversation under *key* records it (read off the
     event loop). Anything else is refused and audited. The walk runs on a worker thread.
+
+    *legacy* (seam level 53) also returns the entries of the legacy types the app's pin
+    row names (:func:`_legacy_types`), from the same units under the same ownership.
     """
     app = sdk.app_name
     _require_own_key(sdk, key, READ_OPERATION)
@@ -497,6 +530,8 @@ async def read_entries(
         raise ValueError("since must be a cursor an earlier read of this slot returned")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= READ_LIMIT:
         raise ValueError(f"limit must be an integer from 1 to {READ_LIMIT}")
+    if not isinstance(legacy, bool):
+        raise ValueError("legacy must be a bool")
     slot = state.get_slot(key) if callable(getattr(state, "get_slot", None)) else None
     live = ""
     if slot is not None:
@@ -508,11 +543,35 @@ async def read_entries(
         refusal = await asyncio.to_thread(_saved_refusal, sdk, state, key)
         if refusal:
             raise _deny(sdk, READ_OPERATION, key, refusal)
-    return await asyncio.to_thread(_read_blocking, app, key, live, since, limit)
+    legacy_types = await asyncio.to_thread(_legacy_types, sdk, key) if legacy else ()
+    return await asyncio.to_thread(_read_blocking, app, key, live, since, limit, legacy_types)
+
+
+def _legacy_types(sdk: ChatSlotSDK, key: str) -> tuple[str, ...]:
+    """The legacy entry types *sdk*'s app's pin row names, sorted; ``()`` for none. Blocking.
+
+    ``builtin_adoption_pins.legacy_log_entry_types`` fails closed: a table or row that
+    cannot be read is not taken for a row with none, since the app would then fold a
+    record missing everything its built-in wrote. That refuses the read as
+    :data:`CODE_UNREADABLE`, after one app-isolation SEL denial row.
+    """
+    try:
+        reader = _host("kiro_crew.apps.builtin_adoption_pins", "legacy_log_entry_types")
+        return tuple(sorted(reader(sdk.app_name)))
+    except Exception as exc:  # noqa: BLE001 - an unread row is never an empty one
+        sdk._audit_denial(READ_OPERATION, key, LEGACY_TYPES_UNREADABLE)
+        raise ChatSlotLogError(
+            CODE_UNREADABLE, "the app's pin row could not be read, so no legacy entry is"
+        ) from exc
 
 
 def _read_blocking(
-    app: str, key: str, live: str, since: SlotLogCursor | None, limit: int
+    app: str,
+    key: str,
+    live: str,
+    since: SlotLogCursor | None,
+    limit: int,
+    legacy: tuple[str, ...] = (),
 ) -> SlotLogRead:
     ledger = importlib.import_module("kiro_crew.session_ledger")
     try:
@@ -525,17 +584,21 @@ def _read_blocking(
     src = f"app:{app}"
     prefix = f"{src}/"
     marks = since.marks if since is not None else ()
-    if tuple(mark.unit for mark in marks) != units[: len(marks)]:
+    if tuple(mark.unit for mark in marks) != units[: len(marks)] or (
+        since is not None and since.legacy != legacy
+    ):
         # A unit the cursor walked is gone, or another comes before it: the order the
-        # entries were handed out in does not hold, so the read starts over.
+        # entries were handed out in does not hold, so the read starts over. So does a
+        # read that includes another set of legacy types than the cursor's did, whose
+        # marks say nothing about the entries the other set picks.
         marks = ()
     restarted = since is None or not marks
     try:
-        entries, out, complete = _walk(units, marks, src, prefix, limit)
+        entries, out, complete = _walk(units, marks, src, prefix, limit, legacy)
     except _Restart:
         restarted = True
         try:
-            entries, out, complete = _walk(units, (), src, prefix, limit)
+            entries, out, complete = _walk(units, (), src, prefix, limit, legacy)
         except _Restart as exc:
             # Only a cut landing during the walk restarts a walk with no marks.
             raise ChatSlotLogError(
@@ -543,7 +606,7 @@ def _read_blocking(
             ) from exc
     return SlotLogRead(
         entries=tuple(entries),
-        cursor=SlotLogCursor(app=app, key=key, marks=tuple(out)),
+        cursor=SlotLogCursor(app=app, key=key, marks=tuple(out), legacy=legacy),
         restarted=restarted,
         complete=complete,
     )
@@ -581,8 +644,13 @@ def _walk(
     src: str,
     prefix: str,
     limit: int,
+    legacy: tuple[str, ...] = (),
 ) -> tuple[list[SlotLogEntry], list[_UnitMark], bool]:
     """Walk *units* from *marks* on, collecting the entries signed *src* under *prefix*.
+
+    And the entries whose type is one of *legacy* and that the gateway's own writer
+    signed (``emit_state._SRC_GATEWAY``), the one writer a former built-in's ledger
+    appended through, so an entry of that type any other writer signed is not one.
 
     A marked unit continues after its mark only while the records through it are proved
     to be the bytes that were read: the same log (``log_origin``), not shorter than the
@@ -602,6 +670,7 @@ def _walk(
     must run on from the mark, or, walked afresh, from the first seq the oldest surviving
     segment names (a front a retention took is not a hole).
     """
+    from kiro_crew.crew_log.emit_state import _SRC_GATEWAY
     from kiro_crew.crew_log.errors import CrewLogError
     from kiro_crew.crew_log.projection_session_log import log_origin
     from kiro_crew.crew_log.schema import KIND_SESSION
@@ -651,12 +720,17 @@ def _walk(
                         raise _damaged(unit, f"is missing seq {expected}")
                     expected = entry.seq + 1
                     seq = entry.seq
-                    if not (entry.src == src and entry.type.startswith(prefix)):
+                    if entry.src == src and entry.type.startswith(prefix):
+                        found = _as_entry(entry, unit, entry.type[len(prefix) :])
+                    elif entry.src == _SRC_GATEWAY and entry.type in legacy:
+                        action = entry.type.split("/", 1)[1]
+                        found = _as_entry(entry, unit, action, legacy_type=entry.type)
+                    else:
                         continue
                     if later_own:
                         raise _Restart()
                     own = True
-                    entries.append(_as_entry(entry, unit, entry.type[len(prefix) :]))
+                    entries.append(found)
                     if len(entries) >= limit:
                         stopped = True
                         break

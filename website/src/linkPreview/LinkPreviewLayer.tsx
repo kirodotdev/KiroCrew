@@ -28,6 +28,7 @@ import { withoutQuery } from '../appFrame/hosts'
 import { currentTheme } from '../appFrame/sandboxFrame'
 import { FrameHost, mintFrame, type FailureCause, type FrameHostOptions } from './linkPreviewFrames'
 import { resolveTextPreview, setLinkPreviewTextPatterns, setTextPatternsOff } from './textPatterns'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const HOVER_DELAY_MS = 300
 /** A provider whose frame failed to load or activate is tried again on a hover this long after. */
@@ -89,6 +90,7 @@ let mintForFrames: FrameHostOptions['mint'] = mintFrame
 export function setLinkPreviewMintForTest(mint?: FrameHostOptions['mint']): void {
   mintForFrames = mint ?? mintFrame
 }
+registerModuleStateReset(() => setLinkPreviewMintForTest())
 
 export default function LinkPreviewLayer() {
   const { data, isError, errorUpdateCount, refetch } = useQuery({
@@ -340,7 +342,7 @@ export default function LinkPreviewLayer() {
     }
     hideAllRef.current = hideAll
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { hideAll('escape'); return }
+      if (e.key === 'Escape') { if (!e.defaultPrevented) hideAll('escape'); return }
       // A card's own shortcuts (pin, copy): only a plain key, only while the
       // dashboard is not taking text, and only to a card that is showing.
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key.length !== 1) return
@@ -453,7 +455,7 @@ export default function LinkPreviewLayer() {
       leave()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented) return
       over = null
       window.clearTimeout(timer)
       setNotice(null)

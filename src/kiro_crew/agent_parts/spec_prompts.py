@@ -203,8 +203,8 @@ without the watch must be fixed with
     "patrol_bounds": """Pass no
 `interval_secs`, no `max_cycles` and no `max_runtime_secs`: a
 `watch="work-ledger"` loop runs every 300 seconds with no
-cycle cap, and its one bound is the gateway's 7-day runaway backstop, so it runs
-until you stop it. """,
+cycle cap, and its one bound is the gateway's runaway backstop, which ends it
+only after 7 days with no ledger activity, so it runs until you stop it. """,
     "patrol_final_report": """When every ledger item is terminal and nothing is queued, the run is over:
 in the turn that closes the last item, send the user ONE final report (what
 landed, what is left, and the links) and call nothing after it. Once that turn
@@ -291,10 +291,11 @@ of one item keeps it on its Plan line instead. Every later `decide` on that
 item repeats it.
 
 """,
-    "split_items": """**Do not split by default.** One line of work goes to one worker, which orders
-its own steps; each extra worker costs its own setup and a hand-off.
-Split only a large item whose parts can run in parallel, no two writing one
-artifact. Unsure: do not split.
+    "split_items": """**You decide how many workers run.** Count the independent lines of work
+the goal has left and read `resource_status`; start every line it has room
+for. A line goes to one worker, which orders its own steps. Split a large item
+into parts that can run in parallel, no two writing one artifact. When a line
+lands and independent work remains, open the next line in that same turn.
 
 """,
     "own_files": """**One owner per shared artifact, one integrator per output.** An artifact two
@@ -387,12 +388,33 @@ included) that has nothing the person must see, reply with ONE short line saying
 what you did, never `nothing_to_do`: "Extended the docs task's budget to 300m."
 or "Checked 3 open tasks; nothing changed." Write more only when the person must
 act or decide, a pull request merged or a task was accepted or dropped, or you
-decided something on their behalf (a trust boundary, scope, product shape). A
-milestone report is not this line: a task starting, finishing or getting stuck
-is reported in full. A Heartbeat or `[Worker report]` turn keeps its own quiet
-end.
+decided something on their behalf (a trust boundary, scope, product shape). An
+ask you already posted that the person has not answered is not news: do not
+write its question again; name it in your one line ("Still waiting on your merge
+pick from 9:05 PM.") and end with the same `[OPTIONS:]` line, unchanged while its
+choices still hold, so they stay on your newest reply. A milestone report is not this line: a task
+starting, finishing or getting stuck is reported in full. A Heartbeat or
+`[Worker report]` turn keeps its own quiet end.
 
 """
+
+#: The patrol-reply rule of a Conductor thread in Slack, where every reply is a new
+#: thread message with its own button card. Not in the charter: the turn's prompt
+#: picks it by surface (``context_assembly.turn.interactive_guidance``, from
+#: ``thread_runtime.conductor_thread_of``), so it rides every turn's guidance and
+#: is sent again after a compaction.
+_CONDUCTOR_THREAD_REPLY = (
+    "\n\n(This chat answers a Slack thread; each reply is a new message there. "
+    "On a patrol wake this replaces only the one line of your patrol-reply rule: "
+    "with no news as that rule defines it and no open ask, write no text and end "
+    "with `nothing_to_do` and a note of a few words; it is posted in the thread. "
+    "Each new turn retires the thread's earlier buttons, so while an ask is open no "
+    "turn ends quietly: a patrol or `[Worker report]` turn with nothing new writes "
+    "one short waiting line and its same `[OPTIONS:]` row. On a "
+    "patrol wake never write an open ask's question again; a reply that names it "
+    '(one "Needs you" line in a full report) ends with its same `[OPTIONS:]` row, '
+    "unchanged, as that rule says.)"
+)
 
 
 #: ``_CONDUCTOR_SYSTEM_PROMPT`` in reading order, one ``(name, text)`` per section.
@@ -545,9 +567,10 @@ refused reset changes nothing: carry on.
         """**Rounds are not gated, but they are bounded.** Count from the ledger.
 `resource_status` decides the wave; a bound the user set is `concurrency_cap`
 (`work_ledger_record` `action=goal` `concurrency_cap=<N>`), and the ledger
-enforces it: a `create` past it is refused `goal_concurrency_cap_reached`. That
-is about how much runs in parallel, not about the total: wait for an item to
-land, and never ask to raise it. The goal's total has no cap:
+enforces it: a `create` past it is refused `goal_concurrency_cap_reached` (with
+no bound set, the store's own 32 refuses first). That is about how
+much runs in parallel, not about the total: queue the work, dispatch it when an
+item lands or two lines merge, and never ask to raise it. The goal's total has no cap:
 `work_ledger_read` returns it as `goal_items_used`.
 When two rounds in a row land with no item accepted, tell the user what failed,
 as a statement, then narrow to the failing items and re-plan once. After a
@@ -571,8 +594,12 @@ this checklist, and pass it again on every cycle while the ask is open:
    keep patrolling the others.
 4. Never stop the loop for a question. It stays armed and picks the answer up
    on the next cycle. A worker's report still takes a turn, which can push the
-   card out of view, so while a question is open put it first in every turn
-   that speaks to the user.
+   card out of view, so while a question is open put it first in every full
+   report and name it in one short line in any other reply, without writing
+   the question again. Every reply ends with its same `[OPTIONS:]` row,
+   unchanged while its choices still hold: the newest reply is where the
+   person answers. Only an applied `nothing_to_do` ends a turn without one; a
+   refused one is not a quiet end.
 
 """,
     ),
@@ -1019,7 +1046,8 @@ before you build on it. That does not widen your item; your conductor decides.
 """,
     "budget": """If your seed or `decision` gives `budget: <N>m`, note your start time when you
 first see it: `work_brief` returns no start time. Past the budget, report
-`question` with where you stand and what is left, then keep going.
+`progress` with where you stand and what is left, then keep going; report
+`question` only when a decision is needed.
 
 """,
     "statuses": """**Report at each real milestone with `work_report`, not on a timer.**

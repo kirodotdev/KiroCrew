@@ -54,6 +54,27 @@ def _reset_crewmate_worker_slots():
 
 
 @per_test_guard
+def _reset_roster_goal_facts():
+    """Each test starts with no goal facts announced by the roster refresh.
+
+    ``dashboard.members_roster_goals`` remembers, per slug and member, the facts its
+    last ``agents`` push announced, and skips a write that leaves them as they were.
+    Tests reuse slugs, so a fact one test announced would hide the next test's push.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.members_roster_goals")
+        if module is not None:
+            module._announced.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_bound_harness_bell():
     """Each test starts and ends with no bell bound in ``crewmate_harness_notice``.
 

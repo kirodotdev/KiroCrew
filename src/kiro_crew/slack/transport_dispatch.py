@@ -52,6 +52,7 @@ from kiro_crew.messaging.dispatch import (
     session_stop_generation,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
@@ -65,7 +66,11 @@ from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.slack import thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
-from kiro_crew.slack.channel_crew import context_template, resolve_channel_crew
+from kiro_crew.slack.channel_crew import (
+    chat_runs_bot,
+    context_template,
+    resolve_channel_crew,
+)
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.format import escape_mrkdwn
 from kiro_crew.slack.handler import (
@@ -110,10 +115,12 @@ from kiro_crew.slack.thread_replies import (
     has_noted_turn,
     note_turn,
     replies_since_last_turn,
+    settle_steers,
 )
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.stats import Stats
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -797,19 +804,29 @@ async def handle_message_transport(
         # binding -- a thread value equal to it is that binding restored from the
         # transcript header by ``_hydrate_thread_overrides`` -- or the thread's own
         # agent (``!bot`` puts a thread on a Crew Bot; a name that is no
-        # ``config.agents`` key resolves to nothing and passes through), and the
-        # session is Slack's own: a dashboard-linked session keeps its slot's project.
+        # ``config.agents`` key resolves to nothing and passes through). A
+        # dashboard-linked session runs it only when that chat runs that Bot, and
+        # is passed no cwd.
         # ``_agent`` stays the record's name for the transcript header; the
         # context builder takes the record's template (``context_template``).
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), agent_override)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
         # The claim token is minted inside the acquire, the instant get_or_create
         # returns and before any await, so the fenced re-projection reads this
@@ -1040,7 +1057,7 @@ async def handle_message_transport(
             # steered in from here on is written after it (``slack/midturn.py``).
             from kiro_crew.slack import midturn
 
-            midturn.open_transcript(session_key if _logged_user_turn else "")
+            midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
         # ── Build message with context ──
         if context_builder:
@@ -1107,9 +1124,15 @@ async def handle_message_transport(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
-            if result.action == TOOL_DENY:
+            denied = result.action == TOOL_DENY
+            # The gate rule that refused, which the driver's refusal row records.
+            rule = str(getattr(result, "tier", "") or "") if denied else ""
+            _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+            if denied:
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
@@ -1235,6 +1258,17 @@ async def handle_message_transport(
             )
 
         renderer.stamp_options = _persist_and_stamp
+        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+            # A Stop while the prompt was being built had no provider turn to
+            # cancel, and a sender without script hooks has nothing else that
+            # reads the count before the prompt goes out. Nothing ran: the turn
+            # ends unprompted and gives back the first turn its claim took.
+            # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
+            _rearm = getattr(sessions, "rearm_first_turn", None)
+            if is_new and callable(_rearm):
+                _rearm(session_key, client, resumed=resumed)
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
         accumulated = await driver.run(full_message)
         if _live is not None:
             # A stream that ended without a terminal sent no DONE to settle on,
@@ -1373,6 +1407,13 @@ async def handle_message_transport(
         # The user's row already landed at receipt, so only the reply is added
         # here. If that receipt write failed we fall back to the combined write
         # so a turn is never persisted reply-only.
+        # The driver posted the time-limit sentence after the partial text (or
+        # alone) but leaves it out of what it returns, so the reply recorded
+        # here adds it, as the thread showed it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             if conversation_log and not _is_slack_restricted(session_key):
                 # Skipped only when the stamp above already wrote this turn (an
@@ -1382,13 +1423,13 @@ async def handle_message_transport(
                 if _stamped_turn:
                     pass
                 elif _logged_user_turn:
-                    if accumulated:
+                    if recorded_reply:
                         # Same off-loop reasoning as the receipt write above.
                         await asyncio.to_thread(
                             conversation_log.append,
                             session_key,
                             "assistant",
-                            accumulated,
+                            recorded_reply,
                             source_thread=session_key,
                             source_user=user_id,
                             agent=_agent,
@@ -1398,7 +1439,7 @@ async def handle_message_transport(
                         conversation_log,
                         session_key,
                         text,
-                        accumulated,
+                        recorded_reply,
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
@@ -1699,6 +1740,7 @@ async def handle_message_transport(
         # read; a cancelled or failed turn discarded the prompt that carried them.
         if _turn_landed and _thread_replies is not None and _thread_replies.read_ok:
             note_turn(session_key, thread_ts or msg_ts, msg_ts)
+        settle_steers(session_key, thread_ts or msg_ts, landed=_turn_landed)
         rollback_skill_bodies(
             context_builder, session_key, landed=_turn_landed, tab_notices=_tab_notices
         )

@@ -692,6 +692,16 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
+The duration is the one limit on a live grant's reach. On an owner-sent dashboard
+turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
+confirm-only MCP asks with no card and no count limit, except for the maintainer's
+held set; a new limit beyond what the decision names (a held rule id in a
+category it already holds, or a scope check that closes a leak to a caller it
+does not name, is within it) needs a decision entry that supersedes
+[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
+([security](../system-specs/modules/security.md), "What YOLO and Trust may not
+gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
 window after expiry allows renewal instead of a fresh activation.
@@ -836,6 +846,22 @@ install-layout decision, and any such gate must default **off** — the
 `KIROCREW_PROVIDER_BIN_STRICT` precedent
 (`github_runner.py:validate_provider_executable`) records that requiring a
 root-owned copy made every stock package-manager install fail.
+
+**A monitor's provider CLI is chosen by the same-user rule by default (CWE-345).**
+The pull request and workflow-run monitors run `gh`, `glab` or `az` unattended
+with the owner's provider sign-in, and for GitLab and Azure DevOps with a token
+the agent's sandbox cannot read. By default they accept a binary the gateway user owns
+(`monitoring.provider_cli.monitors_require_system_cli` off), so a same-user write to
+that binary, the agent's included because the sandbox leaves the home writable
+outside the credential homes, has the next probe run it with those credentials.
+**Status: ACCEPTED** by the owner
+([decision](../decisions/2026-12-03-pull-request-monitors-run-a-user-owned-gh-glab-or-az-by-default.md)), for the reason the launcher above is: a
+root-owned-only rule refuses every user-owned install, including a no-sudo package
+manager's link, with no recovery for the user. What stays refused in both modes:
+a binary another unprivileged account owns, anything world-writable, anything
+inside the agent's project or workspace tree, and a root gateway. The owner's
+config key `monitoring.require_system_cli` and `KIROCREW_PROVIDER_BIN_STRICT=1`
+restore the protected root-owned rule.
 
 <!-- docs-lint: wrong-on-purpose installSsrfGuard -->
 **Cross-origin subresource DNS rebinding in the Design Critique capture browser

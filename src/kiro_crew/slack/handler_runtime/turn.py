@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _CIRCUIT_BREAKER_THRESHOLD,
         _COMPACTION_FAILED_RETRIES,
         _COMPACTION_RETRY_NOTICE,
+        _REVIEW_PLACEHOLDER_TS,
         _STATUS_WORKING,
         _TIMEOUT_REPLY,
         _UNFINISHED_STOP_REASONS,
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
         build_working_blocks,
         canonical_key,
         capabilities_of,
+        chat_runs_bot,
         consume_reinjection,
         context_template,
         continue_timed_out_calls,
@@ -504,7 +506,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         team_id=team_id,
         user_id=user_id,
         channel_activation=channel_activation,
-        show_thinking=KiroCrewConfig.load().slack.show_thinking,
+        show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
     )
 
     task = Task(id=msg_ts)
@@ -592,7 +594,20 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # thinking-only attempt left above where the answer would have gone. The
         # nested call posts its own.
         status_ctrl.finalize(error=False)
-        for _ts in (_working_ts, answer.thinking_ts):
+        # An attempt whose only text was the adapter's control notices opened
+        # its answer message for them; stop it and take it down too.
+        await answer.abandon()
+        _answer_ts = answer.stream_ts
+        answer.stream_ts = None
+        if _answer_ts == _REVIEW_PLACEHOLDER_TS:
+            _answer_ts = None
+        elif _answer_ts and answer.use_slack_stream:
+            try:
+                await slack.stop_stream(channel, _answer_ts)
+            except Exception:
+                # The message is deleted next either way.
+                pass
+        for _ts in (_working_ts, answer.thinking_ts, _answer_ts):
             if _ts:
                 try:
                     await slack.delete_message(channel, _ts)
@@ -706,19 +721,29 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # crew identity, workspace cwd) -- see slack/channel_crew.py. Same rule
         # as the messaging transport: only when the selected agent IS the
         # channel's binding (a thread value equal to it is that binding restored
-        # from the transcript header) or the thread's own agent (``!bot``), and
-        # the session is Slack's own.
+        # from the transcript header) or the thread's own agent (``!bot``). A
+        # session a dashboard chat owns runs it only when that chat runs that Bot,
+        # and is passed no cwd.
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), channel_agent)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         # The context builder takes the TEMPLATE the turn runs, never a record's
         # name, including on a dashboard-linked session (``context_template``).
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
         client, is_new, resumed = await sessions.get_or_create(
             session_key, channel_id=channel, start_priority=start_priority, **_alloc
@@ -945,8 +970,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
 
         # The permission ladder reads the routed conversation, its agent and this
         # turn's presentation off the turn (``_answer_permission_request``); none of
-        # them is rebound past this point. Its spec hooks are the template's, so a
-        # channel bound to a Crew record is gated by the agent the record runs.
+        # them is rebound past this point. Its spec hooks are those of the agent the
+        # session runs, else the template's, so a channel bound to a Crew record is
+        # gated by the agent the record runs.
         turn.session_key = session_key
         # The prompt opens below: a shared user's message marks this session so its
         # Crew tools stay off the owner's data, and the owner's own typed words clear
@@ -1007,6 +1033,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
         from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
+        # The answer text that is only the adapter's control notices (claude's
+        # "Compacting..."), and whether any other text arrived. The compaction
+        # replay below reads a notice-only answer as nothing landed.
+        _notice_text = ""
+        _model_text = False
         async for event in continue_timed_out_calls(
             lambda prompt: drop_echo(client.stream(prompt)), full_message
         ):
@@ -1014,7 +1045,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # a shared user set for their own turns, before any later call asks.
             end_grants_on_turn_event(session_key, event)
             if event.kind == EVENT_TEXT_CHUNK:
+                # Compared against True, as the driver reads it.
+                _is_notice = getattr(event, "control_notice", False) is True
+                _only_notices = (
+                    _is_notice and not _model_text and answer.accumulated == _notice_text
+                )
+                _model_text = _model_text or bool(event.text and not _is_notice)
                 await answer.on_text(event)
+                if _only_notices:
+                    _notice_text = answer.accumulated
 
             elif event.kind == EVENT_THINKING_CHUNK:
                 await answer.on_thinking(event)
@@ -1167,8 +1206,12 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 # Verbatim replay is only safe before anything landed in the
                 # thread — text or a tool card. Once output or a tool call has
                 # landed, re-sending could repeat a side effect, so an emitted
-                # turn keeps the give-up behaviour.
-                and not answer.accumulated
+                # turn keeps the give-up behaviour. Text that is only control
+                # notices is neither the model's output nor a side effect.
+                and (
+                    not answer.accumulated
+                    or (not _model_text and answer.accumulated == _notice_text)
+                )
                 and answer.task_counter == 0
                 and _attempt < _COMPACTION_FAILED_RETRIES
             ):

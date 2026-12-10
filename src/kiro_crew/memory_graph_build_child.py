@@ -3,10 +3,8 @@
 ``python -m kiro_crew.memory_graph_build_child build <store.db> <out> <gateway pid>`` runs
 :func:`kiro_crew.memory_graph_layout.build_sidecar` and files the build's own
 time in the output's meta; only :func:`kiro_crew.memory_graph_layout.spawn_rebuild`
-starts it, and only where
-:func:`kiro_crew.memory_graph_files.child_tied_to_gateway` holds. On Windows it
-never runs: the child there is the plain one, ``python -m
-kiro_crew.memory_graph_layout build``, with no tie to the gateway.
+starts it, where :func:`kiro_crew.memory_graph_files.child_tied_to_gateway`
+holds, which is on every platform.
 
 Its stdin is a pipe whose only writer is the gateway, as for the embedding child
 (:mod:`kiro_crew.embeddings_child`). The kernel closes that writer when the
@@ -19,6 +17,11 @@ seen at its first check. The end-of-file watcher starts first, before any import
 the parent watcher starts before the layout code and numpy are imported and
 before the store is opened.
 
+On Windows no thread reads the pipe: a read left waiting on its handle there
+holds up other calls on the same handle, and the build stalled behind it. The
+parent watcher alone ties the child there, at its next poll, an in-place restart
+included: there it starts a new gateway process and ends the old one.
+
 The worst case: one build child left behind, finishing the one build it was
 started for, then exiting 0 (10.9 s for 23,015 memories of short text, 19.1 s at
 600 characters and 47.7 s at 2,500, three runs each on one core; longer for a
@@ -26,7 +29,9 @@ larger store), with a peak of 287 MB to 394 MB on those stores. Nobody adopts it
 result, and the next build's start tries to remove its work file. It happens only
 while a forked copy of the gateway that has not yet closed its descriptors holds
 the pipe's write end across an in-place restart, which keeps the pid the child
-was given, so neither watcher fires. A watcher's exit is :data:`OWNER_GONE_EXIT`,
+was given, so neither watcher fires; on Windows, while the watcher cannot prove
+the gateway's pid gone, as when another process takes that pid within one poll of
+its end. A watcher's exit is :data:`OWNER_GONE_EXIT`,
 never 0, and only a live gateway adopts a build, after exit 0 on its own process
 handle (:meth:`kiro_crew.memory_graph_service.StoreGraph._finish_build`), so what
 such a child leaves is never served.
@@ -71,7 +76,7 @@ def main(argv: Sequence[str]) -> int:
     thread starts), :data:`OWNER_GONE_EXIT` from a watcher, 1 when anything after
     the first watcher raises, 0 after the build.
 
-    Once the end-of-file watcher runs, every way out is :func:`os._exit`, never
+    Once the first watcher runs, every way out is :func:`os._exit`, never
     the interpreter's shutdown, so no watcher blocked in a read holds up the exit.
     Every file the build writes is committed and closed when
     :func:`~kiro_crew.memory_graph_layout.file_build_seconds` returns, and stdout
@@ -82,8 +87,10 @@ def main(argv: Sequence[str]) -> int:
     # The gateway's own pid, as the gateway gave it: a gateway already gone by
     # now is seen at the first check, which a pid read here would miss.
     parent = int(argv[3])
-    # Needs only os: armed before any import.
-    threading.Thread(target=_exit_at_eof, name="kc-graph-build-eof", daemon=True).start()
+    # Needs only os: armed before any import. Not on Windows, where the parent
+    # watcher alone ties the child (the module's docstring says why).
+    if sys.platform != "win32":
+        threading.Thread(target=_exit_at_eof, name="kc-graph-build-eof", daemon=True).start()
     # os._exit and not platform_compat.hard_exit: hard_exit also cancels the
     # gateway's managed-venv apply, which this child never runs.
     try:
@@ -97,12 +104,33 @@ def main(argv: Sequence[str]) -> int:
             name="kc-graph-build-parent",
             daemon=True,
         ).start()
-        # After the watchers: numpy's import and the build itself.
-        from kiro_crew import memory_graph_layout as gl
+        # After the watchers: two small modules, then the first status write, so
+        # the tab's first building answer carries a share.
+        from kiro_crew import memory_graph_redact
+        from kiro_crew.memory_graph_progress import PHASE_LOAD, BuildProgress, progress_path
 
+        # The filed build time covers the load below too.
+        t0 = time.perf_counter()
         out = Path(argv[2])
-        built = gl.build_sidecar(Path(argv[1]), out)
-        gl.file_build_seconds(out, built["seconds"])
+        # Progress goes to this attempt's own status file, named after its work
+        # file. The child removes it when the build returns or raises; a
+        # watcher's exit (os._exit) skips this, and the gateway then removes it
+        # with the work file (memory_graph_service._remove_output).
+        progress = BuildProgress(progress_path(out))
+        try:
+            # The load phase: the redaction chain (seconds on a cold disk),
+            # counted in the files its identity reads, then its modules' and
+            # numpy's import in one step at the end. Done here and not inside
+            # the titles phase, where the bar would stand still for it.
+            progress.phase(PHASE_LOAD, total=len(memory_graph_redact.chain_files()))
+            memory_graph_redact.warm(progress.advance)
+            from kiro_crew import memory_graph_layout as gl
+
+            progress.end()
+            gl.build_sidecar(Path(argv[1]), out, progress)
+            gl.file_build_seconds(out, round(time.perf_counter() - t0, 3))
+        finally:
+            progress.remove()
     except BaseException:
         os._exit(1)
     os._exit(0)

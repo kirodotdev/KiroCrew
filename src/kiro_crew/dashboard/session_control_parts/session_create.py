@@ -158,6 +158,7 @@ async def create_session(
     dry_run: bool = False,
     backend: str | None = None,
     trigger_skills: object = None,
+    context_withheld: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -266,6 +267,7 @@ async def create_session(
 
     ``trigger_skills`` is a worker's trigger list (``worker_skills``), checked
     against the child's scope before the dry-run return and kept on the slot.
+    ``context_withheld`` is the context groups the caller left out (``session_context_scope``).
 
     ``dry_run`` runs every gate up to the allocation, including the two slot
     ceilings, and returns ``{"dry_run": True}`` instead of minting a slot. It
@@ -854,6 +856,7 @@ async def create_session(
     listed = await trigger_skills_for_child(
         state, trigger_skills, child_execution, project_dir, backend
     )
+    withheld_meta = {"context_withheld": sorted(context_withheld)} if context_withheld else {}
 
     # ONE authorization for the child's PRIVATE binding, at the single point where
     # every branch above has already produced its final route. A per-branch check
@@ -1411,6 +1414,7 @@ async def create_session(
             # it. The live gate is seeded after that record lands.
             slot.autocompact_pct = pct_override
         slot.trigger_skills = listed
+        slot.context_withheld = context_withheld
         if clean_title:
             slot.title = clean_title
             slot._titled = True
@@ -1513,7 +1517,9 @@ async def create_session(
                         "workspace": slot.workspace,
                         "agent": slot.agent or "",
                         "project": slot.project or "",
-                        "title": slot.title or "",
+                        # Only the caller's title: an untitled slot holds its key as
+                        # `title`, and a restore reads any title on this line as set.
+                        "title": slot.title if slot._titled else "",
                         "memory_mode": getattr(slot, "memory_mode", "persistent"),
                         # The committed selection namespace, only when the caller
                         # stated one -- the metadata codec writes `agent_kind` the same
@@ -1526,15 +1532,16 @@ async def create_session(
                         # the filing would not survive a restart: for an idle newborn
                         # THIS dict is the only record of the placement on disk.
                         **({"folder_id": slot.folder_id} if slot.folder_id else {}),
-                        # The pinned model, only when one was asked for -- the normal
-                        # save path writes `model` too, but for an idle newborn this
-                        # dict is the only record, and without it a restart would
-                        # bring the session back on the default model.
-                        **({"model": slot.model} if model_name else {}),
+                        # The pinned model, "" when none was asked for, as every save
+                        # writes it: for an idle newborn this dict is the only record,
+                        # and a restore reads a line with no `model` key as a legacy
+                        # line and pins the agent spec's model (`_read_model`).
+                        "model": slot.model or "",
                         # The picked harness, on the same grounds: restore reads it
                         # back, so an idle worker still starts on it after a restart.
                         **({"backend": backend_stored} if backend_stored else {}),
                         **({"trigger_skills": list(listed)} if listed else {}),
+                        **withheld_meta,
                         # The pinned effort, on the same grounds: the metadata codec
                         # restores `reasoning_effort` from this line, and a canonical
                         # level needs no validated-effort marker to come back.
@@ -1684,6 +1691,7 @@ async def create_session(
         **({"backend": backend_stored} if backend_stored else {}),
         **({"autocompact_pct": pct_override} if pct_override is not None else {}),
         **({"skills": list(listed)} if listed else {}),
+        **withheld_meta,
         **({"inherited": inherited_fields} if inherited_fields else {}),
         **({"inherited_model_dropped": True} if inherited_model_dropped else {}),
         **_crew_filing_answer(folder_named=bool(folder_id), in_crew_tree=in_crew_tree),

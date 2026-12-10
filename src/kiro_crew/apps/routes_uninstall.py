@@ -20,6 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.bridges import app_conversation_keys, deregister_app_crons_reporting_failures
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependency_ledger import (
@@ -38,6 +39,8 @@ from kiro_crew.apps.manager import (
 from kiro_crew.apps.registry import is_registry_source, registry_name_from_source
 from kiro_crew.apps.routes_lifecycle import (
     _deregister_app_off_loop,
+    _get_app_or_refuse,
+    _record_damaged_refusal,
     _refuse_while_startup_hook_runs,
     _stop_backend_and_observe,
     _unregister_notification_channels,
@@ -128,7 +131,7 @@ async def handle_uninstall_preview(request: web.Request) -> web.Response:
     # as a ghost installation. Take the per-app lifecycle lock around it, the
     # same lock the uninstall sequence holds.
     async with app_lifecycle_lock(name):
-        info = await asyncio.to_thread(get_app, name)
+        info = await _get_app_or_refuse(name)
     if not info:
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
 
@@ -184,7 +187,7 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
         return denied
     name = request.match_info["name"]
     # Off-loop: the row reads the app's provenance (``agent_tools_grant_row``).
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # No installed record, but a Bot chat may still run the app's tools.
         from kiro_crew.bot_chat_ending_fence import stop_tracked_bot_chats
@@ -241,6 +244,9 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
     )
     # Bot chat stop is handled inside _run_uninstall so all callers (dashboard,
     # uninstall_app_in_process, handle_migrate_cleanup) are covered.
+    if resp.status < 400:
+        # Gone, the app asks for nothing: its permissions-waiting note goes too.
+        await permissions_waiting_note.publish(request.app.get("state"), name)
     return resp
 
 
@@ -1023,6 +1029,7 @@ async def handle_migrate_cleanup(request: web.Request) -> web.Response:
     """DELETE /api/apps/{name}/migrate-cleanup — uninstall a retired builtin, keeping data."""
     from kiro_crew.apps.manager import (
         AppResult,
+        InstalledRecordShapeError,
         _check_path_safety,
         _read_installed,
         migrated_builtin_cleanup_applies,
@@ -1054,7 +1061,10 @@ async def handle_migrate_cleanup(request: web.Request) -> web.Response:
         ok=False, name=name, error="not a migrated builtin", error_code="not_orphaned"
     )
     if _check_path_safety(name):
-        meta = await asyncio.to_thread(_read_installed, name)
+        try:
+            meta = await asyncio.to_thread(_read_installed, name)
+        except InstalledRecordShapeError as exc:
+            raise _record_damaged_refusal(name, exc) from None
         if meta is None:
             # No installed record, but a Bot chat may still run the app's tools.
             from kiro_crew.bot_chat_ending_fence import stop_tracked_bot_chats

@@ -462,7 +462,7 @@ def test_create_pins_the_requested_model_at_birth(tmp_path):
 
 
 def test_create_without_a_model_leaves_the_default(tmp_path):
-    """Omitting `model` changes nothing: no pin, no metadata key, no pick bump."""
+    """Omitting `model` changes nothing: no pin, an empty metadata `model`, no pick bump."""
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
 
@@ -473,7 +473,7 @@ def test_create_without_a_model_leaves_the_default(tmp_path):
     assert child.model == ""
     assert child._model_pick_gen == 0
     assert "model" not in created
-    assert "model" not in state.conversation_log.get_metadata(slot_history_key(child))
+    assert state.conversation_log.get_metadata(slot_history_key(child))["model"] == ""
 
 
 def test_create_refuses_a_model_the_picker_refuses(tmp_path, monkeypatch):
@@ -753,6 +753,10 @@ def test_the_empty_window_merge_mirrors_the_full_saves_slot_owned_fields(tmp_pat
         "app",
         "forked_from",
         "forked_from_created_at",
+        # Fork-only lineage: set only beside forked_from, so a plain newborn has none.
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "linked_session_key",
         # The relay-archive binding, written all-three-or-none by both the
         # full save and the merge. A plain local newborn carries none of it.

@@ -32,10 +32,10 @@ Each guarantee below has one test, and the one-line change that reddens it:
   no runtime notice row (the crewmate chat draws messages only), every notice this
   module posts is also written
   into exactly one prompt for the Bot to tell its owner -- drop ``_tell_bot`` or the
-  ``take_owner_notes`` call in ``prompt_assembly``;
+  ``deliver_harness_notice`` call in ``turn_admission``;
 * a change that runs while a Bot's first projection is still building, before any
   record exists to compare, is detected at the three delivery call-sites by
-  ``check_and_filter_projection`` comparing the sidecar snapshot against ``_GENERATION``;
+  ``check_and_filter_projection`` comparing the sidecar snapshot against ``_APP_GENERATIONS``;
 * a server codex registers under a whitespace-folded name is still recorded mounted,
   so unticking revokes it -- pass ``str`` for codex in ``_record_bot_chat_mounts`` or
   in ``_mirrored_session_mcp``;
@@ -1180,6 +1180,7 @@ def test_the_shared_runtime_entry_settles_the_record_from_what_it_hands_the_sess
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     rt = AcpRuntime(work_dir=str(tmp_path), acp_backend=ACP_BACKEND_CODEX)
 
@@ -1382,6 +1383,7 @@ def test_the_preview_going_off_mid_projection_drops_the_app_servers_it_records_a
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     acp_backend = ACP_BACKEND_CLAUDE if backend == "claude" else ACP_BACKEND_CODEX
     rt = AcpRuntime(work_dir=str(tmp_path), acp_backend=acp_backend)

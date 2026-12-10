@@ -56,7 +56,6 @@ def _compress_assistant_message(text: str) -> str:
         if len(lines) > 15:
             kept = lines[:10] + [f"  ... ({len(lines) - 15} lines omitted)"] + lines[-5:]
         else:
-            # Few lines but still over 2K — apply character-level truncation
             truncated_body = body[:2000]
             kept = truncated_body.splitlines()
             kept.append(f"  ... ({len(body) - 2000} chars truncated)")
@@ -554,7 +553,6 @@ def replay_text(
     # user/assistant rows rather than stopping at the first inject row that spills.
     inject_budget = max(1, replay_budget // _REPLAY_INJECT_BUDGET_DIVISOR)
 
-    # Build lines from most recent to oldest, stop when budget exhausted
     lines: list[str] = []
     total = 0
     inject_total = 0

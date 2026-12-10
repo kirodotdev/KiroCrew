@@ -30,10 +30,12 @@ differ, rather than show it as that Region's.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final, Literal
 
 # CloudFormation architecture parameter values (also select the AMI alias).
-ARCH_ARM64 = "arm64"
-ARCH_X86_64 = "x86_64"
+Arch = Literal["arm64", "x86_64"]
+ARCH_ARM64: Final = "arm64"
+ARCH_X86_64: Final = "x86_64"
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class SizeTier:
     key: str  # stable id used on the CLI (--size) and in config
     label: str  # short human label
     instance_type: str  # EC2 instance type
-    arch: str  # ARCH_ARM64 | ARCH_X86_64
+    arch: Arch
     vcpu: int
     ram_gb: int
     disk_gb: int  # gp3 root volume size

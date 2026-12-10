@@ -957,14 +957,17 @@ _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
     {
         ("acp/client_permissions.py", "_handle_permission"): 1,
         ("apps/builtins/auto_improvement/spine/agent_runner.py", "_approve"): 1,
-        ("apps/builtins/code_review_sage/sage_lib/review_pool.py", "_send"): 1,
         ("channel.py", "_stream_task"): 4,
         ("cli_chat.py", "_answer_permission"): 1,
+        # A live grant's Allow once on an override offer: only for a verified,
+        # agent-own shell call (``deny_override.slot_may_override``).
+        ("dashboard/chat_turn/grant_override.py", "_answer_override_by_grant"): 1,
         ("dashboard/chat_turn/permission_prompt.py", "_on_permission_prompt"): 1,
         ("dashboard/chat_turn/tool_approval.py", "_decide_permission_request"): 6,
         ("dashboard/handlers/hooks.py", "_run_hook_inner"): 1,
         ("eval/runner.py", "_run_turn"): 2,
-        ("llm_helpers_parts/tool_approval.py", "_resolve_permission"): 2,
+        # ``_resolve_permission``'s one sender, for both of its approval branches.
+        ("llm_helpers_parts/tool_approval.py", "_approve"): 1,
         ("messaging/driver.py", "_drive"): 3,
         ("slack/handler_runtime/permission_ladder.py", "_answer_permission_request"): 4,
         ("slack/handler_runtime/permission_ladder.py", "handle_interaction"): 1,
@@ -1422,9 +1425,9 @@ def test_an_identity_bearing_consultation_forwards_app(monkeypatch):
         )
 
     monkeypatch.setattr(hooks_mod.HookManager, "on_tool_call", _gate)
-    reason = floor.refusal_for(_shell_event(36, "ls"), app="code-review-sage", security_only=False)
+    reason = floor.refusal_for(_shell_event(36, "ls"), app="issue-radar", security_only=False)
     assert reason == "policy"
-    assert seen["app"] == "code-review-sage"
+    assert seen["app"] == "issue-radar"
 
 
 def test_an_identity_bearing_consultation_is_counted(monkeypatch):

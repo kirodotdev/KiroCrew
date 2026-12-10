@@ -124,6 +124,57 @@ def _reply_message_id(d: dict[str, Any]) -> str:
     return raw if isinstance(raw, str) and raw.isdigit() else ""
 
 
+#: Application-command type of a message command (right-click a message -> Apps).
+_COMMAND_TYPE_MESSAGE = 3
+
+
+@dataclass(frozen=True)
+class DiscordTargetMessage:
+    """The message a message command was run on, as Discord resolved it.
+
+    Anyone can have written it: another member, a bot or a webhook. So it is
+    data for a turn, never a command, and only its text and counts are kept:
+    the attachments themselves are never read.
+    """
+
+    message_id: str
+    author_id: str = ""
+    author_is_bot: bool = False
+    from_webhook: bool = False
+    text: str = ""
+    attachment_count: int = 0
+    embed_count: int = 0
+
+
+def _snowflake(raw: Any) -> str:
+    """*raw* when it is a Discord id (digits only), else ""."""
+    return raw if isinstance(raw, str) and raw.isdigit() else ""
+
+
+def _target_message(data: dict[str, Any]) -> DiscordTargetMessage | None:
+    """A message command's target from ``data.resolved.messages``, or None."""
+    target_id = _snowflake(data.get("target_id"))
+    resolved = data.get("resolved")
+    messages = resolved.get("messages") if isinstance(resolved, dict) else None
+    raw = messages.get(target_id) if target_id and isinstance(messages, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    author = raw.get("author")
+    author = author if isinstance(author, dict) else {}
+    content = raw.get("content")
+    attachments = raw.get("attachments")
+    embeds = raw.get("embeds")
+    return DiscordTargetMessage(
+        message_id=target_id,
+        author_id=_snowflake(author.get("id")),
+        author_is_bot=author.get("bot") is True,
+        from_webhook=bool(_snowflake(raw.get("webhook_id"))),
+        text=content if isinstance(content, str) else "",
+        attachment_count=len(attachments) if isinstance(attachments, list) else 0,
+        embed_count=len(embeds) if isinstance(embeds, list) else 0,
+    )
+
+
 @dataclass
 class DiscordInteraction:
     """Normalized INTERACTION_CREATE dispatch — a button press or a command.
@@ -156,11 +207,25 @@ class DiscordInteraction:
     #: The option the user is typing into (``kind == 4`` only), or "". Its
     #: partial text is that option's entry in ``options``.
     focused_option: str = ""
+    #: The values a string-select press picked (``kind == 3`` only), in Discord's
+    #: order, or empty for a button. Data the dispatcher checks against what the
+    #: menu offered (``renderer_components.take_option_select``), never text.
+    values: list[str] = field(default_factory=list)
+    #: Application-command type (``kind == 2`` only): ``1`` a slash command,
+    #: ``3`` a message command; ``0`` for anything else.
+    command_type: int = 0
+    #: The message a message command was run on, or None.
+    target: DiscordTargetMessage | None = None
 
     @property
     def is_command(self) -> bool:
-        """True for an application (slash) command invocation."""
+        """True for an application command invocation: a slash or a message command."""
         return self.kind == _INTERACTION_APPLICATION_COMMAND
+
+    @property
+    def is_message_command(self) -> bool:
+        """True for a message command (right-click a message -> Apps)."""
+        return self.is_command and self.command_type == _COMMAND_TYPE_MESSAGE
 
     @property
     def is_autocomplete(self) -> bool:
@@ -224,7 +289,10 @@ async def _gateway_loop(self: DiscordClient) -> None:
             logger.warning("Discord gateway resume keeps failing; identifying fresh")
             self._session_id = ""
             self._seq = None
-        delay = min(1.0 * (2 ** (attempt - 1)), 60.0) + random.random()
+        # The exponent is capped before the power is taken: past 1,024 failures
+        # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+        # would end this loop.
+        delay = min(1.0 * (2 ** min(attempt - 1, 16)), 60.0) + random.random()
         logger.warning("Discord gateway disconnected (%s), reconnect in %.1fs", reason, delay)
         await asyncio.sleep(delay)
 
@@ -265,6 +333,16 @@ async def _run_connection(self: DiscordClient) -> None:
                     await self._handle_frame(ws, frame)
             finally:
                 self._ws = None
+                # A close another task started (the heartbeat's 4000) only marks the
+                # socket closing; leaving the ``async with`` would then send aiohttp's
+                # default 1000 first, which ends the Discord session. Send the resume
+                # code from here. ``close()`` and ``reconnect()`` stop the heartbeat
+                # before they close, so their deliberate 1000 is left alone.
+                if self._hb_task is not None and not self._closed and not ws.closed:
+                    try:
+                        await ws.close(code=_RESUME_CLOSE_CODE)
+                    except Exception:
+                        logger.debug("Discord gateway: resume close failed", exc_info=True)
         # Clean close only: classify the close code (4004 etc. surfaces
         # via ws.close_code). An exception path skips this block and gets
         # its log line from the gateway loop's reconnect handler instead.
@@ -483,6 +561,20 @@ def _on_dispatch(self: DiscordClient, event: str, d: dict) -> None:
             command_name=str(data.get("name", "") or "").lower(),
             options=_command_options(data.get("options")),
             focused_option=_focused_option(data.get("options")),
+            values=_select_values(data.get("values")),
+            # A component's ``data.type`` is its component type, so it is read
+            # only on a command.
+            command_type=(
+                data["type"]
+                if kind == _INTERACTION_APPLICATION_COMMAND and type(data.get("type")) is int
+                else 0
+            ),
+            target=(
+                _target_message(data)
+                if kind == _INTERACTION_APPLICATION_COMMAND
+                and data.get("type") == _COMMAND_TYPE_MESSAGE
+                else None
+            ),
         )
         task = asyncio.create_task(self._invoke_interaction(interaction))
         self._handler_tasks.add(task)
@@ -536,6 +628,23 @@ def _focused_option(raw: Any) -> str:
         if isinstance(opt, dict) and opt.get("focused") is True:
             return str(opt.get("name", "") or "")
     return ""
+
+
+#: Discord's ceiling on the values one string select can return.
+_MAX_SELECT_VALUES = 25
+
+
+def _select_values(raw: Any) -> list[str]:
+    """A string-select press's ``data.values``, or ``[]`` when malformed.
+
+    All or nothing: a list that is too long or holds a non-string is dropped
+    whole rather than trimmed, so the picks are never a subset nobody chose.
+    """
+    if not isinstance(raw, list) or len(raw) > _MAX_SELECT_VALUES:
+        return []
+    if not all(isinstance(value, str) for value in raw):
+        return []
+    return list(raw)
 
 
 def _find_button_label(components: list[dict], custom_id: str) -> str:

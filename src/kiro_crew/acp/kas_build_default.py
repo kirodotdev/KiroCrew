@@ -207,11 +207,14 @@ async def build_default_plan(harness: Any, ctx: Any) -> Any:
         if first_switch_cooling_down() and await asyncio.to_thread(selects, cooldown=False):
             harness.engine_fallback_notice = ENGINE_FALLBACK_NOTICE
         return None
+    # The reason the route names; the rule stays the build default's
+    # (``spawn_route_reason``), which decides the fallback on a failed start.
+    reason = await asyncio.to_thread(
+        partial(kas_route.build_default_reason, environ=ctx.environ, home=ctx.home)
+    )
     try:
         plan = await harness._bundle_spawn_plan(
-            ctx,
-            kas_route.KasRoute(bundle=True, reason=kas_route.REASON_BUILD_DEFAULT),
-            probe_node=True,
+            ctx, kas_route.KasRoute(bundle=True, reason=reason), probe_node=True
         )
     except AcpRuntimeError as exc:
         harness.bundle_engine_version = ""

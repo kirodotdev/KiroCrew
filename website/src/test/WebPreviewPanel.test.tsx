@@ -504,6 +504,14 @@ describe('WebPreviewPanel', () => {
     expect(screen.queryByTestId('web-preview-origin-picks')).toBeNull()
   })
 
+  it('offers only the listed loopback origins as picks, never a listed dev name it would refuse', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173', 'myapp.test:80'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const picks = await screen.findByTestId('web-preview-origin-picks')
+    expect(picks.textContent).toContain('localhost:5173')
+    expect(picks.textContent).not.toContain('myapp.test')
+  })
+
   it('a failed origins read says it failed, not that none are configured', async () => {
     kirocrewConfig.mockRejectedValue(new Error('503'))
     await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)

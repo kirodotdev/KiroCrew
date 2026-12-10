@@ -704,7 +704,7 @@ _MCP_IDENTITY_META_CHANNELS: tuple[_MetaIdentityChannel, ...] = (
         # in the vocabulary module, and the coverage pin measures each member through
         # these readers rather than through a per-row claim.
     ),
-    # goose (measured on 1.50.1): ``_meta.goose.toolCall.{extensionName,toolName}``,
+    # goose (measured on 1.61.1): ``_meta.goose.toolCall.{extensionName,toolName}``,
     # captured live in ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl``. Its
     # ``toolName`` is the fused ``<extension>__<tool>`` form it also puts in the title, so
     # the extension prefix is stripped to leave the bare tool the deny set spells.
@@ -721,7 +721,7 @@ _MCP_IDENTITY_META_CHANNELS: tuple[_MetaIdentityChannel, ...] = (
         # "this is a command".
         builtin_shell=("developer", "shell"),
         # Its ``write`` and ``edit`` come from the same extension (measured on
-        # 1.50.1): the harness's own file writes, judged by the spec write row.
+        # 1.61.1): the harness's own file writes, judged by the spec write row.
         builtin_writes=frozenset({("developer", "write"), ("developer", "edit")}),
     ),
     # Google Antigravity states an MCP call in the tool frame's ``_meta.mcp``

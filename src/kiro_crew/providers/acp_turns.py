@@ -10,7 +10,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_compact_result``, ``_sign_in_ask``.
 
-Instance fields read: ``_client``, ``_cloud_governance_scope``, ``essential_delivery``.
+Instance fields read: ``_client``, ``essential_delivery``.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_AGENT_STARTED_TURNS
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.process_identity import record_live_children_after_turn
 from kiro_crew.providers.base import CancelOutcome, LLMEvent
@@ -58,6 +59,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
+        # warning from every consumer that reads the stream through the provider.
+        stale_idle_secs=e.stale_idle_secs,
         request_id=e.request_id,
         options=e.options,
         tool_input=e.tool_input,
@@ -79,6 +83,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # here would leave every non-dashboard consumer of the provider
         # interface unable to tell a failure from a call still in progress.
         tool_status=e.tool_status,
+        # The MCP App a KAS tool call names. Dropping it leaves an app from a
+        # server the engine connects with no render.
+        mcp_app=e.mcp_app,
+        mcp_app_input=e.mcp_app_input,
         usage=e.usage,
         raw_tool_params=e.raw_tool_params,
         # PROVENANCE flags for the child-fidelity gate. Dropping these
@@ -230,9 +238,7 @@ async def _ready_confirmed_session(self: AcpProvider) -> None:
     A no-op for every session that projects nothing, and for one already
     confirmed. The readiness steps run on this arm only: the Kiro and KAS runtimes
     are not an ``AcpClient``, so their paths gain no call or await (harness-parity
-    H13). The one exception is a Kiro Cloud session, whose governance is checked
-    again before each send (:func:`_readmit_cloud_session`); every other session
-    skips it on an attribute read.
+    H13).
     """
     if isinstance(self._client, AcpClient):
         # A model or effort switch on a launch-time harness holds this lock across
@@ -245,54 +251,6 @@ async def _ready_confirmed_session(self: AcpProvider) -> None:
             # session is the one confirmed and prompted. A no-op with no mark set.
             await relaunch_reload.apply_pending_mcp_relaunch(self._client)
         await self._client.confirm_member_projection()
-    # Set only by a Kiro Cloud start, so every other session skips this await.
-    scope = getattr(self, "_cloud_governance_scope", None)
-    if scope is not None:
-        await _readmit_cloud_session(self, scope)
-
-
-#: Said when a turn of a running Kiro Cloud chat is refused by governance. The
-#: governance reason follows, so the person knows what changed.
-CLOUD_GOVERNANCE_WITHDRAWN = (
-    "Kiro Cloud Sessions are no longer allowed for this chat, so its cloud sandbox "
-    "was disconnected (it was not deleted and is still listed in Kiro Web): "
-)
-
-
-async def _readmit_cloud_session(provider: AcpProvider, scope: tuple[str, str, str]) -> None:
-    """Re-run the Kiro Cloud governance check before a turn on ``provider``'s cloud runtime.
-
-    A cloud session's tools run in Kiro's cloud, outside every gate Kiro Crew
-    enforces, so the start's check (``prepare_for_session``) is not enough: a
-    policy refresh or a profile edit can withdraw the capability, or govern a new
-    scope, while the chat runs. ``scope`` is the start's own ``(session_key,
-    agent, app)``, so the turn is judged exactly as its start was. On a refusal
-    the runtime is stopped through the provider's ordinary shutdown, which never
-    deletes a cloud sandbox, and the turn is refused with words a retry cannot
-    change; the next start then meets the same refusal in ``prepare_for_session``.
-    """
-    from kiro_crew.acp.session_provider import AcpSessionProvider
-    from kiro_crew.coder.session_launch import kiro_cloud_governance_refusal
-
-    client = provider._client
-    if not isinstance(client, AcpSessionProvider) or client._runtime.is_cloud_sandbox is not True:
-        return
-    session_key, agent, app = scope
-    # Off the loop: profile resolution and the SEL audit read and write disk.
-    refusal = await asyncio.to_thread(
-        kiro_cloud_governance_refusal, session_key, agent=agent, app=app
-    )
-    if refusal is None:
-        return
-    logger.warning(
-        "session %s: Kiro Cloud Sessions is no longer allowed; stopping its cloud runtime",
-        session_key,
-    )
-    try:
-        await client.shutdown()
-    except Exception:
-        logger.warning("session %s: stopping the cloud runtime failed", session_key, exc_info=True)
-    raise AcpError(CLOUD_GOVERNANCE_WITHDRAWN + refusal, transient=False, user_worded=True)
 
 
 async def stream(
@@ -496,6 +454,12 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
     """Cancel in-flight operation via ACP session/cancel."""
     if not self._client.has_active_turn():
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+
+        if isinstance(self._client, AcpSessionProvider):
+            # The session can still owe a prompt an answer its handle stopped
+            # tracking; the session provider cancels and waits for that one.
+            return await self._client.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
         logger.debug("provider.cancel: no active turn, skip")
         return "no_turn"
     if not self.capabilities.keeps_history_on_cancel:
@@ -527,7 +491,7 @@ async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelO
         return "timeout"
 
 
-async def steer(self: AcpProvider, message: str) -> bool:
+async def steer(self: AcpProvider, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
     """Delegate a mid-turn steer to the inner client (kiro-cli
     ``_session/steer``). Fire-and-forget; returns False if not steerable.
 
@@ -538,7 +502,7 @@ async def steer(self: AcpProvider, message: str) -> bool:
     :attr:`steer_needs_loss_recovery`."""
     if self.steer_needs_loss_recovery:
         return False
-    return await self._client.steer(message)
+    return await self._client.steer(message, origin=origin)
 
 
 def _inline_turn_finished_cleanly(self: AcpProvider) -> bool:

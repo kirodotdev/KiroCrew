@@ -1084,16 +1084,17 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
     """
-    # Perf short-circuit: both loops below re-run the payload descent.
-    # A kill can only target the product if the gate's necessary condition
-    # holds, so a miss skips both descents.
+    # Perf short-circuit: both kill walks and the Windows check below re-run the
+    # payload descent. A kill can only target the product if the gate's necessary
+    # condition holds, so a miss skips every descent.
     if not _self_floor_can_fire(text_lower):
         return None
     # A here-document body no program runs is data, as it is to the ssh, mint and
-    # subcommand floors, so a ``*`` comment leader in it is not a globbed by-name kill.
-    # The view is taken on the command as written (bash matches a closing tag by case)
-    # and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending in a
-    # backslash can make a body look unclosed and blank a command bash runs after it.
+    # subcommand floors: both kill walks read this view, so a ``*`` comment leader or a
+    # ``kill`` word in such a body is not a kill; the Windows check reads the text as
+    # written. The view is taken on the command as written (bash matches a closing tag
+    # by case) and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending
+    # in a backslash can make a body look unclosed and blank a command bash runs after it.
     # A view that blanked nothing stays ``text_lower`` itself, so ``_locate`` still
     # places a span exactly as it did.
     cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
@@ -1205,13 +1206,14 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     for _source, frame in _self_frames(text_lower):
         if _windows_self_kill(frame):
             return whole
-    # Bare ``kill`` whose PID comes out of a substitution naming the product.
-    # The VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a
-    # quoted spelling all count -- a raw-text pattern anchored on separators sees
-    # the ``/`` and misses the path-qualified form), while the substitution BODY is
-    # taken from the whole string: segment splitting cuts on ``$(`` and ``)``,
-    # which would separate the verb from its own substitution.
-    for source, frame in _self_frames(text_lower):
+    # Bare ``kill`` whose PID comes out of a substitution naming the product, read on the
+    # by-name walk's data view (the Windows check above reads the text as written). The
+    # VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a quoted
+    # spelling all count -- a raw-text pattern anchored on separators sees the ``/`` and
+    # misses the path-qualified form), while the substitution BODY is taken from the whole
+    # string: segment splitting cuts on ``$(`` and ``)``, which would separate the verb
+    # from its own substitution.
+    for source, frame in _self_frames(view):
         for i, token in enumerate(frame):
             if _shell_normalizer._program_basename(token) != "kill":
                 continue
@@ -1299,7 +1301,14 @@ _SELF_CLOUD_DESTRUCTIVE_VERBS: frozenset[str] = frozenset(
 )
 
 
-def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "list[str]":
+def _self_cli_operands(
+    tokens: "list[str]",
+    i: int,
+    *,
+    glued_words: bool,
+    keep_options: bool = False,
+    keep_empty: bool = False,
+) -> "list[str]":
     """Non-flag operand words the product CLI at program index *i* receives, in order.
 
     A token that stays a ``-``/``--`` word after quote/redirect normalization is a
@@ -1315,6 +1324,9 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
     read as the operand the shell passes. Without it the whole token is skipped: the
     dequoted token cannot show whether a separator in its target was live
     (``status>x&&kirocrew restart``), so the floor matches either reading.
+
+    With *keep_options*, the ``-`` words and a quoted empty word are kept too, for a
+    grammar that consumes values; *keep_empty* also keeps a word empty after expansion.
     """
     operands: "list[str]" = []
     depth = 0
@@ -1326,6 +1338,10 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
             # data, not an argv boundary, so a quoted ``;``/``|`` in it (``> 'a;b'``)
             # must NOT end the scan. Consume it without the boundary/depth bookkeeping.
             skip_target = False
+            continue
+        if keep_options and not later:
+            # A quoted empty word (``""``) is an argument a value option takes, not a boundary.
+            operands.append(later)
             continue
         if is_redirect:
             # The redirection operator itself is not an operand and never ends the argv.
@@ -1342,7 +1358,7 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
         # does for the program name.
         if operand.startswith("$") and not operand.startswith(("$(", "${")):
             operand = _decode_printf_escapes(operand[1:])
-        if operand and not operand.startswith("-"):
+        if (operand or keep_empty) and (keep_options or not operand.startswith("-")):
             operands.append(operand)
         depth += _substitution_depth_delta(later)
         if depth <= 0 and _ends_argv(later):
@@ -1842,6 +1858,24 @@ def _any_decorated_heredoc_tag(text_lower: str) -> bool:
     return False
 
 
+def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
+    """The argvs a self subcommand floor reads: the here-document data view, folded and not.
+
+    The blunt continuation fold keeps the self views fail-closed, but it strips the last
+    ``\\`` before a newline even in an even run, so a proved message value such as
+    ``"\\\\<newline>`kirocrew restart`"`` loses its LIVE backtick to a ``\\```. The
+    quote/escape walk in ``_substitution_bodies`` reads that backtick as the substitution
+    bash runs, so the un-folded frames are enumerated as well; more frames only add denials.
+    """
+    unfolded = _heredoc_data_view(text_lower)
+    view = _shell_join_continuations(unfolded)
+    frames = _self_token_frames(view)
+    if unfolded != view:
+        seen = {tuple(tokens) for tokens in frames}
+        frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
+    return frames
+
+
 def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> bool:
     """True if the product CLI is invoked with leading operand words *spec*.
 
@@ -1852,19 +1886,7 @@ def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> boo
     """
     if not _self_floor_can_fire(text_lower):
         return False
-    view = _shell_join_continuations(_heredoc_data_view(text_lower))
-    # The blunt continuation fold above keeps the self views fail-closed, but it
-    # strips the last ``\`` before a newline even in an even run, so a proved
-    # message value such as ``"\\<newline>`kirocrew restart`"`` loses its LIVE
-    # backtick to a ``\```. The quote/escape walk in ``_substitution_bodies`` reads
-    # that backtick as the substitution bash runs, so enumerate the un-folded frames
-    # as well; checking more frames only adds denials.
-    unfolded = _heredoc_data_view(text_lower)
-    frames = _self_token_frames(view)
-    if unfolded != view:
-        seen = {tuple(tokens) for tokens in frames}
-        frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
-    for tokens in frames:
+    for tokens in _self_subcommand_frames(text_lower):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per token, to keep the floor linear in token count.
         scan = _self_module_flag_scan(tokens)

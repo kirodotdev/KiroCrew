@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 
 from kiro_crew.dashboard_templates.manifest import ManifestError, load_template
 
@@ -938,3 +940,38 @@ def test_the_published_field_reads_the_crewmates_own_panel_data(loaded: tuple[An
     assert spec.type == "object"
     assert (spec.fold, spec.path) == ("panel", "data")
     assert not spec.agentic, "a publish is the crewmate's record, not an agentic write"
+
+
+@pytest.fixture(scope="module")
+def node_child():
+    """One ``node`` for this module's script runs, always reaped."""
+    child = NodeVmChild()
+    try:
+        yield child
+    finally:
+        child.close()
+
+
+@pytest.mark.parametrize(
+    ("why", "expected"),
+    [
+        (
+            "Shipped the fix. Waiting on approval from the owner.",
+            "Waiting on approval from the owner.",
+        ),
+        ("डिप्लॉय पूरा हुआ। approval अभी बाकी है।", "Approval अभी बाकी है।"),
+        ("部署完成了！？Waiting for approval。", "Waiting for approval。"),
+    ],
+    ids=["english", "hindi-danda", "chinese-run-of-two-marks"],
+)
+def test_the_headline_picks_the_sentence_naming_the_stop_in_any_script(
+    script: str, node_child: NodeVmChild, why: str, expected: str
+) -> None:
+    """The page's own ``headline`` is RUN here: it splits at a CJK mark, a danda, the
+    Arabic question mark or the Urdu full stop as it splits at ". " before a capital."""
+    if shutil.which("node") is None:  # pragma: no cover - CI builds the website, so node is present
+        pytest.fail("node is required to run the page's headline function")
+    start = script.index("var STOP_WORDS")
+    end = script.index("\n  }", script.index("function headline(text)")) + len("\n  }")
+    program = script[start:end] + f"\nconsole.log(JSON.stringify(headline({json.dumps(why)})));"
+    assert node_child.run(program) == expected

@@ -43,6 +43,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.artifacts_parts.record_serialization",
     "kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing",
     "kiro_crew.dashboard.handlers.artifacts_parts.library_reads",
+    "kiro_crew.dashboard.handlers.artifacts_parts.canvas_assets",
     "kiro_crew.dashboard.handlers.artifacts_parts.session_documents",
     "kiro_crew.dashboard.handlers.artifacts_parts.dashboard_package_gate",
     "kiro_crew.dashboard.handlers.artifacts_parts.create_update",
@@ -97,7 +98,13 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_set_folder,
         api_artifact_set_pinned,
     )
+    from kiro_crew.dashboard.handlers.artifacts_parts.canvas_assets import (  # noqa: F401
+        _read_capped_body,
+        api_canvas_asset_read,
+        api_canvas_asset_upload,
+    )
     from kiro_crew.dashboard.handlers.artifacts_parts.create_update import (  # noqa: F401
+        _keep_masked_canvas_values,
         _validate_inbound_webapp_metadata,
         api_artifact_update,
         api_artifacts_create,
@@ -123,6 +130,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_record_event,
         api_artifact_relocate,
         api_artifact_settle_blank,
+        delete_artifact,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.library_reads import (  # noqa: F401
         _CONTENT_CACHE_MAX_ITEM_BYTES,
@@ -236,12 +244,14 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _run_off_loop,
         _session_key,
         _set_folder_and_reload,
+        creating_app,
         logger,
         sel,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.session_documents import (  # noqa: F401
         _collect_session_docs,
         _collision_report,
+        _is_own_strict_realpath,
         _materialize_and_pin,
         _PinnedSourcePaths,
         _recorded_doc_identities,
@@ -258,6 +268,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifact_source import LINK  # noqa: F401
     from kiro_crew.artifact_source import classify_source  # noqa: F401
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
+    from kiro_crew.artifact_store_pool import artifact_store_executor  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
     from kiro_crew.artifacts import MAX_AUTO_WIDGET_ARTIFACTS  # noqa: F401
     from kiro_crew.artifacts import MAX_CONTENT_BYTES  # noqa: F401
@@ -277,7 +288,13 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.artifacts import is_document_path  # noqa: F401
     from kiro_crew.artifacts import slug_is_well_formed  # noqa: F401
     from kiro_crew.artifacts import webapp_metadata_from_dict  # noqa: F401
+    from kiro_crew.artifacts_canvas_assets import MAX_CANVAS_ASSET_BYTES  # noqa: F401
     from kiro_crew.constants import md_link_destination  # noqa: F401
+    from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError  # noqa: F401
+    from kiro_crew.dashboard.artifact_masked_merge import carries_placeholder  # noqa: F401
+    from kiro_crew.dashboard.artifact_masked_merge import (  # noqa: F401
+        restore_masked_values,
+    )
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_folders import archived_session_names_in_folders  # noqa: F401
     from kiro_crew.dashboard.chat_folders import chat_folder_subtree_ids  # noqa: F401
@@ -315,6 +332,8 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import gate_expands_spelling  # noqa: F401
+    from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401

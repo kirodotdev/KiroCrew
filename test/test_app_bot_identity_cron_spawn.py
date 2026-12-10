@@ -19,6 +19,7 @@ from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import planted_agent_cron_app as planted
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -588,7 +589,7 @@ async def test_a_member_session_on_the_shared_store_schedules_as_itself(
     shared_bots, tool_calls, sel_calls
 ) -> None:
     session = "dashboard:lead-chat"
-    bind_session_execution(session, shared_bots.conductor)
+    await asyncio.to_thread(bind_session_execution, session, shared_bots.conductor)
     arguments = {"name": "job", "message": "task", "agent": CONDUCTOR_ROW}
 
     status, payload = await _cron_add(APP, session, arguments)
@@ -694,7 +695,9 @@ async def test_cron_tools_allow_legacy_bot_self_and_owner(
 ) -> None:
     session = "dashboard:alias-chat"
     if caller == "same_bot":
-        bind_session_execution(session, resolve_member_execution(KiroCrewConfig.load(), agent))
+        await asyncio.to_thread(
+            bind_session_execution, session, resolve_member_execution(KiroCrewConfig.load(), agent)
+        )
     arguments = {"name": "job", "message": "task", "agent": agent}
     if tool == "cron_update":
         arguments["job_id"] = "abc123"
@@ -768,7 +771,9 @@ async def test_cron_add_judges_the_record_the_create_stores(
     from dataclasses import replace
 
     # A Bot whose own record runs its own file.
-    bind_session_execution(OWN_FILE_SESSION, replace(bot.execution, template_id=BOT_FILE))
+    await asyncio.to_thread(
+        bind_session_execution, OWN_FILE_SESSION, replace(bot.execution, template_id=BOT_FILE)
+    )
     arguments = {
         "name": "job",
         "message": "task",
@@ -925,8 +930,9 @@ async def test_an_app_token_schedules_the_apps_own_worker(svc, bot, grant_crons,
     assert _denials(sel_calls) == []
 
 
-def _bundled_manifest_crons() -> list[tuple[str, object]]:
-    """Every cron a bundled app's ``app.json`` declares, as ``(app name, cron)``."""
+def _bundled_manifest_crons(tmp_path) -> list[tuple[str, object]]:
+    """Every cron a bundled app's ``app.json`` declares, as ``(app name, cron)``, and the
+    planted app's (``planted_agent_cron_app``), whose jobs run on its own agents."""
     from pathlib import Path
 
     from kiro_crew.apps.manifest import AppManifest
@@ -936,16 +942,17 @@ def _bundled_manifest_crons() -> list[tuple[str, object]]:
     for path in sorted(builtins.glob("*/app.json")):
         manifest = AppManifest.from_json_file(path)
         found.extend((manifest.name, cron) for cron in manifest.crons)
+    found.extend((planted.NAME, cron) for cron in planted.manifest(tmp_path / "planted").crons)
     return found
 
 
-def test_bundled_app_manifest_crons_are_not_refused(bot) -> None:
+def test_bundled_app_manifest_crons_are_not_refused(tmp_path, bot) -> None:
     from kiro_crew.cron_service.identity import app_schedule_names_bot
     from kiro_crew.cron_service.model import CronJob
     from kiro_crew.slack.gateway_runtime.cron_fire import _app_job_runs_as_bot
 
-    crons = _bundled_manifest_crons()
-    assert {cron.name for app, cron in crons if app == "ops-mission-control"} >= {
+    crons = _bundled_manifest_crons(tmp_path)
+    assert {cron.name for app, cron in crons if app == planted.NAME} >= {
         "dispatch",
         "reconcile",
         "rotation-check",
@@ -970,12 +977,13 @@ def test_bundled_app_manifest_crons_are_not_refused(bot) -> None:
         assert _app_job_runs_as_bot(job, shared, "kirocrew", cfg) is False, (app, cron.name)
 
 
-def test_ops_mission_control_registers_all_four_manifest_crons(tmp_path, bot, monkeypatch) -> None:
+def test_an_apps_four_manifest_crons_all_register(tmp_path, bot, monkeypatch) -> None:
     import kiro_crew.apps.bridges as bridges
     import kiro_crew.apps.bridges_crons as bridges_crons
 
     monkeypatch.setattr(bridges, "_registration_denied", lambda *a, **k: False)
-    app = "ops-mission-control"
+    app = planted.NAME
+    planted.admit(monkeypatch, tmp_path / "planted")
 
     async def _go() -> tuple[list[str], dict]:
         svc = CronService(base_dir=tmp_path / "omc-crons")
@@ -989,14 +997,9 @@ def test_ops_mission_control_registers_all_four_manifest_crons(tmp_path, bot, mo
 
     created, jobs = asyncio.run(_go())
 
-    from pathlib import Path
-
-    from kiro_crew.apps.manifest import AppManifest
-
-    root = Path(__file__).resolve().parents[1] / "src/kiro_crew/apps/builtins/ops_mission_control"
-    shipped = AppManifest.from_json_file(root / "app.json").crons
-    expected = {f"{app}/{c.name}": (f"app:{app}", c.agent) for c in shipped}
-    assert expected
+    declared = planted.manifest(tmp_path / "planted").crons
+    expected = {f"{app}/{c.name}": (f"app:{app}", c.agent) for c in declared}
+    assert len(expected) == 4
     assert set(created) == set(expected)
     assert {name: (job.created_by, job.agent_id) for name, job in jobs.items()} == expected
 

@@ -18,8 +18,12 @@ import { fromJsonCanvas, toJsonCanvas } from './jsonCanvas'
 export const CANVAS_KIND = 'kirocrew-canvas'
 export const CANVAS_SCHEMA = 1
 
-/** A `section` is a FigJam section: a titled container that carries what sits in it. */
-export type ShapeKind = 'sticky' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'section'
+/**
+ * A `section` is a FigJam section: a titled container that carries what sits in it.
+ * An `image` is a picture stored beside the canvas (`file`), resized only with its
+ * aspect ratio kept.
+ */
+export type ShapeKind = 'sticky' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'section' | 'image'
 export type Swatch =
   | 'black' | 'dark' | 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'magenta' | 'white'
   | 'silver' | 'smoke' | 'rose' | 'peach' | 'cream' | 'mint' | 'ice' | 'sky' | 'lavender' | 'blush'
@@ -40,7 +44,7 @@ export const DEFAULT_TEXT_SIZE = TEXT_SIZES.medium
 export const defaultFontSize = (kind: ShapeKind): number => (kind === 'text' ? DEFAULT_TEXT_SIZE : TEXT_SIZES.small)
 /** A stored text size, clamped and kept only when it differs from the kind's default. */
 export function fontSizeOf(kind: ShapeKind, v: unknown): { fontSize?: number } {
-  if (kind === 'section' || typeof v !== 'number' || !Number.isFinite(v)) return {}
+  if (kind === 'section' || kind === 'image' || typeof v !== 'number' || !Number.isFinite(v)) return {}
   const px = Math.round(Math.min(MAX_TEXT_SIZE, Math.max(MIN_TEXT_SIZE, v)))
   return px === defaultFontSize(kind) ? {} : { fontSize: px }
 }
@@ -70,6 +74,11 @@ export interface Shape {
   hex?: string
   /** A custom outline colour, `#RRGGBB`. Overrides `borderColor`. */
   borderHex?: string
+  /**
+   * Whether a solid shape or sticky casts a drop shadow. New shapes are stored with
+   * `false`; unset is a shape from before the option existed, which keeps its shadow.
+   */
+  shadow?: boolean
   /** A text box only: its text colour; unset, the theme's ink. */
   ink?: Swatch
   /** A text box only: a custom text colour, `#RRGGBB`. Overrides `ink`. */
@@ -83,6 +92,12 @@ export interface Shape {
   strike?: boolean
   /** How the text lines up; unset is the kind's own default (see `defaultAlign`). */
   align?: TextAlign
+  /** An image only: where its file is, relative to the canvas. Never rewritten when the file is missing. */
+  file?: string
+  /** An image only: its text description. */
+  alt?: string
+  /** A rectangle, ellipse or diamond only: `top` sits the text at the top of the shape; unset, centred. */
+  valign?: 'top'
 }
 
 /** Where a kind's text lines up when nothing says otherwise: shapes centre it, as in FigJam. */
@@ -90,7 +105,12 @@ export const defaultAlign = (kind: ShapeKind): TextAlign => (kind === 'rect' || 
 
 /** A stored alignment, kept only when it differs from the kind's default. */
 export function alignOf(kind: ShapeKind, v: unknown): { align?: TextAlign } {
-  return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' ? { align: v } : {}
+  return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' && kind !== 'image' ? { align: v } : {}
+}
+
+/** A stored top text position, kept only on the shape kinds whose text is centred by default. */
+export function valignOf(kind: ShapeKind, v: unknown): { valign?: 'top' } {
+  return v === 'top' && (kind === 'rect' || kind === 'ellipse' || kind === 'diamond') ? { valign: 'top' } : {}
 }
 
 /** A text box's colour fields to spread onto a shape: only those valid and not the default. */
@@ -160,6 +180,8 @@ export interface Connector {
   arrows?: ConnectorArrows
   /** An elbow's corners once someone has dragged its segments; unset, it routes itself. */
   route?: Pt[]
+  /** Text drawn on the middle of the line, as JSON Canvas's edge label. */
+  label?: string
 }
 
 export type Obj = Readonly<Record<string, unknown>>
@@ -241,6 +263,7 @@ export const DEFAULT_SIZE: Record<ShapeKind, { w: number; h: number }> = {
   diamond: { w: 170, h: 150 },
   text: { w: 220, h: 40 },
   section: { w: 300, h: 360 },
+  image: { w: 320, h: 200 },
 }
 
 export const emptyCanvas = (): Canvas => ({ kind: CANVAS_KIND, schema: CANVAS_SCHEMA, shapes: [], connectors: [] })
@@ -323,6 +346,9 @@ export const center = (s: Shape): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 })
 
 /** Height of a section's title tab, drawn above its box. */
 export const SECTION_TITLE_H = 30
+
+/** A shape that carries text to style: a section title and a picture have none. */
+export const hasText = (s: Shape) => s.kind !== 'section' && s.kind !== 'image'
 
 /**
  * How much a section's label is drawn larger than the canvas is, so it keeps its

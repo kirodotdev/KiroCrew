@@ -324,6 +324,10 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 
 String-matching assertions are case-insensitive by default. Add `case_sensitive: true` to override.
 
+The `value` of `contains`, `not_contains` and `equals` must be text, so quote a number
+or `yes`/`no` in YAML, and a `regex` value must be a pattern that compiles. A scenario
+file that breaks either rule is refused by name when it loads, and nothing runs.
+
 ### Tool-use assertions
 
 Three more types score the tools a turn called instead of its reply text, so a

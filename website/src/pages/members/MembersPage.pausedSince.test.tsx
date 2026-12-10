@@ -39,7 +39,7 @@ vi.mock('../../api/client', () => ({
       })),
       usage: vi.fn(() => Promise.resolve({
         slug: 'alpha', member: 'alpha', days: 7,
-        usage: { status: 'reported', partial: false, credits: 2, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: LAST_USED },
+        usage: { status: 'reported', partial: false, credits: 2, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: LAST_USED, models: [] },
       })),
     },
   },
@@ -93,7 +93,8 @@ async function openUsageCard(card?: HTMLElement) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // Reset, not clear: one test's colliding thread answer would reach the next test.
+  vi.resetAllMocks()
   localStorage.clear()
   confirm.answer = true
   vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)

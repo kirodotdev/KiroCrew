@@ -42,6 +42,11 @@ export interface CloudPreflight {
   ssm_reachable: boolean
   note: string
   detail: string
+  /** Why the credentials check failed, when the gateway could tell: 'cli_missing',
+   *  'profile_not_found' or 'region_rejects_credentials'; "" when it could not. */
+  cause?: string
+  /** For 'profile_not_found': the profile name the AWS CLI said it could not find. */
+  profile_missing?: string
   /** The bare program name the AWS CLI could not find while resolving
    *  credentials (usually the profile's `credential_process` command), or "". */
   credential_helper_missing?: string
@@ -67,6 +72,12 @@ export interface CloudPreflight {
   session_manager_plugin_refused_owner?: string
   /** For 'other_owner': the owning account's uid; otherwise null. */
   session_manager_plugin_refused_owner_uid?: number | null
+  /** An installed plugin the gateway's aws and ssh children still do not find by
+   *  name: where it was found, the folder the gateway leaves off their PATH, and the
+   *  check's English reason; each "" otherwise. `session_manager_plugin` stays true. */
+  session_manager_plugin_left_off_path?: string
+  session_manager_plugin_left_off_folder?: string
+  session_manager_plugin_left_off_reason?: string
   /** The same five fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string
@@ -170,10 +181,19 @@ export interface LaunchJob {
   /** The gateway accepted a cancel the launch has not acted on yet. */
   cancel_requested?: boolean
   error?: string
+  /** AWS's own text for the failure, whole, when `error` is its plain sentence;
+   *  shown folded under it. Absent from an older gateway. */
+  error_detail?: string
   /** True only when a failed provision's rollback found no stack or task for
    *  the launch's tag and its delete confirmed. False or absent (an older
    *  gateway) says nothing either way. */
   never_created?: boolean
+  /** A failed provision whose rollback confirmed its delete. */
+  rolled_back?: boolean
+  /** The last lines the machine printed before it was removed, scrubbed (empty when none). */
+  failure_log?: string
+  /** A failed launch that left no machine and no crew: closing its card deletes the record. */
+  left_nothing?: boolean
   created_at: number
   updated_at: number
 }
@@ -264,6 +284,9 @@ export function createCloudEndpoints({ get, post, del, j }: ClientTransport) {
     // route here that runs the AWS CLI.
     cloudLaunchTask: (id: string) =>
       get('/api/cloud/launch/' + encodeURIComponent(id) + '/task').then(j) as Promise<LaunchTaskReport>,
+    // Removes a failed launch that left nothing (409 launch_job_kept for any other).
+    cloudLaunchDelete: (id: string) =>
+      del('/api/cloud/launch/' + encodeURIComponent(id)).then(j) as Promise<{ deleted: string }>,
     cloudLaunchCancel: (id: string) =>
       post('/api/cloud/launch/' + encodeURIComponent(id) + '/cancel').then(j) as Promise<LaunchJob>,
     // Fetches the device-code prompt while the job is awaiting sign-in; 409 when

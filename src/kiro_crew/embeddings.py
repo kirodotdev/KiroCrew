@@ -387,7 +387,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         PreemptFlag,
         install_preempt_flag,
     )
+    from kiro_crew.embeddings_prefix import (  # noqa: F401
+        install_query_prefix_cache,
+    )
     from kiro_crew.embeddings_rest import (  # noqa: F401
+        populate_weight_pages,
         rest_if_idle,
         wake_embedder,
     )

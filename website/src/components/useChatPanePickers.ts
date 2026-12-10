@@ -27,6 +27,7 @@ import { api } from '../api/client'
 import { retryThroughRestart } from '../api/queryClient'
 import { displayModel, modelChipMarker } from '../lib/model'
 import { useSettingsDefaultModel } from '../hooks/useSettingsDefaultModel'
+import { useSlotInheritedModel } from '../hooks/useSlotInheritedModel'
 import { i18nT } from '../i18n/t'
 import { slotRowByKey } from '../store/slotIndex'
 import { useSlotRunsHere } from './sessionEnvironmentHooks'
@@ -171,12 +172,24 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const displayModels = codexPairModels
     ? filterInteractiveModels(availableModels, [], [], true)
     : availableModels
+  const _pinAnswer = selectionCapabilitiesQ.data?.pin_row
+  const _pinRowRaw = _pinAnswer && paneSlot?.model && _pinAnswer.pin === paneSlot.model ? _pinAnswer.row : ''
+  const pinRow = codexPairModels ? modelWithoutEffort(_pinRowRaw) : _pinRowRaw
+  // A chat with no model of its own names the model it inherits, as the
+  // composer chip does, unless an engine promotion moved its session
+  // onto another model it still serves.
+  const inheritedModel = useSlotInheritedModel(paneSlot, defaultAgent, provider)
+  const _modelPin = paneSlot?.model || inheritedModel
+  const displayPin = codexPairModels ? modelWithoutEffort(_modelPin) : _modelPin
+  const servedModel = codexPairModels ? modelWithoutEffort(paneSlot?.served_model || '') : paneSlot?.served_model || ''
+  const promoted = !!paneSlot?.served_model && paneSlot.served_model === paneSlot.engine_promoted_model
   const shownModel = displayModel(
-    codexPairModels ? modelWithoutEffort(paneSlot?.model || '') : paneSlot?.model || '',
+    (!paneSlot?.model && promoted && servedModel) || displayPin,
     displayModels,
     _modelsUnconfirmed,
     paneSlot?.model_withheld,
-    codexPairModels ? modelWithoutEffort(paneSlot?.served_model || '') : paneSlot?.served_model || '',
+    servedModel,
+    pinRow,
   )
   // An unknown effort verdict leaves the currently shown model to answer.
   const effortCaps = selectionCapabilities ?? selectionCapabilitiesQ.data
@@ -206,15 +219,18 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   // What the pin alone would say; differing from `shownModel` means the chip
   // is naming the served default an inheriting slot runs on (see ChatPage).
   const _pinShownModel = displayModel(
-    codexPairModels ? modelWithoutEffort(paneSlot?.model || '') : paneSlot?.model || '',
+    displayPin,
     displayModels,
     _modelsUnconfirmed,
     paneSlot?.model_withheld,
+    '',
+    pinRow,
   )
   // `default` only for the Settings default (see ChatPage).
   const chipDefault = useSettingsDefaultModel(
     paneSlot && !paneSlot.model ? paneAgentName : '',
     codexPairModels,
+    paneSlot?.agent_kind,
   )
   const modelMarker = modelChipMarker(
     paneSlot?.model || '',

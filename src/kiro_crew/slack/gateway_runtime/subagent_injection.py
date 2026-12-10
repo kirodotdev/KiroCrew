@@ -651,7 +651,7 @@ async def _route_subagent_to_tab(
 
         # A hold the tab's binding overtook ends before this report arms anything.
         stop_report_hold.end_if_rebound(self.dashboard_state, _injection_slot)
-        # ── Fix 2 (B1): arm a one-shot post-fan-out synthesis turn ──
+        # ── Arm a one-shot post-fan-out synthesis turn ──
         # When this is the LAST outstanding sub-agent for the parent,
         # flag the slot so that once every completion has been
         # processed and the queue drains, _run_chat fires ONE
@@ -1170,7 +1170,9 @@ async def _inject_subagent_into_channel_parent(
             # through the governed transport ladder; on failure
             # the dashboard notification below still fires.
             if _via_transport and response:
-                await self._deliver_channel_reply(parent_key, response, resolved_link=_reply_link)
+                await self._deliver_channel_reply(
+                    parent_key, response, resolved_link=_reply_link, markdown=True
+                )
             # Post only the LLM's synthesized response to Slack
             try:
                 if response and _via_slack and self.slack and self._owner_id:
@@ -1386,7 +1388,13 @@ async def _finish_subagent_cron_or_notify(
         try:
             # A gone parent starts no session. Asked before the claim, and read off
             # the claim, which waits out the cron turn: a parent that ended meanwhile
-            # is a new session then.
+            # is a new session then. A key in a replay gap (the cron run's ACP retry,
+            # from before its reset until its re-run is done) is held by the gap's
+            # owner, so the gap is waited out first.
+            _gap = getattr(self.sessions, "await_replay_gap", None)
+            _gap_wait = _gap(parent_key) if not collected and callable(_gap) else None
+            if asyncio.iscoroutine(_gap_wait):
+                await _gap_wait
             parent_gone = not collected and not self.sessions.has_session(parent_key)
             if not collected and not parent_gone:
                 _memory_store = await session_store_for_turn(self.ctx_builder, parent_key)
@@ -1408,10 +1416,18 @@ async def _finish_subagent_cron_or_notify(
                 # The blocking tool's return value carried it.
                 info._report_delivered = True
             elif parent_gone:
+                # The claim runs only when a session was registered, so a claimed parent
+                # that is gone came back as a new session: it ended while the claim
+                # waited out its cron turn, or its provider had already died.
                 logger.warning(
-                    "Subagent %s: cron parent %s has no live session; only the bell has it",
+                    "Subagent %s: cron parent %s %s; only the bell has it",
                     info.id,
                     parent_key,
+                    (
+                        "came back as a new session when this completion claimed it"
+                        if acquired
+                        else "has no live session"
+                    ),
                 )
                 info._report_undelivered = True
             else:
@@ -1556,7 +1572,11 @@ async def _reset_cron_parent_when_idle(
             # finished run's key is retired now.
             # skip_if_injecting: a hand-off that began after the read above
             # is seen under the reset's own lock; its own reset runs later.
-            reset = await self.sessions.reset(parent_key, skip_if_busy=True, skip_if_injecting=True)
+            from kiro_crew.kas_record_retirement import reset_cron_session
+
+            reset = await reset_cron_session(
+                self.sessions, parent_key, skip_if_busy=True, skip_if_injecting=True
+            )
             if not reset and self._cron_injecting.get(parent_key, 0) > 0:
                 logger.info(
                     "Cron session %s: last subagent done while another delivery began; "

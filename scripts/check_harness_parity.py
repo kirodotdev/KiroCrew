@@ -438,7 +438,7 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # verb is captured live, the same id answered before and 'not found' after.
     "ACP_BACKENDS_SESSION_EVICTION": None,
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": None,
-    # claude-agent-acp 0.107.0: a second session/new and a session/close on one
+    # claude-agent-acp 0.113.0: a second session/new and a session/close on one
     # process; the closed id answers 'Resource not found', the new one still answers.
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": None,
     # KAS 0.66.70: the settings channel's neverDefer flips the probe tool's
@@ -462,11 +462,11 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # Strands CLI 0.2.3: a second process with a changed --mcp-config loads the
     # same session; the added server's tool is offered, a withdrawn one's is not.
     "ACP_BACKENDS_MCP_RELAUNCH_RELOAD": None,
-    # claude-agent-acp 0.107.0: a `/compact` prompt run as the SDK's own command
+    # claude-agent-acp 0.113.0: a `/compact` prompt run as the SDK's own command
     # inside session/prompt.
     "ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS": None,
     "ACP_BACKENDS_NATIVE_WORKFLOWS": None,
-    # claude-agent-acp 0.107.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
+    # claude-agent-acp 0.113.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
     # the _claude/sdkMessage task_* frames of a background shell and a Workflow run
     # (acp_frames/claude/raw-sdk-tasks-live.jsonl).
     "ACP_BACKENDS_RAW_SDK_TASKS": None,
@@ -513,6 +513,10 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "Crew-side: which servers Crew puts in the standard session/new array"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "standard ACP: available_commands_update and a /name session/prompt; "
+        "_meta.kiro.type only narrows the rows forwarded, and the corpus holds no command lists"
+    ),
     "ACP_BACKENDS_REMOTE_MCP_OAUTH": "off the wire: the agent file's remote-server oauth block",
     "ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION": "standard ACP: session/set_config_option",
     "ACP_BACKENDS_MODEL_AT_LAUNCH": "off the wire: the model is a launch argument",
@@ -531,6 +535,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_UNASKED_NATIVE_TOOLS": "standard ACP: tool_call with no request_permission",
     "ACP_BACKENDS_INLINE_COMPACTION": "standard ACP: session/prompt terminal frame",
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": "standard ACP: agent_message_chunk shape",
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": "standard ACP: a text chunk, then the prompt error",
     "ACP_BACKENDS_PLAN_CHECKLIST": "standard ACP: legacy plan session update entries",
     "ACP_BACKENDS_HARNESS_NOTICES": "standard ACP: session.notices, notice and current_mode_update",
     "ACP_BACKENDS_READ_PATH_ARG": "standard ACP: a read tool_call's kind and rawInput",

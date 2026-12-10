@@ -58,6 +58,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_acp_config_options": ("property", False, "7eb96c2fda05", "session_handle_class"),
     "_harness_mode": ("data", False, "", ""),
     "_harness_mode_names": ("data", False, "", ""),
+    "_advertised_commands": ("data", False, "", ""),
+    "advertised_commands": ("function", False, "92d6193dbe19", "session_handle_kas"),
+    "_note_kas_advertised_commands": ("function", False, "aa7b59b6efad", "session_handle_kas"),
     "backend": ("property", False, "bb418bb7ece8", "session_handle_class"),
     "_claude_children_declared": (
         "function",
@@ -169,7 +172,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_deny_spec_disabled_tool": ("function", True, "2dfacffa6279", "session_handle_permissions"),
     "_deny_zero_tools": ("function", True, "2dfacffa6279", "session_handle_permissions"),
     "_died": ("function", False, "687ef4e00210", "session_handle_lifecycle"),
-    "_dispatch_events": ("function", "agen", "883a50b3b1fa", "session_handle_dispatch"),
+    "_dispatch_events": ("function", "agen", "b0f692c58b18", "session_handle_dispatch"),
     "_drain_post_compaction_metadata": (
         "function",
         True,
@@ -179,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_emit_tool_interrupted_sel": ("function", False, "866fc4f75f7c", "session_handle_updates"),
     "_emit_watchdog_metric": ("function", False, "8cf581201a27", "session_handle_watchdog"),
     "_end_human_wait": ("function", False, "b60c5fea256e", "session_handle_watchdog"),
-    "_end_stalled_tool": ("function", "agen", "b1d688a00791", "session_handle_watchdog"),
+    "_end_stalled_tool": ("function", "agen", "f2408b09ee3f", "session_handle_watchdog"),
     "_feed_advertised_model_cache": (
         "function",
         False,
@@ -259,6 +262,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_note_permission_state": ("function", False, "aa7b59b6efad", "session_handle_permissions"),
     "_note_status_rejected": ("function", False, "a9ff3d5a4447", "session_handle_updates"),
     "_note_steering_denial": ("function", False, "b60c5fea256e", "session_handle_steering"),
+    "_observed_turn_boundary": ("function", False, "6f26cc24d90f", "session_handle_kas"),
     "_offer_mcp_sign_in": ("function", False, "b60c5fea256e", "session_handle_mcp"),
     "_owns_mcp_frame": ("function", False, "50405edf7b6a", "session_handle_mcp"),
     "_park_baseline": ("function", False, "382bb660b58b", "session_handle_tool_silence"),
@@ -328,7 +332,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "session_handle_tool_silence",
     ),
     "_roster_route_proven": ("function", False, "a6632a57e602", "session_handle_tool_silence"),
-    "_run_turn": ("function", "agen", "23084a57ba5b", "session_handle_turn"),
+    "_run_turn": ("function", "agen", "50b770de6826", "session_handle_turn"),
     "_runtime_idle_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
     "_runtime_reattempts_mcp": ("function", False, "a6632a57e602", "session_handle_mcp"),
     "_send_awaited": ("function", True, "99990f4299d3", "session_handle_lifecycle"),
@@ -446,6 +450,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "note_subagent_frame": ("function", False, "fa6cfecd5574", "session_handle_tool_silence"),
     "note_tool_call_activity": ("function", False, "79fea74e472a", "session_handle_tool_silence"),
     "note_tool_heartbeat": ("function", False, "7879d661dde4", "session_handle_tool_silence"),
+    "observe_turn": ("function", "agen", "5369c83d3f6a", "session_handle_turn"),
     "parked_for_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
     "parked_since": ("property", False, "c2eec8a41739", "session_handle_class"),
     "pop_pending_oauth_requests": ("function", False, "92d6193dbe19", "session_handle_mcp"),
@@ -475,7 +480,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "steer_needs_loss_recovery": ("property", False, "a6632a57e602", "session_handle_class"),
     "store_config_options": ("function", False, "83d029971996", "session_handle_model_selection"),
     "absorb_config_options": ("function", False, "8174d98869b1", "session_handle_model_selection"),
-    "settle_kas_model_select": ("function", True, "b60c5fea256e", "session_handle_model_selection"),
+    "settle_kas_model_select": ("function", True, "053390182dd7", "session_handle_model_selection"),
     "store_session_config": ("function", False, "83d029971996", "session_handle_model_selection"),
     "stream_command": ("function", "agen", "07d1ae72fdc6", "session_handle_turn"),
     "supports_config_option": ("function", False, "b86d69c93890", "session_handle_model_selection"),
@@ -877,9 +882,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # Moved classes keep the facade as their module.
-# --------------------------------------------------------------------------- #
 
 #: The runtime exception family: an error chain renders each raised class as
 #: ``module.qualname``, so the path callers import them from is the one it names.
@@ -929,9 +932,7 @@ def test_a_moved_class_without_a_module_reader_keeps_its_owner_module(name: str)
     assert vars(session_handle)[name] is cls
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 _TEST_TREE = Path(__file__).resolve().parents[1] / "test"
 _SPELLINGS = {_FACADE: _FACADE}
@@ -1090,9 +1091,7 @@ def test_a_patch_of_a_served_helper_lands_on_its_reader_and_is_undone(
     assert session_handle._DRAIN_CLOSED_STOP_REASONS is before
 
 
-# --------------------------------------------------------------------------- #
 # The class home: the class statement lives in session_handle_class.py.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_class_keeps_the_facade_as_its_module_name_and_pickle_path() -> None:
@@ -1163,9 +1162,7 @@ def test_the_model_parsers_normalize_through_the_function_the_class_binds(
     assert models.parse_advertised_models({"models": [{"modelId": "raw"}]}) is normalized
 
 
-# --------------------------------------------------------------------------- #
 # The facade imports nothing beyond its frozen inventory (F401's stand-in).
-# --------------------------------------------------------------------------- #
 
 
 def _is_type_checking(node: ast.stmt) -> bool:

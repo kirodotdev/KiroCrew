@@ -562,12 +562,13 @@ async def api_channel_upload_file(request: web.Request) -> web.Response:
     Destination and authorization come from the shared oracle
     (:func:`kiro_crew.dashboard.upload_destination.resolve_channel`), which for
     this leg is the SAME send ladder the cross-surface reply mirror uses
-    (``_resolve_mirror_target``): channel-scope governance, transport
+    (``_resolve_channel_target``): channel-scope governance, transport
     registration, proactive-send capability, and ``may_send_to`` recipient
     re-authorization, all fail-closed and SEL-audited in one place — plus the
     restricted-session ceiling the renderers' extraction path enforces, on the
-    same shared predicate. The destination comes exclusively from the caller's
-    session map entry — a request cannot name an arbitrary conversation, which is
+    same shared predicate. The destination comes only from what the gateway holds
+    for the caller — its session-map mirror link, else a direct chat's own
+    conversation — so a request cannot name an arbitrary conversation, which is
     what keeps this endpoint from being a broadcast primitive. The oracle also
     resolves the delivery verb, since which channels have one is part of "can
     this file land here": the channels in ``upload_destination.DOCUMENT_CHANNELS``

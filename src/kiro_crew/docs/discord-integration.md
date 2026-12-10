@@ -266,6 +266,29 @@ you send is checked as usual.
 are message prefixes rather than commands, so they are deliberately absent from
 the `/` menu: a menu tap sends the bare word, which has no message to act on.
 
+### Ask Kiro about a message
+
+Right-click a message (long-press on mobile), choose **Apps**, then **Ask Kiro
+about this**, the Discord counterpart of Slack's message shortcut. Kiro answers
+in the same DM or approved thread: first a line linking the message, which
+everyone there can see, then the reply, which streams below it as usual. If a
+reply is already running, the request is steered into it or queued, the way a
+typed message is.
+
+- **The message is quoted as data.** Anyone can have written it: another member,
+  a bot or a webhook. The agent is told it is someone else's text, so a `!new` or
+  any other command inside it is read as words and never runs. Credentials in it
+  are redacted.
+- **Only the text is sent.** Attachments and embeds are not read; Kiro is told
+  how many there were.
+- **Gated like a `/` command.** It works for people in `allowed_user_ids`, in a
+  DM or an approved thread. Anyone not in `allowed_user_ids` gets no reply at
+  all; in a channel that is not an approved thread you get a private refusal.
+  Neither starts a turn.
+- It appears with the `/` menu, once the `applications.commands` scope is
+  installed. Slack's comment box is not offered; send a follow-up message to add
+  your own question.
+
 ### Private conversations
 
 These work as Slack's `!temporary` and `!incognito` do, with the same limits.
@@ -389,7 +412,11 @@ running turn or `!queue` to answer it afterward. The reply being written carries
 goes away when the reply finishes, and a press on an old one stops nothing. The button
 arrives with the reply's first text or tool line, so while the agent is still thinking
 before either, send `!stop`. `[OPTIONS:]` choices render as
-buttons, and interactive tool approvals render as Approve/Deny buttons under
+buttons, with a "Choose several…" menu under them that sends every choice you
+tick as one answer. A list of more than 20 choices shows as menus of 25 instead
+(up to 125), and you can tick one or several in a menu. A menu answers once and
+only for the latest question, so an older one, or one from before a restart,
+sends nothing. Interactive tool approvals render as Approve/Deny buttons under
 the tool's name, its MCP server when it has one, its stated purpose, and its
 input, each shown as code so Discord formatting in them never renders.
 Credentials are redacted from what the prompt shows. A field is shown only if

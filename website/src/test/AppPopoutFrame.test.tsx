@@ -19,6 +19,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import { useAppDispatch } from '../store'
 import { setActiveSlot, setPendingInput, switchSlot } from '../store/chatSlice'
 import { ERROR_HANDOFF_KEY, consumeChatHandoff, handoffToChat, hardNavigate } from '../utils/errorReport'
+import { i18next } from '../i18n/all'
 
 const popout = vi.hoisted(() => {
   const unregister = vi.fn()
@@ -156,6 +157,7 @@ vi.mock('../apps/BuiltinAppRoute', async importOriginal => {
   }
 })
 vi.mock('../pages/AppPage', () => ({ default: () => <div data-testid="app-page" /> }))
+vi.mock('../pages/ChannelPage', () => ({ default: () => <div data-testid="channel-page" /> }))
 
 import AppPopoutFrame, { AppPopoutHardExit, __resetForTests } from '../pages/AppPopoutFrame'
 
@@ -293,6 +295,23 @@ describe('AppPopoutFrame', () => {
   it('titles the window after the app, from the installed-apps list', () => {
     renderFrame('/dev-fleet', '/dev-fleet')
     expect(document.title).toBe('Dev Fleet — Kiro Crew')
+  })
+
+  it('re-titles a core page’s window on the language switch itself, with no repaint from above', async () => {
+    // A store-driven re-render that lands between the switch and the
+    // provider's repaint bails out, keeping the new label but dropping the
+    // effect that titles the window; following the switch itself closes that.
+    renderFrame('/channels', '/channels')
+    expect(document.title).toBe('Channels — Kiro Crew')
+    try {
+      await act(async () => { await i18next.changeLanguage('ja') })
+      const label = i18next.t('nav.channels')
+      expect(label).not.toBe('Channels')
+      expect(document.title).toBe(`${label} — Kiro Crew`)
+      expect(screen.getByTestId('app-popout-title-bar')).toHaveTextContent(label)
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
   })
 
   it('lets the app navigate its own sub-paths in place', () => {

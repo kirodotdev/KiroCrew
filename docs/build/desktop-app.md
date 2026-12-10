@@ -303,7 +303,18 @@ emscripten runtime libraries built into the WebAssembly files of
 compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
 ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
 library its build for that platform compiles into `rg`, with the license files
-each ships. The
+each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in, and
+`@silvia-odwyer/photon-node`'s a `crates.txt` of the crates.io crates its
+WebAssembly file compiles in (photon keeps no `Cargo.lock`; the file says how
+each version was found) and the license of the Roboto font it embeds. Each of
+those Rust-built packages' folders also keeps, in a `rust-<version>/` subfolder
+for the toolchain that built it, the Rust standard library's license and a
+`crates.txt` of what that standard library links in for its target, with the
+license files of each: the crates.io crates it compiles in (and the libm code
+a crates.io `compiler_builtins` bundles), the parts of its tree that keep
+license files of their own, LLVM's compiler-rt and, in the Linux `rg` builds,
+LLVM's libunwind and musl. The
 platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
 and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
@@ -790,6 +801,21 @@ same way). Key details:
   table is read from `python/PYTHON.json` in the release's full archive; on
   Windows it also lists the modules that compile CPython's own copies of Expat,
   mpdecimal and zlib, which `PYTHON.json` gives no license data for.
+  Code from other projects that Python's license documentation
+  (`Doc/license.rst`) and software bill of materials (`Misc/sbom.spdx.json`)
+  list as part of the runtime is listed where it ships: code compiled into the
+  interpreter (`dtoa`, SipHash, cfuhash) and standard-library code (asyncio's
+  uvloop code, `http.cookies`, `trace`, `uu`, `xmlrpc.client`) in the runtime's
+  own entry with texts from `runtime/cpython/`, and code compiled into one
+  module (the Mersenne Twister, HACL\*, libb2, SoX's G.711 code, and kqueue on
+  macOS) in the table like a native library. `macholib` (`Lib/ctypes/macholib`)
+  has no entry: its shipped `README.ctypes` offers it under the MIT or PSF
+  terms, and the runtime's `LICENSE.txt` carries the PSF terms. The Tcl/Tk
+  folders also keep the texts of the code Tcl and Tk compile in (libtommath,
+  Henry Spencer's regex code, giftoppm, and on Linux and macOS NetBSD code,
+  Info-ZIP code, TclX code and nanosvg). Each text is taken from
+  `Doc/license.rst` at the shipped version, the upstream license file, or the
+  code's own header.
   The Windows installer job in `.github/workflows/build.yml` runs the same step
   on its payload.
   `test/test_python_notices.py` pins the generator and its wiring.
@@ -1060,7 +1086,7 @@ Settings > WakaTime's **Connect with WakaTime** rides the same gate.
 `window.wakatimeConnectAPI.openInBrowser()` takes no argument and invokes
 `wakatime:open-in-browser`, which runs the three checks above (a refusal rejects
 and opens nothing) and then hands one fixed URL to `shell.openExternal`: the
-window's own dashboard origin plus `/settings/overview?view=wakatime`, built in
+window's own dashboard origin plus `/settings/usage?view=wakatime`, built in
 the main process. It answers `true` when the OS took the URL and `false`, with
 one log line, when it did not. The sign-in then finishes in the system browser,
 because the WakaTime callback needs the state cookie of the browser that
@@ -1362,7 +1388,11 @@ call the gateway's `POST /api/restart`: that replaces the process in place with
 `os.execv`, so on macOS and Linux the port is down while the pid stays, and the
 liveness monitor reads a rebind slower than its six missed probes as a wedge
 and kills it; on Windows the exec starts a new process and exits the old one,
-so the app loses its child and no longer stops the gateway on quit. A restart
+so the app loses its child and no longer stops the gateway on quit. Before it
+stops anything the page reads `GET /api/restart`, which restarts nothing: while
+work is running it shows the same "Work is still running" dialog, with the work
+named, as every other restart control, and the app restarts only on "Restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
 through the app ends turns that are mid-reply the way quitting does; they keep
 their Resume button.
 
@@ -1577,7 +1607,7 @@ control the band covers is an in-page bubble
 browser tab shows a `title` normally, so only a native window shows the
 difference.
 
-**On macOS and Windows the band alone cannot keep the bar draggable.** Because
+**On macOS, Windows and frameless Linux the band alone cannot keep the bar draggable.** Because
 the band is prepended, every later `no-drag` rectangle that reaches into it
 wins, including ones nobody can see there: a theme pack's decoration iframes
 (the exemption list covers every `iframe`, and a pack's top-bar strip and
@@ -1589,7 +1619,9 @@ move or zoom the window. So whenever the local header is on screen, docked or
 peeked in focus mode, `App.tsx` also renders `.host-drag-strip` divs over the
 band's control-free gaps, painted after everything else. On Windows the band
 they cover stops at the zoom-aware `--mc-win-drag-reserve` (falling back to
-`WIN_CAPTION_OVERLAY_WIDTH`), so no strip reaches the caption buttons. Being last, a strip would also turn any other surface's
+`WIN_CAPTION_OVERLAY_WIDTH`), and on frameless Linux at
+`LINUX_CAPTION_CONTROLS_WIDTH` (108px, the band's own inset), so no strip
+reaches the caption buttons. Being last, a strip would also turn any other surface's
 control in the band into a window drag (the phone nav drawer, the image
 viewer's toolbar, an in-place notice), so the gaps come from
 `computeTitleBandDragGaps` in
@@ -2105,7 +2137,7 @@ carries **no** network rules, so the sandbox does not block sockets — but whet
 TCC's responsible-process attribution still lands on the app bundle across that
 `exec` has to be confirmed on a real macOS 15 host rather than reasoned about.
 
-## Updates: two updaters, two switches
+## Updates: two updaters, one switch
 
 The desktop app's updater replaces the whole bundle, embedded gateway included.
 A gateway the app spawns carries a desktop distribution stamp and defers its
@@ -2115,20 +2147,24 @@ before the deferral (on Windows those commands never run; see
 [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only)). A gateway the app reuses defers the same
 way when it runs the app's own bundled backend. A separately installed one (from
 the CLI, as a service, or reached over an SSH tunnel) follows its own
-`auto_update` ([where to set it](../../src/kiro_crew/docs/configuration.md#turning-it-off-and-updating-by-hand)). A
+`overnight_update` ([Update overnight](../../src/kiro_crew/docs/configuration.md#update-overnight)). A
 container defers to its image.
 
-Settings → About renders the app's update section in the desktop app's own
-window and the gateway's in a browser. A desktop window also draws the gateway's
-**Update the gateway automatically** switch when that gateway installs updates itself
-(`update_auto_effect` is `install` or `mandatory`): a gateway the app attaches to
-rather than bundles follows its own switch. The What's-new modal and the
-settings searches offer the same switches under the same rule,
-`website/src/utils/updateSwitches.ts`. Where `config.local.json` sets
-`auto_update`, the switch says so (the note appears once a save, a refusal or a
-check reports the pin) and stays usable, since a click is how a removed
-override is noticed. The app's switch, its default
-and install-on-quit are owned by
+Settings → About shows one automatic-update switch, **Update overnight**
+(`overnight_update`), in the desktop app's window and in a browser. Where the
+app's own updater owns the install, the app reads the same key (and downloads
+nothing by itself until it has read it from the gateway it runs, or for two
+minutes after start when that gateway does not answer:
+`overnight.createPreferenceGate`), so the row is
+drawn in the app's update section and is never held by the gateway's
+`update_auto_effect`; a gateway the app attaches to rather than bundles shows the
+gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
+local gateway the app did not start is never read back, so the value set in the
+window is the app's own (`overnight.savePreference`); a remote crew's switch
+never reaches the app. Where
+`config.local.json` sets `overnight_update`, the switch says so (the note appears
+once a save, a refusal or a check reports the pin) and stays usable, since a
+click is how a removed override is noticed. The app's install-on-quit is owned by
 [release.md → Client auto-update](release.md#client-auto-update); the policy
 floor by [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only). The user-facing summary is
 [configuration.md → Updates](../../src/kiro_crew/docs/configuration.md#updates).

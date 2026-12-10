@@ -305,6 +305,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         sk,
         "learn_add",
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -577,8 +578,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         stored = result.stored
         # The row this write landed on, so the chat's saved-lesson row can open it.
         saved_key = result.key
+        # The row that already held it, on an exact repeat only.
+        matched_key = result.match_key
         if origin is not None and origin.gate.loggable:
-            await asyncio.to_thread(record_origin_gate, vs, origin.gate, session_key=sk)
+            await asyncio.to_thread(record_origin_gate, vs, origin.gate)
         # Redacted through the SAME chain this handler already applies to a lesson's
         # rule and category below (`_redact_memory_field`, which walks a list). A
         # superseded rule is stored user text leaving the process, so a credential or
@@ -743,9 +746,11 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             outcome = await asyncio.to_thread(
                 functools.partial(store.save_or_enrich, lesson, superseded_out=replaced_rules)
             )
-        # This store has exactly THREE refusal paths -- the volatile-text
-        # predicate, the blocked-content screen and the row cap -- and all answer
-        # with the bare ``refused`` string, so the cause has to be re-derived here.
+        # This store has exactly THREE refusal paths this route can reach -- the
+        # volatile-text predicate, the blocked-content screen and the row cap
+        # (its length cap cannot fire: LEARN_ADD_SCHEMA refused an over-cap field
+        # first) -- and all answer with the bare ``refused`` string, so the
+        # cause has to be re-derived here.
         # Re-running the predicates is exact rather than a guess: they are the same
         # pure-text calls the store made, and the listing's ``_safe_lesson`` re-derives
         # the first the same way for its own surface. Reporting every refusal as
@@ -775,6 +780,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         winner_repo_scope = None
         # JSONL rows have no semantic key to open.
         saved_key = None
+        matched_key = None
     # Refreshed unconditionally, and deliberately so. Gating the push on the
     # write having landed would be wrong: a DECLINING
     # outcome can still have mutated the store. ``write_lesson``'s second pass
@@ -813,7 +819,32 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             logger.debug("memory change announcement failed", exc_info=True)
     # One chat row per write that changed the store; the recorder drops every
     # other outcome, and a caller with no chat of its own draws nothing.
-    await _surface_lesson_saved(request, state, sk, rule, outcome, saved_key, store=_lesson_silo)
+    # ``pin_follows`` is sent by ``pinned_memory``'s remember_and_pin, whose pin then
+    # draws the one row for the action. Only a new lesson with a key leaves its row to
+    # the pin: with no key nothing is pinned, and a lesson merged into a stored one may
+    # already be pinned, so those keep their own row. Outside LEARN_ADD_SCHEMA, so
+    # learn_add cannot send it, and it only ever removes a display row.
+    pin_draws_row = (
+        body.get("pin_follows") is True and bool(saved_key) and str(outcome) == "inserted"
+    )
+    # A lesson a person taught is pinned to their chat; that pin draws the one row.
+    from kiro_crew.dashboard.handlers.cron_lesson_autopin import maybe_pin
+
+    # An exact repeat is not ``stored`` as submitted, but the row that already holds
+    # it says what the person taught, so it is the one pinned.
+    auto_pin = await maybe_pin(
+        request,
+        state,
+        sk,
+        body,
+        stored=stored or bool(matched_key),
+        key=saved_key or matched_key,
+        vectors=vs if saved_key or matched_key else None,
+    )
+    if not pin_draws_row and auto_pin != "pinned":
+        await _surface_lesson_saved(
+            request, state, sk, rule, outcome, saved_key, store=_lesson_silo
+        )
     # ``ok`` answers the question the caller actually asked -- is the lesson I
     # submitted in the store -- so it stays true for a no-op re-submit (it is stored,
     # there was simply nothing to write) and turns false when a dedup rule or
@@ -832,6 +863,12 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "reason": reason,
         "superseded": superseded,
     }
+    # The row the lesson landed on, or the one holding an exact repeat, for pinned memory.
+    if stored and (saved_key or matched_key):
+        response["key"] = saved_key or matched_key
+    # What the auto-pin of a lesson a person taught did; absent when none was asked.
+    if auto_pin:
+        response["pin"] = auto_pin
     # ``winner`` is additive too, and sent only on the outcome that has one: the
     # stored lesson a ``deduped`` write lost to, with that row's own scope.
     if winner:
@@ -871,6 +908,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         sk,
         "lessons.delete",
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -1098,7 +1136,11 @@ async def api_lessons_update(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
-        state, sk, "lessons.update", blocks_persisted_mode=is_incognito_transcript
+        state,
+        sk,
+        "lessons.update",
+        blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -1217,6 +1259,97 @@ async def api_lessons_update(request: web.Request) -> web.Response:
         applies=cleaned["applies"],
     )
     if outcome == "updated":
+        state.push_refresh("lessons")
+        if not _lesson_silo:
+            emit_lessons_changed(LESSON_UPDATED, LESSON_SOURCE_USER)
+    return web.json_response({"ok": outcome in ("updated", "unchanged"), "outcome": outcome})
+
+
+async def api_lessons_trigger(request: web.Request) -> web.Response:
+    """PUT /api/lessons/trigger — set or clear one lesson's trigger in place.
+
+    Body: ``{"rule", "repo_scope"?, "trigger": {...} | null}``. Gated like PATCH.
+    A trigger only shows its lesson at a matching call; it never refuses one.
+    """
+    from kiro_crew.lesson_triggers import TriggerError, parse_trigger
+
+    denied = await require_owner_for_dashboard_caller(request, "lessons.trigger")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    sk = request.headers.get("X-Session-Key", "")
+    refusal = await _recognize_session(
+        state, sk, "lessons.trigger", blocks_persisted_mode=is_incognito_transcript
+    )
+    if refusal is not None:
+        return refusal
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    writes_off = memory_writes_off_key(cfg.memory)
+    if _is_restricted_session(state, request) or writes_off is not None:
+        code = "restricted_session" if writes_off is None else "writes_disabled"
+        _sel().log_api_access(
+            caller=sk,
+            operation="lessons.trigger",
+            outcome="denied",
+            source="dashboard",
+            resources=code,
+        )
+        return web.json_response(
+            {"error": "Memory writes are not allowed.", "code": code}, status=403
+        )
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    rule = body.get("rule")
+    if not isinstance(rule, str) or not rule.strip():
+        return web.json_response(
+            {"error": "rule is required", "code": "validation_error"}, status=400
+        )
+    repo_scope = body.get("repo_scope")
+    if repo_scope is not None and not isinstance(repo_scope, str):
+        return web.json_response(
+            {"error": "repo_scope must be a string", "code": "validation_error"}, status=400
+        )
+    raw_trigger = body.get("trigger")
+    trigger_value: dict[str, str] | None = None
+    if raw_trigger is not None:
+        try:
+            parsed = parse_trigger(raw_trigger)
+        except TriggerError as exc:
+            return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
+        trigger_value = parsed.to_value()
+    _lesson_silo, refusal = await resolve_lesson_memory_store(request, state, "lessons.trigger")
+    if refusal is not None:
+        return refusal
+    from kiro_crew.memory_provider.chokepoints import session_route
+
+    memory_route = await asyncio.to_thread(session_route, _lesson_silo, sk or None)
+    if memory_route.replaces:
+        return web.json_response({"ok": False, "outcome": "unsupported"})
+    memory_refusal = await _prepare_member_lesson_store(_lesson_silo)
+    if memory_refusal is not None:
+        return memory_refusal
+    _lesson_mem = (
+        await asyncio.to_thread(ContextBuilder.get_memory_for, memory_store=_lesson_silo)
+        if _lesson_silo
+        else _get_memory(state)
+    )
+    vs = _lesson_mem.vector_store
+    if vs is None or (
+        vs.algorithm_version != "v2" and not await asyncio.to_thread(vs.has_any_decodable_lesson)
+    ):
+        return web.json_response({"ok": False, "outcome": "unsupported"})
+    try:
+        outcome = await asyncio.to_thread(
+            vs.update_lesson_trigger, rule, repo_scope, trigger=trigger_value
+        )
+    except ValueError as exc:
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
+    if outcome == "updated":
+        from kiro_crew import lesson_triggers_runtime
+
+        lesson_triggers_runtime.invalidate(vs)
         state.push_refresh("lessons")
         if not _lesson_silo:
             emit_lessons_changed(LESSON_UPDATED, LESSON_SOURCE_USER)
@@ -1379,6 +1512,7 @@ async def api_lessons(request: web.Request) -> web.Response:
         tier: tuple[str, str | None] | None = None,
         applies: object = None,
         source: object = None,
+        key: object = None,
     ) -> dict:
         """One sanitization chokepoint for every branch of this endpoint.
 
@@ -1438,6 +1572,10 @@ async def api_lessons(request: web.Request) -> web.Response:
             result["applies"] = authored_applies
         if isinstance(source, str) and source.strip():
             result["source"] = _redact_memory_field(source.strip())[:64]
+        # A vector row's memory key (``lesson.<hash>``): how a memory.send card
+        # names the lesson. A JSONL row has none.
+        if isinstance(key, str) and key:
+            result["key"] = key
         if contains_volatile_lesson_fact(rule, negative):
             result["withheld_reason"] = "volatile_session_fact"
         return result
@@ -1477,12 +1615,13 @@ async def api_lessons(request: web.Request) -> web.Response:
     vs = _lesson_mem.vector_store
     # Bounded in SQL rather than sliced afterwards. ``get_lessons()`` orders
     # ``updated_at DESC``, so the tail-slice idiom the JSONL branch below uses --
-    # correct there, because ``load_all()`` returns file append order -- selected
-    # the OLDEST rows here and hid every recent lesson: a lesson saved through
-    # ``learn_add`` was absent from the very next ``learn_list``, which reads as a
-    # silently failed write. Passing the window to the store keeps the ordering
-    # and the bound in one place and stops the read from materializing every
-    # lesson row (embedding blobs included) to discard all but one page.
+    # correct there, because ``load_all()`` returns file append order -- would
+    # select the OLDEST rows here and hide every recent lesson: a lesson saved
+    # through ``learn_add`` would be absent from the very next ``learn_list``,
+    # which reads as a silently failed write. Passing the window to the store
+    # keeps the ordering and the bound in one place and keeps the read from
+    # materializing every lesson row (embedding blobs included) to discard all
+    # but one page.
     vs_lessons: list[dict] = await asyncio.to_thread(vs.get_lessons, limit, offset) if vs else []
     # ``count_lessons()`` is the raw row count; it sizes ``total`` and nothing
     # else. The tier fallback below is keyed on the vector POPULATION, not on
@@ -1531,6 +1670,7 @@ async def api_lessons(request: web.Request) -> web.Response:
                 raw_scope,
                 applies=raw_applies,
                 source=e.get("source"),
+                key=e.get("key"),
             )
         )
     # The population is measured by the rows THIS list renders: everything
@@ -1630,6 +1770,12 @@ async def api_lessons(request: web.Request) -> web.Response:
 guard_owner_surface_routes(
     globals(),
     member_scoped=frozenset(
-        {"api_lessons", "api_lessons_create", "api_lessons_delete", "api_lessons_update"}
+        {
+            "api_lessons",
+            "api_lessons_create",
+            "api_lessons_delete",
+            "api_lessons_update",
+            "api_lessons_trigger",
+        }
     ),
 )

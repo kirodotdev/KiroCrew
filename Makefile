@@ -107,7 +107,13 @@ backend:
 	$(TIGHT_UMASK) && KIROCREW_SKIP_FRONTEND=1 $(PIP) install --prefer-binary -e ".[dev]"
 	# CI parity: also install the PEP 735 dev dependency-group (pins
 	# jsonschema so the config-validation guard tests actually run).
-	$(TIGHT_UMASK) && $(PIP) install --group dev
+	# `dev-base` always; the rest of `dev` (usearch) only from prebuilt wheels.
+	# Hosts below manylinux_2_28 (Amazon Linux 2, glibc 2.26) have none, and on
+	# x86_64 the numkong sdist does not build with the GCC those hosts offer.
+	# Without it the memory index tests skip; Crew itself does not need it.
+	$(TIGHT_UMASK) && $(PIP) install --group dev-base
+	$(TIGHT_UMASK) && { $(PIP) install --only-binary :all: --group dev || \
+	  echo "  → could not install the rest of the dev group from prebuilt wheels (see pip's error above); memory index tests will skip"; }
 	bash packaging/resign-macos-libs.sh $(VENV)/bin/python
 
 test: build

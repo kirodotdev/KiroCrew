@@ -16,6 +16,7 @@ from kiro_crew.dashboard import transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
+from kiro_crew.dashboard.chat_fork_pins import carry_pins
 from kiro_crew.dashboard.chat_persistence import (
     DeleteWitness,
     _coerce_requested_mode,
@@ -45,6 +46,10 @@ from kiro_crew.dashboard.slot_buffers import (
     bounded_transcript_created_at,
 )
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
+from kiro_crew.dashboard.slot_persistence.metadata_values import (
+    fork_direction,
+    fork_point_text,
+)
 from kiro_crew.dashboard.state import (
     _MAX_SLOT_MESSAGES,
     _TRANSIENT_ROLES,
@@ -63,6 +68,7 @@ from kiro_crew.dashboard.transcript_snapshot import (
 )
 from kiro_crew.history import carry_provenance
 from kiro_crew.history_projection import drop_persisted_tail_prefix as _drop_persisted_tail_prefix
+from kiro_crew.preview_text import hidden_invisible_assistant_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -248,9 +254,13 @@ async def _withdraw_fork_child(
     pushed too, or other sidebars keep the row until the next frame. Never
     raises, so the caller's response and audit always run.
     """
+    from kiro_crew.members import note_session_backend_pick
+
     child_key = effective_session_key(new_slot)
     state._slots.pop(new_slot.key, None)
     state._restricted_keys.discard(child_key)
+    # The harness pick the shape published for the child goes with it.
+    note_session_backend_pick(new_slot.key, "")
     if announced:
         state.push_slots_update()
     try:
@@ -705,6 +715,7 @@ def _shape_fork_child(
     folders: list[dict[str, Any]],
     folder_principal: str,
     promote: bool = False,
+    fork_point_row: dict,
 ) -> None:
     """Copy onto the just-minted *new_slot* what it inherits from its parent *slot*.
 
@@ -716,17 +727,39 @@ def _shape_fork_child(
     push-suspended window that began at the mint, so the child's first
     ``slots`` frame already shows the folder, tags, color and fork title set here.
     ``promote`` titles the child as a kept copy ("Keep this chat") instead
-    of a fork.
+    of a fork, and records no fork point: a kept copy is not a branch.
+    *fork_point_row* is the parent row the cut sits after; its ``meta.mid`` and
+    ``ts`` are what the parent's transcript finds the fork point by.
     """
     forked_from = effective_session_key(slot)
     if len(forked_from) <= MAX_FORK_PARENT_KEY_CHARS:
         new_slot.forked_from = forked_from
         new_slot.forked_from_created_at = bounded_transcript_created_at(slot._disk_meta_created_at)
+        # Recorded only beside a recorded parent link: a fork whose parent key is
+        # over the cap names no parent whose transcript could draw the marker.
+        # Bounded here as well as on read: the parent's rows come from a transcript
+        # agent tools can write, and a value the restore would drop must not be
+        # projected live first.
+        if not promote:
+            meta = fork_point_row.get("meta")
+            new_slot.fork_point_mid = fork_point_text(
+                meta.get("mid") if isinstance(meta, dict) else None
+            )
+            new_slot.fork_point_ts = fork_point_text(fork_point_row.get("ts"))
+            new_slot.fork_direction = fork_direction(direction)
     # Keep the namespace that made the parent's alias-or-template decision. The
     # execution carrier alone cannot preserve it: a template-stamped alias and
     # an alias mistakenly stored as a template id share one carrier shape on
     # disk. Saving the stamp on the child lets a later read tell them apart.
     new_slot.agent_kind = str(getattr(slot, "agent_kind", "") or "")
+    # The harness the parent was created on goes with the agent, model and effort
+    # that were judged against it: stored and published as ``session_create`` does,
+    # so the child's first allocation and its birth save carry it.
+    if slot.backend:
+        from kiro_crew.members import note_session_backend_pick
+
+        new_slot.backend = slot.backend
+        note_session_backend_pick(new_slot.key, slot.backend)
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an
@@ -1306,6 +1339,15 @@ async def fork_slot(
                 status=400,
             )
 
+    # Explicit cuts keep the selected row. A whole-transcript cut takes the
+    # last row the chat draws, while the copy keeps every row, including
+    # replies the chat draws as nothing.
+    fork_point_row = visible[at_index] if at_index is not None else visible[-1]
+    if at_index is None:
+        for row in reversed(visible):
+            if not hidden_invisible_assistant_row(row):
+                fork_point_row = row
+                break
     head_messages: list[dict] = []
     if direction == _FORK_DIRECTION_TAIL:
         if at_index is None:
@@ -1462,6 +1504,7 @@ async def fork_slot(
                 folders=_safe_folder_tree(state._folders),
                 folder_principal=folder_principal,
                 promote=_promote_from_ephemeral,
+                fork_point_row=fork_point_row,
             )
             if to_template:  # The parent's namespace and app binding go with its agent.
                 new_slot.agent_kind, new_slot.app_agent_owner = "template", ""
@@ -1538,6 +1581,9 @@ async def fork_slot(
         # 2.9 s fork for a 25 MB parent.
         await save_slot_off_loop(state, new_slot, verdict_source=slot_history_key(slot))
         new_slot._resumed_count = len(new_slot.messages)
+        await asyncio.to_thread(
+            carry_pins, state.conversation_log, slot_history_key(slot), slot_history_key(new_slot)
+        )
     except Exception:
         # The child's row was announced when the mint block exited. A partial
         # save can leave message rows, and the withdrawal keeps such a record.

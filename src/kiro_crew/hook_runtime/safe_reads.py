@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         bounded_read,
         caller_canonicalised,
         canonical_path_refusal,
+        gate_expands_spelling,
         is_sensitive_canonical_path,
         is_sensitive_path,
         is_unc_shape,
@@ -392,8 +393,31 @@ def safe_file_identity(
             os.close(fd)
 
 
+def _identity_gate_path(raw: str, canonical_gate: bool) -> str | None:
+    """:func:`validate_file_path` for the two inode-identity helpers below.
+
+    With *canonical_gate*, the canonical gate's verdict stands only for a path that is
+    its own strict realpath and not a spelling the gate expands. A strict resolution
+    that did not complete leaves a non-strict result that can still hold a link, an
+    expansion names another path, and these helpers have no opened-descriptor check to
+    catch either, so such a path is judged again by the bounded gate.
+    """
+    if not canonical_gate:
+        return validate_file_path(raw)
+    path = validate_file_path(raw, canonical_gate=True)
+    if path is None:
+        return None
+    if not gate_expands_spelling(path):
+        try:
+            if os.path.realpath(path, strict=True) == path:
+                return path
+        except OSError:
+            pass
+    return validate_file_path(raw)
+
+
 def safe_read_file_bytes_with_identity(
-    raw: str, allowed_identities: set[tuple[int, int]]
+    raw: str, allowed_identities: set[tuple[int, int]], *, canonical_gate: bool = False
 ) -> bytes | None:
     """Read file bytes, authorizing the OPENED descriptor by inode identity.
 
@@ -414,8 +438,13 @@ def safe_read_file_bytes_with_identity(
     (reported as ``ELOOP``), and :class:`FileTooLargeError` when the file
     exceeds ``MAX_FILE_BYTES``. Returns ``None`` when the path is rejected by
     :func:`validate_file_path` or is otherwise unreadable.
+
+    *canonical_gate* judges the realpath :func:`validate_file_path` computes with
+    :func:`security.is_sensitive_canonical_path`, inline off the event loop, when that
+    realpath is its own strict resolution and not a spelling the gate expands
+    (:func:`_identity_gate_path`). Its caller is the dashboard's chat-document save.
     """
-    path = validate_file_path(raw)
+    path = _identity_gate_path(raw, canonical_gate)
     if path is None:
         return None
 
@@ -438,7 +467,7 @@ def safe_read_file_bytes_with_identity(
         os.close(fd)
 
 
-def stat_identity(raw: str) -> tuple[int, int] | None:
+def stat_identity(raw: str, *, canonical_gate: bool = False) -> tuple[int, int] | None:
     """Return ``(st_dev, st_ino)`` of a file through the sensitive-path gate.
 
     Metadata-only companion to :func:`safe_read_file_bytes_with_identity` for
@@ -449,8 +478,9 @@ def stat_identity(raw: str) -> tuple[int, int] | None:
     LLM-path filesystem access funnelled through this centralized chokepoint.
 
     Returns ``(dev, ino)`` or ``None`` if the path is rejected or unstattable.
+    *canonical_gate* is as for :func:`safe_read_file_bytes_with_identity`.
     """
-    path = validate_file_path(raw)
+    path = _identity_gate_path(raw, canonical_gate)
     if path is None:
         return None
     try:
@@ -630,9 +660,13 @@ def safe_read_file_bytes_nolink(
 
 
 def safe_read_prefix(
-    raw: str, n: int, *, refuse: Callable[[str], bool] | None = None
+    raw: str,
+    n: int,
+    *,
+    refuse: Callable[[str], bool] | None = None,
+    canonical_gate: bool = False,
 ) -> bytes | None:
-    """Read the first *n* bytes of a file through is_sensitive_path enforcement.
+    """Read the first *n* bytes of a file through the sensitive-path gate.
 
     Like :func:`safe_read_file_bytes` but reads only a bounded prefix, for
     magic-byte / format sniffing of large binaries that exceed
@@ -648,11 +682,19 @@ def safe_read_prefix(
     open, so a caller's own fence judges the file actually read, never an
     earlier resolution a link swap could have moved.
 
+    *canonical_gate* judges the realpath this function computes and the opened
+    descriptor's kernel path with :func:`security.is_sensitive_canonical_path`,
+    as :func:`safe_read_file_bytes_nolink` does.
+
     Returns up to *n* bytes, or None if the path is rejected or unreadable.
     """
     if n <= 0:
         return b""
-    path = validate_file_path(raw)
+    # As in validate_file_path, the keyword is passed only when set.
+    if canonical_gate:
+        path = validate_file_path(raw, canonical_gate=True)
+    else:
+        path = validate_file_path(raw)
     if path is None:
         return None
     try:
@@ -660,7 +702,11 @@ def safe_read_prefix(
     except OSError:
         return None
     try:
-        if not _opened_file_matches_validated_path(fd, path):
+        if canonical_gate:
+            matched = _opened_file_matches_validated_path(fd, path, canonical_gate=True)
+        else:
+            matched = _opened_file_matches_validated_path(fd, path)
+        if not matched:
             return None
         if refuse is not None:
             opened = _fd_real_path(fd)

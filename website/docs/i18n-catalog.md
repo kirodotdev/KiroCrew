@@ -254,6 +254,10 @@ If a value's part of speech is not obvious from the key, **put it in the key**.
 
 ## No reassurance lines
 
+This is one case of the wider rule in
+[frontend-conventions § UI copy](frontend-conventions.md#ui-copy-show-dont-describe),
+which also caps an English value at 40 words.
+
 **Every line must tell the reader something the control, title or state does
 not.** A sentence like "Nothing is sent until you press send", "Nothing changes
 until you install" or "Nothing is created until you confirm" fails that test: the
@@ -266,6 +270,38 @@ billing until you delete it in AWS").
 "nothing … until you" (or "none of them … until you") inside one clause. When you
 remove such a sentence, remove the matching sentence in every locale too; never
 write new translated text for it.
+
+## Error lines say what to do
+
+A person who sees an error is already annoyed, and every extra word they must
+read tires them more. An error line is short, to the point, and tells them what
+to do.
+
+**An error or failure line opens with what the reader does next**, in one
+sentence: "Turn on MCP sign-in by Kiro Crew, then press Connect again." Name a
+cause only when the reader cannot see it and needs it to choose what to do.
+
+- Do not restate what the screen already shows: nothing opened, the action
+  failed, it is not connected.
+- No "X, so Y": a cause clause, then ", so" and a result. "Gmail did not ask for
+  a sign-in, so nothing was connected." is the shape to avoid.
+- No prefix that carries nothing ("Action failed:", "Error:") in front of a line
+  that already says what to do.
+- Never raw codes, exception text, or a bare "Something went wrong".
+- A state the person fixes by turning something on (a setting that is off, a
+  step not done yet) is not a failure and does not show as a red error
+  ([rfc-error-notice-impact](../../docs/request-for-change/rfc-error-notice-impact.md),
+  see its Non-goals on states that did not fail). Where the page can know it before the press, offer the action
+  before the person fails, not after.
+
+When the reader can do nothing, one plain sentence says so; do not invent an
+action.
+
+`src/i18n/noSoErrorCopy.test.ts` fails on an English error or failure string (a
+key naming an error, a failure or something unavailable) with ", so" after a
+clause. The strings that had the shape when the test landed are listed in
+`src/i18n/noSoErrorCopy.baseline.json`; that list may only shrink. When you
+rewrite one, delete its key from the list.
 
 ## Destructive-confirm operands must be quoted
 
@@ -584,6 +620,30 @@ is kilobytes and not "knowledge base", that `K` is a keyboard key you must leave
 alone, and that `Run` is the verb. If a short or ambiguous string has no entry, add
 one to `en.context.json` rather than guessing twice. `split` warns and emits no
 context files when the sidecar is missing.
+
+The sidecar's `entries` stay in key order: add a new entry where its key sorts,
+never at the end. Each addition then changes its own lines, so two branches that
+each add one merge without a conflict unless their keys sort next to each other.
+`npm run i18n:context:sort` puts the entries in order, and `contextSidecar.test.ts`
+fails on an entry out of order.
+
+A branch that appended its entries at the end conflicts with the key order once.
+Take main's side of the file and replay the branch's own entry changes onto it.
+During `git rebase origin/main`, from the repository root:
+
+```bash
+git checkout --ours website/src/i18n/en.context.json &&
+  npm --prefix website run i18n:context:sort -- --replay REBASE_HEAD &&
+  git add website/src/i18n/en.context.json
+```
+
+During a merge of main, main's side is `--theirs`, and the replay takes the
+branch's range: `--replay "$(git merge-base HEAD MERGE_HEAD)..HEAD"`.
+
+If main changed an entry, or the `_comment`, that the branch also changed, to
+something else, the replay keeps main's value for it, names each such key with
+both values and exits 1, so the `git add` does not run and the file stays
+unmerged. Set each one to the value it should have, then add the file.
 
 **Reassemble with `node scripts/i18n-translate.mjs merge <baseDir>`, never with
 `i18n-shard.mjs join`.** `join` rewrites the catalog from shards keyed off the

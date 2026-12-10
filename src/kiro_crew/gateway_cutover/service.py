@@ -181,10 +181,9 @@ _GATEWAY_START_ID_INFLIGHT: asyncio.Task[str | None] | None = None
 # ``kirocrew service install`` write; ``kirocrew-gateway.service`` is a name a
 # host can give its unit by hand. See :func:`_live_gateway_unit`.
 _LIVE_GATEWAY_UNITS = ("kirocrew.service", "kirocrew-gateway.service")
-# The launchd counterpart of the live systemd unit. Same agent
-# `kirocrew service install` writes (kiro_crew.service.common.LAUNCHD_LABEL);
-# duplicated as a literal rather than imported so this module keeps importing
-# cleanly on hosts where the service package's optional deps are unavailable.
+# The launchd counterpart of the live systemd unit: the agent
+# `kirocrew service install` writes, the same label as
+# kiro_crew.service.common.LAUNCHD_LABEL.
 _LIVE_GATEWAY_LABEL = "dev.kirocrew.gateway"
 
 
@@ -586,11 +585,12 @@ def _foreground_eligible(status: str) -> bool:
 
 # --- make-live: switch the live gateway to another worktree ---
 #
-# A restart only bounces the live unit in place — the shipped unit
-# file hardcodes WorkingDirectory/ExecStart/PATH, so there is no way to point
-# the live gateway at a DIFFERENT worktree. Make-live closes that gap with a
-# systemd drop-in that OVERRIDES those three fields (the main unit file is
-# never edited), then a detached restart applies it.
+# The live-target pointer is what moves the gateway: at startup a gateway that
+# is not running the checkout it names execs into it. On a host whose --user unit
+# this process can drive, the cutover also writes a systemd drop-in that OVERRIDES
+# the unit's WorkingDirectory/ExecStart/PATH (the main unit file is never edited),
+# so the definition names the same checkout as the pointer, then a detached
+# restart applies both.
 
 
 def _in_pod() -> bool | None:
@@ -641,8 +641,8 @@ _UnsafeUnitValue = backends._UnsafeTargetValue
 # value: NUL/newline split or truncate the unit; a tab is ambiguous whitespace.
 _SD_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 # A value needs double-quoting only when it carries whitespace or a systemd
-# command-line / assignment metacharacter. A plain path is emitted verbatim so
-# ordinary worktrees render byte-for-byte identically to before this guard.
+# command-line / assignment metacharacter. A plain path is left unquoted, so an
+# ordinary worktree's directives carry no quoting.
 _SD_NEEDS_QUOTE_RE = re.compile(r"""[\s"'\\$;`]""")
 
 

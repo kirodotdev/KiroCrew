@@ -317,6 +317,8 @@ export function useRelayViewerCrews(enabled = true): {
   /** The loaded list left Crews out only because `tunnel.relay_viewer_relay_domain`
    *  does not match their addresses, so that setting is wrong for this relay. */
   offDomain: boolean
+  /** An enabled first read has not answered yet: no list, no failure, no refusal. */
+  pending: boolean
   /** The switcher opened: the person is looking, so read the list again unless a read
    *  answered under OPEN_FRESH_MS ago, and keep the pace quick for a while. */
   refreshOnOpen: () => void
@@ -370,11 +372,12 @@ export function useRelayViewerCrews(enabled = true): {
   const rereadingAfterFailure = !q.data && !q.error && q.errorUpdatedAt > 0 && pace.lastReadFailed
   // A failed read keeps the list it had, unless it was a refusal or the route is off.
   if (isOffError(q.error) || isRefusal(q.error) || (!q.data && !q.error && !rereadingAfterFailure)) {
-    return { hidden: true, crews: [], account: null, failed: false, offDomain: false, refreshOnOpen }
+    const pending = enabled && !q.data && !q.error && q.errorUpdatedAt === 0
+    return { hidden: true, crews: [], account: null, failed: false, offDomain: false, pending, refreshOnOpen }
   }
   const offDomain = typeof q.data?.offDomain === 'number' && q.data.offDomain > 0
   return {
     hidden: false, crews: q.data?.crews ?? [], account: q.data?.account ?? null,
-    failed: !!q.error || rereadingAfterFailure, offDomain, refreshOnOpen,
+    failed: !!q.error || rereadingAfterFailure, offDomain, pending: false, refreshOnOpen,
   }
 }

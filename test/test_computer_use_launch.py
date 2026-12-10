@@ -1275,8 +1275,8 @@ class TestMacOSBundleVerification:
         independently. These directory tests use a synthetic ``/Applications/Foo.app`` —
         deliberately, since a real bundle's parent is not assertable — and both replace
         probes fail CLOSED on a path that does not exist, which is correct behaviour and
-        would mask every directory answer. Their own coverage is the ``_REPLACEABLE`` tests,
-        which build a real bundle and inject ownership.
+        would mask every directory answer. Their own coverage is the tests named
+        ``*replaceable*``, which build a real bundle and inject ownership.
         """
         from kiro_crew.computer_use import launch_macos
 

@@ -12,6 +12,7 @@ import React, { createContext, useSyncExternalStore, useContext, memo, useEffect
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
+import { propsEqualExceptRoster } from '../utils/sessionRoster'
 import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
@@ -28,6 +29,8 @@ import type { Element as HastElement } from 'hast'
 import '../utils/hljs'
 import { useBlockAssembler, maskInlineCode } from '../hooks/useBlockAssembler'
 import SegmentedControl from './SegmentedControl'
+import GoLink from '../guide/GoLink'
+import { isGuideLinkHref } from '../guide/guideLinkHref'
 import { urlTransform, ALLOWED_PROTOCOLS } from '../utils/urlTransform'
 import { isDesktopAppPane } from '../lib/hostRelay'
 import { safeHttpUrl } from '../lib/safeUrl'
@@ -157,7 +160,20 @@ function labelIsSourceUrl(label: string, source: PullRequestLink, jiraHosts: rea
   return parseSourceLinkUrl(candidate, [], jiraHosts)?.url === source.url
 }
 
-function MdAnchor({ node, href, children, [SESSION_REF_TRAILING]: trailing }: MdAnchorProps) {
+/** A guide link (`/go/setting/<id>`, `/go/place/<id>`) is claimed before any
+ *  other reading of the href: never probed as a file, never unfurled, and its
+ *  press starts the guide (`GoLink`). A `LinkOverrideCtx` claim still wins. */
+function MdAnchor(props: MdAnchorProps) {
+  const override = useContext(LinkOverrideCtx)
+  const { href, children } = props
+  const claimed = href && override ? override({ href, children }) : null
+  // `InsideLinkCtx`: a code span in the label renders as text, so the press
+  // reaches the link instead of copying the label.
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
+  return <MdAnchorBody {...props} />
+}
+
+function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }: MdAnchorProps) {
   const override = useContext(LinkOverrideCtx)
   const probeEnabled = useContext(PathProbeCtx)
   const actions = useContext(PathActionCtx)
@@ -1686,4 +1702,6 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
       </PathActionCtx.Provider>
     </div>
   )
-})
+// A sidebar change rebuilds the roster; only a renderer whose text names a
+// changed session has anything new to draw.
+}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content]))

@@ -50,6 +50,7 @@ from kiro_crew.providers.mirrors.codex import CodexMirror
 from kiro_crew.providers.mirrors.copilot import CopilotMirror
 from kiro_crew.providers.mirrors.deepseek import DeepSeekMirror
 from kiro_crew.providers.mirrors.goose import GooseMirror
+from kiro_crew.providers.mirrors.guarantee_spec import CLAIM_ROW_LIMITS
 from kiro_crew.providers.mirrors.mimocode import MimoCodeMirror
 from kiro_crew.providers.mirrors.opencode import OpenCodeMirror
 from kiro_crew.providers.mirrors.strands import StrandsMirror
@@ -361,7 +362,7 @@ PROJECTIONS: dict[str, McpProjection] = {
         "stdio flag, the same shape opencode advertises, and it "
         "is the same non-evidence: ACP's McpCapabilities schema has exactly two boolean "
         "fields and no stdio field, so a conforming agent cannot advertise stdio. Rather "
-        "than infer either way this was driven end to end against goose 1.50.1: the "
+        "than infer either way this was driven end to end against goose 1.61.1: the "
         "element acp.session_mcp.acp_server_element already emits is accepted, and the "
         "named stdio child is asked initialize, notifications/initialized, tools/list AND "
         "tools/call by goose itself, with the tool's own result arriving on "
@@ -444,6 +445,142 @@ PROJECTIONS: dict[str, McpProjection] = {
         per_tool_deny=PerToolDeny.SETTINGS_FILE,
     ),
 }
+
+
+class HarnessGuarantee(str, Enum):
+    """A property an app run may require of the harness it starts on.
+
+    Closed, like :class:`ProjectionKind`: a name an app sends that is not a member
+    is refused, never resolved to a near match. Design:
+    ``docs/request-for-change/rfc-app-run-tool-enforcement.md``.
+    """
+
+    #: FROZEN MEANING. The model is offered only tools in the harness's own
+    #: projection of the spec's `tools` list, and nothing outside Kiro Crew's
+    #: control (a user settings file, a plugin, a Powers pack) can add one.
+    #: A change to this meaning is a new member, never an edit to this one.
+    TOOLS_ALLOWLIST = "tools_allowlist"
+
+
+#: The KAS route through Kiro Crew's own engine bundle, and through kiro-cli's
+#: relay (``acp.kas_route.KasRoute.bundle``). Separate keys, because the two run
+#: different engine builds and only the bundle's version is known before spawn.
+ROUTE_BUNDLE = "bundle"
+ROUTE_RELAY = "relay"
+#: A harness Crew spawns one way only (Claude Code's adapter): the route
+#: ``required_harness.route_for`` reads off KAS.
+ROUTE_DEFAULT = ""
+
+
+@dataclass(frozen=True)
+class GuaranteeClaim:
+    """One harness route's declaration that it holds a :class:`HarnessGuarantee`.
+
+    A claim is evidence, not prose: it names the committed live captures it rests
+    on and the lowest engine version they passed on. ``test/test_harness_guarantees.py``
+    replays the captures and holds ``min_version`` to their headers, so a claim
+    cannot outlive its evidence.
+    """
+
+    guarantee: HarnessGuarantee
+    #: Lowest engine version a live capture passed on, as ``parse_kiro_cli_version``
+    #: reads it.
+    min_version: tuple[int, int, int]
+    #: Committed captures under ``test/fixtures/acp_frames/``, repo-relative to it.
+    fixtures: tuple[str, ...]
+    #: Exclusive ceiling, or ``None`` for none: a newer engine is trusted until it is
+    #: re-captured. Set where the owner, not Crew, moves the engine's version.
+    max_version: tuple[int, int, int] | None = None
+    #: Spec shapes this harness does not bound, by ``guarantee_spec.CLAIM_ROW_LIMITS``
+    #: id: a spec showing one leaves this harness out of the run's candidates.
+    refuses_rows: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.fixtures:
+            raise ValueError("a GuaranteeClaim must name the live captures it rests on")
+        if self.max_version is not None and self.max_version <= self.min_version:
+            raise ValueError("a GuaranteeClaim's ceiling must be above its floor")
+        known = {rule_id for rule_id, _ in CLAIM_ROW_LIMITS}
+        unknown = [r for r in self.refuses_rows if r not in known]
+        if unknown:
+            raise ValueError(f"refuses_rows names no CLAIM_ROW_LIMITS id: {unknown}")
+
+
+#: Keyed by (harness id, route). Empty is the default: a route nobody has captured
+#: holds nothing. The KAS bundle route and Claude Code are claimed. The KAS relay,
+#: kiro-cli, Pi and every other harness have no entry, each for the reason in the
+#: RFC's claims table. The order is the pick order when the owner's harness does
+#: not qualify.
+#:
+#: The PR that bumps ``acp.kas_pin.KAS_PIN_VERSION`` must re-run
+#: ``scripts/capture_tools_allowlist.py`` and update these fixtures: a test fails
+#: when a pin in ``KAS_PIN_MANIFESTS`` has no capture at or below it. The PR that
+#: moves ``CLAUDE_ACP_TESTED_RANGE`` must re-run
+#: ``scripts/capture_tools_allowlist_claude.py`` on the new adapter: a test holds the
+#: Claude claim's floor and ceiling to that range and the tested version to a capture.
+#:
+#: Only BOUNDED captures whose spec passes every ``spec_not_bounded`` rule back a
+#: claim. The others (wildcard, sub-agent, a chat key under the ``kas_subagents``
+#: preview, a Claude warm-pool child's envelope, a one-tool row on Claude Code) are
+#: why those rules, the sent-entry checks, the pool's ``bypass_required_run`` arm
+#: and the Claude claim's ``refuses_rows`` refuse.
+HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
+    (ACP_BACKEND_KAS, ROUTE_BUNDLE): (
+        GuaranteeClaim(
+            guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
+            min_version=(0, 66, 157),
+            fixtures=(
+                "kas/tools-allowlist-default-live.jsonl",
+                "kas/tools-allowlist-mcp-json-files-live.jsonl",
+                "kas/tools-allowlist-kas-subagents-run-live.jsonl",
+            ),
+        ),
+    ),
+    # The claude-agent-acp adapter's version. A required run runs the Claude Code
+    # build the adapter ships, never the owner's ``claude``, so this version fixes the
+    # engine's too (``acp.harness.claude.required_run_claude_code``). The owner
+    # installs the adapter, so the claim stops at the tested range's ceiling.
+    (ACP_BACKEND_CLAUDE, ROUTE_DEFAULT): (
+        GuaranteeClaim(
+            guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
+            min_version=(0, 113, 0),
+            max_version=(0, 114, 0),
+            fixtures=(
+                "claude/tools-allowlist-default-live.jsonl",
+                "claude/tools-allowlist-user-files-live.jsonl",
+                "claude/tools-allowlist-tool-search-reach-live.jsonl",
+                "claude/tools-allowlist-builtins-row-live.jsonl",
+            ),
+            # Claude Code mounts the whole server for an ``@server/<tool>`` row.
+            refuses_rows=("mcp_tool_row",),
+        ),
+    ),
+}
+
+
+def guarantee_claim(backend: str, route: str, guarantee: HarnessGuarantee) -> GuaranteeClaim | None:
+    """The claim (*backend*, *route*) makes for *guarantee*, or ``None`` when it makes none."""
+    for claim in HARNESS_GUARANTEES.get((backend, route), ()):
+        if claim.guarantee is guarantee:
+            return claim
+    return None
+
+
+def pick_required_backend(candidates: frozenset[str] | set[str], preferred: str) -> str | None:
+    """The harness a required run starts on, from *candidates* that already qualify.
+
+    *preferred* is ``agent.acp_backend`` after a Kiro CLI pick is moved onto KAS;
+    it wins when it is a candidate. Otherwise the first candidate in
+    :data:`HARNESS_GUARANTEES` order, the claim registry. ``None`` when there is
+    no candidate, which the caller refuses as ``no_enforcing_harness``. Pure: the
+    caller filters by governance, probe, claim and version first.
+    """
+    if preferred in candidates:
+        return preferred
+    for backend, _route in HARNESS_GUARANTEES:
+        if backend in candidates:
+            return backend
+    return None
 
 
 def projection_for(backend: str) -> McpProjection:

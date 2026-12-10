@@ -728,6 +728,26 @@ async def _handle_restart(
             await respond("♻️ Restarting gateway…")
         except Exception:
             logger.debug("Restart notification failed", exc_info=True)
+        # The exit below skips the gateway shutdown's app-update drain. An
+        # unattended app update between stopping its app and putting it back gets
+        # the same wait shutdown gives it, and the loop starts no other. One still
+        # applying at the deadline refuses the restart, and its hold goes back: the
+        # exit would end its copy with the old ``installed.json`` already moved aside.
+        # Only a loaded loop can be applying, hence ``sys.modules``.
+        import sys
+
+        app_updates = sys.modules.get("kiro_crew.apps.auto_update")
+        if app_updates is not None:
+            from kiro_crew.gateway_shutdown_budget import UPDATE_INSTALLER_STOP_SECS
+
+            if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
+                app_updates.release_restart_hold()
+                logger.info("Gateway restart refused: an app update is still applying")
+                try:
+                    await respond(f"⛔ {app_updates.RESTART_REFUSED_DETAIL}")
+                except Exception:
+                    logger.debug("Restart refusal notification failed", exc_info=True)
+                return
         try:
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator
@@ -953,5 +973,4 @@ async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
         _spawn(_respond(f"📨 Track request sent for #{channel_name or channel_id}."))
         return
 
-    # Unknown sub-command → help
     _spawn(_respond(_build_help_text(orch.slack_command)))

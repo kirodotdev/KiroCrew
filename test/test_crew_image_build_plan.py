@@ -24,8 +24,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/scripts/crew_image_build_plan.py"
+SCRIPT = ROOT / "src/kiro_crew/crew_image/scripts/crew_image_build_plan.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "crew-image-build.yml"
 
 #: Windows reports success from ``os.access(path, os.X_OK)`` for any file that
@@ -321,7 +323,7 @@ def test_the_real_tree_holds_recipes() -> None:
     """Guard the guard, against the real tree this time."""
     assert plan_mod.discover_recipes(ROOT), (
         f"no Dockerfile* under {plan_mod.RUNTIME_SUBPATH}; if the recipes moved, move "
-        "crew/scripts/crew_image_build_plan.py and crew-image-build.yml with them"
+        "crew_image/scripts/crew_image_build_plan.py and crew-image-build.yml with them"
     )
 
 
@@ -506,7 +508,7 @@ def test_the_paths_filter_stops_short_of_every_script() -> None:
         "scripts/check_comment_history.py",
         "scripts/build_something_else.sh",
         f"{plan_mod.CREW_SUBPATH}/scripts/build_something_else.sh",
-        f"{plan_mod.CREW_SUBPATH}/packaging/build.py",
+        "src/kiro_crew/crew_packaging/build.py",
     ):
         assert not _covered(unrelated, patterns), (
             f"crew-image-build.yml's paths filter matches {unrelated}, which this lane does "
@@ -678,7 +680,7 @@ def test_every_registry_this_lane_writes_to_is_loopback() -> None:
         "docker tag local-only:ci registry.example.com/kirocrew-crew-base:ci",
         "docker build -t registry.example.com/kirocrew-crew-base:ci .",
         "docker buildx build --push --tag registry.example.com/kirocrew-crew-base:ci .",
-        "./src/kiro_crew/apps/builtins/aws_control/crew/scripts/build_crew_base_image.sh --tag registry.example.com/base:ci",
+        "./src/kiro_crew/crew_image/scripts/build_crew_base_image.sh --tag registry.example.com/base:ci",
     ],
 )
 def test_an_off_machine_write_site_is_caught(site: str) -> None:
@@ -748,6 +750,7 @@ def test_the_plan_script_is_recorded_executable() -> None:
         capture_output=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     assert listed.strip(), "the plan script is not tracked, so git records no mode for it"
     mode = listed.split()[0]
@@ -767,7 +770,7 @@ def test_supervisor_tree_imports_without_kiro_crew(tmp_path: Path) -> None:
     ``site-packages`` (the editable install) to reproduce that. Imports inside a
     function are fine.
     """
-    runtime = ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/runtime"
+    runtime = ROOT / "src/kiro_crew/crew_image/runtime"
     probe = "import container.supervisor.bundle, container.supervisor.__main__"
 
     def caches() -> set[Path]:

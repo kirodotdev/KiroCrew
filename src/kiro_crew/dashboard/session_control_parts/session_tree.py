@@ -429,6 +429,7 @@ async def fork_session(
             getattr(live_caller, "_trust_reads", False)
         )
         child._trust = posture["trust"]
+        child._trust_owner_set = False
         child._trust_reads = posture["trust_reads"]
         # Marked inherited, so a later mode change on the caller reaches the fork
         # (``approval_inheritance``; that walk passes over a Bot's workers). A fork
@@ -614,7 +615,7 @@ def _replay_pending(state: "DashboardState", slot_key: str) -> bool | None:
 
     A slot with NO live session is one of those unknown answers, and asking for it
     explicitly is what makes the tri-state real.
-    ``SessionRegistry.provider_switch_replay_pending`` is ``bool(session is not None
+    ``SessionManager.provider_switch_replay_pending`` is ``bool(session is not None
     and session.provider_switch_replay)``, so a missing session and a live one that
     owes nothing both come back ``False`` -- and only ``False`` licenses the mapping.
     That collapse points at the very case the licence is least safe in: the mapping

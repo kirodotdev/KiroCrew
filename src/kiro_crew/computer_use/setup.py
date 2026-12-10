@@ -10,22 +10,29 @@ and never raising:
   document.
 
 Nothing here enables the feature. The keystone enable stays the existing
-owner-only write, and ``ready`` requires BOTH the keystone and a passed
-``verify`` against the binary that is installed now. ``verify`` is
+owner-only write. On the upstream driver ``ready`` requires BOTH the keystone
+and a passed ``verify`` against the binary that is installed now. ``verify`` is
 non-destructive: it lists windows, reads one accessibility tree, takes one
 capture inline and only measures it (no file is written), and confirms the
 runtime answers its health report. It never clicks or types.
+
+The native driver has no desktop check yet. Its ``ready`` means only that the
+keystone is on and the desktop session is supported; the macOS grants show on
+the Settings card. So its ``verify`` step is ``not_applicable`` in every
+outcome, its ``driver.healthy`` is false, and the ``verify`` and
+``restart_driver`` actions only return the document: they never build the
+supervisor or run a leftover upstream install.
 
 Progress (the last step, the last check's outcome) persists in
 ``<data-home>/computer-use/setup-state.json``; an install's failure or block is
 kept in memory for the gateway's life. Closing the dialog loses nothing.
 
 The upstream driver (Linux and Windows) walks ``install``, ``session``,
-``verify``, ``ready``; the native driver walks ``verify``, ``ready``. The
-upstream driver is not offered on macOS yet: choosing it there reports
-``unsupported``. The document carries no macOS grant readings: Settings shows
-the config route's out-of-process probe, so nothing here loads a macOS
-framework in the gateway.
+``verify``, ``ready``; the native driver walks ``ready`` alone, and a native
+failure marks ``ready`` failed. The upstream driver is not offered on macOS
+yet: choosing it there reports ``unsupported``. The document carries no macOS
+grant readings: Settings shows the config route's out-of-process probe, so
+nothing here loads a macOS framework in the gateway.
 """
 
 from __future__ import annotations
@@ -289,13 +296,14 @@ def build_status(
     kind = effective_driver(platform, choice)
     macos = platform == PLATFORM_MACOS
     sup = supervisor_status or {}
+    # The install, its check and its supervisor belong to the upstream driver: a
+    # leftover install says nothing about the native driver's health.
+    upstream_installed = kind == DRIVER_UPSTREAM and install_state.installed
     verified = (
-        _verified_for_current_install(progress, install_state) if install_state.installed else None
+        _verified_for_current_install(progress, install_state) if upstream_installed else None
     )
     healthy = bool(
-        install_state.installed
-        and verified
-        and sup.get("state") not in ("crash_loop", "unavailable")
+        upstream_installed and verified and sup.get("state") not in ("crash_loop", "unavailable")
     )
     doc: dict[str, Any] = {
         "state": NOT_CONFIGURED,
@@ -367,14 +375,18 @@ def build_status(
                 status_of[name] = STEP_DONE
         if not current and not failed and state == READY:
             for name in order:
-                status_of[name] = STEP_DONE
+                # A step that does not apply never ran, so it is never done.
+                if status_of[name] != STEP_NA:
+                    status_of[name] = STEP_DONE
         doc["steps"] = [_step(n, status_of[n]) for n in order]
         return doc
 
-    # The native driver has no install or driver-owned permission step here.
+    # The native driver has no install or driver-owned permission step here, and
+    # no desktop check yet: its verify step does not apply in any outcome, so a
+    # native failure is the ready step's.
     if kind == DRIVER_NATIVE:
         order = ["verify", "ready"]
-        status_of = {name: STEP_PENDING for name in order}
+        status_of = {"verify": STEP_NA, "ready": STEP_PENDING}
         if platform not in NATIVE_DRIVER_PLATFORMS:
             # No native driver exists here (Linux, or an OS we do not know): the
             # backend refuses every call, so setup must not report a working driver.
@@ -387,7 +399,7 @@ def build_status(
                 if platform == PLATFORM_LINUX
                 else "This operating system has no built-in driver."
             )
-            return finish(UNSUPPORTED, reason, failed="verify", problem=PROBLEM_NO_NATIVE_DRIVER)
+            return finish(UNSUPPORTED, reason, failed="ready", problem=PROBLEM_NO_NATIVE_DRIVER)
         doc["driver"]["installed"] = True
         if locked:
             return finish(DISABLED, "Computer use is turned off by your organization's policy.")
@@ -397,7 +409,7 @@ def build_status(
             return finish(
                 TEMPORARILY_UNAVAILABLE if unavailable else UNSUPPORTED,
                 session.limitations[0] if session.limitations else session.detail,
-                failed="verify",
+                failed="ready",
                 problem=PROBLEM_NO_DESKTOP_SESSION if unavailable else PROBLEM_UNSUPPORTED_SESSION,
             )
         if not keystone_enabled:
@@ -532,13 +544,17 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
 
         if sup_mod._shared is not None:
             sup_status = sup_mod._shared.status()
+        # Progress before disk: an install writes its record and only then clears
+        # ``running``, so a read in the other order can catch the old disk state
+        # with ``running`` already off and report a finished install as missing.
+        install_progress = install_mod.PROGRESS.snapshot()
         return build_status(
             platform=_platform(),
             choice=enable_state.driver_choice(keystone),
             keystone_enabled=enable_state.is_enabled(keystone),
             locked=enable_state.locked_by_policy(),
             install_state=install_mod.install_state(root),
-            install_progress=install_mod.PROGRESS.snapshot(),
+            install_progress=install_progress,
             session=session_mod.detect(),
             progress=load_progress(root),
             supervisor_status=sup_status,
@@ -768,7 +784,13 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
                     }
                     return doc
         elif action in ("verify", "restart_driver"):
-            if not install_mod.install_state(root).installed:
+            # Both act on the upstream driver only. On the native driver a
+            # leftover upstream install must never be started by a direct POST.
+            native = (
+                effective_driver(_platform(), enable_state.driver_choice(_keystone()))
+                == DRIVER_NATIVE
+            )
+            if native or not install_mod.install_state(root).installed:
                 return get_setup_status(root)
             if action == "restart_driver":
                 # The owner's explicit retry after a launch block: ``restart``

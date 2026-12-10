@@ -19,6 +19,8 @@ import pytest
 import yaml
 from git_maintenance_helpers import git_global_config_text
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -1050,4 +1052,5 @@ class UxEvidenceGateHarness:
             encoding="utf-8",
             cwd=repo,
             env=self._git_env(repo.parent),
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()

@@ -58,8 +58,8 @@ cannot see). Read within those limits, the test files that need a file's
 import-time code are all of them when it is preloaded, else those `files`
 links to it or to a file that imports it, through `import_edges` as many steps
 as it takes (a test file is linked to its own file), and every test file under
-the directory of a `conftest.py` met on the way. Nothing selects on these
-tables yet.
+the directory of a `conftest.py` met on the way. Only the rule for an added
+module (below) selects on these tables.
 
 The bundle (gzip JSON)
 ----------------------
@@ -97,12 +97,14 @@ before them: a part of the window would read as the whole of it.
 What the selector falls back on (prints nothing, exit 3)
 --------------------------------------------------------
 * a file added, deleted, renamed or copied: the set of files changes, which a
-  map of the old set cannot describe. Two exceptions: the docs and frontend
-  paths below, and an added test file, which is selected as an edited one is:
+  map of the old set cannot describe. Three exceptions: the docs and frontend
+  paths below; an added test file, which is selected as an edited one is:
   no unchanged file can import a file that did not exist, and the tests that
-  read the set of test files are the guard tier. An added source file or test
-  helper still falls back: tests reach a new module through import-time
-  wiring (a route table, a registry) that neither the map nor its name shows;
+  read the set of test files are the guard tier; and an added module under
+  `src/` (no test file, file of a test folder or conftest), for a diff
+  given as `--base` and `--head` and a map with `import_edges` and
+  `preloaded` ("An added module" below). An added test helper still falls
+  back;
 * any `conftest.py`: it reaches every test below it;
 * a non-`.py` file anywhere, or a `.py` file outside `src/` and `test/`
   (workflows, scripts, config, data): tests read those as data, and the plugin
@@ -119,9 +121,27 @@ What the selector falls back on (prints nothing, exit 3)
   and a working one look the same, so an empty one forfeits the reduction.
 
 Otherwise the selection is: every changed test file, every test file the map
-links to a changed file, the readers of every changed doc and frontend path,
-and the guard tier (tests that read the test tree as data), which is always
-added.
+links to a changed file, the test files that need an added module, the readers
+of every changed doc and frontend path, and the guard tier (tests that read the
+test tree as data), which is always added.
+
+An added module
+---------------
+The files that import an added module are taken from the diff: each added or
+modified `.py` file whose head text imports it anywhere, as `ast` reads the
+file (`import` or `from`, absolute or relative; importing a submodule imports
+its package). An importer that is itself an added module passes on its own
+importers. The test files that need the module's import-time code are those
+that need one of the other importers', read from `import_edges` as above.
+
+The map was recorded before the module existed, so it holds no edge to it: a
+test file that reaches the new module only through an unchanged file is left
+out, whatever way that file reaches it (for example a loader that finds it on
+disk or imports a built name, an import guarded by `except ImportError`, or an
+import of a submodule when the new module is the `__init__.py` of a folder that
+had none). The diff falls back when no module of it imports the new one; when
+a file on the way is preloaded, which every test file needs; and when a `.py`
+file of the diff cannot be read as UTF-8 or parsed.
 
 Function level
 --------------
@@ -181,7 +201,7 @@ NO_GUARD = "corpus_gates found no guard test"
 
 # Where pytest collects (setup.cfg `testpaths`). A changed test file outside
 # these is not a test pytest would run, so it falls back like any other file.
-TESTPATHS = ("test/", "src/kiro_crew/apps/builtins/")
+TESTPATHS = ("test/", "src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")
 
 # Shared with the recorder (`scripts/ci_test_file_map.py`), which names the same four.
 CORE_LIST = "scripts/ci_test_map_core.txt"
@@ -193,8 +213,9 @@ CORE_REACH = 0.5
 CACHES = frozenset({"cache", "lru_cache", "cached_property"})
 # The statuses a path with known readers may have: added, deleted, modified, renamed.
 COVERED_STATUSES = frozenset("ADMR")
-# The verdict's `covered` key for the test files a diff adds.
+# The verdict's `covered` keys for the test files and the modules a diff adds.
 ADDED_TEST = "added_test"
+ADDED_SOURCE = "added_source"
 
 
 Changes = list[tuple[str, list[str]]]
@@ -479,16 +500,143 @@ def added_tests(changes: Changes) -> dict[str, int]:
     return {ADDED_TEST: count} if count else {}
 
 
+def is_module(path: str) -> bool:
+    """Whether `path` is a `.py` file under `src/` that is no test file, conftest or file
+    of a test folder (`tests/`, `<name>_tests/`)."""
+    return (
+        path.startswith("src/")
+        and path.endswith(".py")
+        and "/tests/" not in path
+        and "_tests/" not in path
+        and path.rsplit("/", 1)[-1] != "conftest.py"
+        and not is_test_file(path)
+    )
+
+
+def is_added_source(status: str, paths: list[str]) -> bool:
+    """Whether a row adds a module under `src/` (`is_module`)."""
+    return status == "A" and bool(paths) and is_module(paths[-1])
+
+
+def added_sources(changes: Changes) -> dict[str, int]:
+    """The verdict's `covered` entry for the modules a diff adds; empty when it adds none."""
+    count = sum(1 for status, paths in changes if is_added_source(status, paths))
+    return {ADDED_SOURCE: count} if count else {}
+
+
+def module_name(path: str) -> str | None:
+    """`src/kiro_crew/a/b.py` -> `kiro_crew.a.b`; test helpers import bare."""
+    if not path.endswith(".py"):
+        return None
+    stem = path[: -len(".py")].removesuffix("/__init__")
+    for prefix in ("src/", "test/"):
+        stem = stem.removeprefix(prefix)
+    return stem.replace("/", ".")
+
+
+def imported_modules(path: str, text: str) -> set[str] | None:
+    """The absolute names of the modules the file `path` imports anywhere in `text`,
+    each name a `from` import takes counted as a submodule; None when it does not parse."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    package = (module_name(path) or "").split(".")
+    if not path.endswith("/__init__.py"):
+        package = package[:-1]
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level <= len(package):
+            anchor = package[: len(package) + 1 - node.level] if node.level else []
+            base = ".".join([*anchor, *([node.module] if node.module else [])])
+            names.add(base)
+            names.update(f"{base}.{alias.name}" for alias in node.names)
+    return names
+
+
+def _closure(start: Iterable[str], step: Callable[[str], Iterable[str]]) -> set[str]:
+    """`start` and every path `step` leads to from it, as many steps as it takes."""
+    seen, todo = set(start), list(start)
+    while todo:
+        for path in step(todo.pop()):
+            if path not in seen:
+                seen.add(path)
+                todo.append(path)
+    return seen
+
+
+def added_module_tests(
+    changes: Changes, test_map: Mapping[str, Any], read: Callable[[str], str | None]
+) -> dict[str, set[str] | str]:
+    """For each module the diff adds, the test files that need its import-time code, or
+    why the diff falls back for it ("An added module"); `read` gives a file's head text.
+    Empty when the map has no import record: an added module is then a changed file set."""
+    added = {p[-1]: module_name(p[-1]) for s, p in changes if is_added_source(s, p)}
+    if not added or not {"import_edges", "preloaded"} <= test_map.keys():
+        return {}
+    importers: dict[str, set[str]] = {path: set() for path in added}
+    for status, paths in changes:
+        path = paths[-1] if paths else ""
+        if status not in ("A", "M") or not path.endswith(".py"):
+            continue
+        text = read(path)
+        names = None if text is None else imported_modules(path, text)
+        if names is None:
+            return {module_path: f"{path} cannot be read or parsed" for module_path in added}
+        for module_path, module in added.items():
+            imports = any(n == module or n.startswith(f"{module}.") for n in names)
+            if imports and module_path != path:
+                importers[module_path].add(path)
+    importers_of: dict[str, set[str]] = {}
+    for importer, imported in test_map["import_edges"].items():
+        for path in imported:
+            importers_of.setdefault(path, set()).add(importer)
+    preloaded = set(test_map["preloaded"])
+    tests = sorted(test_map["tests"])
+    found: dict[str, set[str] | str] = {}
+    for path in added:
+        # An importer that is an added module passes on its own importers.
+        roots = _closure([path], lambda p: importers.get(p, ())) - added.keys()
+        seen = _closure(roots, lambda p: importers_of.get(p, ()))
+        if not any(is_module(p) for p in roots):
+            found[path] = "no module of the diff imports it"
+        elif seen & preloaded:
+            found[path] = "a file that imports it is preloaded, which every test file needs"
+        else:
+            reached = {tests[i] for p in seen for i in test_map["files"].get(p, ())}
+            reached.update(p for p in seen if is_test_file(p))
+            under = tuple(p.removesuffix("conftest.py") for p in seen if p.endswith("/conftest.py"))
+            found[path] = reached | {test for test in tests if test.startswith(under)}
+    return found
+
+
+def head_reader(root: Path, head: str) -> Callable[[str], str | None]:
+    """A file's text at commit `head`, None when it has none there or it is not UTF-8."""
+
+    def read(path: str) -> str | None:
+        try:
+            return _git(root, "show", f"{head}:{path}")
+        except (subprocess.CalledProcessError, ValueError):
+            return None
+
+    return read
+
+
 def select(
     changes: Changes,
     test_map: Mapping[str, Any],
     guard_tier: list[str],
     functions: Mapping[str, set[str] | None] | None = None,
     rule: DataRule | None = None,
+    added: Mapping[str, set[str] | str] | None = None,
 ) -> Selection:
     """Apply the fall-back rules in the module docstring to one diff; `functions`
-    is `changed_functions` of it, when the diff has a base and a head, and `rule`
-    names the readers of its docs and frontend paths."""
+    is `changed_functions` of it, when the diff has a base and a head, `rule`
+    names the readers of its docs and frontend paths, and `added` is
+    `added_module_tests` of it, when it has a head."""
+    placed = added or {}
     reasons: list[str] = []
     changes, covered = data_rows(changes, rule)
     data = [path for _status, paths in covered for path in paths]
@@ -499,6 +647,12 @@ def select(
         path = paths[-1] if paths else ""
         if is_added_test(status, paths):
             chosen.add(path)
+        elif is_added_source(status, paths) and path in placed:
+            reached = placed[path]
+            if isinstance(reached, str):
+                reasons.append(f"A {path}: {reached}")
+            else:
+                chosen.update(reached)
         elif status != "M":
             reasons.append(f"{status} {' -> '.join(paths)}: file set changed")
         elif path.rsplit("/", 1)[-1] == "conftest.py":
@@ -857,15 +1011,17 @@ def _cmd_select(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     test_map = load_map(Path(args.map))
     functions = None
+    added = None
     if args.name_status:
         changes = parse_name_status(Path(args.name_status).read_text(encoding="utf-8"))
     elif args.base and args.head:
         changes = parse_name_status(git_name_status(args.base, args.head, root))
         functions = changed_functions(args.base, args.head, changes, test_map, root)
+        added = added_module_tests(changes, test_map, head_reader(root, args.head))
     else:
         print("select needs --base and --head, or --name-status", file=sys.stderr)
         return 2
-    result = select(changes, test_map, guard_tier(root), functions, data_rule(root))
+    result = select(changes, test_map, guard_tier(root), functions, data_rule(root), added)
     if args.json:
         print(json.dumps({**result._asdict(), "share": share(result, test_map)}))
         return FULL if result.full else 0

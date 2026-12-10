@@ -571,7 +571,9 @@ def plan_to_chat_context(run: Project) -> str:
     ]
     parts.append("## Tasks JSON\n")
     parts.append("```json")
-    parts.append(json.dumps(tasks_json, indent=2))
+    # Non-ASCII text stays as written: the person reads this block, and escaped
+    # they would read `\u00e9` for `é` beside the same step written plainly above.
+    parts.append(json.dumps(tasks_json, indent=2, ensure_ascii=False))
     parts.append("```\n")
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "
@@ -688,7 +690,7 @@ def _check_acyclic(tasks: list[Task]) -> None:
                 stack.pop()
 
 
-_MAX_YAML_SIZE = 256 * 1024  # 256 KB
+_MAX_YAML_CHARS = 256 * 1024
 _MAX_AGENTS = 50
 
 
@@ -705,8 +707,8 @@ def decompose_yaml(yaml_content: str) -> list[Task]:
     most ordinary way for a hand-written spec to be wrong — take the runtime
     path instead.
     """
-    if len(yaml_content) > _MAX_YAML_SIZE:
-        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_SIZE})")
+    if len(yaml_content) > _MAX_YAML_CHARS:
+        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_CHARS})")
     try:
         import yaml as _yaml  # type: ignore[import-untyped]
     except ImportError as exc:

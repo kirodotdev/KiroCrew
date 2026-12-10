@@ -17,19 +17,23 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
+    ERROR_KIND_META_KEY,
     MODEL_UNAVAILABLE_KIND,
+    THROTTLE_ERROR_KIND,
     TRANSIENT_RETRY_KIND,
     payload_for_replay,
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTH_REQUIRED_KIND,
     KIRO_CLI_SIGN_IN_KIND,
+    MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
 from kiro_crew.session_capabilities import CapabilityStartupError
 
@@ -43,6 +47,7 @@ if TYPE_CHECKING:
         _MemoryUnavailable,
         acp_error_is_transient,
         logger,
+        mark_signout_retained,
         run_bg_oneliner,
     )
     from kiro_crew.dashboard.chat_turn.account_identity import _mark_kiro_signed_out
@@ -136,6 +141,8 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     # callbacks, provenance, and containment stamp survive post-login retry.
     # One auth failure owns one identity. Clear any older retry before this
     # turn decides whether it produced an exact replacement row.
+    for item in turn._queued_entries if _prompt_hooks_ran(turn) else ():
+        item["meta"] = {**(item.get("meta") or {}), PROMPT_HOOKS_RAN_META: True}
     await _requeue_auth_retry(
         slot,
         _message_without_merge_cards,
@@ -145,7 +152,18 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
         _consumed_reported=turn._consumed_reported,
         _current_message=_current_message,
         _queue_recovery=functools.partial(_queue_recovery, turn),
+        _put_back_row=turn._current_replay_message,
+        _queued_entries=turn._queued_entries,
+        _incoming_message=turn._incoming_message,
+        _directive_user_origin=turn._directive_user_origin,
+        _prompt_on_channel=bool(
+            getattr(turn, "_mirror_echo_posted", False) or turn._prompt_on_channel
+        ),
+        _attachment_meta=turn._attachment_meta,
+        _prompt_depth=turn._prompt_depth,
+        _message_is_typed=turn._message_is_typed,
     )
+    mark_signout_retained(slot)
     _auth_required = True
     turn._auth_required = _auth_required
     needs_session_reset = True
@@ -462,6 +480,17 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # as a host with no backend, so a non-owner reads one plain line.
             _card_text = host_sandbox_row_text(_card_text)
             _unentitled_meta = {**(_unentitled_meta or {}), **host_sandbox_row_meta(_host_refusal)}
+        # The transport's tag of the error the card holds, never the prose, and only on
+        # the plain card that ends a prompt's spent retries: a card with a kind or notice
+        # of its own already says what ended the turn, a Stop ended it on purpose, and
+        # an agent-started turn retries nothing and has no row of its own.
+        if (
+            _unentitled_meta is None
+            and getattr(exc, "throttle", None) is True
+            and not turn._agent_started
+            and not _stop_pressed(turn)
+        ):
+            _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
         slot.append(
             "error",
             _card_text,
@@ -685,6 +714,7 @@ def _chat_harness_name(session_key: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - the row must still be written
         logger.debug("Reading %s's harness failed", session_key, exc_info=True)
@@ -742,9 +772,15 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if _prompt_hooks_ran(turn):
         # A re-send whose earlier attempt ran the prompt hooks is still a replay to them.
         meta[PROMPT_HOOKS_RAN_META] = True
-    if turn._text_injected:
-        # The turn's text went out as context, not the person's words: so does its re-send.
+    if turn._text_injected or any(source == SOURCE_INJECTED for source, _ in segments_of(text)):
+        # Text the person did not write, or did not write all of (an API request's
+        # earlier messages), goes out as context again: the queue can hand it back as
+        # plain text, which would read as the person's own.
         meta[TEXT_INJECTED_META_KEY] = True
+    elif (typed_words := getattr(turn, "_mention_typed_words", None)) is not None:
+        # A prompt body that is context stays context: only the words typed beside
+        # its mention are the person's on the re-send too.
+        meta[MENTION_TYPED_WORDS_META_KEY] = typed_words
     return text, meta
 
 

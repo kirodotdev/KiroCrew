@@ -38,13 +38,16 @@ def _governance_pinned_command_ids(ctx: object) -> set[str]:
     """
     from kiro_crew.platform.context import PlatformCompositionError
 
+    # A profile that could not be loaded may have pinned a pin-only row and lost
+    # its bind, so no bound-profile deny plane enforces it: refuse those rows.
+    unloadable = security.unloadable_profile_pin_ids()
     try:
-        return security.pinned_builtin_command_ids()
+        return security.pinned_builtin_command_ids() | unloadable
     except PlatformCompositionError:
         raise
     except Exception:
         logger.debug("governance pin resolution failed", exc_info=True)
-        return set()
+        return unloadable
 
 
 def _publish_denied_state(key: str, text: str | None, gen: int) -> None:
@@ -260,7 +263,7 @@ def effective_denied_regexes_from_config() -> list[str]:
     Convenience for surfaces with neither a HookManager nor a parsed config in
     hand (cron vetting). The denied-command opt-out state comes from the keystone
     ``denied_commands.json`` (NOT config.json). Fail-soft: on any load error,
-    falls back to the full built-in set (fail-closed — safer for a deny gate) so
+    falls back to the default-on built-in set plus the ceiling's pins (fail-closed) so
     a glitch can never silently drop enforcement.
     """
     try:
@@ -268,4 +271,4 @@ def effective_denied_regexes_from_config() -> list[str]:
         return resolve_effective_denied_regexes(cfg)
     except Exception:
         logger.debug("effective denied-set load failed; failing closed", exc_info=True)
-        return security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), ())
+        return security.default_effective_denied()

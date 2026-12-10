@@ -27,6 +27,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useQuery } from '@tanstack/react-query'
 import { Home, Loader2, ChevronDown, Pin, Check, Lock, X } from 'lucide-react'
 import { api, type InstanceView } from '../api/client'
+import { isPermissionRefusal } from '../api/apiError'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { useAppSelector } from '../store'
 import { type WarmConn } from '../store/instancesSlice'
@@ -60,6 +61,7 @@ import { i18nT } from '../i18n/t'
 import { postToHost } from '../lib/hostRelay'
 import { CrewAddButton, CrewMenuActions, type CrewAction } from './crewSwitcherActions'
 import { fmtDuration as fmtDurationParts, fmtUnit, fmtNumber } from '../i18n/format'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /**
  * Crews that get a switcher entry: sticky connect intent (`was_connected`,
  * cleared only on an explicit disconnect) OR currently connected OR warm --
@@ -241,6 +243,12 @@ const LOCAL_VALUE = '__local__'
 /** A relay Crew tab's id: this, then the Crew's endpoint ID. */
 const RELAY_PREFIX = 'relay:'
 
+/** A relay Crew's id in the pin set and the switcher: the same id its open tab has,
+ *  so a pinned Crew's chip is the one entry whether or not its tab is open. */
+export function relayCrewPinId(endpointId: string): string {
+  return `${RELAY_PREFIX}${endpointId}`
+}
+
 // Persisted preference: when set, the switcher renders every crew as an
 // always-visible chip row instead of collapsing behind the dropdown. Power
 // users with many crews opt in so switching costs no extra click and each
@@ -380,6 +388,13 @@ let stableOrderState: boolean = readStableOrder()
 
 const stableOrderListeners = new Set<() => void>()
 
+/** Test seam: read both preferences from storage again, as at load. */
+function __resetCrewSwitcherPrefsForTests(): void {
+  pinnedState = readPinned()
+  stableOrderState = readStableOrder()
+}
+registerModuleStateReset(__resetCrewSwitcherPrefsForTests)
+
 /** Set the stable-order preference and broadcast to every bar in this realm. */
 export function setStableOrder(on: boolean) {
   stableOrderState = on
@@ -485,7 +500,8 @@ export interface SwitcherEntry {
    *  first and makes a child chip read as a duplicate of its parent. Empty at
    *  depth 0, and `pathName` stays the one-string form the title reads. */
   pathParent?: string
-  /** A relay Crew tab's close, shown in place of the pin: relay tabs are not pinned. */
+  /** A relay Crew tab's close, shown in place of the pin on a row the Remote Crews
+   *  group does not list. A listed relay Crew is pinned from its own row there. */
   close?: () => void
   /** Named in the bar when it is in front, but no row of its own in the menu: an
    *  open relay Crew is reached through its row in the Remote Crews group. */
@@ -1437,6 +1453,8 @@ export default function InstanceTabBar({
   extraNew = false,
   extraNotice,
   listedRelayCrews,
+  pinnableRelayCrews,
+  onOpenRelayCrew,
   onMenuOpen,
   compact = false,
 }: {
@@ -1454,6 +1472,11 @@ export default function InstanceTabBar({
   extraNotice?: ReactNode
   /** Relay Crews those groups show a row for: an open one gets no second row here; any other keeps its row. */
   listedRelayCrews?: ReadonlySet<string>
+  /** Relay Crews that can be pinned to the header. A pinned one whose tab is not
+   *  open still gets its chip, and choosing that chip opens it (`onOpenRelayCrew`). */
+  pinnableRelayCrews?: ReadonlyArray<{ endpointId: string; name: string }>
+  /** Opens a relay Crew whose tab is not open, as choosing its row does. */
+  onOpenRelayCrew?: (endpointId: string) => void
   /** Called each time the menu opens: the person is looking at the list. */
   onMenuOpen?: () => void
 } = {}) {
@@ -1468,9 +1491,10 @@ export default function InstanceTabBar({
   // Shared with InstancesViewport / InstancesPanel via the React Query cache.
   const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: !embedded })
   const listOutage = useOutageFailure(instancesQuery.isError, instancesQuery.errorUpdatedAt, instancesQuery.refetch)
-  // Only the gateway's own `instances_disabled` 403 means "feature off"; a
-  // non-owner or Slack-origin 403 is a real failure and shows as one.
+  // `instances_disabled` means "feature off" and `owner_only` that the list is not this
+  // caller's (a Shared Crew teammate); any other 403 (Slack-origin) shows as a failure.
   const disabled = isInstancesDisabledError(instancesQuery.error)
+  const refused = isPermissionRefusal(instancesQuery.error)
   // Memoize so the `[] ` fallback doesn't produce a fresh array identity on every
   // render, which would otherwise churn the `onSelectInstance` useCallback deps.
   const instances = useMemo(() => instancesQuery.data?.instances ?? [], [instancesQuery.data?.instances])
@@ -1501,9 +1525,37 @@ export default function InstanceTabBar({
   const relayActive = useAppSelector(s => s.instances.relayActive ?? null)
   const { tabs: relayTabs, select: selectRelay, close: closeRelay } = useRelayTabs()
   const onPick = useCallback((id: string | null) => {
-    if (id?.startsWith(RELAY_PREFIX)) selectRelay(id.slice(RELAY_PREFIX.length))
-    else onSelect(id)
-  }, [selectRelay, onSelect])
+    if (id?.startsWith(RELAY_PREFIX)) {
+      const endpointId = id.slice(RELAY_PREFIX.length)
+      // A pinned Crew's chip stays when its tab closes; choosing it then opens the Crew.
+      if (relayTabs.some(t => t.id === endpointId)) selectRelay(endpointId)
+      else onOpenRelayCrew?.(endpointId)
+    } else onSelect(id)
+  }, [relayTabs, selectRelay, onOpenRelayCrew, onSelect])
+  // Relay Crew entries, pinned ones first in pin order whether or not their tab is
+  // open, so opening or closing a tab never moves a chip (stable order). A pinned
+  // Crew with no open tab has no row of its own in the menu: the Remote Crews
+  // group already lists it. Open tabs nobody pinned follow, in tab order.
+  const [crewPins] = useCrewPins()
+  const relayEntries = useMemo<SwitcherEntry[]>(() => {
+    const tabEntry = (t: { id: string; name: string }): SwitcherEntry => ({
+      id: relayCrewPinId(t.id), name: t.name, detail: '', title: t.name, unread: 0, close: () => closeRelay(t.id), menuHidden: listedRelayCrews?.has(t.id) ?? false,
+    })
+    const out: SwitcherEntry[] = []
+    const placed = new Set<string>()
+    for (const pinId of crewPins) {
+      if (!pinId.startsWith(RELAY_PREFIX)) continue
+      const endpointId = pinId.slice(RELAY_PREFIX.length)
+      const tab = relayTabs.find(t => t.id === endpointId)
+      const listed = (pinnableRelayCrews ?? []).find(c => c.endpointId === endpointId)
+      if (tab) out.push(tabEntry(tab))
+      else if (listed) out.push({ id: pinId, name: listed.name, detail: '', title: listed.name, unread: 0, menuHidden: true })
+      else continue
+      placed.add(endpointId)
+    }
+    for (const t of relayTabs) if (!placed.has(t.id)) out.push(tabEntry(t))
+    return out
+  }, [crewPins, relayTabs, pinnableRelayCrews, closeRelay, listedRelayCrews])
 
   const entries = useMemo<SwitcherEntry[]>(
     () => [
@@ -1553,13 +1605,11 @@ export default function InstanceTabBar({
           source: crewTransportLabel(inst),
         }
       }),
-      ...relayTabs.map(t => ({
-        id: `${RELAY_PREFIX}${t.id}`, name: t.name, detail: '', title: t.name, unread: 0, close: () => closeRelay(t.id), menuHidden: listedRelayCrews?.has(t.id) ?? false,
-      })),
+      ...relayEntries,
     ],
     // `tabInstances` is derived per render; depending on it directly is what
     // keeps the menu in step with a status poll.
-    [tabInstances, instances, crewIcons, unread, connectMutation.isPending, connectMutation.variables, relayTabs, closeRelay, listedRelayCrews],
+    [tabInstances, instances, crewIcons, unread, connectMutation.isPending, connectMutation.variables, relayEntries],
   )
 
   // Embedded panes render the parent-relayed switcher. Hooks above
@@ -1574,7 +1624,7 @@ export default function InstanceTabBar({
   // The relay's host-offline answer is the offline cover's to say, not this bar's.
   // So is a lost gateway: the header's own offline status already says it, and
   // the failed read's text is the browser's raw "Failed to fetch".
-  const listFailure = !disabled && !listOutage && instancesQuery.error && !isRelayHostOffline(instancesQuery.error)
+  const listFailure = !disabled && !refused && !listOutage && instancesQuery.error && !isRelayHostOffline(instancesQuery.error)
     ? (errMessage(instancesQuery.error) || i18nT('components.instanceTabBar.instances_load_failed'))
     : null
   // Team Crews keep the bar up on their own, even with the instances feature off.

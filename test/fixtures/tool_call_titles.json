@@ -4171,6 +4171,80 @@
       }
     },
     {
+      "name": "MCP server: tool title of a Crew tool",
+      "input": {
+        "kind": "other",
+        "title": "kirocrew-core: list_sessions",
+        "rawInput": {}
+      },
+      "expect": {
+        "action": {
+          "type": "mcp",
+          "tool": "list_sessions",
+          "title": "List sessions"
+        },
+        "more": 0,
+        "title": "List sessions",
+        "kind": "other",
+        "derived": true
+      }
+    },
+    {
+      "name": "MCP server: tool title of a Crew tool with salient target",
+      "input": {
+        "kind": "other",
+        "title": "kirocrew-dashboard: session_send",
+        "rawInput": {
+          "target": "chat-12",
+          "message": "The probes pass"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "mcp",
+          "tool": "session_send",
+          "title": "Send to session",
+          "arg": "chat-12"
+        },
+        "more": 0,
+        "title": "Send to session: chat-12",
+        "kind": "other",
+        "derived": true
+      }
+    },
+    {
+      "name": "MCP server: tool title of another server's tool is unchanged",
+      "input": {
+        "kind": "other",
+        "title": "github: list_prs",
+        "rawInput": {
+          "repo": "kirodotdev/KiroCrew"
+        }
+      },
+      "expect": {
+        "action": null,
+        "more": 0,
+        "title": "github: list_prs",
+        "kind": "other",
+        "derived": false
+      }
+    },
+    {
+      "name": "a sentence shaped like server: tool is unchanged",
+      "input": {
+        "kind": "other",
+        "title": "Note: done",
+        "rawInput": {}
+      },
+      "expect": {
+        "action": null,
+        "more": 0,
+        "title": "Note: done",
+        "kind": "other",
+        "derived": false
+      }
+    },
+    {
       "name": "MCP purpose key is never the salient arg",
       "input": {
         "kind": "other",

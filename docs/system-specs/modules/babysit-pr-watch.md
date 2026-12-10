@@ -38,7 +38,10 @@ the same pull request. The judge brief's `targets` list is read first, because
 `autonudge_judge.parse_targets` reads it first and asks about nothing else once it is
 present. A brief naming exactly one public GitHub pull request supplies the subject
 when the instruction names none, which is what makes a loop armed as "Babysit PR
-13936" with the URL in its brief watchable at all. Otherwise the INSTRUCTION decides:
+13936" with the URL in its brief watchable at all. When the instruction names that
+same pull request by number alone (`PR #13936`) and the session transcript does not
+resolve it to one repository, the brief's entry supplies the repository, with no host
+pinned as for any bare number. Otherwise the INSTRUCTION decides:
 when it names its own pull request the watch stays on that one even if the brief names
 a different one, since a brief naming a blocker is an evidence scope and not a subject
 declaration. A brief naming two or more pull requests leaves the instruction deciding,
@@ -51,10 +54,11 @@ pull request by number alone (`PR 14361`, `PR #14361`, `pull request 14361`) and
 nothing else takes the REPOSITORY from the loop's own session transcript, through
 `probes.targets.resolve_bare`. The transcript must name that exact number as a pull
 request -- a full `/pull/` URL or `owner/name#<number>` -- in exactly one repository;
-no repository, two repositories, or two numbers in the instruction leave the loop on
-its plain interval. Nothing is inferred from the project's git remote, and no host is
-pinned because the instruction named none. The transcript is read through the guarded
-`derive_messages` and only when the subject is decided (arm and retarget), by
+no repository, two repositories, or two numbers in the instruction resolve nothing
+from the transcript; the brief rules above still apply. Nothing is inferred from the
+project's git remote, and no host is pinned because the instruction named none. The
+transcript is read through the guarded `derive_messages` and only when the subject is
+decided (arm and retarget), by
 `subject.read_session_texts`, which the async arm and retarget paths run with
 `asyncio.to_thread` before taking the service lock and pass in as `session_texts`.
 The `monitor_start` handler reads it to shape its ack in the MCP server, but skips the
@@ -322,6 +326,13 @@ loop and emits
 `slack/gateway_runtime/nudge_wiring.py`) says which bound or outcome stopped the loop
 and ends with the pull request a gated loop watched (`autonudge_judge.watched_pr_subject`),
 so a person with several loops can tell which watch ended.
+A structured monitor stopped on `provider_setup` names the command-line tool its kind
+reads through, says it was missing, would not run or was not trusted, and gives the
+sign-in command to run before restarting (`gh auth login` for `github_pull_request`,
+`glab auth login` for `gitlab_merge_request`), in this notice and in the monitor panel's
+terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
+the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
+stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured wall-clock
@@ -435,11 +446,15 @@ The reading itself:
   rows, or two runs of one workflow that must fold, and nothing else on the row says
   which. An unshared name needs no qualifier, so the ordinary board resolves nothing
   and spends no call: measured at 40 rows across 19 runs with no name shared, where
-  resolving every run would cost 19 calls a tick to separate nothing. Where a shared
-  name cannot be resolved, recency stops meaning supersession for that identity: the
-  conservative bucket is kept and the reading reports itself `partial` with a note
-  naming the unresolved identity. A redundant look costs a turn, a dropped gate
-  costs the merge.
+  resolving every run would cost 19 calls a tick to separate nothing. A run belongs
+  to one workflow for its whole life, so a run resolved once is remembered for the
+  gateway process, keyed on host, repo and run id, and a later tick of any watch
+  asks about it no more until the memo is emptied at its cap; only an answer is
+  remembered, so an unreadable run is asked about again on the next tick. Where a
+  shared name cannot be resolved, recency stops meaning supersession for that
+  identity: the conservative bucket is kept and the reading reports itself
+  `partial` with a note naming the unresolved identity. A redundant look costs a
+  turn, a dropped gate costs the merge.
 * A duplicate that cannot be ordered by time -- either row carries no start time --
   keeps the more conservative bucket. Saying so is the READING's job rather than
   the row's: where the two rows disagree, the reading reports itself `partial`

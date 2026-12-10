@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
 import CrewMonitoredAvatar from '../../components/crew/CrewMonitoredAvatar'
+import { useCrewStatusDot } from '../../hooks/useCrewStatusDot'
 import { ROW_STATUS_CLS, ROW_TITLE_CLS } from '../../components/listShell'
 import { cn } from '../../lib/utils'
 import { TeamParticipantChips } from '../chat/shared-crew/ParticipantChips'
@@ -68,6 +69,9 @@ export default function CrewmateRowBody({
   const needsYouLabel = t('pages.membersPage.filter_status_needs_you')
   const goalLabel = t('pages.membersPage.row_goal')
   const watchLabel = t('pages.membersPage.loop_on')
+  // The still status dot (Settings > Display) sits on this same corner and
+  // already says "working" in green, so the presence dot steps aside for it.
+  const [statusDot] = useCrewStatusDot()
   return (
     <>
       {/* `flex`, not the blockified default: a block holding the inline-flex
@@ -90,11 +94,12 @@ export default function CrewmateRowBody({
           running={signals.running}
           automation={automation}
           watch={signals.patrolling}
+          surface={surface}
           indicatorTestId={`${testIdPrefix}-loop-indicator`}
           size={size}
           working="subtle"
         />
-        {signals.running && (
+        {signals.running && !statusDot && (
           <span
             className={cn(
               'absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full border-2 bg-ok',

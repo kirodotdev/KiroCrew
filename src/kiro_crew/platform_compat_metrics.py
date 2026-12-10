@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes.util
+import functools
 import logging
 import os
 import sys
@@ -314,6 +315,13 @@ def proc_rss_bytes() -> int:
 HEAP_TRIM_INTERVAL_SECONDS = 10 * 60.0
 HEAP_TRIM_RSS_THRESHOLD_BYTES = 1536 * 1024 * 1024
 HEAP_TRIM_LOG_THRESHOLD_BYTES = 16 * 1024 * 1024
+# A gateway counts as quiet while its own CPU stays under this many cores; one
+# trim runs once it has been quiet this long after work. The RSS floor for that
+# pass is lower than the periodic one: a quiet trim costs nothing on the request
+# path, and a gateway without a local embedding model rarely reaches 1.5 GB.
+HEAP_TRIM_IDLE_SECONDS = 30.0
+HEAP_TRIM_IDLE_CPU_CORES = 0.1
+HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES = 512 * 1024 * 1024
 # Must remain below the heartbeat interval.  A queued or wedged default-executor
 # worker forfeits this maintenance pass instead of starving the liveness beat.
 HEAP_TRIM_TIMEOUT_SECONDS = 2.0
@@ -442,22 +450,36 @@ def limit_malloc_arenas(
 #: history load times inside the default's own spread.
 ENGINE_MALLOC_ARENA_MAX = 2
 
+#: glibc mmap threshold (bytes) handed to Crew's own KAS engine as
+#: ``MALLOC_MMAP_THRESHOLD_``. Allocations of this size and up get their own
+#: mapping, which ``free`` unmaps. Without it the engine keeps ~95 MB (0.66.117)
+#: to ~104 MB (0.66.157) of freed start-up memory in its brk heap for its whole
+#: life: V8's malloc peaks near 100 MB while it parses the 16.9 MB bundle and is
+#: back to ~2 MB after. Measured on 0.66.157, one engine, 3 sessions x 7 servers,
+#: 30 s idle, 3 interleaved runs: settled RSS 316 -> 212 MB, brk heap 104 -> 9 MB,
+#: CPU-s and init time inside the unchanged run's own spread. 65536 left the brk
+#: heap as it was (0.66.117).
+ENGINE_MALLOC_MMAP_THRESHOLD = 32768
+
 
 def engine_malloc_arena_env(env: dict[str, str]) -> None:
-    """Cap glibc malloc arenas in a child about to be spawned, through *env*.
+    """Set glibc malloc limits in a child about to be spawned, through *env*.
 
     The child is another program (Crew's KAS engine, a Node process), so
-    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` once at the
-    child's first allocation. Processes that child spawns in turn inherit it.
-    An operator's own ``MALLOC_ARENA_MAX`` (any value, empty included) or
-    ``glibc.malloc.arena_max`` tunable is left as it is. Set only on Linux;
-    a non-glibc libc ignores the variable.
+    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` and
+    ``MALLOC_MMAP_THRESHOLD_`` once, at the child's first allocation. Processes
+    that child spawns in turn inherit them. Each is set on its own: an
+    operator's own variable (any value, empty included) or its
+    ``glibc.malloc.arena_max`` / ``glibc.malloc.mmap_threshold`` tunable is left
+    as it is. Set only on Linux; a non-glibc libc (musl) ignores both variables.
     """
-    if not IS_LINUX or "MALLOC_ARENA_MAX" in env:
+    if not IS_LINUX:
         return
-    if "glibc.malloc.arena_max" in env.get("GLIBC_TUNABLES", ""):
-        return
-    env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+    tunables = env.get("GLIBC_TUNABLES", "")
+    if "MALLOC_ARENA_MAX" not in env and "glibc.malloc.arena_max" not in tunables:
+        env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+    if "MALLOC_MMAP_THRESHOLD_" not in env and "glibc.malloc.mmap_threshold" not in tunables:
+        env["MALLOC_MMAP_THRESHOLD_"] = str(ENGINE_MALLOC_MMAP_THRESHOLD)
 
 
 def log_malloc_arena_cap(result: MallocArenaCap) -> None:
@@ -477,6 +499,7 @@ def trim_heap_if_needed(
     *,
     rss_reader: Callable[[], int | None] | None = None,
     trimmer: Callable[[], bool] | None = None,
+    threshold: int = HEAP_TRIM_RSS_THRESHOLD_BYTES,
 ) -> int:
     """Return bytes released from a large Linux gateway heap.
 
@@ -493,7 +516,7 @@ def trim_heap_if_needed(
         before = read_rss()
         if before is None:
             return 0
-        if before < HEAP_TRIM_RSS_THRESHOLD_BYTES:
+        if before < threshold:
             return 0
         if not (trimmer or _malloc_trim)():
             return 0
@@ -514,6 +537,12 @@ class HeapTrimMaintainer:
     thread; ``_inflight`` prevents another from being submitted until that
     worker returns. If cancellation wins before the worker starts, maintenance
     remains disabled for this object, which is the safe failure mode.
+
+    Besides the periodic pass, one trim runs when the gateway goes quiet after
+    work: its own CPU stayed under ``HEAP_TRIM_IDLE_CPU_CORES`` for
+    ``HEAP_TRIM_IDLE_SECONDS``. Busy work leaves free pages inside the heap;
+    trimming while requests run makes the next ones fault those pages back in,
+    so the quiet moment is when giving them back costs nothing.
     """
 
     def __init__(
@@ -521,11 +550,31 @@ class HeapTrimMaintainer:
         *,
         clock: Callable[[], float] = time.monotonic,
         trim: Callable[[], int] = trim_heap_if_needed,
+        idle_trim: Callable[[], int] | None = None,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         self._clock = clock
         self._trim = trim
-        self._next_trim = clock() + HEAP_TRIM_INTERVAL_SECONDS
+        self._idle_trim = idle_trim or _idle_heap_trim
+        self._cpu_clock = cpu_clock
+        now = clock()
+        self._next_trim = now + HEAP_TRIM_INTERVAL_SECONDS
         self._inflight = False
+        # Boot is work, so the first quiet stretch after it owes a trim.
+        self._idle_owed = True
+        self._quiet_since = now
+        self._last_tick = now
+        self._last_cpu = cpu_clock()
+
+    def _idle_due(self, now: float) -> bool:
+        """Track quiet ticks; true once a quiet stretch after work is long enough."""
+        cpu = self._cpu_clock()
+        span = now - self._last_tick
+        if span > 0 and (cpu - self._last_cpu) / span >= HEAP_TRIM_IDLE_CPU_CORES:
+            self._idle_owed = True
+            self._quiet_since = now
+        self._last_tick, self._last_cpu = now, cpu
+        return self._idle_owed and now - self._quiet_since >= HEAP_TRIM_IDLE_SECONDS
 
     async def maybe_trim(self) -> int:
         """Return bytes released, or zero when skipped, timed out, or failed."""
@@ -533,13 +582,17 @@ class HeapTrimMaintainer:
             if not IS_LINUX:
                 return 0
             now = self._clock()
-            if now < self._next_trim or self._inflight:
+            idle = self._idle_due(now)
+            if self._inflight or (now < self._next_trim and not idle):
                 return 0
             self._next_trim = now + HEAP_TRIM_INTERVAL_SECONDS
+            self._idle_owed = False
             self._inflight = True
             try:
                 return await asyncio.wait_for(
-                    asyncio.to_thread(self._run_trim),
+                    asyncio.to_thread(
+                        functools.partial(self._run_trim, self._idle_trim if idle else self._trim)
+                    ),
                     timeout=HEAP_TRIM_TIMEOUT_SECONDS,
                 )
             except (asyncio.TimeoutError, TimeoutError):
@@ -549,12 +602,17 @@ class HeapTrimMaintainer:
             logger.debug("gateway heap trim failed", exc_info=True)
             return 0
 
-    def _run_trim(self) -> int:
+    def _run_trim(self, trim: Callable[[], int]) -> int:
         """Worker-thread wrapper that releases the single in-flight slot."""
         try:
-            return self._trim()
+            return trim()
         finally:
             self._inflight = False
+
+
+def _idle_heap_trim() -> int:
+    """The quiet-time pass: the same trim with the lower idle RSS floor."""
+    return trim_heap_if_needed(threshold=HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES)
 
 
 def proc_peak_rss_bytes() -> int:

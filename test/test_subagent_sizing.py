@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 import types
-from io import StringIO
+from io import BytesIO, StringIO
 from typing import Any
 
 import pytest
@@ -1362,13 +1362,13 @@ class TestCgroupAvailable:
         """All kernel inputs are synthetic, including membership and mounts."""
         files = {}
 
-        def read(path, **kwargs):
+        def read(path, mode="r", **kwargs):
             value = files.get(str(path))
             if value is None:
                 raise FileNotFoundError(path)
             if isinstance(value, Exception):
                 raise value
-            return StringIO(str(value))
+            return BytesIO(str(value).encode()) if "b" in mode else StringIO(str(value))
 
         monkeypatch.setattr(subagent, "open", read, raising=False)
         return files
@@ -1644,6 +1644,25 @@ class TestCgroupAvailable:
         assert subagent._cgroup_available_gb() == 8.0
 
 
+def _real_reader_on_meminfo(monkeypatch, *, host_gb: float) -> None:
+    """The real ``check_memory_available``, which folds the cgroup in, on a synthetic meminfo."""
+    meminfo = f"MemAvailable: {int(host_gb * 1024 * 1024)} kB\n"
+    real_open = open
+
+    def read(path, *args, **kwargs):
+        if path == "/proc/meminfo":
+            return StringIO(meminfo)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(subagent, "open", read, raising=False)
+    check = subagent.check_memory_available
+    monkeypatch.setattr(
+        subagent,
+        "check_memory_available",
+        lambda min_gb=0.0: check(min_gb=min_gb, path="/proc/meminfo"),
+    )
+
+
 class TestAvailableMemoryClamp:
     def test_clamps_to_cgroup_when_smaller(self, monkeypatch) -> None:
         import kiro_crew.subagent as sub
@@ -1651,7 +1670,7 @@ class TestAvailableMemoryClamp:
         # Force the Linux branch so the clamp logic runs regardless of test host.
         monkeypatch.setattr(sub.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sub.platform_compat, "IS_MACOS", False)
-        monkeypatch.setattr(sub, "check_memory_available", lambda **k: (True, 100.0))
+        _real_reader_on_meminfo(monkeypatch, host_gb=100.0)
         monkeypatch.setattr(sub, "_cgroup_available_gb", lambda: 14.0)
         assert sub._available_memory_gb() == pytest.approx(14.0, abs=0.01)
 
@@ -1679,7 +1698,7 @@ class TestAvailableMemoryClamp:
 
         monkeypatch.setattr(sub.platform_compat, "IS_LINUX", True)
         monkeypatch.setattr(sub.platform_compat, "IS_MACOS", False)
-        monkeypatch.setattr(sub, "check_memory_available", lambda **k: (True, 174.7))
+        _real_reader_on_meminfo(monkeypatch, host_gb=174.7)
         monkeypatch.setattr(sub, "_cgroup_available_gb", lambda: 4.0)  # headroom 4 GB
         monkeypatch.setattr(sub.os, "cpu_count", lambda: 48)
         cfg = _cfg(mem_cost=0.315, cpu_cost=0.8, hard_cap=16)

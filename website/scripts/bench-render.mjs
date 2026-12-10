@@ -21,7 +21,10 @@
 // faster one raises them. Selector calls mostly follow dispatches, since each
 // dispatch runs every mounted selector, so they move little with host speed.
 // That is why budgets come from the pinned CI runner, and why a local gate
-// passes `--fail-on dispatches,selectorCalls`.
+// passes `--fail-on dispatches,selectorCalls`. --check compares the lowest run's
+// commits and renders and the median's dispatches and selector calls
+// (lib/bench-stats.mjs says why), and a run with more commits than the lowest
+// prints the commit roots and components the extra ones came from.
 //
 // Usage (from website/):
 //   npm run bench:render:build                             # the profiling build
@@ -41,6 +44,7 @@ import { serveDist } from './lib/serve-dist.mjs'
 import { json, logPageProblems, stubDashboardApi } from './lib/stub-dashboard-api.mjs'
 import { PROFILING_DIST } from './lib/profiling-dist.mjs'
 import { renderProbe } from './lib/render-probe.mjs'
+import { extraCommits, gatedValue, median } from './lib/bench-stats.mjs'
 import {
   ACTIVE_LONG, ACTIVE_STREAM, agenticTurn, buildWorld, doneFrame, fillerKey, proseAnswer,
 } from './lib/perf-fixture.mjs'
@@ -79,10 +83,6 @@ if (!existsSync(join(PROFILING_DIST, 'index.html'))) {
 }
 mkdirSync(OUT, { recursive: true })
 
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b)
-  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
-}
 const top = (o, n) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n))
 
 async function runOnce(browser, base, name) {
@@ -203,9 +203,16 @@ try {
       console.log(`[${name} r${r}] ${GATED.map((k) => `${k}=${res[k]}`).join(' ')} script=${res.scriptMs}ms long=${res.longTasks}`)
     }
     const med = Object.fromEntries([...GATED, 'scriptMs', 'longTasks'].map((k) => [k, median(runs.map((x) => x[k]))]))
+    const extra = extraCommits(runs)
+    for (const e of extra) {
+      console.log(`[${name} r${e.run}] ${e.commits} more commit(s), ${e.renders} more renders than the lowest run;`
+        + ` roots ${JSON.stringify(e.roots)} components ${JSON.stringify(e.components)}`)
+    }
     const last = runs[runs.length - 1]
     results[name] = {
       median: med,
+      gated: Object.fromEntries(GATED.map((k) => [k, gatedValue(runs, k)])),
+      extraCommits: extra,
       runs: runs.map((x) => Object.fromEntries([...GATED, 'scriptMs', 'longTasks', 'frames'].map((k) => [k, x[k]]))),
       loaded: last.loaded,
       topRenders: top(Object.fromEntries(Object.entries(last.comp).map(([k, v]) => [k, v.n])), 25),
@@ -223,7 +230,7 @@ try {
 const report = { viewport: VIEWPORT, cpu: CPU, ticks: TICKS, runs: RUNS, chromium: browser.version(), scenarios: results }
 writeFileSync(join(OUT, 'bench-render.json'), JSON.stringify(report, null, 2))
 console.log('\nscenario  ' + GATED.map((k) => k.padStart(14)).join(''))
-for (const [name, r] of Object.entries(results)) console.log(name.padEnd(10) + GATED.map((k) => String(r.median[k]).padStart(14)).join(''))
+for (const [name, r] of Object.entries(results)) console.log(name.padEnd(10) + GATED.map((k) => String(r.gated[k]).padStart(14)).join(''))
 console.log(`\nreport: ${join(OUT, 'bench-render.json')}`)
 
 if (args.check) {
@@ -239,7 +246,7 @@ if (args.check) {
     for (const k of GATED) {
       if (b[k] == null) continue
       const limit = Math.floor(b[k] * (1 + tol))
-      const v = r.median[k]
+      const v = r.gated[k]
       const tag = v > limit ? 'OVER' : v < b[k] * (1 - tol) ? 'under (lower the budget)' : 'ok'
       const gated = !reportOnly.has(k) && (!FAIL_ON || FAIL_ON.has(k))
       console.log(`${name}.${k}: ${v} against budget ${b[k]} (limit ${limit}) ${tag}${gated ? '' : ' (report only)'}`)

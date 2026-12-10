@@ -108,6 +108,8 @@ from kiro_crew.sel import SecurityEventLog  # noqa: F401
 
 if False:  # typing-only import guard
     from kiro_crew.mcp_gateway.pool import PoolKey
+if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
+    from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -279,7 +281,7 @@ class Backend:
     # Initialize-cache state — first stub triggers an upstream handshake,
     # later stubs receive a synthesized response built from the cached result.
     _init_result: Optional[dict[str, Any]] = None
-    _init_state: str = "unsent"  # "unsent" | "in_flight" | "ready"
+    _init_state: Literal["unsent", "in_flight", "ready", "failed"] = "unsent"
     _init_pending: list[tuple[str, Any]] = field(default_factory=list)
     _init_first_stub: Optional[str] = None
     _init_first_id: Any = None
@@ -308,6 +310,11 @@ class Backend:
     # backend spawned by this daemon; the spawn-gate watcher reads the same
     # field, which is what keeps its permit window and this deadline aligned.
     initialize_timeout_secs: float = _DEFAULT_INITIALIZE_TIMEOUT_SECS
+    # The server ANSWERED its first ``initialize`` with an error or a malformed
+    # result: alive and responsive, so the failure is its own (an upstream
+    # sign-in that expired, a bad config), never host pressure. The spawn gate
+    # reads it to keep that failure out of its pressure evidence.
+    _init_refused: bool = False
     _dead_reason: Optional[str] = None
     # Idempotency guard for _broadcast_backend_gone (see there): the terminal
     # "backend gone" broadcast is reachable near-simultaneously from several

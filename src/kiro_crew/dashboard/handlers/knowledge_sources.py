@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 from functools import partial
+from os.path import normcase
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -143,10 +144,11 @@ def _folder_spellings(plain: str, sep: str, altsep: str | None) -> list[str]:
     """Spellings that name the folder ``plain`` (``str(Path(uri))``) lexically.
 
     ``<dir>``, ``<dir><sep>`` and ``<dir><sep>.``, once with each separator the
-    platform accepts, so on Windows ``C:/x/`` matches a later ``C:\\x``. Shortcut:
-    a path mixing both separators in its body is not matched; it would need a
-    normalized-uri column to cover every mix. A bare Windows drive (``C:``) is a
-    drive-relative path, so it gets no separator: ``C:\\`` is the drive root.
+    platform accepts, so on Windows ``C:/x/`` matches a later ``C:\\x``. A path
+    mixing both separators in its body is not among them; on Windows
+    ``_folder_source_row`` folds separators as well as letter case, which
+    matches it there. A bare Windows drive (``C:``) is a drive-relative path, so
+    it gets no separator: ``C:\\`` is the drive root.
     """
     if sep == "\\" and plain.endswith(":") and PureWindowsPath(plain).drive == plain:
         return [plain]
@@ -156,6 +158,18 @@ def _folder_spellings(plain: str, sep: str, altsep: str | None) -> list[str]:
             base = plain.replace(sep, s)
             out += [base, base + s, base + s + "."]
     return list(dict.fromkeys(out))
+
+
+def _folder_source_row(store, spellings: list[str]) -> dict | None:
+    """The oldest source whose uri is one of *spellings* under ``normcase``, in one off-loop take.
+
+    ``normcase`` is the platform's path fold: on Windows it folds letter case and
+    separators, so ``D:\\Notes`` and ``d:/notes`` are one folder; on POSIX it
+    returns its argument unchanged, so only an exact spelling matches there.
+    """
+    wanted = {normcase(s) for s in spellings}
+    rows = store.db.execute("SELECT id, uri FROM sources ORDER BY created_at, id").fetchall()
+    return next((dict(r) for r in rows if normcase(r["uri"]) in wanted), None)
 
 
 def _set_file_state(store, source_id: str, file_path: str, status: str) -> None:
@@ -171,6 +185,26 @@ def _set_file_state(store, source_id: str, file_path: str, status: str) -> None:
     store.db.commit()
 
 
+def _resolved_filter(uri_filter: str) -> str:
+    """The ``?uri=`` filter in the spelling add_source stores a local path under.
+
+    add_source keeps ``Path(uri).resolve()`` for every non-remote uri, so the
+    filter folds a local path the same way (on Windows: separators, drive
+    letter case, ``.`` and ``..``). A remote uri, a UNC or extended-length
+    prefix (which add_source refuses before resolving, as resolving one on
+    Windows reaches the network), or a path that cannot be resolved, is
+    compared as typed.
+    """
+    if uri_filter.startswith(_REMOTE_URI_PREFIXES):
+        return uri_filter
+    if len(uri_filter) >= 2 and uri_filter[0] in ("\\", "/") and uri_filter[1] in ("\\", "/"):
+        return uri_filter
+    try:
+        return str(Path(uri_filter).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return uri_filter
+
+
 def _source_rows(store, uri_filter: str | None) -> list:
     """The sources listing with per-source item counts, in one off-loop take.
 
@@ -179,22 +213,25 @@ def _source_rows(store, uri_filter: str | None) -> list:
     and the LEFT JOIN aggregates over ``items``, which grows without bound.
     The caller dispatches this to a worker thread; ``store.db`` is
     thread-local, so the thread gets its own connection.
+
+    ``item_count`` is the distinct items a source holds, owned or through a
+    ``source_locations`` row (a duplicate collapse leaves the source a location
+    of the surviving copy): the union ``source_counts`` and the items list use,
+    with no status filter, so an item held both ways counts once.
     """
+    head = (
+        "SELECT s.*, COALESCE(c.cnt, 0) AS item_count FROM sources s "
+        "LEFT JOIN (SELECT sid, COUNT(*) AS cnt FROM ("
+        "SELECT source_id AS sid, id AS item_id FROM items WHERE source_id IS NOT NULL "
+        "UNION SELECT sl.source_id, sl.item_id FROM source_locations sl "
+        "JOIN items i ON i.id = sl.item_id) GROUP BY sid) c ON s.id = c.sid "
+    )
     if uri_filter:
-        resolved_filter = (
-            str(Path(uri_filter).resolve()) if uri_filter.startswith("/") else uri_filter
-        )
         return store.db.execute(
-            "SELECT s.*, COALESCE(c.cnt, 0) AS item_count "
-            "FROM sources s LEFT JOIN (SELECT source_id, COUNT(*) AS cnt FROM items GROUP BY source_id) c "
-            "ON s.id = c.source_id WHERE s.uri = ? ORDER BY s.updated_at DESC",
-            (resolved_filter,),
+            head + "WHERE s.uri IN (?, ?) ORDER BY s.updated_at DESC",
+            (uri_filter, _resolved_filter(uri_filter)),
         ).fetchall()
-    return store.db.execute(
-        "SELECT s.*, COALESCE(c.cnt, 0) AS item_count "
-        "FROM sources s LEFT JOIN (SELECT source_id, COUNT(*) AS cnt FROM items GROUP BY source_id) c "
-        "ON s.id = c.source_id ORDER BY s.updated_at DESC"
-    ).fetchall()
+    return store.db.execute(head + "ORDER BY s.updated_at DESC").fetchall()
 
 
 def _mark_bedrock_searchable(sources: list[dict]) -> None:
@@ -852,31 +889,30 @@ async def add_source(request: web.Request) -> web.Response:
     # directory as its plain spelling, but the check above matches spellings
     # exactly. When a row already holds one of those spellings, answer with that
     # row instead of adding a second one that would ingest the folder again.
-    # The new row keeps the spelling it was given, as before. Lexical only: ".."
-    # is never collapsed, since that can change which directory a symlinked
-    # path names.
+    # Where paths ignore letter case (Windows), a row spelled in another case
+    # names it too. The new row keeps the spelling it was given, as before.
+    # Lexical only: ".." is never collapsed, since that can change which
+    # directory a symlinked path names.
     if source_type in ("local_folder", "obsidian_vault") and probe is not None and probe.is_dir:
-        for spelling in _folder_spellings(str(Path(uri)), os.sep, os.altsep):
-            if spelling == uri:
-                continue
-            same = await asyncio.to_thread(store.get_source_by_uri, spelling)
-            if same:
-                logger.warning(
-                    "Folder source %s is already registered as %s; not adding it again",
-                    uri,
-                    spelling,
-                )
-                # The row's id under "id" too, the key every caller reads: an
-                # app that registers a folder (Notes does) confirms the id it gets
-                # back, as it does for a 409, and the Knowledge tab's add form
-                # names the row it holds under that id.
-                return web.json_response(
-                    {
-                        "id": same["id"],
-                        "status": "exists",
-                        "warning": f"This folder is already a source ({spelling}).",
-                    }
-                )
+        spellings = _folder_spellings(str(Path(uri)), os.sep, os.altsep)
+        same = await asyncio.to_thread(_folder_source_row, store, spellings)
+        if same:
+            logger.warning(
+                "Folder source %s is already registered as %s; not adding it again",
+                uri,
+                same["uri"],
+            )
+            # The row's id under "id" too, the key every caller reads: an
+            # app that registers a folder (Notes does) confirms the id it gets
+            # back, as it does for a 409, and the Knowledge tab's add form
+            # names the row it holds under that id.
+            return web.json_response(
+                {
+                    "id": same["id"],
+                    "status": "exists",
+                    "warning": f"This folder is already a source ({same['uri']}).",
+                }
+            )
 
     # The name every insert below stores, resolved once the uri is final; a
     # blank name falls back to the uri. Only a bedrock_kb name is cut, and it

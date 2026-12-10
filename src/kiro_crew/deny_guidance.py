@@ -67,6 +67,7 @@ from kiro_crew import platform_compat, security
 from kiro_crew.platform import context as platform_context
 from kiro_crew.platform.capability_bound import bind_capability_manager
 from kiro_crew.platform.defaults import DefaultCapabilityManager
+from kiro_crew.security import denied_rules
 from kiro_crew.security import s3_direction as _s3_direction
 from kiro_crew.security.diagnostics import refusal_rule_id
 
@@ -120,7 +121,7 @@ DENY_CLASS_S3_UNREAD_DOWNLOAD = "s3_unread_download"
 #: Chosen only for the exfil GATE's refusal, by the rule id on its own diagnostic
 #: line. The regex tier's row for the same id matches ``curl`` with a ``--data @``
 #: form; it applies the SAME inert-line carve-out as the substring tier
-#: (``deny_gate._file_body_narrows``), so on POSIX an inert search this prose says
+#: (``deny_gate_narrowing._file_body_narrows``), so on POSIX an inert search this prose says
 #: passes passes both tiers. On Windows that narrower returns False, so the regex
 #: tier stays fail-closed there.
 DENY_CLASS_FILE_BODY_TEXT = "file_body_text"
@@ -315,8 +316,8 @@ _RULE_CLASSES: dict[str, str] = {
     "credential-exfil-python-botocore-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-access": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-secret": DENY_CLASS_AWS_CREDENTIAL,
-    # Three commands whose output IS a credential: nothing leaves the host, so the
-    # credential-read prose answers them too.
+    # Commands whose output IS a credential: nothing leaves the host, so the
+    # credential-read prose answers them too, including a pin-only rule.
     "credential-exfil-aws-configure-export-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-aws-configure-get-secret": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-ada-credentials-print": DENY_CLASS_AWS_CREDENTIAL,
@@ -404,7 +405,7 @@ def _rule_indexes() -> "tuple[Mapping[str, str], Mapping[str, str], Mapping[str,
         and _rule_note_state is not None
     ):
         return _rule_class_state, _rule_id_state, _rule_note_state
-    rules = list(security.BUILTIN_DENIED_RULES)
+    rules = [*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES]
     edition_resolved = True
     try:
         rules += security.edition_denied_rules()

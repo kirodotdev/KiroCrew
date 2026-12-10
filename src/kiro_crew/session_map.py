@@ -16,6 +16,7 @@ from pathlib import Path
 
 from kiro_crew import session_map_links as _links
 from kiro_crew import session_map_selection as _selection
+from kiro_crew import session_map_sids as _sids
 from kiro_crew import session_map_store as _store
 from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
@@ -610,6 +611,9 @@ class SessionMap:
         self._mutation_gen = 0
         # Stored keys whose app-owner claim is not on disk yet (``session_map_selection``).
         self._pending_owner_claims: set[str] = set()
+        # Slack links written with the next flush and read by no one until then:
+        # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
+        self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
 
     def mutation_generation(self) -> int:
@@ -766,6 +770,17 @@ class SessionMap:
         Alias folding is shared with :meth:`get` via ``_resolve_alias``.
         """
         return self._resolve_alias(key)[1] is not None
+
+    def has_sid(self, key: str) -> bool:
+        """Read-only, in-memory probe: does *key*'s entry hold a ``sid``?
+
+        Unlike :meth:`has_hint`, an entry alone does not count, and unlike
+        :meth:`mapped_sid`, a ``discarded_sid`` does not either: a discarded
+        conversation keeps its entry and names the dropped id. No disk and no
+        prune, so it is safe inside a lock hold on the event loop.
+        """
+        entry = self._resolve_alias(key)[1]
+        return bool(entry and entry.get("sid"))
 
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
@@ -943,6 +958,7 @@ class SessionMap:
                 existing.pop(UNLANDED_SID_FIELD, None)
             if existing.get(HEAD_SID_FIELD) not in (None, sid):
                 existing.pop(HEAD_SID_FIELD, None)
+            _sids.note_replaced_sid(existing, sid)
             existing["sid"] = sid
             existing.pop(NATIVE_FORK_FIELD, None)
             if provider:
@@ -1530,7 +1546,13 @@ class SessionMap:
     _evict_rival_claimants = _links._evict_rival_claimants
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    _slack_thread_taken = _links._slack_thread_taken
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
+    _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
@@ -1553,6 +1575,7 @@ class SessionMap:
     is_mirror_paused = _links.is_mirror_paused
     get_link = _links.get_link
     set_link = _links.set_link
+    sids_by_key = _sids.sids_by_key  # every key's earlier ids too: ``session_map_sids``
 
     # Whom a conversation belongs to and what it runs as: ``kiro_crew.session_map_selection``.
     app_owner = _selection.app_owner
@@ -1571,6 +1594,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.session_map_store",
     "kiro_crew.session_map_links",
     "kiro_crew.session_map_selection",
+    "kiro_crew.session_map_sids",
 )
 
 

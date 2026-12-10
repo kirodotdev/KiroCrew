@@ -149,31 +149,27 @@ def recall(
         else None
     )
     enter_work_phase("search")
-    query = _RecallQuery(vector, generation, signature, filters)
+
+    def attempt(query: _RecallQuery) -> dict:
+        # Each attempt reads eligibility afresh and shares those reads only within itself.
+        with recall_filters.eligibility_share(store):
+            return store._recall_once(
+                query_text,
+                cap=cap,
+                project_dir=project_dir,
+                query=query,
+                keep=keep,
+                conversation_id=conversation_id,
+                session_affinity=session_affinity,
+                recency_boost=recency_boost,
+            )
+
     try:
-        return store._recall_once(
-            query_text,
-            cap=cap,
-            project_dir=project_dir,
-            query=query,
-            keep=keep,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        return attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return store._recall_once(
-            query_text,
-            cap=cap,
-            project_dir=project_dir,
-            query=_RecallQuery(None, None, None, filters),
-            keep=keep,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        return attempt(_RecallQuery(None, None, None, filters))
 
 
 def recall_once(
@@ -195,6 +191,7 @@ def recall_once(
     from kiro_crew import memory_recall
     from kiro_crew.memory_recall import (
         bound_recall_payload,
+        context_line_head,
         recall_evidence,
         v2_operating_point,
     )
@@ -289,17 +286,17 @@ def recall_once(
         remaining = budget
         for row in rows:
             truncated = False
-            display_id = row["id"]
+            head = context_line_head(row, episodic=episodic)
             if episodic:
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
             else:
                 body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            line = f"[memory:{display_id}] {body}\n"
+            line = f"{head}{body}\n"
             if len(line) > remaining:
                 # V2 admitted this evidence already. Preserve one bounded,
                 # locatable snippet when its full text alone exceeds this
                 # section's share rather than silently dropping the row.
-                framing = len(f"[memory:{display_id}] \n")
+                framing = len(f"{head}\n")
                 available = remaining - framing
                 marker = "… [truncated]"
                 if available < 32 or available <= len(marker):
@@ -309,7 +306,7 @@ def recall_once(
                     value = memory_v2.visible_json(row["value_json"])
                     body = f"{label}: {value}"
                 body = body[: available - len(marker)] + marker
-                line = f"[memory:{display_id}] {body}\n"
+                line = f"{head}{body}\n"
                 truncated = True
             evidence = recall_evidence(row, body, episodic=episodic)
             if truncated:

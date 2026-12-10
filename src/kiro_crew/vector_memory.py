@@ -137,6 +137,7 @@ from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime import recall as _recall
 from kiro_crew.vector_memory_runtime import retirement as _retirement
 from kiro_crew.vector_memory_runtime import semantic as _semantic
+from kiro_crew.vector_memory_runtime import semantic_insert as _semantic_insert
 from kiro_crew.vector_memory_runtime import (  # noqa: F401
     semantic_scoring_patch as _semantic_scoring_patch,
 )
@@ -772,6 +773,7 @@ class VectorMemoryStore:
     embed_episodic = _episodic_write.embed_episodic
     write_episodic = _episodic_write.write_episodic
     write_episodic_outcome = _episodic_write.write_episodic_outcome
+    duplicate_episode_id = _episodic_write.duplicate_episode_id
     has_episodic_text = _episodic_write.has_episodic_text
     restore_episodic = _episodic_write.restore_episodic
     delete_episodic = _episodic_write.delete_episodic
@@ -783,6 +785,7 @@ class VectorMemoryStore:
     write_lesson = _lesson_write.write_lesson
     embed_lesson = _lesson_write.embed_lesson
     update_lesson_applies = _lesson_write.update_lesson_applies
+    update_lesson_trigger = _lesson_write.update_lesson_trigger
 
     # ── bound from vector_memory_runtime/bulk_ingest.py ──
     migrate_from_markdown = _bulk_ingest.migrate_from_markdown
@@ -1019,6 +1022,7 @@ class VectorMemoryStore:
         q: str = "",
         after_key: str | None = None,
         exclude_lessons: bool = False,
+        consolidation_columns: bool = False,
     ) -> list[dict]:
         """Get active semantic memory entries."""
         return _semantic.get_all_semantic(
@@ -1028,6 +1032,7 @@ class VectorMemoryStore:
             q=q,
             after_key=after_key,
             exclude_lessons=exclude_lessons,
+            consolidation_columns=consolidation_columns,
         )
 
     def _stamp_facets(self, item_id: str, facets: "memory_schema.MemoryFacets | None") -> None:
@@ -1090,9 +1095,24 @@ class VectorMemoryStore:
         source: str,
         *,
         facets: "memory_schema.MemoryFacets | None" = None,
+        metadata: dict | None = None,
+        before_commit: "Callable[[str], None] | None" = None,
+        revive_forgotten: bool = False,
+        after_commit: "list[Callable[[], None]] | None" = None,
     ) -> str:
         """Insert a semantic value without replacing a concurrent native write."""
-        return _semantic.insert_if_absent(self, key, value, confidence, source, facets=facets)
+        return _semantic_insert.insert_if_absent(
+            self,
+            key,
+            value,
+            confidence,
+            source,
+            facets=facets,
+            metadata=metadata,
+            before_commit=before_commit,
+            revive_forgotten=revive_forgotten,
+            after_commit=after_commit,
+        )
 
     def propose_semantic_delete(self, key: str, source: str) -> bool:
         """An inferred deletion is a review proposal, never owner authorization."""
@@ -1495,6 +1515,7 @@ class VectorMemoryStore:
         lesson_fold: str = "off",
         relevance_rule: str = "off",
         lesson_topic_index: str = "off",
+        exclude_keys: frozenset[str] = frozenset(),
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
@@ -1514,6 +1535,7 @@ class VectorMemoryStore:
                 lesson_fold,
                 relevance_rule,
                 lesson_topic_index,
+                exclude_keys,
             )
             pooled = _recall_pool.offload(self, "lessons", job_args)
             if pooled is not None:
@@ -1532,6 +1554,7 @@ class VectorMemoryStore:
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
             lesson_topic_index=lesson_topic_index,
+            exclude_keys=exclude_keys,
         )
 
     def turn_lessons(

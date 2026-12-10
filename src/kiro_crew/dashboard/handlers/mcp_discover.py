@@ -20,6 +20,7 @@ from aiohttp import web
 
 from kiro_crew import edition
 from kiro_crew.agent import SharedAgentHomeRefused
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 from kiro_crew.dashboard.handlers.mcp import (
     _builtin_server_refusal,
@@ -681,7 +682,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         except OSError:
             return _mcp_write_failed("mcp discover install", "kirocrew.json")
     state = request.app["state"]
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
 
     sel().log_api_access(
         caller="dashboard",

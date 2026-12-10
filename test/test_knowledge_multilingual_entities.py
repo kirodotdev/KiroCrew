@@ -152,9 +152,7 @@ class TestMultilingualEntityResolution:
             "Music Bank"
         ], "valid alias after 10 invalid entries must survive (valid-count cap)"
 
-    # ---------------------------------------------------------------------------
     # A-prime: Conservative Lexical Entity Identity Resolution invariants
-    # ---------------------------------------------------------------------------
 
     def test_entity_resolution_korean_then_english(self, store):
         """KO doc first, EN doc second -> must produce one entity, two mentions.

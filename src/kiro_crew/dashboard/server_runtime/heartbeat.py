@@ -24,6 +24,8 @@ if TYPE_CHECKING:
         dump_age_seconds,
         dump_fired_at,
         dump_replay_lines,
+        host_memory_stalled,
+        hosted_by_desktop,
         load_loop_stall_exit_after,
         logger,
         newest_dump_with_stacks,
@@ -82,6 +84,9 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
         # Config failure must not erase the managed-service grace that protects
         # the process while its config filesystem is itself under pressure.
         _exit_after = float(resolve_loop_stall_exit_after(environ=_launch_environment))
+    # The desktop app's own liveness probe ends a silent gateway about a minute in, so
+    # a gateway it hosts keeps the exact alarm through a host memory stall too.
+    desktop_hosted = hosted_by_desktop()
     # On macOS the Linux per-thread major-fault reader returns None, so the
     # paging deferral never fires. Swap in the process-wide page-in reader
     # (gated on memory pressure) with a shorter grace cap, since that signal
@@ -92,9 +97,16 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
             exit_after=_exit_after,
             loop_major_faults=read_loop_pageins_under_pressure,
             paging_grace_max=PAGING_GRACE_MAX_SECS_MACOS,
+            desktop_hosted=desktop_hosted,
+            host_stalled=host_memory_stalled,
         )
     else:
-        watchdog = LoopStallWatchdog(dump_file=_dump_file, exit_after=_exit_after)
+        watchdog = LoopStallWatchdog(
+            dump_file=_dump_file,
+            exit_after=_exit_after,
+            desktop_hosted=desktop_hosted,
+            host_stalled=host_memory_stalled,
+        )
 
     async def _stop_before_exec() -> None:
         # An in-place restart can exec right after a recovered stall, before

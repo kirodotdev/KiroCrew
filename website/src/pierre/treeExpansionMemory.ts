@@ -23,6 +23,7 @@
  */
 
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** One storage key for every project directory, holding a `{ dir: paths }`
  *  record in least-recently-written-first insertion order. A key per project
@@ -96,7 +97,7 @@ export function createProjectPathMemory(storageKey: string): ProjectPathMemory {
     }
   }
 
-  return {
+  const memory: ProjectPathMemory = {
     // The mirror write serializes the whole record synchronously. Accepted
     // deliberately: callers only invoke this on a REAL change (user-paced
     // clicks, deduped upstream), and one JSON.stringify of a 20x500-capped
@@ -138,6 +139,8 @@ export function createProjectPathMemory(storageKey: string): ProjectPathMemory {
       session.clear()
     },
   }
+  registerModuleStateReset(memory.__resetForTests)
+  return memory
 }
 
 const expansion = createProjectPathMemory(STORAGE_KEY)
@@ -157,3 +160,4 @@ export function recallExpandedPaths(projectDir: string): readonly string[] {
 export function __resetTreeExpansionMemoryForTests(): void {
   expansion.__resetForTests()
 }
+registerModuleStateReset(__resetTreeExpansionMemoryForTests)

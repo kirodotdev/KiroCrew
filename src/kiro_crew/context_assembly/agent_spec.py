@@ -481,11 +481,14 @@ def _live_cap_figure() -> str:
     # Lazy import: kiro_crew.subagent imports this module, so a
     # top-level import would cycle.
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.subagent import (  # circular import: subagent -> context
             resolve_max_subagents,
         )
 
-        ceiling = resolve_max_subagents(ctx.KiroCrewConfig.load())
+        ceiling = resolve_max_subagents(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        )
     except Exception:
         ceiling = 0
     return f"{ceiling} (configured ceiling)" if ceiling > 0 else "several"
@@ -622,21 +625,34 @@ def _session_computer_use_gate(self, session_key: str, *, refresh: bool) -> bool
 
 
 def _live_browser_gate() -> bool:
-    """Whether browsing is set up on this host now, as the ``browser`` tool reads it.
+    """Whether browsing is set up on this host now, or will be once the first op repairs it.
 
     ``browser_harness.ops.browsing_available`` is the predicate the gateway's op
     route answers ``not_installed`` by: while it is False the tool refuses every
     op. Unlike that check this fails OPEN. An unreadable state keeps the whole
     section, because a section kept by mistake costs tokens while one dropped by
     mistake leaves a working browser without its loopback and takeover rules.
+    An install an update broke keeps it too: the first op reinstalls it
+    (``repair_browser_harness``), and a session told that the tool refuses every
+    op would never make that op.
+
+    shortcut: a repair that failed and left the marker still reads as repairable
+    here, because the job's outcome lives only in the gateway's memory; that op
+    then answers ``not_installed``. A session started while the repair rebuilds the
+    venv (marker removed) reads not installed and gets the pointer. Read the job
+    here once its outcome is on disk.
     """
     try:
         # Function-local: an owner takes no Kiro Crew import at module scope, so
         # loading the context does not load the browser plane.
+        from kiro_crew.browser_harness import install as harness_install
         from kiro_crew.browser_harness import ops as browser_ops
         from kiro_crew.config.paths import config_dir
 
-        return bool(browser_ops.browsing_available(config_dir()))
+        home = config_dir()
+        if browser_ops.browsing_available(home):
+            return True
+        return harness_install.broke_after_install(home)
     except Exception:
         logger.debug("browse gate unreadable; prompt keeps the Browser section", exc_info=True)
         return True
@@ -684,12 +700,31 @@ def _resolve_prompt_templates(
         available = _live_browser_gate() if browser is None else browser
         prompt = _sections.browser_section(prompt, available)
 
+    if _sections.PINNED_MEMORY_TOKEN in prompt:
+        from kiro_crew import pinned_memory, pinned_memory_upkeep
+
+        # Read live, not snapshotted per session like the host-derived tokens: it is
+        # what carries the line to a running chat after the switch flips. A prompt
+        # the harness holds then differs from it, so a compaction re-sends it whole.
+        told = False
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            try:
+                told = pinned_memory.may_pin(session_key)
+            except Exception:
+                # Unreadable now: the next turn's intro asks again.
+                logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        prompt = _sections.resolve_pinned_memory(prompt, told)
+        if told:
+            pinned_memory_upkeep.told(session_key)
+
     # The per-agent choice is made in ``_resolve_agent_prompt``, which knows the
     # agent. A caller that reaches here without it keeps the section.
     if _sections.SUBAGENTS_BEGIN in prompt or _sections.SUBAGENTS_END in prompt:
         prompt = _sections.subagent_section(prompt, conductor=False)
 
-    cfg = ctx.KiroCrewConfig.load()
+    from kiro_crew.config import load_memo
+
+    cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # A copied agent spec may still carry the retired
     # ``{{VERBOSITY_BLOCK}}`` token (it lived in every shipped prompt until
@@ -1005,6 +1040,34 @@ def _live_engine_subagents(provider_type: str | None, agent: str | None, key: st
     return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
 
 
+def _fill_live_bot_name(prompt: str) -> str:
+    """``{bot_name}`` filled outside the builder: the live name, else the configured
+    one (a CLI chat starts no config watcher), else KAS's default."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    snap = ctx.live.snapshot()
+    name = getattr(getattr(snap, "agent", None), "bot_name", "") if snap is not None else ""
+    name = name or ctx.KiroCrewConfig.load().agent.bot_name
+    return prompt.replace("{bot_name}", name or "Kiro")  # brand-ok
+
+
+def render_live_contract(
+    agent: str, agent_prompt: str, session_key: str, provider_label: str
+) -> str:
+    """:func:`_render_contract` on live readings: the session head's render
+    (:mod:`kiro_crew.session_head`) and the KAS wire prompt's (:mod:`kiro_crew.acp.kas_prompt`)."""
+    return _render_contract(
+        agent,
+        agent_prompt,
+        session_key,
+        cap_figure=_live_cap_figure,
+        computer_use=_live_computer_use_gate,
+        browser=_live_browser_gate,
+        substitute_bot_name=_fill_live_bot_name,
+        engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
+    )
+
+
 def _render_contract(
     agent: str | None,
     agent_prompt: str,
@@ -1020,8 +1083,8 @@ def _render_contract(
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
 
     The one renderer of the block: the builder passes its per-session readings of
-    the host-derived tokens, and the session head
-    (:mod:`kiro_crew.session_head`) passes live ones, so the two
+    the host-derived tokens, and :func:`render_live_contract` passes live ones for
+    the session head and the KAS wire prompt, so the renders
     agree byte for byte whenever the readings do. Each reading is taken only when
     its token is in the prompt.
     """
