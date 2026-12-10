@@ -6735,7 +6735,8 @@ A lesson already stored longer stays: the cap is not in
 write of an over-cap rule and is refused), a copy of it into Global V1's
 `lessons.jsonl` by a provider move or restore passes `LessonStore.save(...,
 new_lesson=False)`, `LEARN_UPDATE_SCHEMA` selects it up to
-`MAX_MEDIUM_STRING`, and the legacy `lessons.jsonl` import (`source="migration"`) is
+`MAX_MEDIUM_STRING`, `LEARN_REMOVE_SCHEMA`'s `query` (`learn_remove` and
+`kirocrew learn remove`) takes its whole text up to the same bound, and the legacy `lessons.jsonl` import (`source="migration"`) is
 the one `write_lesson()` source the cap skips. An edit through the memory editor or a provider `PATCH` is not capped, so it can lengthen a lesson.
 
 **The lesson-create request spends no bulk inference.** `POST /api/lessons` embeds the
