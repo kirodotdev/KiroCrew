@@ -203,7 +203,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "deadline (the user's End-wait button or a mid-turn steer stops "
                 "it), so read the returned end reason instead of assuming the full "
                 "duration elapsed, and do not re-issue a wait that was ended "
-                "deliberately."
+                "deliberately. until_pid ends it within 5s of that process exiting "
+                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
+                "read its log."
             ),
             "inputSchema": {
                 "type": "object",
@@ -215,6 +217,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "reason": {
                         "type": "string",
                         "description": "Why we are waiting (shown to user)",
+                    },
+                    "until_pid": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "description": "A pid from your own shell, not a connected computer",
                     },
                 },
                 "required": ["seconds", "reason"],
