@@ -32,9 +32,16 @@ if TYPE_CHECKING:
 # ── Slack thread linking (persisted via SessionMap) ──
 
 
-def set_slack_link(self: SessionManager, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionManager,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Persists to session map."""
-    self._session_map.set_slack_link(key, thread_ts, channel_id)
+    self._session_map.set_slack_link(key, thread_ts, channel_id, owner_dm_mark=owner_dm_mark)
 
 
 def get_slack_link(self: SessionManager, key: str) -> tuple[str | None, str | None]:
@@ -60,6 +67,11 @@ def drop_slack_link_claim(self: SessionManager, key: str, nonce: str) -> None:
 def clear_slack_link(self: SessionManager, key: str) -> bool:
     """Remove a session's Slack link (stop mirroring). Returns True if one was present."""
     return self._session_map.clear_slack_link(key)
+
+
+def slack_owner_dm_mark(self: SessionManager, key: str) -> str:
+    """The gateway's owner-DM mark on a session's Slack link; see ``SessionMap``."""
+    return self._session_map.slack_owner_dm_mark(key)
 
 
 def set_slack_paused(self: SessionManager, key: str, paused: bool) -> bool:
