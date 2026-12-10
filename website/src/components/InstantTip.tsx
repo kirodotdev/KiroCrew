@@ -429,7 +429,12 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
     const onPointerDown = (e: PointerEvent) => {
       // Safari need not focus a tapped button, so blur alone cannot close a
       // release-opened hint. Outcomes keep their hold; only hints dismiss.
-      if (!holdRef.current && !(e.target instanceof Node && anchorRef.current?.contains(e.target))) dismiss()
+      // A press on the bubble itself, where its content takes the pointer, is
+      // not a press outside the hint: closing there would let the release
+      // land on whatever the bubble covered.
+      const inside = e.target instanceof Node
+        && (anchorRef.current?.contains(e.target) || document.getElementById(tipId)?.contains(e.target))
+      if (!holdRef.current && !inside) dismiss()
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
