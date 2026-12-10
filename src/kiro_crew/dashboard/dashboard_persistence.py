@@ -597,16 +597,29 @@ class DashboardPersistenceCoordinator:
         and the next call retries. Latching an empty map here would let the
         next flush replace the file with only the live readings and destroy
         every other tab's saved reading. Content that was read but does not
-        parse (truncated or non-object JSON) holds nothing recoverable, so it
-        is treated as empty and latched, and the next write repairs the file.
+        parse (undecodable bytes, truncated or non-object JSON) holds nothing
+        recoverable, so it is treated as empty and latched, and the next write
+        repairs the file.
         """
         with owner._context_snapshots_lock:
             if owner._context_snapshots_loaded:
                 return True
         try:
-            text = (self._config_dir_provider() / "context_snapshots.json").read_text()
+            text = (self._config_dir_provider() / "context_snapshots.json").read_text(
+                encoding="utf-8"
+            )
         except FileNotFoundError:
             text = None
+        except UnicodeDecodeError:
+            # Read, but not text: damage, like content that does not parse, so it
+            # is merged as empty below and the next write repairs the file. Caught
+            # by name because it is a ``ValueError`` the OSError clause cannot see,
+            # and a raise here ends the periodic flush loop.
+            self._logger_provider().debug(
+                "context_snapshots.json is not valid text; starting empty",
+                exc_info=True,
+            )
+            text = "{}"
         except OSError:
             self._logger_provider().debug(
                 "context_snapshots.json unreadable; not latching, will retry",
