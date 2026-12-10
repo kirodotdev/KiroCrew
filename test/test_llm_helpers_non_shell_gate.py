@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew import llm_helpers, security
@@ -97,7 +98,7 @@ async def _resolve(event: LLMEvent) -> tuple[bool, _RecordingProvider, list[dict
             provider,  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
     return approved, provider, rows
 
@@ -458,8 +459,6 @@ def _captured_fetch_event() -> LLMEvent:
 async def _resolve_with(
     event: LLMEvent, policy: ToolApprovalPolicy
 ) -> tuple[bool, _RecordingProvider, list[dict]]:
-    from kiro_crew.hooks import HookManager, HooksConfig
-
     provider = _RecordingProvider()
     rows: list[dict] = []
     sel_stub = MagicMock()
@@ -469,7 +468,7 @@ async def _resolve_with(
             provider,  # type: ignore[arg-type]
             event,
             policy,
-            HookManager(HooksConfig()),
+            manager_with_builtins_on(),
         )
     return approved, provider, rows
 
@@ -592,14 +591,14 @@ class TestAProvenFetchUrlIsNotAPath:
         ],
     )
     def test_the_command_tiers_still_read_a_fetch_url(self, url, kind, tier) -> None:
-        from kiro_crew.hooks import HookManager, HooksConfig, proven_fetch_url
+        from kiro_crew.hooks import proven_fetch_url
 
         assert proven_fetch_url(_fetch_event(url)) == url
         title_hit = llm_helpers._title_denial(f"Fetch {url}", None, exempt_url=url)
         input_hit = llm_helpers._first_tool_input_denial([url], None, path_rule=False)
         assert title_hit is not None and title_hit[0] == kind
         assert input_hit is not None and input_hit[0] == kind
-        verdict = HookManager(HooksConfig()).on_tool_call(
+        verdict = manager_with_builtins_on().on_tool_call(
             f"Fetch {url}", tool_kind="fetch", fetch_url=url
         )
         assert verdict.tier == tier

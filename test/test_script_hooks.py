@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
@@ -1357,6 +1358,9 @@ class TestRunScriptHookShellDenyList:
             "kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None)
         )
         _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+        # Every built-in rule ships off; these cases are about an owner who turned
+        # them on, which is what the vet then enforces.
+        keystone_with_builtins_on(_floor_monkeypatch)
 
     @pytest.mark.asyncio
     async def test_a_denylisted_command_is_refused_before_it_runs(self, tmp_path: Path):

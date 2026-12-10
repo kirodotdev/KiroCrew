@@ -17967,6 +17967,8 @@
         "distribution_error_misconfigured": "Die Verteilungseinstellungen konnten nicht gelesen werden",
         "distribution_awaiting_policy": "Zum Laden einer zentralen Richtlinie eingerichtet, aber noch gilt keine. Bis eine gilt, begrenzt die Richtlinie deiner Organisation diesen Host nicht.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Wenn du eine Regel ausschaltest, die sich mit einer immer aktiven Kontrolle überschneidet (sensible Dateien, IMDS, git-publish), blockiert diese Kontrolle diese Aktionen weiter.",
+        "built_in_rules_ship_off": "Jede integrierte Regel ist aus, bis du sie einschaltest. Immer aktive Schutzmaßnahmen, Regeln, die deine Organisation für jede Sitzung festlegt, und deine eigenen Verbote gelten in jedem Fall; die Regeln eines Governance-Profils gelten nur für dessen Sitzungen.",
+        "pinned_by_profile": "Ein Governance-Profil legt diese Regel für die daran gebundenen Sitzungen fest. Schalte sie ein, um sie in jeder Sitzung zu verbieten. Eingeschaltet lässt sie sich nicht mehr ausschalten.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Das Deaktivieren aller integrierten Verbote entfernt den Schutz von {{productName}} vor destruktiven Befehlen und Befehlen zur Exfiltration von Anmeldedaten. Einige Befehle bleiben möglicherweise durch unabhängige Defense-in-Depth-Steuerelemente blockiert (sensible Pfade, IMDS, git-publish).",
         "disabling_weakens_protection": "Das Deaktivieren von „{{name}}“ schwächt den Schutz vor destruktiven Befehlen und vor Befehlen, die Zugangsdaten abfließen lassen. Einige Befehle bleiben möglicherweise durch unabhängige Defense-in-Depth-Kontrollen blockiert.",
         "documentation": "Dokumentation",

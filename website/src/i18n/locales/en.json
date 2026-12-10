@@ -8647,6 +8647,8 @@
         "disable": "Disable",
         "disable_all_built_in_denies": "Disable all built-in denies",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "If you turn off a rule that overlaps an always-on control (sensitive files, IMDS, git-publish), that control still blocks those actions.",
+        "built_in_rules_ship_off": "Every built-in rule is off until you turn it on. Always-on protections, rules your organization pins for every session and your custom denies apply either way; a governance profile's pins apply only to its sessions.",
+        "pinned_by_profile": "A governance profile pins this rule for the sessions bound to it. Turn it on to deny it in every session. Once on, it cannot be turned off.",
         "documentation": "Documentation",
         "effective_security_ceiling": "Effective security ceiling",
         "expand_all": "Expand all",

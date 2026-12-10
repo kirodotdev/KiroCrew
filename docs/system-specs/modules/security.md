@@ -2376,7 +2376,7 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
 | Fail-open owner lock | `KIROCREW_OWNER_ID` unset → no check | Deny-by-default: refuse connect + reject messages |
 | MCP input injection | Malformed/oversized tool inputs from LLM | Centralized schema validation (`validation.py`) |
 | MCP response DoS | Unbounded tool output fills memory | Response truncation at 100K |
-| Destructive CLI commands | LLM runs `rm -rf /`, `git push --force` | Built-in denied-command rules (`BUILTIN_DENIED_RULES`, default-on / user-disableable) enforced at the hooks PreToolUse gate + governance `commands` force-deny (enterprise, un-opt-out-able); `SUSPICIOUS_BASH_PATTERNS` is a separate advisory history scan, not an enforcement layer |
+| Destructive CLI commands | LLM runs `rm -rf /`, `git push --force` | Built-in denied-command rules (`BUILTIN_DENIED_RULES`, shipped off / owner turns each on) enforced at the hooks PreToolUse gate + governance `commands` force-deny (enterprise, un-opt-out-able); `SUSPICIOUS_BASH_PATTERNS` is a separate advisory history scan, not an enforcement layer |
 | Frontend XSS | `dangerouslySetInnerHTML` with unsanitized content | DOMPurify + safe DOM APIs + Mermaid `securityLevel: 'strict'` (HTML in diagram text encoded, click handlers disabled) with `dompurifyConfig: MERMAID_DOMPURIFY_CONFIG` (`components/markdown/mermaidSanitize.ts`), which strips every HTML-label tag and attribute that loads a URL by itself (`img`, SVG `feImage` and `use`, a `style` tag, any attribute value that can fetch -- an inline `style` or an SVG presentation attribute such as `mask`, `fill`, `clip-path`, `filter` or `marker-*` holding a `url(` to anything but a same-document `#id`, an `image-set(` or a CSS escape, dropped by a DOMPurify hook that acts only on this config, so mermaid's own icon and KaTeX styling and its `url(#id)` markers and filters stay -- `src`, `srcset`, …), so a diagram's HTML labels never make the zero-click request remote markdown images are gated against. Not covered: mermaid's `img:` node shape, which loads its URL inside `mermaid.render()` without passing this sanitizer |
 | Widget postMessage forged turn | LLM-emitted `<script>` in a sandboxed `<mcwidget>` iframe calls `parent.postMessage({type:'mc-widget-action'})`, bypassing the in-iframe `isTrusted` click guard | Frontend requires a human gesture: a widget action only PRE-FILLS the composer (never auto-submits) and tags the resulting user-initiated send `meta.origin='widget'`. Backend: the turn runs fully gated, and no chat text grants a privilege. Mode changes and tool approvals are on separate endpoints the iframe cannot reach |
 | Dashboard card forged send | A crewmate's agent-written Dashboard page posts `kirocrew-dashboard:send` to speak as the person, or to answer an approval or question card | The host sends only on a recent user activation while the page's frame holds focus, only into the tab's own crewmate thread, at most once per 3 s. Residual risk, accepted in the RFC (section 4.1): a page script can call `focus()` on its frame after any real interaction with the host window and then post `send` with text it chose; the bounds below are what limit it. The gateway (`dashboard/card_send.py`) re-checks: owner's own dashboard only (never an app token), an existing crewmate DM thread, the Profile switch `dashboard_card_send`, the text rules, an idle thread, NO open tool approval, permission prompt or question card, and a per-thread rate limit. The turn is tagged `[Dashboard card]` and `meta.cardOrigin`, carries no authority over session directives, and a first word of `/clear` is not a command. Its tool calls never inherit an auto-approval: `_run_chat(_card_origin=True)` skips the hook auto-approve list, trusted patterns, trust-reads, session trust, scoped grants, native crew and YOLO, so every call Kiro Crew gates prompts even in a `trust` thread (a tool the agent spec pre-allows via `allowedTools` never reaches the gate and is the exception) and it hands no work on: no sub-agent, session send, workflow, task, cron job, nudge loop, monitor or resource subscription (`card_send.card_turn_delegation_middleware` refuses those routes for a session that runs a card turn) (`subagent_manager/admission/gate.py` refuses a first-admission spawn whose parent session is marked by `card_send.card_turn`) (`chat_turn/tool_approval.py`; the withheld grant is a SEL `auto_approve_declined` record, reason `card_origin_turn`) Approvals and question answers resolve only on their own id-keyed routes, which a chat turn cannot reach |
@@ -4389,7 +4389,7 @@ only the identity-free security floor without counting it. See acp-client.md
 
   The residual **over-block** is what refusing to guess costs, and it is pinned by test (`RESIDUAL_OVER_BLOCK`): a later statement's filter is attributed to the dump (`env | head -5; grep -r AWS_ src/`, `env | wc -l && grep AWS_SECRET f`), a later pipeline stage's text is read as the filter's operand (`env | grep PATH | echo AWS_SECRET`), and `env` as another tool's subcommand counts as a dump (`conda env list | grep aws`). Anchoring the verb to a command position would reclaim the last one and would also drop `sudo -E /usr/bin/env | grep AWS_SECRET`, since any wrapper prefix defeats that anchor. The awk rule also refuses `/aws-vault/` regex literals and a later hyphenated grep operand after an earlier awk stage: a line regex cannot distinguish an awk regex literal from an expression. Deliberately **out of scope**: awk programs with no AWS selector (`env | awk '{print}'`, `env | awk 1`), file-sourced selectors (`grep -f <file>` / `sed -f <file>`), and a dump REDIRECTED to a file and read back with no pipe (`env > f; grep AWS_SECRET f`). Correlating the sink with the reader needs a backreference the RE2-style engine these built-ins are authored for does not have, and blocking only the `grep` spelling would be no control at all — `awk`, `sed` and a plain `cat` of the same file read it just as well and are equally unmatched. `redact_credentials` (an AWS secret key beside its key ID or after its label, a session token after its label) is what stands between that shape and a chat surface.
 - `.*python.*boto3.*get_credentials.*`, `.*python.*botocore.*credentials.*` — script-based extraction
-- **Commands whose output is a credential** — `credential-exfil-aws-configure-export-credentials` (`aws configure export-credentials`) and `credential-exfil-aws-configure-get-secret` (`aws configure get` of a key whose name holds `secret`, `session_token` or `security_token`, bare or dotted; `region`, `aws_access_key_id`, `sso_session` and `web_identity_token_file` are not matches). Both are matched on the program and its own arguments (`argv_rules._PREDICATES`, see *Argv-matched rows*): the program is `aws` in any case, with a path or a Windows suffix; the subcommand words are the first non-option words; the value of an AWS CLI global option that takes one (`--profile x`, `--region x`) is never one of them; and the key, the first word after `get`, holds the secret word in its last dotted part. `--help`, `-h` or a trailing `help` is not a match. A mention (a quoted string, a commit message, a here-document body written to a file, a search) is not the command, and a wrapper the reader lists, a `NAME=value` prefix, a nested shell and the `Running: ` title do not hide it. Both answer with the AWS credential advice (`_RULE_CLASSES`). **These two are a speed bump, not a fence.** They refuse the plain command an agent types by habit. They do not stop a script or a launcher the reader does not list (`aws-vault exec dev --`, `watch`, `docker exec`, `cmd /c "…"`). A program name, a subcommand word or a key built from a substitution or a variable (`$(echo aws) configure export-credentials`, `aws configure "$v"`) is not read as the word it becomes, so the rule does not see it; the same limit holds for the `chmod`, `chown` and `dd` rows. A substitution or nested shell inside single quotes or a quoted here-document body is read as a payload (`READER_OVER_BLOCK`), because the reader does not tell it from the same text in double quotes, which runs. An operator's own deny pattern with the same text as one of these rows stays a regex beside the argv rule: only a shipped-only copy is taken out of the regex tier. What keeps a credential out of a chat is still the OS sandbox over the credential stores, `is_sensitive_path` on the file tools and `redact_credentials` on output. For every rule the argv reader matches (the `chmod`, `chown` and `dd` rows included) it now also reads kiro-cli's `Running: ` title in front of a command and a program name in any case or with a Windows suffix (`aws.exe`); both only add refusals of commands that are refused without them. Pinned by `TestAwsGuardsPrintRules` in `test/test_security_denied_commands.py`. (Design: [rfc-aws-owner-granted-access](../../request-for-change/rfc-aws-owner-granted-access.md), M10; its file-print row is not in this change.) The third M10 row, `credential-exfil-ada-credentials-print`, is pin-only: unpinned installs allow `ada credentials print`, matching plain kiro-cli. Its unchanged pattern `ada\s+credentials\s+print` still resolves for persisted governance pins. A ceiling pin enforces it despite `disable_all` or an individual opt-out; a profile pin enforces it only in that profile. Settings lists the row only when the ceiling or a loaded profile pins it, with a policy lock. While the profile store holds a profile it could not load (an unreadable or invalid file, a deny-all fallback, or a file whose bind was lost), that profile may have pinned the row, so every pin-only row is refused by the tool gate, the no-config default set and computer-use typed text, and Settings lists it with a policy lock (`unloadable_profile_pin_ids`, from `governance_profiles.profile_load_failed`, which reads only the published snapshot on the event loop). The argv predicate still exempts help and inert mentions. A value between `ada`'s two words (`ada credentials --account 1 print`) still hides the command because `ada`'s own options are not listed.
+- **Commands whose output is a credential** — `credential-exfil-aws-configure-export-credentials` (`aws configure export-credentials`) and `credential-exfil-aws-configure-get-secret` (`aws configure get` of a key whose name holds `secret`, `session_token` or `security_token`, bare or dotted; `region`, `aws_access_key_id`, `sso_session` and `web_identity_token_file` are not matches). Both are matched on the program and its own arguments (`argv_rules._PREDICATES`, see *Argv-matched rows*): the program is `aws` in any case, with a path or a Windows suffix; the subcommand words are the first non-option words; the value of an AWS CLI global option that takes one (`--profile x`, `--region x`) is never one of them; and the key, the first word after `get`, holds the secret word in its last dotted part. `--help`, `-h` or a trailing `help` is not a match. A mention (a quoted string, a commit message, a here-document body written to a file, a search) is not the command, and a wrapper the reader lists, a `NAME=value` prefix, a nested shell and the `Running: ` title do not hide it. Both answer with the AWS credential advice (`_RULE_CLASSES`). **These two are a speed bump, not a fence.** They refuse the plain command an agent types by habit. They do not stop a script or a launcher the reader does not list (`aws-vault exec dev --`, `watch`, `docker exec`, `cmd /c "…"`). A program name, a subcommand word or a key built from a substitution or a variable (`$(echo aws) configure export-credentials`, `aws configure "$v"`) is not read as the word it becomes, so the rule does not see it; the same limit holds for the `chmod`, `chown` and `dd` rows. A substitution or nested shell inside single quotes or a quoted here-document body is read as a payload (`READER_OVER_BLOCK`), because the reader does not tell it from the same text in double quotes, which runs. An operator's own deny pattern with the same text as one of these rows stays a regex beside the argv rule: only a shipped-only copy is taken out of the regex tier. What keeps a credential out of a chat is still the OS sandbox over the credential stores, `is_sensitive_path` on the file tools and `redact_credentials` on output. For every rule the argv reader matches (the `chmod`, `chown` and `dd` rows included) it now also reads kiro-cli's `Running: ` title in front of a command and a program name in any case or with a Windows suffix (`aws.exe`); both only add refusals of commands that are refused without them. Pinned by `TestAwsGuardsPrintRules` in `test/test_security_denied_commands.py`. (Design: [rfc-aws-owner-granted-access](../../request-for-change/rfc-aws-owner-granted-access.md), M10; its file-print row is not in this change.) The third M10 row, `credential-exfil-ada-credentials-print`, is pin-only: unpinned installs allow `ada credentials print`, matching plain kiro-cli. Its unchanged pattern `ada\s+credentials\s+print` still resolves for persisted governance pins. A ceiling pin enforces it despite `disable_all` or an individual opt-out; a profile pin enforces it only in that profile. Settings lists the row only when the ceiling or a loaded profile pins it, or the owner turned it on: with a policy lock for a ceiling pin, and as the owner set it (`lock_reason` `profile`) for a pin from a profile alone. An owner who turns it on there gets it in every session (it is in `enabled_ids`), and can turn it off once no pin names it. While the profile store holds a profile it could not load (an unreadable or invalid file, a deny-all fallback, or a file whose bind was lost), that profile may have pinned the row, so every pin-only row is refused by the tool gate, the no-config default set and computer-use typed text, and Settings lists it with a policy lock (`unloadable_profile_pin_ids`, from `governance_profiles.profile_load_failed`, which reads only the published snapshot on the event loop). The argv predicate still exempts help and inert mentions. A value between `ada`'s two words (`ada credentials --account 1 print`) still hides the command because `ada`'s own options are not listed.
 - `python\S*\s.*aws-handout/credential_helper\.py` (`credential-exfil-aws-handout-helper`) — running Kiro Crew's AWS hand-out helper by hand, which prints the credential an `aws` command is handed (see *AWS hand-out after a person's confirm*). Matched on argv (`argv_rules._PREDICATES`): the program is any Python (`python`, `python3`, `python3.12`, any case or path) and its script, past one-letter option groups such as `-I -S`, is the helper's path (its `aws-handout` folder and file name, `/` or `\` between them). A command that only names the file (`python3 -m py_compile`, `ps | grep`, `ls`, a search) is allowed, and so is an `aws` command or an SDK script behind the hand-out's prefix, which names the chat's config file, not the helper. It answers with the AWS credential advice (`_RULE_CLASSES`). A speed bump, as the three above.
 - `.*curl.*169\.254\.169\.254.*`, `.*wget.*169\.254\.169\.254.*` — IMDS metadata endpoint (coarse literal-string match)
   - **Encoding-aware IMDS gate** (`_check_imds_access` + `canonicalize_ip`): beyond the literal-string denies above, every IP-like token in a bash command is canonicalized to dotted-quad and compared to `169.254.169.254`, so alternate encodings the OS resolver/`curl` accept are blocked too — single-integer (`2852039166`), hex (`0xa9fea9fe`), octal per-octet, IPv6-mapped (`::ffff:169.254.169.254`), and the inet_aton **2-part (`169.16689662`) and 3-part (`169.254.43518`) short forms** (decimal or hex trailing component). The 2-/3-part forms are resolved via `socket.inet_aton` (the same resolver `curl` uses), which also rejects out-of-range forms (`169.254.11207422`) so benign hosts are not over-blocked.
@@ -4494,13 +4494,13 @@ continue to apply.
   - **`patterns=None` means the regex tier contributes nothing** — deliberately NOT `is_denied`'s fail-closed-to-every-built-in. Getting that backwards would evaluate the whole catalogue against a synthesized target, which is exactly the state this tier exists to leave.
   - **This tier does not run the argv-structural floors** (credential mint, self-kill, restart/update/cloud) **or the verb-anchored git-publish detector**, and does not do per-segment (pass 2) re-evaluation. Each interprets shell syntax a synthesized target does not have: its tokens are the namespace and `key=value` pairs, values are whitespace-encoded so one cannot split into two tokens, and no such target names a program — so a search of a tree cannot mint a credential or kill a process, and splitting only manufactures pseudo-commands out of path substrings. A real command still reaches all of them through its own `command` target.
 
-- `is_denied(tool_name, extra_patterns, *, denied_regexes, reason_notes, waived)` evaluates the *effective* denied-command set plus a dedicated verb-anchored git-publish detector. The **regex tier** (`denied_regexes`, matched via `re.search`, case-insensitive) is the enabled subset of `BUILTIN_DENIED_RULES` plus the user's `user_added` patterns from the keystone `denied_commands.json` opt-out state, which the hooks layer resolves via `compute_effective_denied(...)` and passes in; the **glob tier** (`extra_patterns`, fnmatch) carries legacy `auto_deny_tools` + the companion overlay. `reason_notes` is an optional `{pattern: operator note}` map (from `hooks.resolve_denied_notes`, forwarded opaquely by `PolicyAuthority.is_denied`) that decorates the refusal text only — it cannot add, remove, or alter a match. "Agent-configured patterns" no longer means a kiro agent JSON `deniedCommands` array — that injection path is retired. When `denied_regexes` is `None` the check fails closed to all built-ins enabled. The git-publish detector runs before either tier and is always-on; the protected-branch **gate** it feeds is default-on but **per-rule disableable** (see the opt-out note in the Protected-branch gate bullet below), except for the anti-obfuscation branches, which no opt-out can reach:
+- `is_denied(tool_name, extra_patterns, *, denied_regexes, reason_notes, waived)` evaluates the *effective* denied-command set plus a dedicated verb-anchored git-publish detector. The **regex tier** (`denied_regexes`, matched via `re.search`, case-insensitive) is the subset of `BUILTIN_DENIED_RULES` the owner turned on (`enabled_ids`) or governance pins, plus the user's `user_added` patterns from the keystone `denied_commands.json` state, which the hooks layer resolves via `compute_effective_denied(...)` and passes in; the **glob tier** (`extra_patterns`, fnmatch) carries legacy `auto_deny_tools` + the companion overlay. `reason_notes` is an optional `{pattern: operator note}` map (from `hooks.resolve_denied_notes`, forwarded opaquely by `PolicyAuthority.is_denied`) that decorates the refusal text only — it cannot add, remove, or alter a match. "Agent-configured patterns" no longer means a kiro agent JSON `deniedCommands` array — that injection path is retired. When `denied_regexes` is `None` every default catalog row is judged (`catalog_effective_denied`, the default rows plus the pins in force): the catalog's own reading of a command, which no enforcing gate uses; each gate passes the set its keystone state resolves to, or `default_effective_denied()` (the pins only) when it has none. The git-publish detector runs before either tier and is always-on; the protected-branch **gate** it feeds is **per-rule**, and each of its rows ships off like every built-in (see the note in the Protected-branch gate bullet below), except for the anti-obfuscation branches, which no toggle can reach:
 
   - **Refusal diagnostic (a LAST line, opt-in per tier):** a refusal may carry a final line naming the rule id that decided, the component inside that tier which decided, and the matched span's OFFSETS and character-class shape — never the matched bytes. It is appended, so line one stays whatever the refusal already said and an operator note keeps the second line it has always had; a reader that stops before it sees exactly what it saw before, and the line shares no prefix with `DENY_REASON_PREFIX` so the recovery card's global per-line regex cannot read it as a second, fabricated pattern. It is opt-in per call site rather than always-on, and the split is not cosmetic: a pattern-tier denial's first line already IS the accurate cause, so a diagnostic there would add a line to every ordinary refusal for no information, while a STRUCTURAL denial (the argv floor, the git-publish floor) reports a pattern the input provably cannot match and is the refusal an agent cannot diagnose at all. So the structural floors pass one, the pattern tiers do not, and a plain catalog refusal stays exactly one line. The one pattern tier that passes one is the exfil gate (`exfil_bash.audit_bash_exfiltration`, component `exfil-gate`): its first line names a bare substring or a label but not the catalog row an operator toggles, and that substring can sit anywhere in a long line, so the rule id and the span are what make a false match reportable. The keystone bash gate passes one on its over-ceiling refusal, where the span is the whole subject because nothing matched and the reported reason is "not scanned", and on every environment-credential refusal, whose rules share one first line; its IMDS refusal names the spelling it matched instead. The same record names an unresolvable governance pin, which used to leave in a set comprehension's filter — reported by shape, never by the pattern an operator authored. The `self-protection-kill` floor sharpens its span past the whole command: the same walk that decides the verdict (`_self_kill_span`) reports the offsets of the matched kill target or program token, so the diagnostic points at what the floor read as the kill rather than at the entire argv. The verdict is unchanged by this — a self-kill always yields a span, so the floor refuses exactly what it refused before — and the span is reported only where it can be derived honestly: a top-level token located back in the command. A match inside a nested payload (`bash -c '<kill>'`) has no offset in the outer command line, so it falls back to the whole-command span, the floor's standing reading.
   - **Refusal string (a parsed micro-format, not free text):** the first line is always exactly `f"{DENY_REASON_PREFIX}{matched}"` — `DENY_REASON_PREFIX` is exported from `security/` precisely so guards cannot drift from the producer. It is byte-stable on purpose, because three consumers parse it: `website/src/pages/chat/RecoveryCard.tsx` extracts the pattern with `/Blocked by security policy:\s*(.+?)\s*$/gm`, the test helper `_denied_by` partitions on the exact `"Blocked by security policy: "` separator, and `chat_runner` reads it for display (after redaction). When the matched pattern has an operator note, the note is appended as a **second line** — never on the first, which would be captured as part of the pattern. Because `RecoveryCard`'s regex is GLOBAL and per-line, a note containing the prefix would be parsed as a second, fabricated pattern; that is why notes carrying it are rejected at the endpoint and dropped in `resolve_denied_notes`. Both guards test `DENY_REASON_MATCH_PREFIX` (the colon-terminated form derived from the emitted prefix), NOT the emitted prefix itself: the regex makes the space after the colon optional, so `"Blocked by security policy:forged"` parses as a refusal line without containing the emitted string. Anything added to this format must keep line one intact.
   - **Git publish (verb-anchored regex):** `git push` is detected by `_is_git_publish()` (`_GIT_PUBLISH_RE` + `_GIT_PUBLISH_GLUE_RE`), **not** a substring glob. `push` must be the git *subcommand* (first non-flag token after `git`, allowing intervening `-x` / `-C path` / `-c k=v` options), so a commit message, branch name, grep pattern, or ssh remote payload that merely contains the word "push" is **not** blocked (e.g. `git commit -m '...push...'`, `git log --grep push`, `git switch -c fix/git-push`). The program word counts as git when its last `/` or `\` part is `git`, `git.exe`, `git.cmd` or `git.bat` in any case (`_is_git_program_word`), in the normalizer pass and in the push-target reader `_git_push_args` alike, so a Windows spelling (`git.exe push origin main`, a full path to `git.exe`) is judged as `git push` is. The normalizer pass reads `\` as a POSIX escape, so on Windows (`platform_compat.IS_WINDOWS`) each command segment's words are also read with `\` kept and quotes and glued operators stripped (`_windows_words_hold_git_push` over `_split_git_words`), as PowerShell and cmd pass them. On Windows `_split_git_words` splits at whitespace outside single or double quotes, preserving the quotes and treating every backslash as literal, so a trailing directory separator cannot join an argument to the following subcommand or refspec; on POSIX it delegates unchanged to `_split_shell_words`. Windows also runs bash (Claude Code's Bash tool), where a backslash escapes a quote, so the push-target reader judges both splits there (`_git_push_views`): every split that anchors the push is judged and a protected refspec in either is refused (`origin feature\' main` is one word to PowerShell and two to bash), a split that anchors the push but cannot read it fails closed, and a split with no push anchor adds nothing, since that shell runs no push (`-C C:\repo\ push origin feature` is one `-C` value to bash). On POSIX the two splits are one, so a single reading is judged as before. Thus an unquoted `C:\Git\cmd\git.exe` or `.\git.exe` keeps its separators and a quoted `"push"` or `"-C"` is the subcommand or flag. In that view `git.exe`/`git.cmd`/`git.bat` by any path is git at every position, as the escaped view already reads `git.exe` (so `cmd /c C:\...\git.exe push` and a `{ }` block are judged), while a bare `...\git` is git only as a command word (first, or after `&`, `(` or `{`), so a path argument ending in `\git` (`Get-ChildItem C:\src\git push`) stays data. On Windows the program word is read through `ntpath`, so a drive-relative `C:git` is git as Windows runs it. Accepted residual: a bare `...\git` path with no `.exe` suffix handed to a wrapper as an argument (`cmd /c C:\Git\cmd\git push origin main`) is not read as git; telling it from a path argument needs each wrapper's argument grammar. The walk is skipped when the text holds no `\`, since then the escaped view lost no separator. On POSIX that word is what bash runs (`C:Gitcmdgit.exe`, not git), so only the escaped view is read there. Checked on the whole string first to catch command-substitution glue-evasion (`git$(echo ' ')push`, `git\`echo\`push`, `git_push`) and on segment-spanning chains (`git stash push && git push origin main`). Replaces the former broad `*git*push*` glob + ` stash push` exception, which over-blocked benign commands and surfaced as a silent `Tool use aborted` on the removed standalone provider.
   - **Protected-branch gate:** `_is_git_publish()` is a **pure, side-effect-free detector** — it only answers "is this a git push?". Whether the push is *allowed* (feature branch) or *denied* (protected/bare) is decided by `_git_publish_floor_tags()`, which returns the set of **rule-id tags** the command trips, at the single enforcement point in `is_denied` (via a deferred `push_allow_pending` flag), which is also where **both** SEL audits fire: `_emit_deny_event` on deny and `_schedule_push_allow_audit` (SEL `push_allowed`, operation `git_push`) on allow. `_is_push_to_protected_branch()` is retained only as a thin boolean view over the tag set for callers that need the yes/no answer. The `push_allowed` audit is deferred to the *final* allow exit, so a compound `<feature push> && <denied command>` chain that later trips a deny pass logs a **deny**, not an allow. The allow audit is handed the **raw** `tool_name`, not the lowercased matching view: nothing matched on an allow, so the fold buys the record nothing and costs it a case-sensitive branch name (`Feature-ABC` recorded as `feature-abc`) plus the pre-slice credential pass (see "Audit metadata goes through `redact_and_truncate`" above). Pinned by `test_push_branch_gate.py::TestGitPushEnforcement::test_allow_audit_records_the_raw_command_not_the_matching_view`.
-    - **Opt-out, and the part of it that is NOT optional.** Each tag names a real git-publish catalog rule, and a tag fires only while its rule is in the enabled set — so an operator CAN disable protected-branch push blocking per rule (or wholesale with `disable_all`) through the keystone `denied_commands.json`. Three branches deliberately bypass that check and deny unconditionally, emitting the sentinel `_GIT_PUBLISH_UNGATED` instead of a rule id: an ambiguous `@{` refspec (`_AMBIGUOUS_REFSPEC_RE`), a refspec carrying a `$(`, `${`, backtick or brace-group expansion (`shell_normalizer_walk._AMBIGUOUS_EXPANSION_RE`), and the two "cannot parse" fallbacks (unparseable argv, or a push detected upstream with no clean segment). Those are anti-obfuscation, not policy: an operator opting out of a rule is choosing to allow a command shape they can *read*, which is not a licence to allow one nobody can. `git-publish-push-brace-expansion-refspec` is therefore the one git-publish rule that stays **locked** in the Settings panel (`_FLOOR_ENFORCED_RULE_IDS`), because its coverage is an ungated branch and a toggle for it would be a lie. A denial now reports the matched rule's own `pattern`, so it resolves to a `rule_id` in SEL rather than the opaque `git push` label.
+    - **Per-rule toggles, and the part that is NOT optional.** Each tag names a real git-publish catalog rule, and a tag fires only while its rule is in the enabled set. Every such rule ships off, so protected-branch push blocking is on only for the rules an owner turned on (`enabled_ids` in the keystone `denied_commands.json`, less `disabled_ids`, none under `disable_all`) or governance pins. Three branches deliberately bypass that check and deny unconditionally, emitting the sentinel `_GIT_PUBLISH_UNGATED` instead of a rule id: an ambiguous `@{` refspec (`_AMBIGUOUS_REFSPEC_RE`), a refspec carrying a `$(`, `${`, backtick or brace-group expansion (`shell_normalizer_walk._AMBIGUOUS_EXPANSION_RE`), and the two "cannot parse" fallbacks (unparseable argv, or a push detected upstream with no clean segment). Those are anti-obfuscation, not policy: an operator opting out of a rule is choosing to allow a command shape they can *read*, which is not a licence to allow one nobody can. `git-publish-push-brace-expansion-refspec` is therefore the one git-publish rule that stays **locked** in the Settings panel (`_FLOOR_ENFORCED_RULE_IDS`), because its coverage is an ungated branch and a toggle for it would be a lie. A denial now reports the matched rule's own `pattern`, so it resolves to a `rule_id` in SEL rather than the opaque `git push` label.
     - `_PROTECTED_BRANCHES` covers `main`/`mainline` plus the legacy Git default-branch name (see `_PROTECTED_BRANCHES` in `security/`), plus ambiguous runtime-resolved refs `_AMBIGUOUS_REFS` = {`head`, `@`, `fetch_head`}. A push to any of these (or a **bare** `git push` / `git push <remote>` with no explicit branch, since the current branch might be protected) is denied.
     - `_PUSH_ALL_BRANCHES_OPTS` covers `--mirror`, `--all`, and Git's `--branches` alias are denied **outright** (they push every local branch, so a per-branch target check cannot vouch for them), kept in lockstep with the `--(mirror|all)` regex of the `git-publish-push-mirror-all` row in `security/denied_rules_catalog.py`.
     - `_is_push_to_protected_branch()` splits the command with `_split_segments()` and validates **every** `push` segment / refspec (closing the `push origin feat && push origin main` bypass), normalizing `refs/heads/…` paths and `local:remote` refspecs; refspecs with shell/revision syntax (`$`, `` ` ``, `@{…}` — `_AMBIGUOUS_REFSPEC_RE`) are treated as ambiguous and denied. If a push was detected upstream but **no** clean segment parses, it denies to be safe.
@@ -4623,43 +4623,81 @@ runs it in their own terminal tab. The agent gains nothing a `bash` fence
 did not already give it, and no denied-command rule or terminal authority widens.
 
 **Effective-set resolver** — `compute_effective_denied(rules, disabled_ids,
-disable_all, user_added, governance_pins)` is a pure, order-preserving, deduped
-function returning the regex-tier list: include a rule's pattern if
-`(not disable_all and id not in disabled_ids) OR id in governance_pins`, then
-include `PIN_ONLY_DENIED_RULES` only when pinned, then append `user_added` verbatim.
-The default catalog and golden manifest exclude pin-only rows. Governance pins win — a pinned rule is re-added
-even if the user disabled it or set disable-all (tightest-wins). The hooks gate
+disable_all, user_added, governance_pins, *, enabled_ids=())` is a pure,
+order-preserving, deduped function returning the regex-tier list: include a
+rule's pattern if `id in owner_enabled_rule_ids(enabled_ids, disabled_ids,
+disable_all) OR id in governance_pins`, then include a `PIN_ONLY_DENIED_RULES` row
+when it is pinned or its id is in that same owner-enabled set, then append
+`user_added` verbatim. Settings lists a pin-only row while a profile pins it, so an
+owner who turns it on there gets it in every session, through every enforcing
+reader (the hook gate, cron vetting, the heartbeat copy, the approval path,
+computer-use typed text and the `default_effective_denied` fallback); a pin-only
+row nobody pinned or turned on stays off. `owner_enabled_rule_ids` is
+`enabled_ids` less `disabled_ids`, and empty under `disable_all`: **every built-in
+and edition-contributed row ships off** and is enforced only while the owner
+turned it on or a pin names it (the maintainer ruling on
+[#50546](https://github.com/kirodotdev/KiroCrew/issues/50546#issuecomment-7576674293)).
+No change turns a built-in row on by default, through a fallback, a migration or
+the Settings view, without a new decision entry that supersedes the 2026-12-09
+one; the AUTOSDE rule `built-in-deny-rules-stay-opt-in` enforces this in review.
+The default catalog and golden manifest exclude pin-only rows. Governance pins win — a pinned rule is added
+even if the owner left it off, disabled it or set disable-all (tightest-wins). The hooks gate
 computes this once per tool call via `HookManager._effective_denied(ctx)` and
 passes it as `denied_regexes` into `is_denied`.
+
+Two no-state sets sit beside it. `default_effective_denied(*, enabled_ids=())` is
+the set for a caller with no keystone state: the pins in force (the ceiling's,
+plus every pin-only row while a profile could not be loaded), plus any rows the
+caller read as turned on. A pin failure keeps that set. The keystone read
+fallback (`effective_denied_regexes_from_config`), the approval path with no
+HookManager, and computer-use typed text use it. `catalog_effective_denied()` is
+every default row plus the pins in force; it is what `is_denied` judges with no
+set at all, the catalog's own reading of a command, and no enforcing gate passes
+no set. `enabled_rule_ids(None)` is likewise "every row" for the structural gates
+(`audit_bash_exfiltration`, `_check_imds_access`); the tool gate, cron vetting,
+the approval path's tool-input checks and computer-use typed text all pass the
+ids their effective set resolves to.
+
+What stays on with nothing turned on: the ungated argv floors
+(`_SELF_PROTECTION_UNGATED_FLOOR_IDS`, which have no catalog row), the
+git-publish anti-obfuscation branch (`_GIT_PUBLISH_UNGATED`, shown as the locked
+`git-publish-push-brace-expansion-refspec` row), the depth and substitution-budget
+refusals, the sensitive-path floor and the OS sandbox, governance pins, the
+companion overlay's glob floor, and the owner's own `user_added` rules. Pinned by
+`test/test_denied_builtins_default_off.py`.
 
 `builtin_denied_rules(pins)` serializes default rows plus the pin-only rows in
 that explicit id set, without filesystem access. With no argument it returns
 only default rows. The snapshot and builtin-toggle handler resolve profile pins
-off the event loop; the toggle reuses one set for visibility and the policy lock.
+off the event loop and pass `visible_rule_ids(pins, on)`: the pins plus every
+pin-only row the owner turned on, so such a row stays listed, with a switch the
+owner can turn off, after the profile pin that first showed it is removed. The
+toggle's 409 checks the pins alone, so it refuses that disable only while a pin
+still names the row.
 Refusal guidance indexes both catalogs, so a pinned ADA print refusal retains
-its `aws_credential` class without making the rule default-on.
+its `aws_credential` class without listing the row in the default catalog.
 
 **Edition-contributed rules — the `denied_rules` seam.** A composed edition can
 contribute additional `DeniedCommandRule` records through the
 `DeniedRuleProvider` platform adapter (`current_context().denied_rules`).
 `security.edition_denied_rules()` reads and validates them and
 `hooks.resolve_effective_denied_regexes` unions them into the `rules` argument of
-`compute_effective_denied`, so a contributed rule is **default-ON and resolved by
-exactly the same opt-out arithmetic as a built-in**: an operator can disable it by
-id or clear it with `disable_all` through the existing keystone file and the
+`compute_effective_denied`, so a contributed rule **ships off and is resolved by
+exactly the same arithmetic as a built-in**: an operator turns it on by id
+(`enabled_ids`), and `disabled_ids` or `disable_all` turn it off, through the existing keystone file and the
 existing `/api/security/denied-commands` endpoints, and Settings → Security lists
 it (tagged `source="edition"`) alongside the built-ins.
 
 This is deliberately the opposite half of `SecurityOverlay.extra_deny_patterns`,
 which remains the un-weakenable floor: overlay patterns travel the GLOB tier via
 `extra_patterns` and no opt-out can reach them. An edition picks per pattern —
-floor, or default-on-but-overridable. Consequences of that split, all pinned by
+floor, or off-until-the-owner-turns-it-on. Consequences of that split, all pinned by
 `test/test_denied_rule_seam.py`:
 
 - **Regex, not glob.** A contributed `pattern` is a Python regex on the regex
   tier. Moving a pattern over from the overlay requires rewriting it; a glob's
   `*` are quantifiers as a regex.
-- **Namespaced ids.** `disabled_ids` is one flat set, so an id colliding with a
+- **Namespaced ids.** `enabled_ids` and `disabled_ids` are flat sets, so an id colliding with a
   built-in id is skipped (the built-in wins) rather than letting one rule's
   toggle move another's.
 - **Not pinnable (v1).** Governance `commands`-scope pins resolve a pattern to a
@@ -4900,19 +4938,28 @@ the dangerous-PREFIX axis is not precedent against these tables: prefix matching
 is a set intersection where extra names are inert, while arity decides which
 tokens are refspecs at all, so a table here does change outcomes.)
 
-**Opt-out state — keystone `denied_commands.json`.** The opt-out state is a
+**Denied-command state — keystone `denied_commands.json`.** The state is a
 security ceiling, so it lives in its OWN keystone file
 `~/.kiro/crew/denied_commands.json` (respecting `KIROCREW_HOME`) — NOT in the
-agent-readable `config.json`. The file's root IS the opt-out object:
+agent-readable `config.json`. The file's root IS the state object:
 
 ```json
 {
+  "enabled_ids": ["<builtin-rule-id>", ...],
   "disable_all": false,
   "disabled_ids": ["<builtin-rule-id>", ...],
   "user_added": [{"id": "user-xxxxxxxx", "pattern": "rm -rf /tmp/mine", "enabled": true,
                   "note": "use a scoped path instead"}]
 }
 ```
+
+A built-in or edition row is on only while `enabled_ids` names it, `disabled_ids`
+does not, and `disable_all` is false. A file written before `enabled_ids`
+existed (only `disable_all`, `disabled_ids`, `user_added`) therefore turns no
+built-in row on: its opt-outs keep meaning "off", and every row it left alone is
+now off too, per the ruling. Its `user_added` rules are unchanged. The Settings
+toggle writes `enabled_ids` (turning a row on also drops it from an older
+`disabled_ids`); `disable_all` still turns every built-in off.
 
 `note` is optional operator prose, surfaced in the refusal when that rule fires so
 the caller reads remediation instead of a raw regex. It is metadata: it never
@@ -4941,22 +4988,23 @@ no file, and a sandboxed process cannot create the file first with `disable_all`
   keys from config.json's `hooks` section, then OVERLAYS the opt-out state from
   `load_denied_commands_state()` (the keystone file). config.json's
   `hooks.denied_commands`, if any, is IGNORED — the keystone file is the sole
-  source. Parsed into `HooksConfig` as `denied_commands_disable_all` /
-  `denied_commands_disabled_ids` / `denied_commands_user_added` (list of
-  `UserDeniedPattern`). Missing file / keys → the safe "nothing disabled" state
-  (fail-safe for a deny gate). A file saved with one leading UTF-8 byte-order
+  source. Parsed into `HooksConfig` as `denied_commands_enabled_ids` /
+  `denied_commands_disable_all` / `denied_commands_disabled_ids` /
+  `denied_commands_user_added` (list of `UserDeniedPattern`). Missing file /
+  keys → the default state: no built-in row turned on, only pins and the floors
+  enforced. A file saved with one leading UTF-8 byte-order
   mark is read like the same file without it (`user_json.loads_user_json`, also
   on the Settings > Security read and write paths and for the webhook contexts in
   `hooks.json`, whose script-hook readers hand `json.loads` the bytes, which drops
   the mark too). A file
   that is missing, not JSON or not an object also yields that state, clears
   the last good state recorded for that path, and (when present) logs a
-  WARNING because its `user_added` rules then do not apply. A read that
-  RAISES (a Windows sharing violation outlasting the retry, or another I/O
-  error) serves the last state this process parsed or saved for that path,
-  its `user_added` rules only, with every built-in enforced; a cached
-  `disable_all` / `disabled_ids` opt-out is never revived. With no earlier
-  good state it yields `{}`. A dashboard save records its state
+  WARNING because its `user_added` rules and the rows it turned on then do not
+  apply. A read that RAISES (a Windows sharing violation outlasting the retry,
+  or another I/O error) serves the last state this process parsed or saved for
+  that path: its `user_added` rules and, as `enabled_ids`, the rows that state
+  resolved to on (`_last_good_rules`), so a failed read turns no row on or off.
+  With no earlier good state it yields `{}`, the default. A dashboard save records its state
   (`record_denied_state_save`), and a read begun before that save cannot
   replace it. The gate and both dashboard readers read through
   `loosening_provenance.read_regular_with_retry`, which retries the sharing
@@ -4998,12 +5046,22 @@ truthy in Python; unknown junk fails safe: `disable_all` → `False`, `enabled` 
 opt-out state, which does not live there.)
 
 **Settings → Security UI** — the panel edits this state: a disable-all toggle,
-per-rule toggles grouped by category, and an add-your-own field for custom
-patterns. Each custom row has its toggle plus a menu with Edit (a dialog with the
+per-rule toggles grouped by category (every built-in row renders off until the
+owner turns it on, which writes `enabled_ids`, and the card says so), and an
+add-your-own field for custom patterns. Each custom row has its toggle plus a menu with Edit (a dialog with the
 add row's two fields) and Delete, and the list can be sorted A-Z by pattern
-(off by default: insertion order, which never affects matching). Built-ins are
-disableable but not deletable; weakening a rule requires
-confirmation and is SEL-audited. Governance-pinned rules render locked. The
+(off by default: insertion order, which never affects matching). Built-ins can be turned
+on and off but not deleted; turning a rule off requires
+confirmation and is SEL-audited. A rule pinned for every session (the ceiling,
+or every pin-only row while a profile cannot load: what
+`resolve_effective_denied_regexes` adds for every session) renders on and locked
+(`lock_reason` `policy`). A rule pinned only by a governance profile holds only for
+sessions bound to that profile, so its row (`lock_reason` `profile`) shows the
+owner's own choice: off, it is a live switch the owner can turn on, and once on
+it is enforced in every session; on, it is locked while the pin lasts, because
+the toggle refuses its disable with 409. `kirocrew security
+deny-list`, `kirocrew security report` and `kirocrew policy show` read the same
+snapshot, and `policy show` counts the rules that are on, not the catalog. The
 git-publish category has eight rules, but only
 `git-publish-push-brace-expansion-refspec` is floor-enforced and locked; the other
 git-publish predicates consult the effective enabled set.
@@ -5034,10 +5092,10 @@ reaches:
 - **Now gated by the rule's own toggle:** the IMDS gate (`_check_imds_access`,
   keyed to `credential-exfil-imds-any`) and the bash exfiltration branches
   (`audit_bash_exfiltration`, each branch keyed to the catalog rule(s) it
-  implements). They are default-ON — the toggle is opt-*out* — and an operator
-  who disables the rule disables the branch with it, which is the point: a rule
-  advertised as disableable that stayed enforced anyway would be a lie the
-  Settings panel told.
+  implements). Like their rows they ship off: an operator who turns the rule on
+  turns the branch on with it, and one who leaves it off leaves the branch off,
+  which is the point: a rule shown off that stayed enforced anyway would be a lie
+  the Settings panel told.
 - **Split:** the `git-publish` rules. The floor is still their *only* enforcement
   (their ReDoS-prone patterns never reach the regex tier), but the floor now
   consults the enabled set, so disabling one allows exactly the command shape it
@@ -5047,7 +5105,8 @@ reaches:
 
 Rules without an independent keystone control (AWS mutations, infrastructure
 teardown, local deletion, database deletion, process termination, and reverse
-shells) are fully unblocked when their catalog rule is disabled.
+shells) are fully unblocked while their catalog rule is off, which is the shipped
+default.
 
 **Governance enterprise force-pin** — the Level-1 `security_policy.json`
 `commands`-scope deny patterns are the enterprise force-deny. `hooks.py` reads
@@ -5071,9 +5130,12 @@ enforcement and display correctly scoped:
   **unioned with the pins from all loaded profiles**
   (`governance_profiles.all_profile_pinned_commands()`). Used by the
   surface-agnostic Settings > Security snapshot (and the builtin-toggle 409
-  check) so a rule pinned by *any* profile renders locked and rejects a disable,
-  never surfacing as a no-op opt-out (UI success while the bound-profile gate
-  still denies). This is display-only and does not widen enforcement.
+  check) so a rule pinned by *any* profile is marked pinned and rejects a
+  disable, never surfacing as a no-op opt-out (UI success while the
+  bound-profile gate still denies). The snapshot shows such a row on and locked
+  only when the gate adds it for every session; a pin from a profile alone keeps
+  the owner's own on or off (`lock_reason` `profile`). This is display-only and
+  does not widen enforcement.
 
 **KAS approve-for-me** (`acp/kas_approve_for_me.py`, `dashboard/approve_for_me.py`) —
 a KAS session a person opts in from the approval-mode picker lets the engine judge

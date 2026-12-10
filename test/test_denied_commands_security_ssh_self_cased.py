@@ -12,11 +12,12 @@ here-document data view.
 from __future__ import annotations
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import _denied_by
 
 from kiro_crew import security
-from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, HookManager, ToolCall
+from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, ToolCall
 from kiro_crew.security import argv_floor as _argv_floor
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
@@ -161,7 +162,7 @@ def test_the_tool_gate_reads_a_nested_line_under_its_display_title(cmd, action):
     """The tool gate judges the title (``Running: <command>``) as well as the command,
     and the title's upper case lies outside every nested text."""
     call = ToolCall(title=f"Running: {cmd}", is_shell=True, command=cmd)
-    assert HookManager().judge(call).action == action, cmd
+    assert manager_with_builtins_on().judge(call).action == action, cmd
 
 
 @pytest.mark.parametrize(

@@ -36,6 +36,7 @@ from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     _EDIT_TOOL_KIND,
     _normalize_tool_name,
+    effective_denied_regexes_from_config,
     hook_gate_kwargs,
     proven_fetch_url,
     title_is_trusted_mcp_identity,
@@ -916,12 +917,16 @@ async def _resolve_permission(
     judged_title = untruncated_shell_title(
         normalized, _shell_command if isinstance(_shell_command, str) else None
     )
-    # Honor the user's Settings>Security opt-out + governance pins on this
-    # surface too (cron / Slack / workflow / heartbeat). Without threading the
-    # effective set, is_denied() fails closed to ALL built-ins here, which would
-    # re-introduce "disabled but still blocked" on every non-dashboard surface.
-    # No HookManager (rare) → None → fail-closed default (all built-ins).
-    _denied_regexes = hooks.effective_denied_regexes() if hooks is not None else None
+    # Honor the owner's Settings>Security state + governance pins on this surface
+    # too (cron / Slack / workflow / heartbeat). Without threading the effective
+    # set, is_denied() judges every catalog row here, which would block on every
+    # non-dashboard surface a built-in rule the owner never turned on.
+    # No HookManager (a workflow step, a self-review turn): the keystone read now,
+    # so a rule the owner turned on still refuses; its own failure gives the pins.
+    if hooks is not None:
+        _denied_regexes = hooks.effective_denied_regexes()
+    else:
+        _denied_regexes = await asyncio.to_thread(effective_denied_regexes_from_config)
 
     def _regex_deny_mechanism(probe: str, unconditional: str) -> str:
         """Classify an already-decided regex-tier deny by its provenance.

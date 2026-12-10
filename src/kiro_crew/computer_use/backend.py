@@ -192,7 +192,7 @@ class ComputerUseBackend(abc.ABC):
           those would make this "run an arbitrary program with attacker-chosen
           input" rather than "open an application" — and because computer use is
           deliberately not governance-gated, that program would also bypass the
-          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes. The service
+          denied-command rules every ``bash`` call passes. The service
           refuses a path, a flag or a URL (:func:`floors.check_launch_query`) before
           calling this, so an implementation never sees one. Any other text still
           resolves only through its catalog and is never run as a command line: an

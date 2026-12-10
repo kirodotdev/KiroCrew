@@ -169,7 +169,7 @@ DEFAULT_MOUSE_BUTTON = MOUSE_BUTTON_LEFT
 # So the two obvious "ask the OS what this app is" inputs are both agent-writable.
 # Resolving through either would turn this verb into "run an arbitrary binary" —
 # and because computer use is deliberately NOT governance-gated, that binary would
-# also skip the ``BUILTIN_DENIED_RULES`` floor every bash call passes. The catalog
+# also skip the denied-command rules an owner turned on, which every bash call passes. The catalog
 # each driver builds must therefore come from a root the agent cannot write.
 MAX_LAUNCH_QUERY_LEN = 128
 #: How many application names a refusal lists — for an ambiguous query and for the

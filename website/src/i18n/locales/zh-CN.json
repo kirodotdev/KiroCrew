@@ -17506,6 +17506,8 @@
         "distribution_error_misconfigured": "无法读取分发设置",
         "distribution_awaiting_policy": "已设置为加载中央策略，但目前还没有生效的策略。在策略生效前，你所在组织的策略不限制这台主机。",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "如果你关闭与常开控制（敏感文件、IMDS、git-publish）重叠的规则，该控制仍会阻止这些操作。",
+        "built_in_rules_ship_off": "每条内置规则默认关闭，你开启后才生效。常开保护、组织为所有会话固定的规则，以及你自己添加的拒绝规则，任何情况下都会生效；治理配置文件固定的规则只对它的会话生效。",
+        "pinned_by_profile": "一个治理配置文件为绑定它的会话固定了这条规则。开启后它会在所有会话中生效。开启后无法再关闭。",
         "disabling_all_built_in_denies_removes_kirocrew_s": "禁用所有内置拒绝规则会移除 {{productName}} 针对破坏性命令和凭证外泄命令的保护。独立的纵深防御控制项（敏感路径、IMDS、git 发布）仍可能拦截部分命令。",
         "disabling_weakens_protection": "禁用“{{name}}”会削弱针对破坏性命令和凭证外泄命令的保护。独立的纵深防御控制项仍可能拦截部分命令。",
         "documentation": "文档",

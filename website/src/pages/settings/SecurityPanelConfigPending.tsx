@@ -152,6 +152,13 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'disabled_ids',
     hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_deny_rules') : null,
   },
+  // A built-in rule is on only while this list names it, so any change to it
+  // (dropping an id included) changes which rules apply.
+  {
+    file: 'denied',
+    key: 'enabled_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
   {
     file: 'denied',
     key: 'user_added',

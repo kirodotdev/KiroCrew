@@ -18428,6 +18428,8 @@
         "distribution_error_misconfigured": "Non è stato possibile leggere le impostazioni di distribuzione",
         "distribution_awaiting_policy": "Configurato per caricare una policy centrale, ma nessuna è ancora in vigore. Finché non se ne applica una, la policy della tua organizzazione non limita questo host.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Se disattivi una regola che si sovrappone a un controllo sempre attivo (file sensibili, IMDS, git-publish), quel controllo continua a bloccare quelle azioni.",
+        "built_in_rules_ship_off": "Ogni regola integrata è disattivata finché non la attivi. Le protezioni sempre attive, le regole che la tua organizzazione fissa per ogni sessione e i tuoi divieti personalizzati si applicano comunque; le regole di un profilo di governance valgono solo per le sue sessioni.",
+        "pinned_by_profile": "Un profilo di governance fissa questa regola per le sessioni associate. Attivala per vietarla in ogni sessione. Una volta attivata, non si può disattivare.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Disattivare tutti i divieti integrati rimuove la protezione di {{productName}} contro i comandi distruttivi e di esfiltrazione delle credenziali. Alcuni comandi possono restare bloccati da controlli indipendenti di difesa in profondità (percorsi sensibili, IMDS, git-publish).",
         "disabling_weakens_protection": "Disattivare «{{name}}» riduce la protezione dai comandi distruttivi o di esfiltrazione di credenziali. Alcuni comandi possono restare bloccati da controlli indipendenti di difesa in profondità.",
         "documentation": "Documentazione",

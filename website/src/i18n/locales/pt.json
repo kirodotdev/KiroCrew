@@ -18428,6 +18428,8 @@
         "distribution_error_misconfigured": "Não foi possível ler as configurações de distribuição",
         "distribution_awaiting_policy": "Configurado para carregar uma política central, mas nenhuma está em vigor ainda. Até uma valer, a política da sua organização não limita este host.",
         "disabling_a_rule_that_overlaps_an_always_on_cont": "Se você desativar uma regra que se sobrepõe a um controle sempre ativo (arquivos sensíveis, IMDS, git-publish), esse controle continua bloqueando essas ações.",
+        "built_in_rules_ship_off": "Cada regra integrada fica desativada até você ativá-la. As proteções sempre ativas, as regras que sua organização fixa para todas as sessões e suas próprias negações personalizadas se aplicam de qualquer forma; as regras de um perfil de governança valem só para as sessões dele.",
+        "pinned_by_profile": "Um perfil de governança fixa esta regra para as sessões vinculadas a ele. Ative-a para negá-la em todas as sessões. Depois de ativada, ela não pode ser desativada.",
         "disabling_all_built_in_denies_removes_kirocrew_s": "Desativar todas as negações integradas remove a proteção do {{productName}} contra comandos destrutivos e de exfiltração de credenciais. Alguns comandos podem continuar bloqueados por controles independentes de defesa em profundidade (caminhos sensíveis, IMDS, git-publish).",
         "disabling_weakens_protection": "Desativar \"{{name}}\" enfraquece a proteção contra comandos destrutivos e de exfiltração de credenciais. Alguns comandos podem continuar bloqueados por controles independentes de defesa em profundidade.",
         "documentation": "Documentação",

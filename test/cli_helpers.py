@@ -292,11 +292,13 @@ class _TestChatPermissionRequestHarness:
     @staticmethod
     def _gate():
         """A gate carrying the REAL HookManager: the built-in sensitive-path and
-        denied-command rules are the thing under test in several cases."""
-        import kiro_crew.cli_chat as cli_chat
-        from kiro_crew.hooks import HookManager, HooksConfig
+        denied-command rules are the thing under test in several cases. Every
+        built-in rule ships off, so the owner here turned them all on."""
+        from denied_builtins_on import manager_with_builtins_on
 
-        return cli_chat._ToolGate(hooks=HookManager(HooksConfig.from_dict({})), agent="cli-tester")
+        import kiro_crew.cli_chat as cli_chat
+
+        return cli_chat._ToolGate(hooks=manager_with_builtins_on(), agent="cli-tester")
 
     @staticmethod
     def _patch_env(monkeypatch, *, tty=True, trace=None, answer="d"):
