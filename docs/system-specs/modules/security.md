@@ -7082,9 +7082,12 @@ concurrency ceiling, and credential-free lifecycle audit records. Azure accepts 
 credential file and is denied to agent subprocesses. Bitbucket accepts only
 `bitbucket.org` targets and constructs requests under the fixed
 `api.bitbucket.org/2.0` root; responses are size- and timeout-bounded. Optional
-`BITBUCKET_EMAIL` and `BITBUCKET_API_TOKEN` credentials are used only to build the
-HTTPS Authorization header and are never placed in argv, monitor state, logs, or
-browser payloads. Azure DevOps Server and Bitbucket Data Center URLs fail before
+`BITBUCKET_EMAIL` and `BITBUCKET_API_TOKEN` credentials (sent as Basic), or a
+workspace or repository `BITBUCKET_ACCESS_TOKEN` (sent as Bearer, and preferred
+when both forms are set), are used only to build the HTTPS Authorization header
+and are never placed in argv, monitor state, logs, or browser payloads. An access
+token that is not one printable token is refused before any request, so no
+header error can quote it. Azure DevOps Server and Bitbucket Data Center URLs fail before
 credentials or network access.
 
 The controller passes credential authority through the provider protocol on every

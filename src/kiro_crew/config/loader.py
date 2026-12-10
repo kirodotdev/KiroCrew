@@ -834,6 +834,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _KIRO_API_KEY_ONLY,
         _WIDE_BOMS,
         CRED_AZURE_DEVOPS_EXT_PAT,
+        CRED_BITBUCKET_ACCESS_TOKEN,
         CRED_BITBUCKET_API_TOKEN,
         CRED_BITBUCKET_EMAIL,
         CRED_DISCORD_BOT_TOKEN,
