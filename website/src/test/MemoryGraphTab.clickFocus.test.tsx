@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { graphClient } from './graphTestClient'
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Install before importing Motion, which captures requestAnimationFrame once.
 // The queue also owns frames scheduled before a test takes control.
@@ -146,6 +146,8 @@ import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { topicColors } from '../pages/overview/memoryGraph/graphColors'
 import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
 import { CLICKED_LINK } from '../pages/overview/memoryGraph/clickFocus'
+import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
+import { installInitialResizeObserver } from './initialResizeObserver'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -354,6 +356,29 @@ describe('a clicked memory keeps its connected memories bright and dims the rest
     await arm()
     act(() => { (g.config.onBackgroundClick as (e: MouseEvent) => void)(new MouseEvent('click', { clientX: 2, clientY: 2 })) })
     expect(screen.getByTestId('memory-record-detail')).toBeTruthy()
+  })
+
+  it('fades the wide card\'s cut bottom edge while more of it sits below, and not at its end', async () => {
+    installInitialResizeObserver()
+    // jsdom does no layout: the card's box is 400 px over 1,000 px of content, scrolled as `scrolled` says.
+    let scrolled = 0
+    const isCard = (el: Element) => (el as HTMLElement).dataset?.testid === 'memory-graph-detail'
+    const real = { clientHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')!, scrollHeight: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')!, scrollTop: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')! }
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return isCard(this) ? 400 : real.clientHeight.get!.call(this) } })
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return isCard(this) ? 1000 : real.scrollHeight.get!.call(this) } })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', { configurable: true, get() { return isCard(this) ? scrolled : real.scrollTop.get!.call(this) }, set() {} })
+    onTestFinished(() => {
+      for (const name of ['clientHeight', 'scrollHeight', 'scrollTop'] as const) delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name]
+      vi.unstubAllGlobals()
+    })
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    const card = await screen.findByTestId('memory-graph-detail')
+    await waitFor(() => expect(card.className.includes(MORE_BELOW_MASK)).toBe(true))
+    scrolled = 600
+    act(() => { card.dispatchEvent(new Event('scroll')) })
+    await waitFor(() => expect(card.className.includes(MORE_BELOW_MASK)).toBe(false))
   })
 
   it('still lights a recalled memory it dimmed', async () => {

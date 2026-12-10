@@ -4,7 +4,7 @@
  * sheet on a phone), with the same edit, forget and history actions. The graph
  * stays mounted behind it, so closing returns to the same zoom and place.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
@@ -17,6 +17,8 @@ import { MEMORY_QUERY_PREFIXES, memoryQueryRetry, storeDisplayName, useMemorySto
 import { errorText } from '../memoryRecordParts'
 import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecordEdit'
 import { MemoryRecordDetail } from './MemoryRecordDetail'
+import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
+import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
 
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 export const PANEL_PX = 360
@@ -83,7 +85,10 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focu
     },
   })
   const editing = !!edit.dialog
-  const panel = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement | null>(null)
+  // The wide panel can be taller than the graph box: its cut bottom edge fades while more of it sits below.
+  const [attachScroll, edges, , attachScrollContent] = useScrollEdgesY<HTMLDivElement>()
+  const attachPanel = useCallback((el: HTMLDivElement | null) => { panel.current = el; attachScroll(el) }, [attachScroll])
   // A phone's sheet is a Modal, which takes the focus itself.
   const shown = !!row, focused = useRef(false)
   useEffect(() => { if (focusOnOpen && shown && !focused.current) { focused.current = true; panel.current?.focus() } }, [focusOnOpen, shown])
@@ -116,7 +121,7 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focu
   return <>
     {/* A phone's detail is its own sheet (MemoryRecordDetail opens a Modal); a wide
         screen's sits over the graph's right edge, scrolling on its own. */}
-    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div ref={panel} tabIndex={-1} data-testid="memory-graph-detail" className="absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain outline-none" style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}>{notice}{readError}{content}</div>}
+    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div ref={attachPanel} tabIndex={-1} data-testid="memory-graph-detail" className={`absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain outline-none ${edges.bottom ? MORE_BELOW_MASK : ''}`} style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}><div ref={attachScrollContent}>{notice}{readError}{content}</div></div>}
     {edit.dialog}
   </>
 }

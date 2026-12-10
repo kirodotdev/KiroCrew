@@ -25,7 +25,7 @@ export function ConnectedMemories({ rows, onPick }: { rows: readonly ConnectedRo
   return <section data-testid="memory-graph-connected">
     <PanelSectionHeader label={t('memoryPage.connected_memories')} />
     <ul ref={attachList} data-testid="memory-graph-connected-list" style={{ maxHeight: CONNECTED_LIST_PX }}
-      className={`m-0 mt-2 list-none space-y-1 overflow-y-auto overscroll-contain p-0 ${edges.bottom ? MORE_BELOW_MASK : ''}`}>
+      className={`m-0 mt-2 list-none space-y-1 overflow-y-auto p-0 ${edges.bottom ? MORE_BELOW_MASK : ''}`}>
       {rows.map(row => <li key={row.id}>
         <button type="button" onClick={() => onPick(row.id)}
           className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] leading-5 text-text hover:bg-bg-hover focus-ring">
