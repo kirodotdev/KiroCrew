@@ -216,7 +216,10 @@ export const CHUNK_BUDGETS = {
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
   // (#43195): it was 338 B over its 1410 KB ceiling, its headroom spent by
   // first-load growth across many features since 666d93c742.
-  main: 1481 * KB, // measured 1,444,178 B
+  // Re-measured over main @ 845b686cc5b7 with 2% headroom: it was 340 B over its 1481 KB
+  // ceiling because main's own growth below this chunk moved the size cut, which put the
+  // unchanged keyboard.ts here. No workflow code is in this chunk.
+  main: 1511 * KB, // measured 1,516,884 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
   // which is why one decoder is this large. `utils/heicImage.ts`
