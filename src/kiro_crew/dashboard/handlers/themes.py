@@ -145,11 +145,14 @@ def _created_key(theme: dict[str, Any]) -> str:
     return created if isinstance(created, str) and created else "9999"
 
 
-def _list_themes_sync() -> list[dict[str, Any]]:
+def _list_themes_sync(show_locator: bool = False) -> list[dict[str, Any]]:
     """Blocking enumeration of official, custom and installed themes (run off-loop).
 
     Official packs come first. One the person has their own theme for, under the
     same slug, is left out, since the slug then names theirs.
+
+    ``show_locator`` adds an installed pack's recorded GitHub URL or local path
+    to its ``install_source``; without it only the source ``type`` is listed.
     """
     themes_path = _themes_dir()
     result: list[dict[str, Any]] = []
@@ -194,7 +197,9 @@ def _list_themes_sync() -> list[dict[str, Any]]:
                     "source": "installed",
                     "level": m.get("level", 0),
                     "refreshable": theme_sources.is_refreshable(record),
-                    "install_source": theme_sources.public_source(record),
+                    "install_source": theme_sources.public_source(
+                        record, with_locator=show_locator
+                    ),
                 }
             )
     # Sort by created_at (oldest first), falling back to name
@@ -230,10 +235,31 @@ async def _theme_write_refusal(request: web.Request, operation: str) -> web.Resp
     return await require_owner_for_dashboard_caller(request, operation)
 
 
+def _may_see_install_locator(request: web.Request) -> bool:
+    """Whether the theme list may show where a pack was installed from.
+
+    The recorded local path names a folder on the owner's machine, so only a
+    dashboard session the theme write gate admits (the owner or a teammate, the
+    callers that can press Refresh) sees it. Any other dashboard session, and an
+    app token or internal caller, gets the source type alone. A predicate, not
+    the gate itself: a non-owner read is not a refusal and writes no denial row.
+    It fails closed: a request it cannot evaluate gets the type alone.
+    """
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    try:
+        return bool(is_owner_dashboard_request(request))
+    except Exception:
+        # No dashboard state to name an owner by (or an unexpected shape): not an
+        # owner request, the same fail direction as ``owner_view_for_request``.
+        return False
+
+
 async def api_themes(request: web.Request) -> web.Response:
     """GET /api/themes — list all custom themes, sorted by creation date."""
+    show_locator = _may_see_install_locator(request)
     result = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _list_themes_sync
+        discovery_executor(), _list_themes_sync, show_locator
     )
     return web.json_response({"themes": result})
 

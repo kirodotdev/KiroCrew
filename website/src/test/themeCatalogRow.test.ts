@@ -49,6 +49,16 @@ describe('themeEntryFromRow', () => {
     expect(entry.sourceLabel).toBeUndefined()
   })
 
+  it('keeps a refreshable row without a label when the list leaves the locator out', () => {
+    // A dashboard session that is neither the owner nor a teammate gets the type alone.
+    const entry = themeEntryFromRow({
+      slug: 'lcars', name: 'LCARS', emoji: '🖖', source: 'installed',
+      refreshable: true, install_source: { type: 'github' },
+    })
+    expect(entry).toMatchObject({ refreshable: true, sourceRecorded: true })
+    expect(entry.sourceLabel).toBeUndefined()
+  })
+
   it('marks a pack installed before sources were recorded', () => {
     const entry = themeEntryFromRow({
       slug: 'old', name: 'Old', emoji: '🎨', source: 'installed', refreshable: false, install_source: null,

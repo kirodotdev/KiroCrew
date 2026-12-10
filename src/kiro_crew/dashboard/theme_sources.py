@@ -274,11 +274,16 @@ def remove_record(slug: str) -> None:
         os.close(fd)
 
 
-def public_source(record: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The part of a record the theme list shows: its type and locator."""
+def public_source(
+    record: dict[str, Any] | None, *, with_locator: bool = False
+) -> dict[str, Any] | None:
+    """The part of a record the theme list shows: its type, and its locator
+    (URL or local path) only when *with_locator* is set for an owner view."""
     if record is None:
         return None
     out: dict[str, Any] = {"type": record["type"]}
+    if not with_locator:
+        return out
     if record["type"] == "github":
         out["url"] = record["url"]
     elif record["type"] == "local":

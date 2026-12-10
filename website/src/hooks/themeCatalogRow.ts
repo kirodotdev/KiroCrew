@@ -4,7 +4,8 @@
 import type { ThemeEntry } from './useTheme'
 
 /** Where an installed pack's install recorded it came from; null for a pack
- *  installed before sources were recorded. */
+ *  installed before sources were recorded. `url` / `path` are sent only to the
+ *  owner or a teammate; any other dashboard session gets `type` alone. */
 export interface ThemeInstallSource {
   type: string
   url?: string

@@ -103,10 +103,45 @@ def github_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, An
     return state
 
 
+_OWNER = "U0OWNER"
+
+
+@pytest.fixture
+def owner_subject() -> Iterator[str]:
+    """A configured owner, so a dashboard session can be told apart from the owner's."""
+    from kiro_crew.shared_crew import owner, people
+
+    people.reset_for_tests()
+    owner.set_owner_subject(_OWNER)
+    try:
+        yield _OWNER
+    finally:
+        people.reset_for_tests()
+
+
 async def _call(
-    method: str, path: str, *, body: Any = None, raw: bytes | None = None
+    method: str,
+    path: str,
+    *,
+    body: Any = None,
+    raw: bytes | None = None,
+    user: str | None = None,
 ) -> tuple[int, dict]:
-    app = web.Application()
+    """Call the theme routes; ``user`` makes the caller that dashboard session."""
+    middlewares: list[Any] = []
+    if user is not None:
+
+        @web.middleware
+        async def _as_dashboard_user(request: web.Request, handler: Any) -> web.StreamResponse:
+            request["app"] = ""
+            request["is_dashboard_user"] = True
+            request["user"] = user
+            return await handler(request)
+
+        middlewares.append(_as_dashboard_user)
+    app = web.Application(middlewares=middlewares)
+    if user is not None:
+        app["state"] = SimpleNamespace(owner_id=_OWNER)
     app.router.add_get("/api/themes", th.api_themes)
     app.router.add_post("/api/themes/install", th.api_themes_install)
     app.router.add_get("/api/themes/{slug}", th.api_theme_detail)
@@ -320,7 +355,7 @@ class TestSourceRecord:
 class TestListedSource:
     @pytest.mark.asyncio
     async def test_rows_say_whether_and_from_where_a_pack_refreshes(
-        self, themes_dir: Path, allow_install: None, tmp_path: Path
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, owner_subject: str
     ) -> None:
         src = _pack(tmp_path / "pack")
         await _install({"type": "local", "path": str(src)})
@@ -329,7 +364,7 @@ class TestListedSource:
         _pack(tmp_path / "zipped", slug="zipped", name="Zipped")
         th._do_install("local", {"path": str(tmp_path / "zipped")}, record_type="zip")
 
-        status, body = await _call("GET", "/api/themes")
+        status, body = await _call("GET", "/api/themes", user=owner_subject)
         assert status == 200
         rows = body["themes"]
         local = _installed_row(rows)
@@ -341,6 +376,39 @@ class TestListedSource:
         assert _installed_row(rows, "zipped")["refreshable"] is False
         assert _installed_row(rows, "zipped")["install_source"] == {"type": "zip"}
         assert not any(r["slug"].startswith(".") for r in rows)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("caller", ["U0SOMEONEELSE", None], ids=["other-session", "no-state"])
+    async def test_only_the_owner_sees_where_a_pack_came_from(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        github_stub: dict[str, Any],
+        owner_subject: str,
+        caller: str | None,
+    ) -> None:
+        """A dashboard session the theme write gate refuses (an allowlist link), and a
+        request with no dashboard state to judge, see that a pack refreshes and its
+        source type, never the recorded URL or local path."""
+        src = _pack(tmp_path / "pack")
+        await _install({"type": "local", "path": str(src)})
+        github_stub["repo"] = _pack(tmp_path / "upstream", slug="gh", name="GH")
+        await _install({"type": "github", "url": "https://github.com/acme/gh-theme"})
+
+        status, body = await _call("GET", "/api/themes", user=caller)
+        assert status == 200
+        rows = body["themes"]
+        local, gh = _installed_row(rows), _installed_row(rows, "gh")
+        assert local["refreshable"] is True and local["install_source"] == {"type": "local"}
+        assert gh["refreshable"] is True and gh["install_source"] == {"type": "github"}
+        assert str(src) not in json.dumps(body) and "acme" not in json.dumps(body)
+        # The owner, on the same packs, still sees both locators.
+        _, owner_body = await _call("GET", "/api/themes", user=owner_subject)
+        assert os.path.samefile(_installed_row(owner_body["themes"])["install_source"]["path"], src)
+        assert _installed_row(owner_body["themes"], "gh")["install_source"]["url"] == (
+            "https://github.com/acme/gh-theme"
+        )
 
 
 # ── Refresh: happy paths ───────────────────────────────────────────────────
