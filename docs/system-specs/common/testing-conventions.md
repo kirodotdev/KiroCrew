@@ -183,6 +183,11 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
   alone, as `test_acp_deepseek_backend.py`'s `_module_with` does for `subprocess_mod`.
+  When the module under test is the shared kill helper itself (`platform_compat`), or
+  calls `os.kill` / `os.killpg` beside it, no importer's name is the test's alone: fake
+  the `os` function on the test's thread with `test/own_thread_patch_helpers.py`'s
+  `patch_on_this_thread`, which passes every other thread's call to the real one, and
+  fake the `os.getpgid` / `os.getpid` it reads the same way.
   [Class 4](#4-order-dependence-and-shared-state).
 - **D12. Prove it.** Each new or changed test passes 20 times at `-n0`, 10 times at
   `-n 4` beside its neighbours, and in a shuffled order. A FIX to a flaky test also
