@@ -101,9 +101,19 @@ import time
 from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
-from kiro_crew.computer_use import enable_state, gate, keymap, overlay, policy, render, service
+from kiro_crew.computer_use import (
+    app_identity,
+    enable_state,
+    gate,
+    keymap,
+    overlay,
+    policy,
+    render,
+    service,
+)
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -455,6 +465,9 @@ def _dispatch(
             REFUSAL_DISABLED, session_key=session_key, agent=agent, tool_name=tool_name
         )
     cfg = enable_state.load_policy_config(state)
+    # One identity check for every ``check_app`` this call makes, so a program file is
+    # judged once per call and never from an earlier call's answer.
+    verify_anchor = svc.anchor_verifier()
 
     # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
     target: "AppRef | None" = None
@@ -553,7 +566,7 @@ def _dispatch(
     #     reported as such, and independently of it so the floor holds on an
     #     ungoverned host (where ``resolve(None, None, ...)`` permits everything).
     if target is not None:
-        refusal = policy.check_app(target, cfg)
+        refusal = policy.check_app(target, cfg, verify_anchor=verify_anchor)
         if refusal:
             # Through ``_refusal``, not raw: this sentence names the RESOLVED
             # bundle id / display name, which is desktop-derived text like any
@@ -579,7 +592,9 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
-    return _run(tool_name, clean, svc, target, rec, cfg, session_key, agent, app, request)
+    return _run(
+        tool_name, clean, svc, target, rec, cfg, session_key, agent, app, request, verify_anchor
+    )
 
 
 def _run(
@@ -593,6 +608,7 @@ def _run(
     agent: str,
     app: str,
     request: "ClickRequest | DragRequest | None" = None,
+    verify_anchor: "app_identity.AnchorVerifier | None" = None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes."""
     if tool_name == TOOL_END_TURN:
@@ -630,15 +646,15 @@ def _run(
         # ``backend.run_launch``. This early check is kept as well: it refuses the
         # obvious case without touching the catalog at all.
         requested = str(clean.get(ARG_APP) or "")
-        refusal = policy.check_app(_launch_probe(requested), cfg)
+        refusal = policy.check_app(_launch_probe(requested), cfg, verify_anchor=verify_anchor)
         if refusal:
             return _refusal(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
         text, launched = svc.launch_app(
             requested,
-            permit=lambda who: _launch_refusal(who, cfg),
-            refuse_launched=lambda ref: policy.check_app(ref, cfg),
+            permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
+            refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
         )
         if launched is None:
             # The process started but has no window yet, so there is nothing to
@@ -682,7 +698,7 @@ def _run(
         visible = tuple(
             ref
             for ref in svc.list_apps()
-            if policy.check_app(ref, cfg) is None
+            if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
                 display_name=ref.name,
@@ -1045,20 +1061,28 @@ def _launch_probe(name: str) -> AppRef:
     string and again for each RESOLVED identity, and those have to describe the target
     identically. If they diverged, a rule could fire on one and not the other, which is
     exactly the prefix-alias bypass the second check exists to close.
+
+    Anchored as a launch target, so an allowed-apps match on the name also asks the
+    driver, exactly as :meth:`LaunchIdentity.as_app_ref` does for the resolved names.
     """
-    return AppRef(name=name, pid=0, bundle_id=name, window_title=name)
+    return AppRef(name=name, pid=0, bundle_id=name, window_title=name, anchor=ANCHOR_LAUNCH_TARGET)
 
 
-def _launch_refusal(who: LaunchIdentity, cfg: PolicyConfig) -> str | None:
+def _launch_refusal(
+    who: LaunchIdentity,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> str | None:
     """Refuse a RESOLVED launch target, or ``None`` to allow it.
 
     Handed to the driver as ``permit`` so it runs where the resolved identity is known
     and before any process exists. The reason it takes a :class:`LaunchIdentity` rather
     than a name is that the resolution produces two spellings and the policy must see
     both — see :meth:`LaunchIdentity.as_app_ref`, which puts each in the field
-    ``check_app`` reads it from.
+    ``check_app`` reads it from. *verify_anchor* is the dispatch's identity check.
     """
-    return policy.check_app(who.as_app_ref(), cfg)
+    return policy.check_app(who.as_app_ref(), cfg, verify_anchor=verify_anchor)
 
 
 def _refusal(

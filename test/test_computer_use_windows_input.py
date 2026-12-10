@@ -30,6 +30,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import pytest
+from computer_use_identity_helpers import SYSTEM32, stage_program_files
 
 from kiro_crew.computer_use import (
     apps_windows,
@@ -1037,6 +1038,8 @@ class TestABrokerHostedWindowGetsAPolicyMatchableIdentity:
 
     @staticmethod
     def _info(exe: str, title: str):
+        # The program file sits in the system folder, which is what makes a host file
+        # name a host (``windows_program_identity.is_system_window_host``).
         return windows_ffi.WindowInfo(
             hwnd=0x10,
             root_hwnd=0x10,
@@ -1045,7 +1048,12 @@ class TestABrokerHostedWindowGetsAPolicyMatchableIdentity:
             class_name="Cls",
             exe_name=exe,
             bounds=(0.0, 0.0, 100.0, 100.0),
+            image_path=f"{SYSTEM32}\\{exe}",
         )
+
+    @pytest.fixture(autouse=True)
+    def _system_folder(self, _floor_monkeypatch) -> None:
+        stage_program_files(_floor_monkeypatch)
 
     def test_the_hosted_windows_own_title_becomes_its_identity(self) -> None:
         """**The defect this test exists for.**

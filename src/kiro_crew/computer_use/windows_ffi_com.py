@@ -239,6 +239,11 @@ class WindowInfo:
     class_name: str
     exe_name: str
     bounds: "tuple[float, float, float, float] | None"
+    #: The program file the process was created from, as the kernel records it
+    #: (``QueryFullProcessImageNameW``), unresolved. ``""`` when it could not be read.
+    #: ``exe_name`` comes from the process's own module list and is kept for display,
+    #: resolution and the deny lists; an allowed-apps entry is matched against this.
+    image_path: str = ""
 
 
 # ── Flat Win32 function table ──
@@ -373,6 +378,14 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         "GetModuleFileNameExW",
         wintypes.DWORD,
         [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, wintypes.DWORD],
+    ),
+    # The kernel's record of the file a process was created from, fixed at creation.
+    # ``GetModuleFileNameExW`` above reads the target's own module list instead.
+    (
+        "kernel32",
+        "QueryFullProcessImageNameW",
+        wintypes.BOOL,
+        [ctypes.c_void_p, wintypes.DWORD, ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)],
     ),
 )
 

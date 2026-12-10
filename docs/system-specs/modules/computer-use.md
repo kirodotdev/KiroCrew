@@ -770,12 +770,105 @@ and gives a downstream edition one place to reintroduce a decision.
 | Feature off | `enable_state` + `tools` step 2 | The keystone is on `security._SENSITIVE_HOME_DIRS`, so the agent can neither read nor write it. This is the whole security model now. |
 | Kiro Crew's own window | `policy.check_app` | Driving our own Settings UI would let the agent click the enable above — a self-escalation loop that would make the keystone pointless. Matched on bundle id, process name **and window title** — see below. |
 | Password fields | `policy.check_input_target` + `render` + `capture_macos` | A privacy floor, not a policy knob: the value is never read, never rendered, and a window holding one is never photographed. |
-| Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. |
+| Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. A deny entry matches the bundle id, name or window title, and on Windows also the program file's name. An allow entry matches the bundle id or name, never the title, and is honoured only when the driver vouches for the program behind it: on Windows, a program file installed for all users that this account cannot change. See [What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches). |
 | Stale / drifted element index | `index` + `service.verify_fingerprint` | Correctness, not authorization — acting on a stale index clicks the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
+
+### What an allowed-apps entry matches
+
+An `allowed_apps` entry is a name: a substring of the window's bundle id or display
+name, never its title. A name says nothing about which program file produced a window,
+since any program saved under that file name in any folder carries it. So a driver that
+can read where a window's program came from anchors the `AppRef` it lists
+(`AppRef.anchor`, one of the `ANCHOR_*` kinds in `app_identity.py`, and
+`AppRef.image_path`),
+and `policy.check_app` honours an entry that matched by name only when the driver's
+`ComputerUseBackend.verify_anchor` answers `None` for that ref.
+
+- **One check per call, asked only after a match.** `tools._dispatch` builds the check
+  once (`service.anchor_verifier`) and hands it to every `check_app` the call makes: the
+  resolved target, the launch probe, the resolved launch identity, the launched window
+  and the `computer_list_apps` filter. `app_identity.dispatch_verifier` asks the driver
+  once per program file for that call alone and turns an exception or a malformed answer
+  into a refusal. An empty list, or a name outside it, asks nothing.
+- **Windows, built-in driver.** The program file is the one the kernel recorded when the
+  process was created (`QueryFullProcessImageNameW`), not the module name the process
+  reports about itself, and the entry must also match that file's name or stem. The
+  path must still name itself: its long form (8.3 names expanded) must equal its strict
+  resolution, so a junction, symlink or `subst` drive on it is refused, and only a
+  plain drive-letter path on a local drive is accepted (no UNC path, network drive,
+  device path or stream name; the drive type is read before the path is). The listing
+  resolves only a path named like a window host; every other program file is read by
+  this check, after an entry matched. The file must then pass the launch path's own question,
+  `launch_windows.installed_program_verdict`: under Program Files, System32 or the
+  Store package folder (`Program Files\WindowsApps`), or, for this check only, directly
+  in the Windows folder (`GetSystemWindowsDirectoryW`), where File Explorer lives; every
+  folder from the file's own up to and including the root one this account cannot
+  change; and the file not owned by this account, with no right to write, append,
+  delete, change the DACL or take ownership granted to this token by `AccessCheck`
+  against the file's security descriptor (which counts a group that owns the file and
+  ignores the read-only attribute). Each folder gets the file's two reads as well as the
+  create probe: it is not owned by this account, and `AccessCheck` grants this token no
+  right to add a file or a folder to it, remove or rename an entry in it, rename it, or
+  change its DACL or owner (`_DIRECTORY_CHANGE_RIGHTS`). A folder that refuses creates
+  can still be renamed aside or given a new ACL, and either changes the program at the
+  end of the path, so the refusal names that folder. A folder or file whose security
+  descriptor this account may not read is asked of the kernel instead
+  (`windows_rights_by_open`): the Store package folder `Program Files\WindowsApps` does
+  not let a standard user's desktop process read its security descriptor (measured), so
+  its owner and rights reads answer access denied. The path is then opened once per right
+  in its mask, plus write-attributes, each right alone; a denial for every right means it
+  cannot be changed, and a successful open or a sharing violation means it can. Any other
+  answer, or a token with the backup or restore privilege enabled, refuses, and so does
+  any owner or rights read that fails any other way, for a folder as for the file. The
+  folder above the root is not read: the walk stops at the root. Every path comparison folds
+  ASCII letters only (`launch_windows.fold_path`), never `str.casefold`, which folds
+  characters the file system keeps apart. `windows_program_identity` owns the reading
+  and the reasons.
+- **The gateway must be able to judge.** An elevated gateway can change every install
+  folder and a 32-bit gateway on 64-bit Windows sees other system folders, so both are
+  refused before any file is examined. Both facts are read once per process; an
+  unreadable one refuses.
+- **The Store package folder** is accepted as installed. A standard user can add a
+  package there through the package installer, so a package's identity, not its folder,
+  is what a later change will match.
+- **Hosted windows** are still matched by their title, because a window fronted by the
+  system window host has no other name, until package identity is read. A file named
+  like a host counts as one only at the system folder path (see the Windows driver's
+  host bullet). When an entry matches a hosted window, the host's own program file gets
+  the same installed-program verdict, so a host whose system folder this account could
+  change covers nothing. Its refusals name the host (`REASON_HOST_CHANGEABLE`,
+  `REASON_HOST_UNCHECKED`) and never suggest reinstalling the app, which cannot change
+  the host's file.
+- **Launch.** The pre-spawn probe and the resolved identity are anchored as launch
+  targets: on Windows they need only the gateway facts, because the launch resolver
+  already refuses a target outside the protected roots. The launched window is then
+  checked on its own program file.
+- **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
+  ref on its code signature, and Linux will anchor with the native Linux driver. The
+  `verify_anchor` default names those two platforms and refuses every other platform
+  and every anchor kind it does not know. A backend with no driver
+  (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)
+  keeps that answer but refuses with its own unsupported text, the one every verb of it
+  returns, so a launch under a non-empty list never names another driver as the remedy.
+- **The downloaded driver** reports names only. On Windows a non-empty list refuses
+  every window it lists, with the built-in driver named as the remedy, and a launch
+  starts nothing because the launch probe is refused first. On Linux it is unchanged.
+- **The deny sides read more, never less.** Every subject a deny read before is still
+  read; on Windows refs the bundle prefixes and name substrings also read the title,
+  where a hosted window used to carry its identity, and an image-path ref adds its
+  program file's name.
+
+Every refusal is `REFUSAL_DENIED_APP` through `tools._refusal`, so it is redacted, and
+each names what the operator can do: install the app for all users, fix a folder an
+installer left writable, restore the default permissions of a system program that shows a
+hosted window, start the app from its install folder rather than through a link, restart
+an app whose file moved, run the gateway as a standard user on a 64-bit Python, use the
+built-in driver, or empty `allowed_apps` and block apps with `extra_denied_apps`, which
+every one of them names.
 
 ### What no longer refuses
 
@@ -861,8 +954,8 @@ a packaged app, so a protected-catalog-only resolver reaches nothing worth reach
 `launch_windows` therefore reads **every** catalog including the writable ones, and
 then verifies what came back:
 
-1. **the resolved executable must sit under a root this user cannot write, AND its own
-   containing directory must not be writable either**, tested after
+1. **the resolved executable must sit under a root this user cannot write, AND no folder
+   from its own up to that root may be one this user can change**, tested after
    `os.path.realpath` so a junction cannot borrow a protected prefix.
 
    The second half is not redundant, and the reason is measured: **an unwritable root
@@ -875,7 +968,11 @@ then verifies what came back:
    `platform_compat._windows_system_dirs()`, which names it specifically), and the
    file's directory is probed with a real create-and-delete rather than an ACL
    computation — an effective-permissions model has to account for group membership,
-   inherited denies and elevation, and a subtly wrong one fails OPEN. The
+   inherited denies and elevation, and a subtly wrong one fails OPEN. Each folder's owner
+   and the rights `AccessCheck` grants on it are read on top of the probe, never instead
+   of it: that is the kernel's own evaluation, and it can only add a refusal. Where this
+   account may not read a folder's descriptor, the same rights are asked by opening the
+   folder with each one alone, which is the kernel's evaluation too. The
    reverse move — a junction *under* a protected root aimed at agent-writable
    content — was attempted and refused by the OS (`mklink /J` under
    `C:\Program Files` → "Access is denied"), which is what makes the prefix test
@@ -977,7 +1074,22 @@ runs: an agent owning an intermediate `C:\Program Files\Vendor` renames its `App
 and recreates it with its own binary inside, and a parent-only probe then reports the leaf it
 just created as unwritable. `_first_writable_directory` walks from the executable's directory
 up to and including the root and stops there — everything above is off the caller's path by
-construction, since the prefix test already placed the target inside it. `launch_macos`'
+construction, since the prefix test already placed the target inside it. On Windows each level
+gets three questions, in order: can a file be created in it (the probe), does this account own
+it, and does `AccessCheck` grant this token any of `_DIRECTORY_CHANGE_RIGHTS` on it (add a file
+or a folder, remove or rename an entry, rename the folder, change its DACL or owner). The
+second and third are `_directory_is_changeable`, the folder's half of `_file_is_replaceable`;
+an answer either cannot read refuses. A level whose descriptor this account may not read
+(`ERROR_ACCESS_DENIED`, which `WindowsApps` answers a standard user's desktop process) gets the
+third question as opens instead: `windows_rights_by_open.rights_granted_by_open` opens it once
+per right, plus `FILE_WRITE_ATTRIBUTES`, with `NtOpenFile` and that right alone, sharing
+everything, with backup intent and without following a reparse point, and closes each handle at
+once. `STATUS_ACCESS_DENIED` for every right is "cannot be changed"; a successful open or
+`STATUS_SHARING_VIOLATION` (the access check runs before the share check) is a held right; any
+other status is unknown and refuses. It reads the token's privileges first and refuses when
+`SeBackupPrivilege` or `SeRestorePrivilege` is enabled, because backup intent would then answer
+for the privilege rather than the ACL. The cost per level is one create attempt, one owner read
+and one `AccessCheck`, or one open per right where the descriptor is refused. `launch_macos`'
 `_writable_component` does the same for a bundle's four levels (three under a stock
 `/Applications`).
 
@@ -1004,16 +1116,53 @@ unobtainable answer as owned, so an unverifiable target refuses:
   of a Windows object holds `WRITE_DAC` implicitly, so an agent that plants a binary and then
   denies itself write can revoke that deny ACE again — measured, `icacls /deny` then
   `icacls /remove:d`, both unprivileged. `_owned_by_current_user` compares the file's owner SID
-  against the process token's with two read-only Win32 calls, and its `ctypes` import is
-  deferred into the function exactly as `winreg`'s is, so the module still imports on a Linux
-  runner. This still admits the real catalog — `System32` binaries are owned by
-  `NT SERVICE\TrustedInstaller`, and 44 of the 47 resolvable entries on the measured host
+  against the process token's with two read-only Win32 calls. An owner this account is
+  refused (`ERROR_ACCESS_DENIED`) is the one unobtainable answer that is not counted as owned
+  (`_OwnerRead.DENIED`): an owner holds `READ_CONTROL` unless the DACL replaces the owner's
+  rights, so what this account could do as owner is in the DACL, and the rights question,
+  asked by opening, answers it. It loads its libraries
+  inside the function, as `winreg` is imported late, so the module still imports on a Linux
+  runner. The one structure `AccessCheck` takes (`_GenericMapping`) is defined once at module
+  level: ctypes keeps every pointer type it makes for the life of the process, so a structure
+  defined per call would leave one more type alive for every check
+  (`test_computer_use_windows_ctypes_types.py` pins that no changed Windows module defines a
+  ctypes type inside a function, judging each base by what it names in the module, so an
+  alias or a type from another module counts, and a base it cannot resolve counts too).
+  The owner, rights, single-right open and Windows-folder reads, and the identity module's drive, long-name
+  and gateway reads, are tested against a scripted Windows (`computer_use_scripted_win32`)
+  on every host: each call that fails makes the read answer unknown, which refuses, after
+  it releases what it opened. This still admits the real catalog: `System32` binaries
+  are owned by `NT SERVICE\TrustedInstaller`, and 44 of the 47 resolvable entries on the measured host
   still resolve (the three refusals being the shells and the `IEDIAG` alias).
-  For a file owned by someone else it then uses **`os.open(.., O_RDWR)`**, never
-  `os.access(.., W_OK)`: on Windows `os.access` reports the read-only *attribute* and never
-  consults the ACL, so it answers True for every `System32` binary and would refuse the whole
-  catalog — measured from an unelevated shell, `os.access` says writable for
-  `System32\notepad.exe` while opening it for write is denied.
+  For a file owned by someone else it then asks **`AccessCheck`** (`_change_rights_granted`)
+  which rights the file's security descriptor grants this token: write or append data,
+  delete, change the DACL or take ownership each count as replaceable, and a check that
+  cannot run counts the same. `AccessCheck` asked for `MAXIMUM_ALLOWED` counts no privilege,
+  so its answer comes from the descriptor and the token's groups alone: an enabled
+  take-ownership, backup or restore privilege was measured to add no right to it, and
+  Microsoft's `SeAccessCheck` reference checks no privilege unless `WRITE_OWNER` or
+  `ACCESS_SYSTEM_SECURITY` is asked for by name. A standard user's token holds none of those
+  privileges, and the allowed-apps check refuses an elevated gateway before it reads any
+  file. The launch path has no such refusal: there a right that an enabled privilege adds
+  goes uncounted, as it did with the write open this check replaced. It never uses
+  `os.access(.., W_OK)`, which on Windows reports
+  the read-only *attribute* and never consults the ACL, so it answers True for every
+  `System32` binary and would refuse the whole catalog (measured from an unelevated shell:
+  `os.access` says writable for `System32\notepad.exe` while its ACL grants no write). A
+  write open is not used either: it is denied for a read-only file the ACL lets this account
+  write, and fails with a sharing violation on a running program's file. Opens answer only
+  where this account may not read the descriptor at all, and then one right at a time with
+  `NtOpenFile`: `CreateFileW` adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to every access
+  it asks for (with no access asked for it is still denied on `WindowsApps`), so its denial
+  cannot name the missing right: measured as a standard user, on a folder whose DACL grants
+  that account `WRITE_DAC` and nothing else, `CreateFileW` asking `WRITE_DAC` is denied and
+  `NtOpenFile` is not. It also reports other answers, such as a pending delete, as the same
+  `ERROR_ACCESS_DENIED`. `FILE_WRITE_ATTRIBUTES` is asked as well there, because a read-only
+  flag denies a write-data open the ACL allows (measured) and that right clears the flag.
+  Backup intent was measured to change no answer for a token without `SeBackupPrivilege` or
+  `SeRestorePrivilege` enabled, including one that holds both disabled; with
+  `SeRestorePrivilege` enabled it grants write rights the DACL denies, which is why such a
+  token refuses before any open.
 
 On macOS the **`Info.plist` is checked the same way**, because it is a launch *input* rather
 than description: it supplies the `CFBundleIdentifier` that `target_identity` hands the policy,
@@ -1022,7 +1171,7 @@ name the operator never blocked — and the post-launch check re-reads the same 
 An unwritable `Contents` does not protect it, by the same create-versus-replace argument one
 file over.
 
-Neither probe modifies anything (no `O_TRUNC`, no write, metadata reads only), because both
+Neither probe modifies anything (no write, metadata and security-descriptor reads only), because both
 run on a target the launch is about to ALLOW and must not damage a real installed application.
 Both fail closed: a file that cannot be examined counts as writable.
 
@@ -1123,6 +1272,13 @@ display-name-only check, so a driver that omits it silently restores the vulnera
 nothing going red — measured: deleting it from both drivers left the whole launch suite
 green, because every dispatch-level test runs through the fake, which supplies its own.
 `test_EVERY_driver_forwards_its_platform_identity_supplier` pins both.
+
+Every one of these checks, and `refuse_launched` below, also receives the call's
+allowed-apps identity check (see
+[What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches)). The probe and
+the resolved identity are anchored as launch targets, so a non-empty `allowed_apps` asks
+the driver before anything starts, and the launched window is checked on its own program
+file once it exists.
 
 ### A hosted app cannot be denied before it starts, only before it is driven
 
@@ -2521,6 +2677,16 @@ incidental. Each was measured on Windows 11:
   identity such a window has that an operator would write down. Its instability
   across documents is the accepted cost; the alternative is an action in an app they
   excluded.
+
+  A file named like a host is a host only at `<system folder>\<name>` (the
+  `GetSystemDirectoryW` answer) whose program path names itself, and only when this
+  account cannot change the file (`windows_program_identity.is_system_window_host`). That
+  test reads the file alone, so a listing writes nothing and walks no folder; it decides
+  how a window is named. A program saved under a host's name anywhere else is an ordinary
+  app, named and matched by its own file. On a 32-bit gateway on 64-bit Windows no window
+  is treated as hosted. A hosted window still matches an `allowed_apps` entry by its title
+  until the package identity behind it is read, and only once the host's file passes
+  `installed_program_verdict`, which also judges the system folder that holds it.
 - **Re-addressing an element compares role AND name.** A toolbar that swapped Save
   for Delete leaves both as `Button` at the same index, so a role-only check accepts
   Delete and the action presses it — the model's "click Save" deletes the user's
@@ -3592,10 +3758,13 @@ computer use.
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UIA client |
 | `computer_use/windows_ffi_uia.py` | VARIANT/BSTR marshalling, the fail-closed secure read, the control-pattern ladder and focus, the bounded cached walk |
 | `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, `quantize_point` and the hit test |
-| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate |
+| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate |
+| `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
+| `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk, UIA role vocabulary, window-local frames, truncation flags |
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen |
-| `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn |
+| `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
+| `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
 | `computer_use/linux_driver.py` | Typed refusal for `driver: native` on Linux |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |

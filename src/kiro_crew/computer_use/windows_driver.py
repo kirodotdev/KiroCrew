@@ -83,6 +83,7 @@ from kiro_crew.computer_use import (
     launch_windows,
     snapshot_windows,
     windows_ffi,
+    windows_program_identity,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.backend import run_guarded as _guarded
@@ -290,6 +291,22 @@ class WindowsBackend(ComputerUseBackend):
             screen_recording=PERMISSION_UNSUPPORTED,
             responsible_hint="",
         )
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """Whether *app* may satisfy an ``allowed_apps`` entry it matched by name.
+
+        The gateway facts come first (:func:`windows_program_identity.gateway_refusal`):
+        an elevated or 32-bit gateway refuses before any file is examined. Then the
+        ref's own anchor (:func:`windows_program_identity.anchor_refusal`): an image-path
+        ref is judged on the program file the kernel reports and a hosted ref on its
+        host's, folders included, and a launch target was bounded by the launch resolver.
+        A ref this driver did not anchor is refused there too, because every window it
+        lists is anchored.
+        """
+        gateway = windows_program_identity.gateway_refusal()
+        if gateway is not None:
+            return gateway
+        return windows_program_identity.anchor_refusal(app)
 
     # ── observation ──
 
