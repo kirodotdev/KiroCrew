@@ -359,6 +359,9 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         assert "--use-mock-keychain" in argv and "--password-store=basic" in argv
         assert "--disable-component-extensions-with-background-pages" in argv
         assert (supervisor._HEADLESS_ARG in argv) is headless
+        # A headless tab must not composite through SwiftShader's GPU process,
+        # which an animated page grows without bound; a window keeps its GPU.
+        assert ("--disable-gpu" in argv) is headless
         assert supervisor._NO_SANDBOX_ARG not in argv
         assert f"--user-data-dir={sup.profile_dir}" in argv
         # The cloud metadata endpoints are classed as loopback, so the
