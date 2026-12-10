@@ -133,7 +133,7 @@ describe('the install_removed card', () => {
     expect(screen.getByTestId('error-card-restart-refused-hint')).toBeInTheDocument()
     expect(screen.queryByTestId('error-card-restart-gateway')).toBeNull()
     // Only the cause stays in the red line: the press it named is gone.
-    expect(screen.getByTestId('error-card-session-start-prose')).toHaveTextContent(new RegExp(`^${REMOVED.replace(/\./g, '\\.')}$`))
+    expect(screen.getByTestId('error-card-session-start-prose').textContent?.replace(/\s+/g, ' ').trim()).toBe(REMOVED)
     expect(screen.getByTestId('error-card')).not.toHaveTextContent(/Press/)
   })
 
