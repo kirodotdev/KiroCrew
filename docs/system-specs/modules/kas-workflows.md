@@ -932,9 +932,11 @@ The other stand-downs before the claim are settled by the same rule:
    start stands down on them. A turn refuses there too, or sets up the member's
    context first.
 5. The host-memory allowance, the memory-pressure hold
-   (`_pressure_hold_blocks_prewarm`), the pre-warm registration and the resume
-   pre-warm's 600 s limit stay the background start's only. A turn meets none of them,
-   and the idle hold keeps the run's session.
+   (`_pressure_hold_blocks_prewarm`), the allowance after a start
+   (`_prewarm_start_allowance`), the hold on new pre-warms after a memory trim
+   (`PrewarmHold`, `dashboard/prewarm_pressure.py`), the pre-warm registration and
+   the resume pre-warm's 600 s limit stay the background start's only. A turn meets
+   none of them, and the idle hold keeps the run's session.
 6. Not a stand-down: a turn waits for the gateway's memory preparation before its
    claim, and neither the background start nor the route does.
 7. A Bot worker's project. The background start waits out a close of the worker and
