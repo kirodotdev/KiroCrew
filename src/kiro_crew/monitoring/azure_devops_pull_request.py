@@ -276,10 +276,13 @@ def _facts(
         review_decision = "approved"
     else:
         review_decision = "none"
+    # A thread whose comments were all deleted (``isDeleted``) keeps its status,
+    # but the page does not show it and nobody can resolve it.
     unresolved = sum(
         1
-        for raw in threads[:_MAX_EVIDENCE_ITEMS]
-        if str(_object(raw).get("status", "")).lower() in {"active", "pending"}
+        for thread in map(_object, threads[:_MAX_EVIDENCE_ITEMS])
+        if str(thread.get("status", "")).lower() in {"active", "pending"}
+        and thread.get("isDeleted") is not True
     )
     raw_commit = pr.get("lastMergeSourceCommit")
     commit = {} if raw_commit is None else _object(raw_commit)
