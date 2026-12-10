@@ -460,6 +460,17 @@ hidden. A working directory anywhere else in the data home, one that holds ``..`
 ``data_dir`` through a link, or holds or sits in a hidden or read-only leaf, and a host
 that cannot carry the mask, refuse the spawn before anything starts. It adds no backend
 SDK name and no permission.
+
+Level 72 adds two backend SDK names and one keyword, not gated, for an app that drives
+the install it runs under: ``frontend_build_argv(repo, *, npm, git)``, the argv of a child
+that runs the gateway's ``frontend.build_and_stage`` on a checkout under its staging lock;
+``running_package_dir()``, the resolved directory of the ``kiro_crew`` package this process
+loaded; and ``refresh=`` on ``node_bin_dirs``, which walks the Node search again after a
+Node install instead of keeping the first answer for the process. The argv is a list the
+caller runs through its own sandboxed spawn with the environment it builds; it carries no
+environment, and none of the three starts anything. They add no reach: the caller's own
+child could already run the same interpreter and import the same functions. The argv of
+the gateway's own CLI is ``isolated_python_argv("-P", "-m", "kiro_crew", *args)``, level 22.
 """
 
-APP_SDK_LEVEL = 71
+APP_SDK_LEVEL = 72
