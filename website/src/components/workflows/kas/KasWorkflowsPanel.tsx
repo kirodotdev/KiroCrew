@@ -487,7 +487,9 @@ function KasRecipeSteps({ steps }: { steps: { nodeId: string; agent: string | nu
   )
 }
 
-/** A recipe's plan before it runs: the step tree with no state. */
+/** A recipe's plan before it runs: the step tree with no state, each step named
+ *  by its id with its agent beside it as `KasRecipeSteps` draws them, since no
+ *  step chat exists yet to name the agent. */
 export function KasPlanOutline({ nodes, depth = 0 }: { nodes: readonly KasNodeDescriptor[]; depth?: number }) {
   return (
     <ol
@@ -501,6 +503,7 @@ export function KasPlanOutline({ nodes, depth = 0 }: { nodes: readonly KasNodeDe
             style={{ marginLeft: depth * 14 }}
           >
             {node.label || node.id}
+            {node.agent ? <span className="ml-1.5 text-[11px] font-normal text-muted">{node.agent}</span> : null}
             {node.type === 'repeat' && node.maxIterations ? (
               <span className="ml-1.5 text-[11px] text-muted tabular-nums">
                 {i18nT('apps.workflows.kas.max_iterations', { max: node.maxIterations })}

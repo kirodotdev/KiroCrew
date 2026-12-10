@@ -70,15 +70,15 @@ describe("the step's reply box", () => {
 })
 
 describe('the steps tree', () => {
-  it('names a queued step by its id, not its agent', () => {
+  it('names a queued step by its id, with the agent it will run beside the name', () => {
     // Given: a run with a queued plan whose list-notes step names only its agent
     const row = kasRow({ queuedSteps: [{ id: 'list-notes', type: 'step', agent: 'wf-design', label: null, maxIterations: null, children: [] }] })
     // When: the run's steps tree draws
     renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
-    // Then: the queued row reads the step's id
+    // Then: the queued row reads the step's id, then its agent, then the queued badge
     const queued = screen.getByTestId('kas-queued-step')
-    expect(queued).toHaveTextContent('list-notes')
-    expect(queued).not.toHaveTextContent('wf-design')
+    expect(queued).toHaveTextContent(/^list-notes\s*wf-design\s*queued$/)
+    expect(within(queued).getByTestId('kas-queued-step-agent')).toHaveTextContent('wf-design')
   })
 
   it("names a proposed plan's step by its id, not its agent", () => {
@@ -114,14 +114,14 @@ describe('the steps tree', () => {
     expect(within(rows[1]).queryByTestId('kas-step-model')).toBeNull()
   })
 
-  it("names a recipe's outline step by its id, not its agent", () => {
-    // Given: a recipe whose list-notes step names only its agent
+  it("names a recipe's outline step by its id, with its agent beside it as a muted detail", () => {
+    // Given: a bundled recipe whose list-notes step names only its agent
     // When: Customize > Workflows draws its plan outline
     renderWithProviders(<KasPlanOutline nodes={[{ id: 'list-notes', type: 'step', agent: 'wf-design', label: null, maxIterations: null, children: [] }]} />)
-    // Then: the step reads its id
+    // Then: the step reads its id, then its agent in the muted detail style
     const outline = screen.getByRole('list', { name: 'Steps' })
-    expect(outline).toHaveTextContent('list-notes')
-    expect(outline).not.toHaveTextContent('wf-design')
+    expect(outline).toHaveTextContent(/^list-notes\s*wf-design$/)
+    expect(within(outline).getByText('wf-design')).toHaveClass('text-muted')
   })
 })
 

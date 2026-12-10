@@ -26,6 +26,10 @@ function recipe(over: Partial<KasRecipe> = {}): KasRecipe {
   }
 }
 
+/** The limit for a first wait behind a chain of reads: the engine probe, then
+ *  the recipe list, then the selected recipe's detail. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
 const ws = recipe({ name: 'Local', source: '/p/.kiro/workflows/local.workflow.json', group: 'workspace', scope: 'workspace' })
 const global = recipe({ name: 'Shared', source: '/home/u/.kiro/workflows/shared.workflow.json', group: 'global', scope: 'global' })
 
@@ -61,6 +65,16 @@ describe('KasWorkflowsPanel recipes (gaps 16F, 18F, 27F)', () => {
     // Refresh (gap 16F) and New (gap 18F) controls are present.
     expect(screen.getByTestId('kas-recipe-refresh')).toBeTruthy()
     expect(screen.getByTestId('kas-recipe-new')).toBeTruthy()
+  })
+
+  it("names each step of a file-backed recipe by its id, with its agent beside it as a muted detail", async () => {
+    // Given: a recipe whose main step runs wf-coder, its file readable
+    // When: Customize > Workflows draws the recipe's steps
+    renderWithProviders(<KasWorkflowsPanel />)
+    const steps = await screen.findByTestId('kas-recipe-steps', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
+    // Then: the step reads its id, then its agent in the muted detail style
+    expect(within(steps).getByText('main')).toBeInTheDocument()
+    expect(within(steps).getByText('wf-coder')).toHaveClass('text-muted')
   })
 
   it('creates a recipe through the New form (gap 18F)', async () => {

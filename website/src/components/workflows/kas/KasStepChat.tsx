@@ -337,8 +337,9 @@ export function KasStepChat({
   chatTitle: string | null
   /** The step's agent from the run tree, until the transcript names one. */
   agent: string | null
-  /** The step's own label from the run tree; the outgoing parent-note card's
-   *  sender title. Falls back to the agent, then the node id. */
+  /** The step's name as the run tree shows it: the breadcrumb's last part, the
+   *  reply box's placeholder and the outgoing parent-note card's sender title.
+   *  Falls back to the node id. */
   stepLabel?: string | null
   /** The run's display name, for the parent-note card's KAS meta line. */
   runName?: string | null

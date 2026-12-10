@@ -133,6 +133,12 @@ function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
             <KasStepGlyph status="pending" />
             {/* `pr-0.5`: room for the italic lean of the last letter, which `truncate` would clip. */}
             <span className="truncate min-w-0 pr-0.5">{node.label || node.id}</span>
+            {/* A queued step has no step chat yet: its agent stays beside the name. */}
+            {node.agent ? (
+              <span className="truncate min-w-0 pr-0.5 text-[11px]" data-testid="kas-queued-step-agent">
+                {node.agent}
+              </span>
+            ) : null}
             <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border not-italic">
               {i18nT('apps.workflows.kas.queued_badge')}
             </span>
