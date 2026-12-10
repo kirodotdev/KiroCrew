@@ -1366,54 +1366,24 @@ class TestStaleTurnRetryableProviderLine:
             # Before any text nothing arms the cutoff: the turn runs to its own end.
             assert "Stale turn" not in caplog.text
             assert actions[-1] == "complete"
-class TestPerBackendStaleTurnTimeout:
-    """Per-backend stale-turn silence window on ``AcpClient``.
 
-    Antigravity emits no ACP frame until a model step finishes, and on macOS the
-    liveness oracle is CPU-only (``platform_limited``), so waiting on a remote
-    model response never reads WORKING. Antigravity therefore defaults to 600s,
-    every other backend keeps 90s, users can override per backend via
-    ``watchdog.client_stale_turn_timeouts``, and truly hung turns still reap.
-    """
 
-    @pytest.fixture
-    def isolated_config_home(self, tmp_path, monkeypatch):
-        from kiro_crew.config import load_memo, paths
+class TestPlatformLimitedStaleTurnWindow:
+    """A platform-limited model wait uses the existing model-silent window."""
 
-        home = tmp_path / "data-home"
-        home.mkdir()
-        monkeypatch.setenv("KIROCREW_HOME", str(home))
-        monkeypatch.setattr(paths, "_resolved_home", None, raising=False)
-        load_memo.forget()
-        yield home
-        load_memo.forget()
-
-    def _write_watchdog_overrides(self, home, overrides):
-        import json
-
-        config_file = home / "config.json"
-        data = json.loads(config_file.read_text(encoding="utf-8")) if config_file.exists() else {}
-        data.setdefault("watchdog", {})["client_stale_turn_timeouts"] = overrides
-        staged = home / "config.json.tmp"
-        staged.write_text(json.dumps(data), encoding="utf-8")
-        staged.replace(config_file)
-
-    def _silent_backend_client(self, tmp_path, backend):
+    def _client(self, tmp_path, monkeypatch, *, backend: str, evidence: tuple[str, str]):
+        clock = ManualClock()
+        clock.install(monkeypatch, acp_client)
         client = AcpClient(work_dir=tmp_path, acp_backend=backend)
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
-        # Matches macOS where the liveness oracle is CPU-only and waiting on a
-        # remote model response never produces WORKING.
-        client._consult_liveness_model_wait = AsyncMock(
-            return_value=(VERDICT_UNKNOWN, "platform_limited")
-        )
-        return client
+        client._consult_liveness_model_wait = AsyncMock(return_value=evidence)
+        return client, clock
 
-    async def _drain_loop(self, client, req_id: int) -> list[str]:
+    async def _drain(self, client, req_id: int) -> list[str]:
         from contextlib import aclosing
 
         actions: list[str] = []
-        # 3600s is a virtual ManualClock turn ceiling, well above every tested stale window.
         async with aclosing(client._prompt_loop(req_id, 3600.0)) as loop:
             async for action, _msg in loop:
                 actions.append(action)
@@ -1421,107 +1391,25 @@ class TestPerBackendStaleTurnTimeout:
                     break
         return actions
 
-    def test_antigravity_default_is_at_least_600s_and_other_backends_keep_90s(
-        self, isolated_config_home
-    ):
-        from kiro_crew.acp.client import (
-            _STALE_TURN_TIMEOUT,
-            _STALE_TURN_TIMEOUT_BY_BACKEND,
-            resolve_stale_turn_timeout,
-        )
-        from kiro_crew.agent_sdk.backends import (
-            ACP_BACKEND_ANTIGRAVITY,
-            ACP_BACKEND_CLAUDE,
-            ACP_BACKEND_CODEX,
-            ACP_BACKEND_COPILOT,
-            ACP_BACKEND_KIRO,
-        )
-
-        assert _STALE_TURN_TIMEOUT == 90.0
-        assert _STALE_TURN_TIMEOUT_BY_BACKEND[ACP_BACKEND_ANTIGRAVITY] >= 600.0
-        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
-        for other in (
-            ACP_BACKEND_KIRO,
-            ACP_BACKEND_CLAUDE,
-            ACP_BACKEND_CODEX,
-            ACP_BACKEND_COPILOT,
-        ):
-            assert resolve_stale_turn_timeout(other) == 90.0
-
     @pytest.mark.asyncio
-    async def test_antigravity_survives_long_silent_step_and_reaps_when_truly_hung(
-        self, tmp_path, isolated_config_home, caplog, monkeypatch
+    async def test_no_platform_limited_evidence_still_reaps_at_90s(
+        self, tmp_path, caplog, monkeypatch
     ):
-        from kiro_crew.acp.types import JsonRpcMessage
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
-
-        clock = ManualClock()
-        clock.install(monkeypatch, acp_client)
-        client = self._silent_backend_client(tmp_path, ACP_BACKEND_ANTIGRAVITY)
-
-        # Part 1: 240s of silence (well past 90s, inside 600s) then genuine completion.
-        reads = 0
-
-        async def _complete_after_240s(*_args, **_kwargs):
-            nonlocal reads
-            reads += 1
-            if reads <= 12:
-                clock.advance(20.0)
-                return None
-            return JsonRpcMessage(id=1, result={"stopReason": "end_turn"})
-
-        client._read_message = _complete_after_240s  # type: ignore[assignment]
-        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
-            actions = await self._drain_loop(client, req_id=1)
-
-        assert actions == ["complete"]
-        assert client._stale_idle_secs is None
-        assert "Stale turn detected" not in caplog.text
-
-        # Part 2: truly hung Antigravity turn still reaps once past the 600s window.
-        caplog.clear()
+        client, clock = self._client(
+            tmp_path,
+            monkeypatch,
+            backend="",
+            evidence=(VERDICT_UNKNOWN, "no runtime pid"),
+        )
 
         async def _always_silent(*_args, **_kwargs):
-            clock.advance(20.0)
+            clock.advance(60.0)
             return None
 
         client._read_message = _always_silent  # type: ignore[assignment]
-        t0 = clock.monotonic()
-        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
-            actions = await self._drain_loop(client, req_id=2)
-        elapsed = clock.monotonic() - t0
-
-        assert actions == []
-        assert "Stale turn detected" in caplog.text
-        assert "window=600s" in caplog.text
-        assert client._stale_idle_secs is not None
-        assert 600.0 < client._stale_idle_secs <= 620.0
-        assert 600.0 < elapsed <= 620.0
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "backend",
-        [
-            "",
-            "claude",
-            "codex",
-            "copilot",
-        ],
-    )
-    async def test_other_backends_still_reap_past_90s(
-        self, tmp_path, isolated_config_home, caplog, monkeypatch, backend
-    ):
-        clock = ManualClock()
-        clock.install(monkeypatch, acp_client)
-        client = self._silent_backend_client(tmp_path, backend)
-
-        async def _always_silent(*_args, **_kwargs):
-            clock.advance(20.0)
-            return None
-
-        client._read_message = _always_silent  # type: ignore[assignment]
-        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
-            actions = await self._drain_loop(client, req_id=3)
+        with patch("kiro_crew.acp.client_turn._STALE_TURN_TIMEOUT", 90.0):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                actions = await self._drain(client, req_id=1)
 
         assert actions == []
         assert "Stale turn detected" in caplog.text
@@ -1530,108 +1418,69 @@ class TestPerBackendStaleTurnTimeout:
         assert 90.0 < client._stale_idle_secs <= 120.0
 
     @pytest.mark.asyncio
-    async def test_config_override_raises_and_lowers_window_on_next_turn(
-        self, tmp_path, isolated_config_home, caplog, monkeypatch
+    async def test_platform_limited_antigravity_uses_model_silent_probe_secs(
+        self, tmp_path, caplog, monkeypatch
     ):
-        from kiro_crew.acp.client import resolve_stale_turn_timeout
-        from kiro_crew.agent_sdk.backends import (
-            ACP_BACKEND_ANTIGRAVITY,
-            ACP_BACKEND_CLAUDE,
-            ACP_BACKEND_KIRO,
-        )
-
-        # Lower Antigravity to 180s and raise kiro to 150s; claude keeps default 90s.
-        self._write_watchdog_overrides(
-            isolated_config_home,
-            {"antigravity": 180, "kiro": 150},
-        )
-        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 180.0
-        assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 150.0
-        assert resolve_stale_turn_timeout(ACP_BACKEND_CLAUDE) == 90.0
-
-        clock = ManualClock()
-        clock.install(monkeypatch, acp_client)
-        client = self._silent_backend_client(tmp_path, ACP_BACKEND_ANTIGRAVITY)
-
-        async def _always_silent(*_args, **_kwargs):
-            clock.advance(20.0)
-            return None
-
-        client._read_message = _always_silent  # type: ignore[assignment]
-        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
-            actions = await self._drain_loop(client, req_id=4)
-
-        assert actions == []
-        assert "window=180s" in caplog.text
-        assert client._stale_idle_secs is not None
-        assert 180.0 < client._stale_idle_secs <= 200.0
-
-        # Raising Antigravity to 900s in config.json takes effect on the next turn.
-        caplog.clear()
-        self._write_watchdog_overrides(isolated_config_home, {"antigravity": 900})
-        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 900.0
-        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
-            actions = await self._drain_loop(client, req_id=5)
-
-        assert actions == []
-        assert "window=900s" in caplog.text
-        assert client._stale_idle_secs is not None
-        assert 900.0 < client._stale_idle_secs <= 920.0
-
-    def test_config_override_matches_empty_string_key_for_kiro(self, isolated_config_home):
-        from kiro_crew.acp.client import resolve_stale_turn_timeout
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
-
-        self._write_watchdog_overrides(isolated_config_home, {"": 240})
-        assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 240.0
-
-    def test_config_override_clamps_above_prompt_timeout_ceiling(
-        self, isolated_config_home, caplog
-    ):
-        from kiro_crew.acp.client import (
-            _DEFAULT_PROMPT_TIMEOUT,
-            _STALE_TURN_TIMEOUT_MAX_FRACTION,
-            resolve_stale_turn_timeout,
-        )
+        from kiro_crew.acp.types import JsonRpcMessage
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
 
-        self._write_watchdog_overrides(isolated_config_home, {"antigravity": 999999})
-        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
-            resolved = resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY)
-
-        expected_max = _DEFAULT_PROMPT_TIMEOUT * _STALE_TURN_TIMEOUT_MAX_FRACTION
-        assert resolved == pytest.approx(expected_max)
-        assert "clamping" in caplog.text
-
-    def test_invalid_overrides_and_unreadable_config_fall_back_to_defaults(
-        self, isolated_config_home, monkeypatch
-    ):
-        from kiro_crew.acp.client import resolve_stale_turn_timeout
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_KIRO
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        self._write_watchdog_overrides(
-            isolated_config_home,
-            {"antigravity": 0, "kiro": -5, "claude": True, "codex": "bad", "   ": 240},
+        client, clock = self._client(
+            tmp_path,
+            monkeypatch,
+            backend=ACP_BACKEND_ANTIGRAVITY,
+            evidence=(VERDICT_UNKNOWN, "platform_limited: backend subtree flat"),
         )
-        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
-        assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0
+        reads = 0
 
-        from types import SimpleNamespace
+        async def _complete_after_300s(*_args, **_kwargs):
+            nonlocal reads
+            reads += 1
+            if reads <= 5:
+                clock.advance(60.0)
+                return None
+            return JsonRpcMessage(id=2, result={"stopReason": "end_turn"})
 
-        from kiro_crew.config import load_memo
+        client._read_message = _complete_after_300s  # type: ignore[assignment]
+        resolve_window = AsyncMock(return_value=1800.0)
+        with patch("kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                actions = await self._drain(client, req_id=2)
 
-        # Defensive fallback when a loaded config carries a non-dict value.
-        load_memo.forget()
-        fake_cfg = SimpleNamespace(watchdog=SimpleNamespace(client_stale_turn_timeouts=None))
-        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: fake_cfg))
-        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
-        assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0
+        assert actions == ["complete"]
+        assert client._stale_idle_secs is None
+        assert "Stale turn detected" not in caplog.text
+        resolve_window.assert_awaited_once_with()
 
-        def _broken_load(cls):
-            raise OSError("unreadable")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("backend", ["kiro", "claude"])
+    async def test_non_antigravity_backend_gets_same_evidence_window(
+        self, tmp_path, caplog, monkeypatch, backend
+    ):
+        from kiro_crew.acp.types import JsonRpcMessage
 
-        load_memo.forget()
-        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_broken_load))
-        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
-        assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0
+        client, clock = self._client(
+            tmp_path,
+            monkeypatch,
+            backend=backend,
+            evidence=(VERDICT_UNKNOWN, "platform_limited: backend flat (cpu +0ns)"),
+        )
+        reads = 0
+
+        async def _complete_after_300s(*_args, **_kwargs):
+            nonlocal reads
+            reads += 1
+            if reads <= 5:
+                clock.advance(60.0)
+                return None
+            return JsonRpcMessage(id=3, result={"stopReason": "end_turn"})
+
+        client._read_message = _complete_after_300s  # type: ignore[assignment]
+        resolve_window = AsyncMock(return_value=1800.0)
+        with patch("kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                actions = await self._drain(client, req_id=3)
+
+        assert actions == ["complete"]
+        assert client._stale_idle_secs is None
+        assert "Stale turn detected" not in caplog.text
+        resolve_window.assert_awaited_once_with()
