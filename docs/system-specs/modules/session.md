@@ -4418,7 +4418,17 @@ Three properties the route holds, each of which fails silently if broken:
   same `turn_in_flight` 409. It closes the edge the fast paths share: a turn
   holding the semaphore before its prompt is in flight is invisible to
   `has_active_turn`. This is the same contract the sibling reload route rests
-  on, so the two teardowns keep one notion of "busy". Of the route's refusal
+  on, so the two teardowns keep one notion of "busy". The same call passes
+  `refuse_if=SessionManager.restoring_start_in_flight(key)`, read in the same
+  lock hold: it refuses while an allocation holds the key with no session
+  registered yet and the start may bring back the saved conversation (a resume
+  prefetch is announced for the key, or the map still holds its `sid`). The
+  tab's resume prefetch after a focus `session/load`s the old conversation in
+  that window; the discard would pop nothing and clear the pointer, and the
+  start would then register the old conversation and map its id again while
+  the route answered `reset: true`. A new chat's eager start has nothing to
+  bring back, so a reset during it takes, and a press once the load lands
+  takes too. Of the route's refusal
   paths, only the atomic one emits a SEL `denied` record — it is the sole
   refusal that occurs after the route has committed to the teardown; the
   fast-path 409s are pre-checks and stay unlogged, as they are on the sibling.

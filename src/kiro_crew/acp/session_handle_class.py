@@ -1297,7 +1297,9 @@ class AcpSessionHandle:
         codex (``ACP_BACKENDS_STEERING_REQUEST``) drops injected text when a later
         approval in the turn is denied or the turn is cancelled, so an accepted
         steer is reported consumed only at a clean terminal and the caller must
-        keep and requeue it otherwise. Only the dashboard composer, whose pending
+        keep and requeue it otherwise. A claude steer is held to the same rule,
+        except that a stopped turn reports the ones a model cycle had started on,
+        which claude keeps. Only the dashboard composer, whose pending
         entry the turn's teardown requeues, steers such a session; the
         provider-wrapper surfaces (messaging channels, Side Chat, ``spawn_steer``)
         read this and queue instead.

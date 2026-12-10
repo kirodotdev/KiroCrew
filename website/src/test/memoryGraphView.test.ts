@@ -5,7 +5,7 @@ import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGrap
 const size = { width: 800, height: 600 }
 
 describe('memory graph labels', () => {
-  it('stands a topic name on its memory nearest the centre, keeps the one it stood on while it is on screen, and skips a topic with none', () => {
+  it('stands a topic name on its home, else keeps the one it stood on while it is on screen, and skips a topic with none', () => {
     const at = (x: number, y: number) => ({ x, y })
     // An identity camera on an 800 x 600 canvas: layout (x, y) is screen (400 + x, 300 - y).
     const view = { cx: 0, cy: 0, k: 1 }
@@ -20,14 +20,58 @@ describe('memory graph labels', () => {
     expect(fresh.count).toBe(4)
     expect(fresh.seen.map(s => s.n.id)).toEqual(['a', 'b', 'c', 'lone'])
     for (const p of [at(0, 0), at(800, 600)]) expect(scanOnScreen([mem('edge', 0, p)], view, size, centres, new Map(), 10).count).toBe(1)
-    expect(scanOnScreen(items, view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toEqual({ id: 'a', at: at(130, 100) })
-    expect(scanOnScreen(items.slice(1), view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toMatchObject({ id: 'b' })
+    // Topic 3's home 'h' (its memory nearest the centre) is past the left edge: the
+    // memory the name stood on stays while on screen, else the nearest on screen.
+    const edge = [mem('h', 3, at(-10, 100)), mem('p', 3, at(10, 100)), mem('q', 3, at(30, 100))]
+    const offCentre = new Map([...centres, [3, at(-50, 100)]])
+    expect(scanOnScreen(edge, view, size, offCentre, new Map(), 10).anchors.get(3)).toMatchObject({ id: 'p' })
+    expect(scanOnScreen(edge, view, size, offCentre, new Map([[3, 'q']]), 10).anchors.get(3)).toEqual({ id: 'q', at: at(30, 100) })
+    expect(scanOnScreen(edge.slice(0, 2), view, size, offCentre, new Map([[3, 'q']]), 10).anchors.get(3)).toMatchObject({ id: 'p' })
+    // Its home on screen wins over the last one, even with the centre off screen.
+    expect(scanOnScreen(edge.slice(1), view, size, offCentre, new Map([[3, 'q']]), 10).anchors.get(3)).toMatchObject({ id: 'p' })
+    // Topic 0's home 'b' is on screen: it wins over the last one.
+    expect(scanOnScreen(items, view, size, centres, new Map([[0, 'a']]), 10).anchors.get(0)).toEqual({ id: 'b', at: at(110, 100) })
     // The nearest so far is what a later memory is compared with: 30, 10, then 20 px from the centre keeps the one at 10.
     const three = [mem('far', 0, at(130, 100)), mem('nearest', 0, at(110, 100)), mem('mid', 0, at(120, 100))]
     expect(scanOnScreen(three, view, size, centres, new Map(), 10).anchors.get(0)?.id).toBe('nearest')
     // Only the first `keep` are listed; all are counted and anchored; a skipped one is neither.
     const few = scanOnScreen(items, view, size, centres, new Map(), 1, n => n.id === 'b')
     expect([few.count, few.seen.map(s => s.n.id), few.anchors.get(0)?.id, few.anchors.get(1)?.id]).toEqual([3, ['a'], 'a', 'c'])
+  })
+
+  it('brings a topic name back to its disc centre once its home is on screen, whatever its last anchor was', () => {
+    // One disc of 400 memories on a sunflower, radius 50 layout units, centre (0, 0).
+    const disc = (ids: (i: number) => number = i => i) => Array.from({ length: 400 }, (_, i) => {
+      const a = i * 2.399963, d = 50 * Math.sqrt((i + 0.5) / 400)
+      return { id: `m${ids(i)}`, cluster: 0, x: d * Math.cos(a), y: d * Math.sin(a) }
+    })
+    const phone = { width: 390, height: 700 }
+    const onScreen = (v: { cx: number; cy: number; k: number }) => ({ x: phone.width / 2 - v.cx * v.k, y: phone.height / 2 + v.cy * v.k })
+    // How far the anchor stands from the centre, in px, and the anchor's id.
+    const scan = (items: ReturnType<typeof disc>, v: { cx: number; cy: number; k: number }, last: Map<number, string>) => {
+      const c = onScreen(v), a = scanOnScreen(items, v, phone, new Map([[0, c]]), last, 0).anchors.get(0)!
+      return { id: a.id, off: Math.hypot(a.at.x - c.x, a.at.y - c.y) }
+    }
+    const whole = { cx: 0, cy: 0, k: 2 }
+    // One dot step on screen: the sunflower's spacing, about r * sqrt(pi / n), at k 2.
+    const step = 2 * 50 * Math.sqrt(Math.PI / 400)
+    const best = scan(disc(), whole, new Map())
+    expect(best.off).toBeLessThan(step)
+    // Panned so the centre is past the right edge: the name stands at the edge, by design.
+    const out = scan(disc(), { cx: -130, cy: 0, k: 2 }, new Map())
+    expect(out.off).toBeGreaterThan(50)
+    // Panned back, and zoomed in: on the centre again, not on the edge memory.
+    expect(scan(disc(), whole, new Map([[0, out.id]]))).toEqual(best)
+    expect(scan(disc(), { cx: 0, cy: 0, k: 4 }, new Map([[0, out.id]])).off).toBeLessThan(2 * step)
+    // First placed while only the memories left of x = -20 were read, then the rest arrives.
+    const part = scan(disc().filter(m => m.x < -20), whole, new Map())
+    expect(part.off).toBeGreaterThan(30)
+    expect(scan(disc(), whole, new Map([[0, part.id]]))).toEqual(best)
+    // A new build lays the same ids out again: the last id now sits near the rim.
+    const relaid = disc(i => (i * 211 + 200) % 400)
+    const fresh = scan(relaid, whole, new Map())
+    expect(scan(relaid, whole, new Map([[0, best.id]]))).toEqual(fresh)
+    expect(fresh.off).toBeLessThan(step)
   })
 
   const width = () => 120
