@@ -168,26 +168,20 @@ def authored_agent_spec_is_toolless(agent: str, work_dir: Any = None) -> bool:
 def kas_lite_spec_is_toolless(agent: str, work_dir: Any = None) -> bool | None:
     """Whether the ``kirocrew-lite`` spec KAS is sent mounts nothing, or ``None``.
 
-    ``None`` for any other agent, and when a checkout spec of that name exists (the
-    caller then judges the authored spec as before). Otherwise the user-level spec
-    as the KAS projection sends it (``service_agents.lite_view_without_registered_injection``):
-    the template when the file's only change is a registered injection, else the
-    file itself. Blocking; fails closed: an unreadable spec answers False.
+    ``None`` for any other agent. For ``kirocrew-lite``, the spec the KAS projection
+    sends (``service_agents.lite_spec_for_kas``): Crew's own template, whatever the
+    file on disk or a checkout of *work_dir* holds, so no file is read here.
+    Blocking; fails closed: a template that cannot be built answers False.
     """
-    from kiro_crew.acp import session_mcp
-    from kiro_crew.agent import lite_view_without_registered_injection
+    from kiro_crew.agent import lite_spec_for_kas
     from kiro_crew.agent_files import LITE_AGENT_FILENAME
 
     if agent != Path(LITE_AGENT_FILENAME).stem:
         return None
     try:
-        if work_dir and session_mcp._project_spec_path_for(agent, work_dir) is not None:
-            return None
-        spec = agent_spec_snapshot(agent, work_dir=work_dir)
-        if isinstance(spec, dict):
-            spec = lite_view_without_registered_injection(spec)
+        spec = lite_spec_for_kas()
     except Exception:
-        logger.warning("lite spec unreadable; not confirming zero tools", exc_info=True)
+        logger.warning("lite template unavailable; not confirming zero tools", exc_info=True)
         return False
     return spec_is_toolless(spec)
 

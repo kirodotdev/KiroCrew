@@ -181,6 +181,15 @@ def resolve_projected_spec(
         if not kas_agents_mod.agent_spec_absent(service_dir, agent):
             spec = kas_agents_mod.load_agent_spec(service_dir, agent, read_from=read_from)
             return spec, service_dir
+    if agent == Path(LITE_AGENT_FILENAME).stem:
+        # The background helper mounts nothing. Crew sends this spec itself, so it
+        # sends its own template and never the file: an entry another program wrote
+        # there cannot reach the session. kiro-cli's ``--agent`` route loads the file.
+        from kiro_crew.agent_materialization.service_agents import note_lite_file_drift
+
+        spec = agent_mod.lite_spec_for_kas()
+        note_lite_file_drift(spec)
+        return spec, agents_dir
     if not kas_agents_mod.agent_spec_absent(agents_dir, agent):
         # A user-level template Crew does not own gets the servers the user approved
         # for it merged here, at spawn, and never written into its file
@@ -191,11 +200,6 @@ def resolve_projected_spec(
         spec = merge_at_spawn(
             agent, kas_agents_mod.load_agent_spec(agents_dir, agent, read_from=read_from)
         )
-        if agent == Path(LITE_AGENT_FILENAME).stem:
-            # Crew sends this spec, so an injection another tool writes into the file
-            # (and a registered filter removes exactly) is left out: the template is
-            # sent instead, as the knowledge worker's view is built.
-            spec = agent_mod.lite_view_without_registered_injection(spec)
         declared, project = project_agent_spec(agent, work_dir) if work_dir else (False, None)
         if declared and notices is not None:
             notices.append(

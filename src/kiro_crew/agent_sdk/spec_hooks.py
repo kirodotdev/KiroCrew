@@ -1071,9 +1071,15 @@ def _agent_spec_with_origin(
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import agent_spec_absent, load_agent_spec
     from kiro_crew.acp.session_mcp import trusted_project_agent_spec
-    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.agent_files import LITE_AGENT_FILENAME, is_mate_service_agent
     from kiro_crew.config.paths import spec_dir_for
 
+    if agent_id == Path(LITE_AGENT_FILENAME).stem:
+        # Crew sends its own template for it (``lite_spec_for_kas``), so the hooks it
+        # fires come from that template; kiro-cli fires those of the file it loads.
+        from kiro_crew.agent import lite_spec_for_kas
+
+        return lite_spec_for_kas(), "user"
     if session_key and is_mate_service_agent(agent_id):
         from kiro_crew.mate_worker import mate_service_scope_spec
 

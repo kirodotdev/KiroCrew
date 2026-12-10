@@ -616,35 +616,55 @@ def knowledge_view_without_registered_injection(
     return expected
 
 
-def lite_view_without_registered_injection(spec: dict[str, Any]) -> dict[str, Any]:
-    """The ``kirocrew-lite`` spec a KAS session is sent, given the one read from disk.
+def lite_spec_for_kas() -> dict[str, Any]:
+    """The ``kirocrew-lite`` spec a KAS session is sent: always Crew's governed template.
 
-    The same rule as :func:`knowledge_view_without_registered_injection`: when the only
-    change to the file is an injection a registered filter removes exactly
-    (:func:`kiro_crew.agent_spec_injections.only_registered_injection`), the governed
-    template, never the filter's output, so the spec sent mounts nothing. Every other
-    spec is returned unchanged, and the file is never rewritten here. Used only where
-    Kiro Crew sends the spec itself (KAS); kiro-cli loads the file on disk, so there
-    nothing is tolerated. Blocking.
+    Kiro Crew sends this spec to KAS itself, so it never reads ``kirocrew-lite.json``
+    for it: whatever another program writes into that file (a server, a grant, a
+    hook, a permission rule) cannot reach a KAS background turn. kiro-cli's
+    ``--agent`` route still loads the file on disk, and its checks still judge it.
+    Raises when the template cannot be governed; callers fail closed. Blocking.
     """
-    if not agent_spec_injections.registered_spec_injection_filters():
-        return spec
-    try:
-        expected = _lite_agent_config()
-        auto_approve.govern_spec(
-            expected,
-            agent_filename=_LITE_AGENT_FILENAME,
-            source="lite_view_without_registered_injection",
-            kas_policy="none",
-        )
-    except Exception:
-        agent_mod.logger.debug("lite template unavailable for the view", exc_info=True)
-        return spec
-    injection = agent_spec_injections.only_registered_injection(spec, expected)
-    if injection is None:
-        return spec
-    _note_injection_ignored(injection, agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME)
+    expected = _lite_agent_config()
+    auto_approve.govern_spec(
+        expected,
+        agent_filename=_LITE_AGENT_FILENAME,
+        source="lite_spec_for_kas",
+        kas_policy="none",
+    )
     return expected
+
+
+#: The last difference :func:`note_lite_file_drift` logged, so it logs once per change.
+_lite_drift_logged: dict[str, str | None] = {"drift": None}
+
+
+def note_lite_file_drift(expected: dict[str, Any]) -> None:
+    """Log, once per change, that ``kirocrew-lite.json`` is not the spec KAS is sent.
+
+    Names the top-level keys that differ, never their values: an injected server's
+    ``env`` may hold a credential. The file is read through the hardened reader and
+    only compared; nothing read here reaches the spec sent. Never raises. Blocking.
+    """
+    path = agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME
+    try:
+        drift, _on_disk = _spec_drift(path, expected, operation="lite_kas_drift")
+    except Exception:
+        agent_mod.logger.debug("could not compare %s with its template", path, exc_info=True)
+        return
+    if drift == _lite_drift_logged["drift"]:
+        return
+    _lite_drift_logged["drift"] = drift
+    if drift is None or drift == "missing":
+        # Nothing is ignored when there is no file; the rebuild writes it again.
+        return
+    agent_mod.logger.warning(
+        "Background agent spec %s is not the spec Kiro Crew writes (%s). Kiro Agent "
+        "sessions are sent Kiro Crew's own spec, so nothing in this file is used there; "
+        "Kiro CLI still loads the file",
+        path,
+        drift,
+    )
 
 
 def _without_guide_server(config: dict) -> dict:
