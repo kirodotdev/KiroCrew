@@ -740,7 +740,11 @@ only repositories are there is deleted at once. Run `npm ci`, recreate the
 venv or rebuild after restoring one. To keep the work, move the
 directory out of `.quarantine` before that date (copying files out of it does
 not delay the delete), or commit and push it from there; to restore it for its
-session, move it back beside the others under its original name.
+session, move it back beside the others under its original name. The move
+repoints a linked git worktree whose repository moved with it, so git still
+works in it inside `.quarantine` (not on Windows). There, or after you move a
+directory yourself, run
+`git -C <repository> worktree repair <worktree>` for each such worktree.
 
 Git records a linked worktree (one made with `git worktree add`) and its
 repository by their full paths, so moving the directory breaks that link. Git
