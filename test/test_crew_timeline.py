@@ -107,23 +107,32 @@ def test_a_finished_timeline_ends_where_a_stopped_turn_ended_not_at_the_stop_row
     assert head["ended"] == _at(105) and head["elapsed_ms"] == 105_000
 
 
-def test_a_steer_row_left_from_a_stopped_turn_never_opens_the_next_one():
-    # Turn 1: opened at 0s, narration at 1s, a steer at 50s, stopped at 120s.
-    # Turn 2 opens at 130s and is still running at 160s.
+@pytest.mark.parametrize(
+    "steer",
+    [
+        _row("user", 50, "use main", steer=True, steerState="written", human=True),
+        _row("user", 50, "", steer=True, steerState="retracted", human=True),
+    ],
+    ids=["written", "retracted"],
+)
+def test_a_steer_row_left_from_a_stopped_turn_never_opens_the_next_one(steer):
+    # The chat writes a steer as a ``user`` row with ``meta.steer``. Turn 1: opened
+    # at 0s, narration at 1s, a steer at 50s, stopped at 120s. Turn 2 opens at
+    # 1800s and is still running at 1860s.
     lane = _lane(
         [
             _row("user", 0, "go"),
             _row("assistant", 1, "looking", turn_stats={"elapsed_ms": 120_000}),
-            _row("steer", 50, "use main"),
-            _row("user", 130, "again"),
+            steer,
+            _row("user", 1800, "again"),
         ],
-        now=160,
+        now=1860,
         running=True,
     )
     turns = [bar for bar in lane["segments"] if bar["kind"] == "turn"]
     assert [(bar["start"], bar["end"]) for bar in turns] == [
         (_at(0), _at(120)),
-        (_at(130), _at(160)),
+        (_at(1800), _at(1860)),
     ]
 
 

@@ -281,9 +281,10 @@ def derive_lane(
                 seeds.append(
                     {"ts": _iso(ts), "from": seed.group("sender"), "via": seed.group("via")}
                 )
-            if turn_open_at is None and role == "user":
+            if turn_open_at is None and role == "user" and meta.get("steer") is not True:
                 # A steer row lands inside a turn (and stays after a take-back), so
-                # it never opens one: only the row that started a turn does.
+                # it never opens one: only the row that started a turn does. The
+                # chat writes a steer as a ``user`` row with ``meta.steer``.
                 turn_open_at = ts
             continue
         if role == "assistant":
