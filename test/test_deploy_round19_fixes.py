@@ -127,7 +127,7 @@ def test_f4_reaper_dist_tag_mismatch_skips(capsys):
     )
     spec = importlib.util.spec_from_file_location("reaper", spec_path)
     mod = importlib.util.module_from_spec(spec)
-    # Mock boto3 before loading
+    # index.py imports boto3 at load, so stub it first.
     mock_boto = MagicMock()
     mock_cf = MagicMock()
     mock_s3 = MagicMock()

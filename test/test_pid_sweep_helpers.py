@@ -838,7 +838,7 @@ class TestPidAgeSeconds:
         age_desired = 30.0
         starttime_ticks = int((uptime_seconds - age_desired) * clk_tck)
 
-        # Create fake /proc/<pid>/stat
+        # Fake /proc/42/stat
         proc_dir = tmp_path / "42"
         proc_dir.mkdir()
         # comm with spaces and parens: "(kiro cli (v2))"

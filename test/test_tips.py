@@ -715,7 +715,6 @@ class TestOfferedPersistence:
                     "cta_prompt": "",
                 },
             )
-            # Simulate feedback handler logic
             st.dismissed.append("x")
             st.last_shown_ts = time.time()
             st.offered = None
