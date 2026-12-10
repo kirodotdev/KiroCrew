@@ -865,10 +865,13 @@ def test_dropin_path_falls_back_to_home_config(monkeypatch, tmp_path):
 class _FakeBackend:
     """Service-backend double for the service probes."""
 
-    def __init__(self, *, active: bool = True, ok: bool = True, err: str = "") -> None:
+    def __init__(
+        self, *, active: bool = True, ok: bool = True, err: str = "", kind: str = "systemd"
+    ) -> None:
         self._active = active
         self._ok = ok
         self._err = err
+        self.kind = kind
         self.restarts = 0
 
     async def active(self) -> bool:
@@ -1048,7 +1051,7 @@ async def test_gateway_service_active_accepts_foreground_backend(monkeypatch):
     monkeypatch.setattr(live, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
     monkeypatch.setattr(live, "_gateway_backend", lambda: None)
     monkeypatch.setattr(live, "_live_user_unit_status", AsyncMock(return_value="no_systemd"))
-    monkeypatch.setattr(live, "_foreground_backend", lambda: _FakeBackend())
+    monkeypatch.setattr(live, "_foreground_backend", lambda: _FakeBackend(kind="foreground"))
 
     assert await live._gateway_service_active() is True
     assert live._GATEWAY_SERVICE_ACTIVE is True

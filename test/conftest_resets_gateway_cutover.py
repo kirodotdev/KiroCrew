@@ -17,8 +17,8 @@ def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
     """Start each test with no cached service read and no installed pointer provider.
 
     ``gateway_cutover.service`` keeps the health route's start-id cache, the two
-    in-flight tasks (start id, service probe), the service-active verdict and the live
-    unit it last found running as process globals. A value one test cached would
+    in-flight tasks (start id, service probe), the service-active verdict and the facts
+    behind it, and the live unit it last found running as process globals. A value one test cached would
     answer the next test inside its TTL, and a task left in flight belongs to that
     test's closed event loop. ``gateway_cutover.cutover`` keeps the live-worktree
     cache and the pointer provider a backend installs; a provider left installed would
@@ -34,6 +34,7 @@ def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
         _floor_monkeypatch.setattr(service, "_GATEWAY_SERVICE_INFLIGHT", None)
         _floor_monkeypatch.setattr(service, "_GATEWAY_SERVICE_ACTIVE", None)
         _floor_monkeypatch.setattr(service, "_GATEWAY_SERVICE_CHECK_AT", 0.0)
+        _floor_monkeypatch.setattr(service, "_GATEWAY_SERVICE_VERDICT", None)
         _floor_monkeypatch.setattr(service, "_LIVE_GATEWAY_UNIT_RUNNING", None)
     cutover = sys.modules.get("kiro_crew.gateway_cutover.cutover")
     if cutover is not None:

@@ -3925,11 +3925,26 @@ entry that matches the path admits your token past the scope check and is refuse
 route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
-  `{ok, live, staged, staged_cancel_available, previous, live_verified}`: the checkout
-  the Gateway runs from, the one a cutover has staged for its next start, whether that
-  stage can be cancelled without a restart, the one-level undo target, and `false` in
-  `live_verified` when the Gateway cannot confirm the checkout it runs. Add `?fresh=1` to
-  skip the caches. Paths only.
+  `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`: the
+  checkout the Gateway runs from, the one a cutover has staged for its next start,
+  whether that stage can be cancelled without a restart, the one-level undo target,
+  `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
+  from level 78, the Gateway as a service. Add `?fresh=1` to skip the pointer caches.
+  Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  manual_restart_command}`:
+  - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
+    Gateway runs through while one is automatic, else `null`. A Windows Gateway,
+    a scheduled task's included, answers `null`.
+  - `active`: whether a restart from the Gateway is automatic.
+  - `start_id`: a string of digits that changes when a replacement Gateway starts,
+    whether or not the restart was automatic, or `null`.
+  - `reason`: why a restart is manual, worded for the person; `null` while it is
+    automatic.
+  - `manual_restart_command`: `"kirocrew restart"`, the command the person runs instead.
+
+  The facts come from the Gateway's cached probes (up to 30 seconds old, the start
+  identity up to 2), so `?fresh=1` does not refresh them. An older host answers no
+  `service` key: test for the key, never the level alone.
 - `/api/gateway/live-target/removal-lease`, declared as
   `=/api/gateway/live-target/removal-lease`, holds a cutover off while you remove a
   worktree: `POST {path}` answers `{ok, granted, token}`, `PUT {token}` renews it
@@ -4308,6 +4323,9 @@ while the expected checkout is still on disk, and `provisioned` on each `pod ls 
 row with `--usage` for the unit's measured memory, CPU time and task count;
 and level 77 adds the backend SDK's `run_git_isolated`, git in a repository you do not
 trust, at the strict sandbox tier only;
+and level 78 adds `service` to the [live-target](#live-target-routes) pointer read, the
+Gateway's service manager, whether a restart is automatic, its start identity, why a
+restart is manual and the command to run instead;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

@@ -2,7 +2,8 @@
 
 The dry-run plan of a cutover, the operator-facing text for a service that cannot
 be driven and for a cutover that staged but could not restart, the manual restart
-command, and whether a target is still the pointer's one-level undo target.
+command, the service facts the pointer route serves (:func:`service_answer`), and
+whether a target is still the pointer's one-level undo target.
 """
 
 from __future__ import annotations
@@ -109,6 +110,57 @@ def _manual_restart_command() -> str:
     terminal with no unit to bounce.
     """
     return "kirocrew restart"
+
+
+#: The most digits a start identity has: a systemd monotonic stamp in microseconds,
+#: or a pid, each at most an unsigned 64-bit number.
+_START_ID_MAX_DIGITS = 20
+#: Why a restart is manual when the service probe itself failed.
+_SERVICE_UNKNOWN_REASON = (
+    "the gateway's service manager could not be asked, so it cannot be restarted for you"
+)
+
+
+async def service_answer() -> dict[str, object]:
+    """The ``service`` object of ``GET /api/gateway/live-target``: the gateway as a service.
+
+    ``{manager, active, start_id, reason, manual_restart_command}``. *manager* is
+    ``"systemd"``, ``"launchd"`` or ``"foreground"`` when a restart from here is
+    automatic, else ``None``; *active* is whether one is. *start_id* is the identity
+    that changes when a replacement gateway starts, or ``None``. *reason* words why a
+    restart is manual, ``None`` while one is automatic. *manual_restart_command* is the
+    command an operator runs instead.
+
+    Read from the cached probes (:func:`service._gateway_service_verdict`,
+    :func:`service._cached_gateway_start_id`), so a read spawns nothing their caches
+    would not. Facts only: a start identity that is not a plain digit string is
+    dropped, so no probe output other than a number can reach the answer, and the
+    command is the generic one, which names no file.
+    """
+    active, manager, status = await service._gateway_service_verdict()
+    start_id = await service._cached_gateway_start_id()
+    if not (
+        isinstance(start_id, str)
+        and start_id.isascii()
+        and start_id.isdigit()
+        and len(start_id) <= _START_ID_MAX_DIGITS
+    ):
+        start_id = None
+    reason: str | None = None
+    if not active:
+        reason = (
+            _SERVICE_UNKNOWN_REASON
+            if status is None
+            # The systemd wording names the unit, which a stat of the unit directory finds.
+            else await backends._off_loop(_make_live_status_error, status)
+        )
+    return {
+        "manager": manager,
+        "active": active,
+        "start_id": start_id,
+        "reason": reason,
+        "manual_restart_command": _manual_restart_command(),
+    }
 
 
 def _make_live_plan(

@@ -33,7 +33,7 @@ from kiro_crew.apps import core_route_grants, manager
 from kiro_crew.apps.builtins.dev_fleet import pointer_broker
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import updates_apply
-from kiro_crew.gateway_cutover import cutover, leases
+from kiro_crew.gateway_cutover import cutover, leases, plan
 
 NAME = "dev-fleet"
 OWNER = "owner-subject"
@@ -153,6 +153,8 @@ def test_a_registered_copy_holds_the_pointer_and_lease_entries(registered) -> No
 async def test_the_copys_token_reads_the_pointer(registered, audit, monkeypatch) -> None:
     state = cutover.PointerState(live="/wt/main", staged=None, staged_cancel_available=False)
     monkeypatch.setattr(cutover, "pointer_state", AsyncMock(return_value=state))
+    # The service facts probe the host's service manager; this test is about the token.
+    monkeypatch.setattr(plan, "service_answer", AsyncMock(return_value={}))
     status, body = await _call("app", "GET", routes.POINTER_PATH)
     assert status == 200 and body["live"] == "/wt/main"
     assert [r["outcome"] for r in audit.rows if r["operation"] == routes.POINTER_OPERATION] == [

@@ -9292,7 +9292,9 @@ descendants first and ends each of them with the child (§40);
 level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
 `--usage` on `pod ls --json` (§40);
 level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app does not
-trust, at the strict tier only (§40).
+trust, at the strict tier only (§40);
+level 78 adds `service` on `GET /api/gateway/live-target`, the gateway's service facts
+(§52).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69 and 77 have one name each and levels 70 and 71 one keyword each, so an app that needs one
@@ -15745,7 +15747,7 @@ target check: the target is always the gateway's own to judge.
 | Route | Who | What |
 |---|---|---|
 | `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in `teammate_access.GATEWAY_CUTOVER_PATHS`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
-| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified}`, paths and no secret |
+| `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`, paths and the service facts (level 78, below) and no secret |
 | `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
 | `ctx.checkout_start_reservation(path)` (level 57, in-process) | an app holding `=/api/gateway/live-target/removal-lease` | Hold a checkout against removal leases while a start from it runs in the gateway |
 
@@ -15758,6 +15760,37 @@ the route asks for the exact entry itself; the exact entry admits its own path a
 other `/api/gateway/` route. The exact entries are `permissions.api` entries outside the
 app's namespace, so the trust prompt lists them in its host-path box at install, enable
 and update (§ 33, "The trust prompt names the host paths").
+
+**The service facts** (level 78). The pointer read answers the gateway as a service
+under `service`, built by `plan.service_answer` from the probes `service` already keeps:
+
+| Field | Value |
+|---|---|
+| `manager` | `"systemd"`, `"launchd"` or `"foreground"`, the `kind` of the backend a restart from the gateway runs through while one is automatic; `null` otherwise |
+| `active` | Whether a restart from the gateway is automatic: the verdict of `service._gateway_service_active`: a running user unit or launchd agent, or else a foreground restart the gateway may run (eligible, and its backend's `status()` is `ok`) |
+| `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`. Reported whether or not the restart is automatic, so a page can watch a manual one land |
+| `reason` | Why a restart is manual, in the cutover's own remedy text for the unit status the probe found (`plan._make_live_status_error`), or a generic sentence when the probe failed; `null` while a restart is automatic |
+| `manual_restart_command` | `"kirocrew restart"` (`plan._manual_restart_command`), the generic command, which names no file |
+
+`service._gateway_service_probe` records the backend's `kind` and the unit status beside
+the yes or no it caches, in the same step, so the answer reads the 30-second verdict and
+the 2-second start identity and starts no spawn those caches would not; `?fresh=1` skips
+the pointer caches only. A probe that raises answers `active: false` with the generic
+reason, and the pointer still answers. The answer carries no secret and no path: a
+start identity that is not at most 20 ASCII digits is dropped, so no probe output but a
+number reaches it, and the reason names only a unit or a launchd label. Windows has no
+backend a restart from the gateway drives (`gateway_backends.backend` answers `None`
+there, and the foreground restart is POSIX-only), so a Windows gateway, one a scheduled
+task starts included, answers `manager: null`, `active: false` and the `no_systemd`
+reason. The route keeps its exact-entry gate, action, tier and `read` row, and the field
+adds no permission. It is for an app's page: no agent tool or verb answers it.
+`scripts/adoption_pin.py` counts the route's entry at level 34 and does not count the
+field, so a pin whose app reads `service` names level 78 itself (`--min-sdk-level`); on
+an older host the key is missing. Pinned by `test/test_gateway_cutover_service_answer.py`
+(each field on each manager branch over the real backends, a number-only start identity
+with a planted token, no path in the answer) and `test/test_gateway_cutover_routes.py`
+(the old keys unchanged, the action and tier, one `read` row, no facts for a refused
+caller).
 
 **The target check** (`target.verify_cutover_target`) is the gateway's, never the
 app's. The path is a SELECTOR: the gateway's own git and its own open of the directory

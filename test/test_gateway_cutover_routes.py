@@ -8,7 +8,8 @@ enable recorded: a broader entry the token check admits is refused there, and so
 held-back, disabled or unrecorded one. The token an exact entry admits reaches no other
 ``/api/gateway/`` route, and is refused by the cutover even when its app declares the
 cutover's own exact entry. ``POST /api/restart`` refuses an app token server-side, and a
-teammate keeps it.
+teammate keeps it. The pointer read also answers the gateway's service facts under
+``service``, with the route's tier, gate and audit row unchanged.
 """
 
 from __future__ import annotations
@@ -34,19 +35,37 @@ from kiro_crew.apps.manager import (
     install_app,
     update_app,
 )
-from kiro_crew.dashboard import token_auth_app_scope
+from kiro_crew.dashboard import route_access, token_auth_app_scope
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import updates_apply
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.token_auth_app_scope import app_token_path_allowed
-from kiro_crew.gateway_cutover import cutover, leases
+from kiro_crew.gateway_cutover import cutover, leases, plan, service
 from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 OWNER = "owner-subject"
 APP = "fleet-app"
 POINTER = routes.POINTER_PATH
 LEASE = routes.LEASE_PATH
 CUTOVER = routes.CUTOVER_PATH
+#: The pointer state's keys before the service facts joined them.
+POINTER_STATE_KEYS = {
+    "ok",
+    "live",
+    "staged",
+    "staged_cancel_available",
+    "previous",
+    "live_verified",
+}
+#: A service answer as ``plan.service_answer`` shapes it.
+SERVICE = {
+    "manager": "systemd",
+    "active": True,
+    "start_id": "123456789",
+    "reason": None,
+    "manual_restart_command": "kirocrew restart",
+}
 #: Every ``/api/gateway/`` path a token must not reach through the pointer's exact entry.
 OTHER_GATEWAY_PATHS = (
     LEASE,
@@ -91,6 +110,13 @@ def fresh_leases(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(leases, "_REMOVAL_LEASES", {})
     monkeypatch.setattr(leases, "_POD_STARTS", {})
     monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", False)
+
+
+@pytest.fixture
+def service_answer(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    stub = AsyncMock(return_value=dict(SERVICE))
+    monkeypatch.setattr(plan, "service_answer", stub)
+    return stub
 
 
 @pytest.fixture
@@ -285,7 +311,7 @@ async def test_a_live_lease_holds_the_real_cutover_off(audit, fresh_leases) -> N
 
 @pytest.mark.asyncio
 async def test_the_pointer_answers_an_app_holding_its_exact_entry(
-    audit, monkeypatch, tmp_path
+    audit, service_answer, monkeypatch, tmp_path
 ) -> None:
     _installed(tmp_path, [f"={POINTER}"])
     state = cutover.PointerState(
@@ -294,7 +320,9 @@ async def test_the_pointer_answers_an_app_holding_its_exact_entry(
     monkeypatch.setattr(cutover, "pointer_state", AsyncMock(return_value=state))
     status, body = await _call("app", "GET", f"{POINTER}?fresh=1")
     assert status == 200
-    assert body == {
+    # The pointer state keeps every key and value it had; the service facts join it.
+    assert set(body) == POINTER_STATE_KEYS | {"service"}
+    assert {key: body[key] for key in POINTER_STATE_KEYS} == {
         "ok": True,
         "live": "/wt/main",
         "staged": "/wt/feat",
@@ -302,19 +330,57 @@ async def test_the_pointer_answers_an_app_holding_its_exact_entry(
         "previous": "/wt/old",
         "live_verified": True,
     }
+    assert body["service"] == SERVICE
     cutover.pointer_state.assert_awaited_once_with(fresh=True)
-    assert [row["outcome"] for row in _rows(audit, routes.POINTER_OPERATION)] == ["read"]
+    # ``fresh`` skips the pointer caches only: the service facts take no argument.
+    service_answer.assert_awaited_once_with()
+    (row,) = _rows(audit, routes.POINTER_OPERATION)
+    assert (row["outcome"], row["resources"], row["error"]) == ("read", POINTER, "")
+
+
+def test_the_pointer_keeps_its_action_and_tier() -> None:
+    assert route_access.ROUTES[("GET", POINTER)] == route_access.RouteAccess(
+        "gateway.live_target.read", route_access.UNSTABLE
+    )
+    assert routes.POINTER_OPERATION == "gateway.live_target.read"
+
+
+@pytest.mark.asyncio
+async def test_the_service_facts_drop_a_start_identity_that_is_no_number(
+    audit, monkeypatch, tmp_path
+) -> None:
+    """A token a probe printed where the start identity belongs never reaches the answer."""
+    _installed(tmp_path, [f"={POINTER}"])
+    planted = github_classic()
+    monkeypatch.setattr(
+        cutover,
+        "pointer_state",
+        AsyncMock(
+            return_value=cutover.PointerState(live=None, staged=None, staged_cancel_available=False)
+        ),
+    )
+    monkeypatch.setattr(
+        service, "_gateway_service_verdict", AsyncMock(return_value=(True, "systemd", None))
+    )
+    monkeypatch.setattr(service, "_cached_gateway_start_id", AsyncMock(return_value=planted))
+    status, body = await _call("app", "GET", POINTER)
+    assert status == 200
+    assert body["service"] == {**SERVICE, "start_id": None}
+    assert planted not in json.dumps(body)
+    assert all(planted not in json.dumps(row) for row in audit.rows)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", ["/api", "/api/*", "/api/gateway", "/api/gateway/*", "*"])
 async def test_a_broad_entry_the_scope_check_admits_is_refused_on_the_pointer(
-    entry: str, audit, tmp_path
+    entry: str, audit, service_answer, tmp_path
 ) -> None:
     _installed(tmp_path, [entry])
     assert app_token_path_allowed(APP, POINTER), "the token check admits it"
     status, body = await _call("app", "GET", POINTER)
     assert (status, body["code"]) == (403, "exact_entry_required")
+    assert "service" not in body
+    service_answer.assert_not_awaited()
     assert [row["outcome"] for row in _rows(audit, routes.POINTER_OPERATION)] == ["denied"]
 
 
@@ -353,7 +419,7 @@ def test_an_exact_entry_holds_its_own_path_only(tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identity", ["owner", "teammate", "internal", "other-session"])
 async def test_a_caller_without_an_app_token_is_refused_the_pointer_and_lease(
-    identity: str, audit, monkeypatch, tmp_path
+    identity: str, audit, service_answer, monkeypatch, tmp_path
 ) -> None:
     enable_teammates(monkeypatch)
     for method, path, body in (
@@ -364,6 +430,8 @@ async def test_a_caller_without_an_app_token_is_refused_the_pointer_and_lease(
     ):
         status, answer = await _call(identity, method, path, body)
         assert (status, answer["code"]) == (403, "app_token_required"), (method, path)
+        assert "service" not in answer
+    service_answer.assert_not_awaited()
     outcomes = [
         row["outcome"]
         for row in audit.rows

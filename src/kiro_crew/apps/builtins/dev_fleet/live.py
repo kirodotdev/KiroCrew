@@ -369,11 +369,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         renew_removal_lease,
     )
     from kiro_crew.gateway_cutover.plan import (  # noqa: F401
+        _SERVICE_UNKNOWN_REASON,
+        _START_ID_MAX_DIGITS,
         _make_live_plan,
         _make_live_status_error,
         _manual_restart_command,
         _staged_notice,
         _undo_binding_holds,
+        service_answer,
     )
     from kiro_crew.gateway_cutover.service import (  # noqa: F401
         _CGROUP_WALK,
@@ -381,6 +384,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GATEWAY_SERVICE_CHECK_AT,
         _GATEWAY_SERVICE_INFLIGHT,
         _GATEWAY_SERVICE_TTL,
+        _GATEWAY_SERVICE_VERDICT,
         _GATEWAY_START_ID_CACHE,
         _GATEWAY_START_ID_INFLIGHT,
         _GATEWAY_START_ID_TTL,
@@ -400,6 +404,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _gateway_label,
         _gateway_service_active,
         _gateway_service_probe,
+        _gateway_service_verdict,
         _gateway_start_id,
         _gateway_start_id_read,
         _gateway_unit_name,
