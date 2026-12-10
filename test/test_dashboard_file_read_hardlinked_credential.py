@@ -36,6 +36,13 @@ def mock_sel():
         yield m.return_value
 
 
+@pytest.fixture(autouse=True)
+def only_the_test_home(monkeypatch):
+    # The helper also walks the default homes under ``Path.home()``, which the suite does
+    # not redirect, so a real hard-linked leaf on the host would leak into the set.
+    monkeypatch.setattr(sandbox, "_masked_crew_home_roots", lambda: [str(config_dir())])
+
+
 @pytest.fixture
 def signing_key():
     home = config_dir()
