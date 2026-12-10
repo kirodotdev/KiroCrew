@@ -1173,8 +1173,8 @@ def holds_git_repository(tree: Path) -> bool:
     clones of SwiftPM and Xcode), are not work, and a tree whose only
     repositories sit in such subtrees is deleted at once.
     Entries are read with ``lstat``; no link is followed or descended into and
-    no git runs. No file under the tree is ever opened: native build output is
-    judged by name and kind alone (:mod:`agent_scratch_build_output`). A tree
+    no git runs. The one file ever opened is a ``CACHEDIR.TAG``, read safely
+    (:mod:`agent_scratch_tool_caches`); the rest goes by name and kind. A tree
     that cannot be listed answers True.
     """
     return _search(tree, basetemp_at_top=True)

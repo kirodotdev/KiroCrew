@@ -9,7 +9,8 @@ minus what tools rebuild. Beside the names it knows and native build output
 * Node's compile cache, by its name alone, ``node-compile-cache``;
 * any directory holding a ``CACHEDIR.TAG`` file that starts with the
   cache-directory tagging convention's signature, as cargo, pip, ccache and
-  others write it.
+  others write it, unless it is also a venv (a regular ``pyvenv.cfg``): a venv
+  stays judged by the repositories below it.
 
 Directories are read with ``lstat``, so a link or junction never makes a
 match. The tag is the one file ever opened: a regular file of at least the
@@ -30,6 +31,7 @@ _NPM_CACHE_ENTRIES = ("content-v2", "index-v5")
 _NODE_COMPILE_CACHE = "node-compile-cache"
 _CACHEDIR_TAG = "CACHEDIR.TAG"
 _CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
+_VENV_MARKER = "pyvenv.cfg"
 _TAG_OPEN_FLAGS = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
@@ -49,7 +51,16 @@ def tool_cache(path: Path) -> bool:
         return True
     if path.name == _NPM_CACHE and any(is_plain_dir(path / n) for n in _NPM_CACHE_ENTRIES):
         return True
-    return _has_cachedir_tag(path)
+    # A venv is judged by the repositories below it, so a tag never wins over it.
+    return not _is_regular_file(path / _VENV_MARKER) and _has_cachedir_tag(path)
+
+
+def _is_regular_file(path: Path) -> bool:
+    """A regular file, read with ``lstat``: a link named like one is not."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _has_cachedir_tag(path: Path) -> bool:

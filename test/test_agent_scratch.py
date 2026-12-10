@@ -1470,6 +1470,26 @@ class TestGitTreesAreQuarantined:
         assert sc.holds_git_repository(path)
         self._swept(path)
 
+    def test_a_tagged_venv_holding_a_repository_is_work(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        # A signed CACHEDIR.TAG does not turn a venv into a tool cache.
+        path = self._dead_scratch()
+        (path / "work" / "src").mkdir(parents=True)
+        (path / "work" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (path / "work" / "CACHEDIR.TAG").write_text(
+            "Signature: 8a477f597d28d172789f06886806bc55\n"
+        )
+        _git(path / "work" / "src", "clone", "-q", str(upstream), "pkg")
+
+        assert sc.holds_git_repository(path)
+        moved = self._swept(path)
+        kept = _snapshot(moved)
+
+        assert self._sweep_later(extra=3600) == 0
+        assert (moved / "work" / "src" / "pkg" / ".git").is_dir()
+        assert _snapshot(moved) == kept
+
     def test_a_basetemp_name_inside_a_venv_is_work(
         self, scratch_root: Path, upstream: Path
     ) -> None:
