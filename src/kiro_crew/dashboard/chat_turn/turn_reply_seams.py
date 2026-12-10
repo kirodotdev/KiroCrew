@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         _last_reply_row,
         _persist_abnormal_turn_usage,
         _session_selected_auto,
+        _turn_effort,
         turn_stats_meta,
     )
 
@@ -236,6 +237,7 @@ async def _record_abnormal_turn_usage(
         since=turn._turn_stats0,
         usage=_usage,
         delivered=turn._saw_text_chunk,
+        reasoning_effort=_turn_effort(turn),
     ):
         turn._turn_usage_persisted = True
 
