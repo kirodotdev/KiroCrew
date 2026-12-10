@@ -9522,13 +9522,13 @@
       "untitled_canvas_name": "শিরোনামহীন ক্যানভাস",
       "open_in_provider": "{{provider}}-এ খোলো",
       "upload_new_version_to_provider": "{{provider}}-এ নতুন সংস্করণ আপলোড করো",
-      "upload_to_provider": "{{provider}}-এ আপলোড করো",
+      "upload_to_provider": "{{provider}}-এ একটি প্রাইভেট কপি আপলোড করো",
       "uploaded_to_provider": "{{provider}}-এ আপলোড হয়েছে।",
       "uploading_to_provider": "{{provider}}-এ আপলোড হচ্ছে…",
       "upload_to_provider_failed_title": "{{provider}}-এ আপলোড ব্যর্থ হয়েছে",
       "live_links_check_failed_detail": "এখানে পাবলিক ওয়েব কপির লিংক না-ও থাকতে পারে। কোন AWS profile পড়া যায়নি, তা Artifact Deploy পেজে দেখা যায়।",
       "live_links_check_failed_prompt": "Artifacts পেজ যাচাই করতে পারেনি কোন artifact পাবলিক ওয়েবে আছে। সাইট তালিকা জানিয়েছে: {{reasons}}। কারণ খুঁজে বের করো এবং আমাকে বলো কীভাবে ঠিক করব।",
-      "upload_destinations_check_failed": "artifact কোথায় আপলোড করা যায় তা যাচাই করা যায়নি"
+      "upload_destinations_check_failed": "আপলোডের গন্তব্যগুলো রিফ্রেশ করা যায়নি"
     },
     "capabilitiesPage": {
       "agent_capabilities": "কাস্টমাইজ",

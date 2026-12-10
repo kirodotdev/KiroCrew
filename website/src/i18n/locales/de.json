@@ -9522,13 +9522,13 @@
       "untitled_canvas_name": "Unbenannter Canvas",
       "open_in_provider": "In {{provider}} öffnen",
       "upload_new_version_to_provider": "Neue Version in {{provider}} hochladen",
-      "upload_to_provider": "In {{provider}} hochladen",
+      "upload_to_provider": "Private Kopie in {{provider}} hochladen",
       "uploaded_to_provider": "In {{provider}} hochgeladen.",
       "uploading_to_provider": "Wird in {{provider}} hochgeladen…",
       "upload_to_provider_failed_title": "Hochladen in {{provider}} fehlgeschlagen",
       "live_links_check_failed_detail": "Links zu Kopien im öffentlichen Web fehlen hier möglicherweise. Die Seite Artifact Deploy zeigt, welches AWS-Profil nicht gelesen werden konnte.",
       "live_links_check_failed_prompt": "Die Seite Artifacts konnte nicht prüfen, welche Artefakte im öffentlichen Web sind. Die Site-Liste meldete: {{reasons}}. Finde den Grund und sag mir, wie ich ihn behebe.",
-      "upload_destinations_check_failed": "Konnte nicht prüfen, wohin Artefakte hochgeladen werden können"
+      "upload_destinations_check_failed": "Die Upload-Ziele konnten nicht aktualisiert werden"
     },
     "capabilitiesPage": {
       "agent_capabilities": "Anpassen",

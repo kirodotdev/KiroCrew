@@ -141,7 +141,6 @@ class TestPickerDefaultProvider:
 
         drive = _fake_provider("drive", available=True, installable=False)
         other = _fake_provider("other", available=True, installable=False)
-        drive.offers_quick_upload = True
 
         def drive_factory():
             return drive
@@ -163,34 +162,30 @@ class TestPickerDefaultProvider:
         assert data["default_provider"] == "drive"
 
     @pytest.mark.asyncio
-    async def test_is_null_when_the_default_did_not_opt_in(self, monkeypatch):
-        """The one-click upload is off unless the default provider opts in."""
+    async def test_core_registrations_name_no_default(self, monkeypatch):
+        """The core build registers no default, so the library offers no upload."""
         import json
 
         from aiohttp.test_utils import make_mocked_request
 
         from kiro_crew import publish_provider as pp
         from kiro_crew.dashboard.handlers import artifacts as handlers
+        from kiro_crew.platform.defaults import DefaultPublishRegistry
+        from kiro_crew.publish import personal_drive as pd
 
-        drive = _fake_provider("drive", available=True, installable=False)
-        drive.offers_quick_upload = False
-
-        def drive_factory():
-            return drive
-
-        monkeypatch.setattr(pp, "_FACTORIES", {"drive": drive_factory, "default": drive_factory})
+        monkeypatch.setattr(pp, "_FACTORIES", {})
         monkeypatch.setattr(pp, "_INSTANCES", {})
+        DefaultPublishRegistry().register_publish_providers()
+        pd.register_public_edition_providers()
 
+        assert pp.DEFAULT_PROVIDER not in pp._FACTORIES
         req = make_mocked_request("GET", "/api/artifacts/publish-providers?kind=markdown")
-        data = json.loads((await handlers.api_artifact_publish_providers(req)).text)
-
-        assert [r["name"] for r in data["providers"]] == ["drive"]
-        assert data["default_provider"] is None
-
-    def test_core_providers_do_not_opt_in(self):
-        from kiro_crew.publish_provider import PublishProvider
-
-        assert PublishProvider.offers_quick_upload is False
+        assert (
+            json.loads((await handlers.api_artifact_publish_providers(req)).text)[
+                "default_provider"
+            ]
+            is None
+        )
 
     @pytest.mark.asyncio
     async def test_is_null_without_a_default_or_when_its_row_is_not_listed(self, monkeypatch):

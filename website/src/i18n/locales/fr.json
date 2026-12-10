@@ -9709,13 +9709,13 @@
       "untitled_canvas_name": "Canevas sans titre",
       "open_in_provider": "Ouvrir dans {{provider}}",
       "upload_new_version_to_provider": "Envoyer une nouvelle version vers {{provider}}",
-      "upload_to_provider": "Envoyer vers {{provider}}",
+      "upload_to_provider": "Envoyer une copie privée vers {{provider}}",
       "uploaded_to_provider": "Envoyé vers {{provider}}.",
       "uploading_to_provider": "Envoi vers {{provider}}…",
       "upload_to_provider_failed_title": "Échec de l’envoi vers {{provider}}",
       "live_links_check_failed_detail": "Les liens vers les copies sur le web public peuvent manquer ici. La page Artifact Deploy indique quel profil AWS n’a pas pu être lu.",
       "live_links_check_failed_prompt": "La page Artifacts n’a pas pu vérifier quels artefacts sont sur le web public. La liste des sites a indiqué : {{reasons}}. Trouve pourquoi et dis-moi comment corriger.",
-      "upload_destinations_check_failed": "Impossible de vérifier où les artefacts peuvent être envoyés"
+      "upload_destinations_check_failed": "Impossible d’actualiser les destinations d’envoi"
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personnaliser",

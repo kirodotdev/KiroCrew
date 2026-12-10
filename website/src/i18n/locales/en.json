@@ -4269,13 +4269,13 @@
       "untitled_canvas_name": "Untitled canvas",
       "open_in_provider": "Open in {{provider}}",
       "upload_new_version_to_provider": "Upload a new version to {{provider}}",
-      "upload_to_provider": "Upload to {{provider}}",
+      "upload_to_provider": "Upload a private copy to {{provider}}",
       "uploaded_to_provider": "Uploaded to {{provider}}.",
       "uploading_to_provider": "Uploading to {{provider}}…",
       "upload_to_provider_failed_title": "Upload to {{provider}} failed",
       "live_links_check_failed_detail": "Links to public-web copies may be missing here. The Artifact Deploy page shows which AWS profile could not be read.",
       "live_links_check_failed_prompt": "The Artifacts page could not check which artifacts are on the public web. The site listing reported: {{reasons}}. Find out why and tell me how to fix it.",
-      "upload_destinations_check_failed": "Could not check where artifacts can be uploaded"
+      "upload_destinations_check_failed": "Could not refresh the upload destinations"
     },
     "capabilitiesPage": {
       "agent_capabilities": "Customize"

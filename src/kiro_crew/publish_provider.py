@@ -402,10 +402,6 @@ class PublishProvider(ABC):
     #: Default ``True``: a wrong default must cost a warning, not hide one, so a
     #: provider has to DECLARE that it needs authentication.
     public_reachable: bool = True
-    #: Whether the library may offer a one-click "Upload to <destination>" when
-    #: this provider is the default. Off unless a provider opts in, so a build
-    #: whose default destination never asked for it shows no such control.
-    offers_quick_upload: bool = False
 
     @abstractmethod
     def available(self) -> bool:

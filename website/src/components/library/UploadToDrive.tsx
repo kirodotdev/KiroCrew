@@ -236,11 +236,11 @@ export function UploadTargetsError({ kinds, askAgent }: { kinds: string[]; askAg
     })),
   })
   const failed = results.filter((r) => r.isError)
-  // Only a build whose default destination opted in has this offer at all, so
+  // Only a build that registers a default destination has this offer at all, so
   // the notice waits until one read has named a default: a failed refetch keeps
   // that data. shortcut: a failure before any read succeeded says nothing here
   // (the Publish panel reports its own list failure); upgrade when the build's
-  // opt-in reaches the client by another route.
+  // default reaches the client by another route.
   const offered = results.some((r) => !!r.data?.default_provider)
   if (!failed.length || !offered) return null
   return (

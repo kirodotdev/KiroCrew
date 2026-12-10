@@ -9709,13 +9709,13 @@
       "untitled_canvas_name": "Lavagna senza titolo",
       "open_in_provider": "Apri in {{provider}}",
       "upload_new_version_to_provider": "Carica una nuova versione su {{provider}}",
-      "upload_to_provider": "Carica su {{provider}}",
+      "upload_to_provider": "Carica una copia privata su {{provider}}",
       "uploaded_to_provider": "Caricato su {{provider}}.",
       "uploading_to_provider": "Caricamento su {{provider}}…",
       "upload_to_provider_failed_title": "Caricamento su {{provider}} non riuscito",
       "live_links_check_failed_detail": "Qui potrebbero mancare i link alle copie sul web pubblico. La pagina Artifact Deploy indica quale profilo AWS non è stato letto.",
       "live_links_check_failed_prompt": "La pagina Artifacts non è riuscita a verificare quali artefatti sono sul web pubblico. L’elenco dei siti ha riportato: {{reasons}}. Scopri il motivo e dimmi come risolverlo.",
-      "upload_destinations_check_failed": "Impossibile verificare dove si possono caricare gli artefatti"
+      "upload_destinations_check_failed": "Impossibile aggiornare le destinazioni di caricamento"
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personalizza",

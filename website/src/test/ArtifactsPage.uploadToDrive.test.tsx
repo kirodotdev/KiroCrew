@@ -110,7 +110,7 @@ describe('Artifacts library: Upload to the default store', () => {
       return published
     })
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
-    const upload = await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS)
+    const upload = await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS)
     expect(screen.queryByRole('link', { name: 'Open in My Drive' })).toBeNull()
 
     fireEvent.click(upload)
@@ -144,11 +144,11 @@ describe('Artifacts library: Upload to the default store', () => {
     const m = seed(mk(), [mkProvider('drive')])
     m.publishArtifactToCoreProvider.mockResolvedValue({ error: 'Sign-in is missing or expired. Sign in, then try again.' })
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
-    fireEvent.click(await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS))
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS))
     const notice = await screen.findByTestId('upload-to-drive-error')
     expect(notice).toHaveTextContent('Upload to My Drive failed')
     expect(notice).toHaveTextContent('Sign-in is missing or expired. Sign in, then try again.')
-    expect(screen.getByRole('button', { name: 'Upload to My Drive' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upload a private copy to My Drive' })).toBeInTheDocument()
   })
 
   it('treats a new version the destination did not take as a failed upload', async () => {
@@ -176,11 +176,11 @@ describe('Artifacts library: Upload to the default store', () => {
   it('says so when the destination list could not be read again, and Retry reads it again', async () => {
     const m = seed(mk(), [mkProvider('drive')])
     const { queryClient } = renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
-    expect(await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS)).toBeInTheDocument()
     m.getArtifactPublishProviders.mockRejectedValue(new Error('gateway unreachable'))
     await queryClient.invalidateQueries({ queryKey: ['publish-providers'] })
     const notice = await screen.findByTestId('upload-targets-error', {}, LIBRARY_MS)
-    expect(notice).toHaveTextContent('Could not check where artifacts can be uploaded')
+    expect(notice).toHaveTextContent('Could not refresh the upload destinations')
     const calls = m.getArtifactPublishProviders.mock.calls.length
     m.getArtifactPublishProviders.mockResolvedValue({ providers: [mkProvider('drive')], kind: 'markdown', default_provider: 'drive' })
     fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
@@ -189,7 +189,7 @@ describe('Artifacts library: Upload to the default store', () => {
   })
 
   it('says nothing about uploads where the build offers none, even when the list fails', async () => {
-    // The default provider did not opt in: the gateway names no default.
+    // No default is registered (the core build): the gateway names no default.
     const m = seed(mk(), [mkProvider('drive')], null)
     const { queryClient } = renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     await waitFor(() => expect(queryClient.getQueryState(['publish-providers', 'markdown'])?.status).toBe('success'), LIBRARY_MS)
@@ -198,6 +198,9 @@ describe('Artifacts library: Upload to the default store', () => {
     await waitFor(() => expect(queryClient.getQueryState(['publish-providers', 'markdown'])?.status).toBe('error'), LIBRARY_MS)
     expect(screen.queryByTestId('upload-targets-error')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Upload / })).toBeNull()
+    // No destination name and no upload wording anywhere on the page.
+    expect(document.body).not.toHaveTextContent('My Drive')
+    expect(document.body).not.toHaveTextContent(/upload/i)
   })
 
   it.each([
@@ -241,7 +244,7 @@ describe('Artifact viewer: Upload to the default store', () => {
     const m = seed(mk(), [mkProvider('drive')])
     m.publishArtifactToCoreProvider.mockResolvedValue(mk({ publication: mkPub() }))
     await opened()
-    fireEvent.click(await findMoreItem('Upload to My Drive'))
+    fireEvent.click(await findMoreItem('Upload a private copy to My Drive'))
     await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'PRIVATE', []))
     const status = await screen.findByTestId('upload-to-drive-status')
     await waitFor(() => expect(status).toHaveTextContent('Uploaded to My Drive.'))

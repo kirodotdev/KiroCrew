@@ -1143,10 +1143,11 @@ treated as reachable.
 **One-click upload to the default destination.** `GET /api/artifacts/publish-providers`
 also answers `default_provider`: the `name` of the listed row that the neutral
 `default` registration resolves to (`publish_provider.default_provider_name`), or
-`null` when there is no default, its row is not listed, or its provider did not opt
-in. The opt-in is `PublishProvider.offers_quick_upload`, `False` on the base class,
-so the whole one-click path is off unless a build's default provider sets it: with
-it off the library shows no upload control, no upload menu item and no upload notice. When that row declares
+`null` when there is no default or its row is not listed. The core build registers
+no default (`platform/defaults.py` registers only the personal drive under its own
+key), so there the whole one-click path is off: the library shows no upload control,
+no upload menu item and no upload notice. An edition turns it on by registering a
+default. When that row declares
 `public_reachable: false`, supports private copies and can hold the artifact's kind,
 every library row, card and table row, and the detail page's More menu, offer
 "Upload to <destination>" (`components/library/UploadToDrive.tsx`). It is the same
