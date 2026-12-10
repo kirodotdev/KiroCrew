@@ -57,6 +57,9 @@ _MAX_PLAN_CHARS = 16000
 
 #: Option kinds a person may pick. Anything else on a request is not offered.
 _OFFERED_KINDS = frozenset({"allow_once", "allow_always", "reject_once", "reject_always"})
+#: The kinds a step's plan request does not offer a person: approve once or reject,
+#: as the chat's own plan request (``KasWorkflowRouter._answer`` sends one once).
+_PLAN_HIDDEN_KINDS = frozenset({"allow_always", "reject_always"})
 
 
 #: Control actions a person may send, and the method each maps to.
@@ -275,7 +278,11 @@ class PendingApproval:
             "nodeId": self.node_id,
             "title": self.title,
             "command": self.command,
-            "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
+            "options": [
+                {**dict(o), "grant": self._card_grant(o)}
+                for o in self.options
+                if not (self.is_plan and o.get("kind") in _PLAN_HIDDEN_KINDS)
+            ],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,
@@ -384,6 +391,10 @@ ModeReader = Callable[[bool], tuple[str, str]]
 #: ``() -> bool``: whether channel content reached the owning chat's running turn
 #: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
 TurnChannelReader = Callable[[], bool]
+
+#: ``() -> bool``: whether a Dashboard card's turn runs on the owning chat's session
+#: NOW; read when a run is first seen (``note_chat_session``).
+CardTurnReader = Callable[[], bool]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

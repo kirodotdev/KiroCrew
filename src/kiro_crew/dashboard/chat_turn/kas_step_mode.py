@@ -63,6 +63,20 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
     return read
 
 
+def _kas_card_turn_reader(slot: Any) -> Callable[[], bool]:
+    """Whether a Dashboard card's turn runs on the chat's session, read when a run is first seen.
+
+    The mark the card's turn holds for its whole length (``card_send.card_turn``), on
+    the key its turns run on. The router stops a run first seen while it is set.
+    """
+    from kiro_crew.dashboard import card_send
+
+    def read() -> bool:
+        return card_send.card_turn_running(effective_session_key(slot))
+
+    return read
+
+
 def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
     """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 

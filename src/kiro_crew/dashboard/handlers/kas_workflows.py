@@ -789,6 +789,21 @@ def _paused_refusal(slot: Any) -> web.Response | None:
     return _error(paused_text(slot, "send"), "crew_paused", 409)
 
 
+def _run_paused_refusal(request: web.Request, workflow_id: str) -> web.Response | None:
+    """:func:`_paused_refusal` for the open chat *workflow_id* belongs to, else None.
+
+    Run again, Retry, Resume, more passes, Mark done and a step reply start work
+    in the run's chat, so they answer what a launch into that chat answers, before
+    anything is sent. Pause, Stop, Delete, the reads and a person's answers stay open.
+    """
+    from kiro_crew.kas_workflows.router import get_router
+
+    key = get_router().slot_of(workflow_id)
+    state = request.app.get("state")
+    slot = state.get_slot(key) if key and state is not None else None
+    return _paused_refusal(slot) if slot is not None else None
+
+
 def _owed_teardown_stops_launch(state: Any, slot: Any, key: str) -> bool:
     """Whether a teardown *slot* owes would stop the session a run starts on now.
 
@@ -1227,6 +1242,9 @@ async def api_kas_run_control(request: web.Request) -> web.Response:
     body = await _body(request) or {}
     reason = body.get("reason") if isinstance(body.get("reason"), str) else None
     workflow_id = request.match_info["workflow_id"]
+    paused = _run_paused_refusal(request, workflow_id) if action == "resume" else None
+    if paused is not None:
+        return paused
     router = get_router()
     try:
         await router.control(workflow_id, action, reason)
@@ -1255,6 +1273,9 @@ async def api_kas_step_reply(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import StepNotStarted, get_router
 
     workflow_id = request.match_info["workflow_id"]
+    paused = _run_paused_refusal(request, workflow_id)
+    if paused is not None:
+        return paused
     try:
         await get_router().reply_to_step(workflow_id, request.match_info["node_id"], path, text)
     except StepNotStarted as exc:
@@ -1392,6 +1413,9 @@ async def api_kas_run_retry(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
+    paused = _run_paused_refusal(request, workflow_id)
+    if paused is not None:
+        return paused
     router = get_router()
     try:
         retried = await router.retry(workflow_id, raw_node, _body_path(body))
@@ -1413,6 +1437,9 @@ async def api_kas_run_restart(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
+    paused = _run_paused_refusal(request, workflow_id)
+    if paused is not None:
+        return paused
     router = get_router()
     try:
         await router.restart(workflow_id)
@@ -1448,6 +1475,9 @@ async def api_kas_step_grant(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
+    paused = _run_paused_refusal(request, workflow_id)
+    if paused is not None:
+        return paused
     router = get_router()
     try:
         await router.grant(
@@ -1476,6 +1506,9 @@ async def api_kas_step_complete(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
+    paused = _run_paused_refusal(request, workflow_id)
+    if paused is not None:
+        return paused
     router = get_router()
     try:
         message = await router.end_step(

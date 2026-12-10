@@ -166,6 +166,8 @@ def make_router(**kwargs) -> KasWorkflowRouter:
         return FakeRuntime()
 
     kwargs.setdefault("identity", framed_identity)
+    # The switch on, as a router answering steps has it; a test of the switch sets it.
+    kwargs.setdefault("workflows_on", lambda: True)
     return KasWorkflowRouter(factory, screen=kwargs.pop("screen", lambda _c: None), **kwargs)
 
 

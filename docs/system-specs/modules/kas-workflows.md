@@ -38,7 +38,9 @@ and the install runs before the workflow routes open
 `KIROCREW_READY` without waiting for it. With the switch off, what runs is the runtime sink,
 which folds run notifications into the mirror instead of fanning them out to every
 session on the process, and the reader loop's fail-closed answer to a step request
-nobody claimed.
+nobody claimed. A step request the router claims is refused and none is held
+(`router_gate._run_refusal`), so no step's call is approved, under Trust or
+otherwise; a request held before the switch went off stays held until Stop.
 
 ## Modules
 
@@ -50,7 +52,7 @@ nobody claimed.
 | `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
 | `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launches, reconnect and observe turns, `reattach`, the redaction sites. |
 | `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`WorkflowLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
-| `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
+| `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`; the stop of a run a Dashboard card's turn started. |
 | `src/kiro_crew/kas_workflows/router_answers.py` | Exactly one answer per step request, and no allow after the step's Stop. |
 | `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a run's project, a step transcript. |
 | `src/kiro_crew/kas_workflows/router_controls.py` | Run and step controls on the process that drives the run. |
@@ -150,8 +152,8 @@ nobody watches.
   can start a run, and the run's steps run as the agents its plan names, Kiro
   Agent's own step agents unless it names another, each with that agent's own
   tools rather than the chat agent's list. A step's call is still judged by the
-  chat's approval mode, the deny rules, governance and the hooks ("A step's
-  request", below).
+  chat's approval mode, the deny rules, the chat agent file's limits, governance and
+  the hooks ("A step's request", below).
 - Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
   the value, `enabled: true` or `enabled: false`. KAS saves it on the session record
   and keeps it on a load that states none, so a load that said nothing would bring a
@@ -210,6 +212,18 @@ Every run has a visible parent, the chat it belongs to:
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
   to", below). A run's parent is fixed once known.
+- **A run a Dashboard card's turn starts.** Kiro Agent asks no permission for
+  `run_workflow`, so a card's turn can start a run. A run first seen while a
+  Dashboard card's turn runs on its chat's session (`card_send.card_turn_running`,
+  read through the reader the turn hands `note_chat_session`) is stopped at once
+  with the Stop button's cancel (`router_gate._stop_card_run`), and every request
+  of its steps, a question included, is refused unasked. Its end writes one row in
+  place of the plain stopped row, of type `card_turn_stopped`: "Workflow {name} was
+  stopped: a turn started by a Dashboard card cannot start a workflow." Kiro Agent
+  starts the run's first step before the router reads its `run_start`, so a step's
+  call that needs no permission request can run before the stop lands, as the
+  card's own turn can make such a call. The record is in memory, as a run's origin
+  is: a run recovered after a gateway restart has none.
 - **Observe.** When a run ends, KAS wakes its parent with a model turn no client
   prompted. On a terminal `run_complete`, or a step's `info`, `warning` or `error`
   note to its parent (`wire.WAKING_NOTE_SEVERITIES`), the router sends the chat an
@@ -271,7 +285,12 @@ Every run has a visible parent, the chat it belongs to:
 
 ### A step's request
 
-The router answers a claimed step request in this order:
+The router answers a claimed step request in this order. Where it would judge or
+hold one (step 6, and a question at steps 2 and 5), it first refuses every request
+of a run a Dashboard card's turn started (`CARD_RUN_REFUSAL`) and every request
+while the switch is off, read off the loop each time (`SWITCHED_OFF_REFUSAL`,
+"Kiro Workflows is turned off" in the security log), a question with the
+no-answer reply (`router_gate._run_refusal`).
 
 1. A request id over 256 characters is refused at once.
 2. A `_kiro/userInput` question is held for a person; with no run owning the step
@@ -351,9 +370,10 @@ The router answers a claimed step request in this order:
 A person's allow meets every admission check again before it is sent, so a rule
 added while the step waited still refuses it. "Always" on a tool is sent to KAS as
 allow-once and recorded as the step grant above, so no rule persists in KAS that
-would skip Kiro Crew's screen. On a plan the option the person chose is sent to KAS
-unchanged and with no `_meta.kiro.consent` scope, so KAS saves an "Always allow"
-as a session rule on the step session, which ends with the step. When a chat's mode
+would skip Kiro Crew's screen. A plan request offers the person approve once or
+reject, as the chat's own plan request does (`_PLAN_HIDDEN_KINDS`); an Always that
+still arrives for a plan is sent once, so KAS keeps no rule and the step's next plan
+asks its person again. When a chat's mode
 changes, `recheck_pending` judges its held tool approvals again, and one a rule now
 refuses is rejected. It approves a held step only where the change approves the
 chat's own held calls: the mode set to Trust or YOLO (`apply_approval_mode`'s sweep,
@@ -465,10 +485,10 @@ person, and what the router does with each for a step:
 | The mode-change sweep | approves held calls only when the mode is set to Trust or YOLO, for the chats that change reaches (`slot_approval._sweep_pending_approvals`) | approves the held steps of the same chats that now read Trust (`recheck_pending`); every change judges held steps again and rejects one a rule now refuses |
 | A redacted tool input (`tool_input_redacted`) | no trusted-pattern grant | no "Always" grant: `_step_grant_key` answers none |
 | `shell_loads_no_profile` | read by the name-grant check's Windows profile branch | never set on a step's event, so the check takes the stricter answer |
-| A Dashboard card's turn | no rung approves | a run started in such a turn has its steps approved under the chat's mode |
+| A Dashboard card's turn | no rung approves | a run first seen during such a turn is stopped and every request of its steps is refused ("A run a Dashboard card's turn starts", above) |
 | The batch write guard in `approve_tool` | refuses a write batched with an unfinished read (`batch_guard.screen_approval`) | not run: the router writes a step's answer itself |
 | The approval record `approve_tool` writes (`ApprovalMint`) | written on the chat's approval | not written, so the AWS access tool, `@kirocrew-secrets/call_api_with_secret` and a Crew-owned Connection's tools refuse a step's allowed call |
-| "Always" on a plan approval | answered through `approve_tool`, which sends the allow-once id (`once_for_always`) | the option the person chose is sent unchanged, so Kiro Agent keeps an "Always allow" rule on the step session until the step ends |
+| "Always" on a plan approval | answered through `approve_tool`, which sends the allow-once id (`once_for_always`) | not offered: approve once or reject; one that still arrives is sent once, so Kiro Agent keeps no rule |
 | A person's answer | the chat's approve route | `workflow.kas.approve` and `workflow.kas.question` (`handlers/kas_workflows.py`), refused by `_refusal` while `agent.kas_workflows` is off; an allow meets every admission check again |
 
 ### Questions
@@ -833,6 +853,20 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a Kiro Agent plan update (`update_workflow`)
   asks like any other request, so Trust and YOLO answer it; a step's own plan is held by the router (above).
   A steer sent during an observe turn is queued as the chat's next turn.
+- Run again (`.../restart`), Retry (`.../retry`), Resume (`.../resume`), more passes
+  (`.../steps/{node_id}/grant`), Mark done (`.../steps/{node_id}/complete`) and a
+  step reply (`.../steps/{node_id}/reply`) start work in the run's chat, so on an
+  open chat Pause all holds they answer what a launch answers, 409 `crew_paused`
+  with the send's text, before anything is sent (`_run_paused_refusal`). Pause,
+  Stop, Delete, the reads and a person's answers to a step stay open. Pause all
+  stops no step already working and holds no run's next step.
+- A chat's row says `needs_input` also when one of its runs waits on a person
+  (`slot_projection.kas_slot_needs_person`), for the sidebar's line and filter, and
+  carries the chat's own question alone as `own_needs_input`. Pause all
+  (`_waits_on_person`), the workers panel's status and the terminal chat's asks
+  read `own_needs_input`, since only the chat's own question blocks its turn: Pause
+  all stops a running chat whose run waits. The Crew API's chat status reads
+  `needs_input`, as every website reader does.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step

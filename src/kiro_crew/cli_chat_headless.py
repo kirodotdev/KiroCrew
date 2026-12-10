@@ -620,7 +620,7 @@ def asks_now(
             info = row.get("pending_approval_info")
             tool = info.get("tool") if isinstance(info, dict) else ""
             events.append({"kind": "approval", "slot": key, "text": str(tool or "")})
-        if row.get("needs_input"):
+        if row.get("own_needs_input"):  # the chat's own question, not a run's wait
             events.append({"kind": "question", "slot": key, "text": ""})
         if key != root and not turn_busy(row) and row.get("has_options"):
             # A child chat's idle turn that ends in a choice list, as the gateway

@@ -70,6 +70,7 @@ def _router(**kwargs) -> tuple[KasWorkflowRouter, list[FakeRuntime]]:
         return rt
 
     kwargs.setdefault("identity", framed_identity)
+    kwargs.setdefault("workflows_on", lambda: True)
     router = KasWorkflowRouter(factory, screen=kwargs.pop("screen", lambda _c: None), **kwargs)
     return router, spawned
 

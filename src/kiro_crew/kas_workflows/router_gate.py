@@ -146,12 +146,16 @@ async def _step_refusal(
 ) -> tuple[str | None, bool, Any]:
     """Judge a step's request: ``(refusal, held, identity event)``.
 
-    The identity first (*identity*, read when the request arrived; else built
-    here from the reader's caches, unless *event* is the one admission built),
-    then the input screen, then the tool
-    gate. A refusal rejects the request; ``held`` keeps it for a person. A check
-    that raises refuses.
+    A step of a run a Dashboard card's turn started, and any step while the switch
+    is off, is refused before anything else (:func:`_run_refusal`). Then the
+    identity (*identity*, read when the request arrived; else built here from the
+    reader's caches, unless *event* is the one admission built), then the input
+    screen, then the tool gate. A refusal rejects the request; ``held`` keeps it for
+    a person. A check that raises refuses.
     """
+    refused = await _run_refusal(self, owner[0])
+    if refused:
+        return refused, False, event
     if event is None:
         if params is None:
             return "identity: the step's request was not kept", False, None
@@ -360,6 +364,73 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
         logger.debug("chat turn's channel content unreadable for %s", slot_key, exc_info=True)
         from_channel = True
     _note_run_origin(self, workflow_id, from_channel=from_channel)
+    if slot_key and _card_turn_runs(self, slot_key):
+        _stop_card_run(self, workflow_id)
+
+
+#: The security log's reason for a refused request of a run a card's turn started.
+CARD_RUN_REFUSAL = "card turn: a turn started by a Dashboard card cannot start a workflow"
+#: The security log's reason for a step request refused while the switch is off.
+SWITCHED_OFF_REFUSAL = "Kiro Workflows is turned off"
+
+
+def workflows_on() -> bool:
+    """Whether ``agent.kas_workflows`` is on now (``chat.chat_workflows_enabled``), read per call."""
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    return kas_chat.chat_workflows_enabled()
+
+
+async def _run_refusal(self: KasWorkflowRouter, workflow_id: str) -> str | None:
+    """Why every request of *workflow_id*'s steps is refused now, or None.
+
+    A run a Dashboard card's turn started (:func:`_stop_card_run`), and any run while
+    the switch is off, read off the loop: with it off nothing of Kiro Agent's
+    workflows goes on but the reads and Stop of a held run, so no step's request is
+    answered or held. A request held before the switch went off stays held.
+    """
+    if workflow_id in self._card_runs:
+        return CARD_RUN_REFUSAL
+    if not await asyncio.to_thread(self._workflows_on):
+        return SWITCHED_OFF_REFUSAL
+    return None
+
+
+def _card_turn_runs(self: KasWorkflowRouter, slot_key: str) -> bool:
+    """Whether a Dashboard card's turn runs on *slot_key*'s session now; a reader that raises says yes."""
+    reader = self._slot_card_turn.get(slot_key)
+    try:
+        return reader is not None and reader() is True
+    except Exception:  # noqa: BLE001 -- an unreadable mark counts as a card's turn
+        logger.warning("card turn mark unreadable for %s", slot_key, exc_info=True)
+        return True
+
+
+def _stop_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Stop a run first seen during a Dashboard card's turn, and keep it as such.
+
+    A card's turn may not start work elsewhere (``card_send``), and Kiro Agent asks
+    no permission for ``run_workflow``, so the run is stopped once seen, with the
+    Stop button's cancel, sent once the notification that showed it has routed the
+    run. Kept for the run's whole life, bounded like the run routes: every request
+    of its steps is refused, and its end writes the row that says why.
+    """
+    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
+
+    self._card_runs.pop(workflow_id, None)
+    self._card_runs[workflow_id] = None
+    while len(self._card_runs) > MAX_ROUTED_RUNS:
+        self._card_runs.pop(next(iter(self._card_runs)))
+    logger.warning("stopping KAS workflow %s: started by a Dashboard card's turn", workflow_id)
+    self._spawn(_cancel_card_run(self, workflow_id))
+
+
+async def _cancel_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Send the stop :func:`_stop_card_run` owes; a failure is logged."""
+    try:
+        await self.control(workflow_id, "cancel")
+    except Exception:  # noqa: BLE001 -- its steps' requests stay refused
+        logger.warning("KAS workflow %s not stopped", workflow_id, exc_info=True)
 
 
 def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str, str] | None:

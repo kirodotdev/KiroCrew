@@ -121,6 +121,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     RECONNECT_MAX_TRIES,
     RECONNECT_REASON,
     STALE_RUNNING_PAUSE_REASON,
+    CardTurnReader,
     DashboardHooks,
     IdentityReader,
     KasRuntime,
@@ -223,8 +224,11 @@ class KasWorkflowRouter:
         name_grant: Callable[[str], Awaitable[Any]] = _name_grant_refusal,
         read_only: Callable[[str], bool] = _read_only,
         audit: Callable[..., None] = _audit_auto_approval,
+        workflows_on: Callable[[], bool] = _r_gate.workflows_on,
     ) -> None:
         self._query_factory = query_runtime_factory
+        #: Reads the switch for each step request, off the loop (``router_gate._run_refusal``).
+        self._workflows_on = workflows_on
         self.mirror = mirror or RunMirror(clock=clock)
         self._screen = screen
         self._input_screen = input_screen
@@ -282,6 +286,11 @@ class KasWorkflowRouter:
         #: sighting for its whole life (``router_gate._note_run_origin``); a run
         #: with no entry counts as one it started.
         self._run_from_channel: dict[str, bool] = {}
+        #: Each chat's reader of whether a Dashboard card's turn runs on it (note_chat_session).
+        self._slot_card_turn: dict[str, CardTurnReader] = {}
+        #: Runs first seen during a Dashboard card's turn, stopped then; their steps'
+        #: requests are refused (``router_gate._stop_card_run``).
+        self._card_runs: dict[str, None] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
@@ -520,6 +529,8 @@ class KasWorkflowRouter:
             "at": row.get("endedAt"),
             "durationSecs": _duration_secs(row.get("startedAt"), row.get("endedAt")),
         }
+        if status == wire.STATUS_ABORTED and workflow_id in self._card_runs:
+            event["type"] = "card_turn_stopped"  # the row says why it was stopped
         self._marked_ends[workflow_id] = None
         while len(self._marked_ends) > MAX_OBSERVED_RUNS:
             self._marked_ends.pop(next(iter(self._marked_ends)))
@@ -1042,12 +1053,21 @@ class KasWorkflowRouter:
                     "Kiro Crew's rules now refuse this step, so it was rejected."
                 )
         sent_id = option_id
-        if kind == "allow_always" and not approval.is_plan:
+        if kind == "reject_always" and approval.is_plan:
+            # A plan offers no Always (``PendingApproval.to_payload``): one that
+            # still arrives rejects this plan once.
+            sent_id = next(
+                (o["optionId"] for o in approval.options if o.get("kind") == "reject_once"),
+                option_id,
+            )
+        if kind == "allow_always":
             # Crew's Trust model (gap 21): a step's tool is only ever answered
             # allow-ONCE in KAS, so no rule persists in KAS that would skip Crew's
             # deny-rule screen. "Always" is Crew's own step grant, recorded only
             # when the call has a grant key; one without (a command it could not
             # read, or an input over its cap) is allowed this once and asks again.
+            # A plan's too: it offers approve once or reject, as the chat's own
+            # plan request does, so the step's next plan asks its person again.
             once = _allow_once(approval.options)
             if once is None:
                 # Left held: the person can still reject it.
@@ -1095,12 +1115,19 @@ class KasWorkflowRouter:
         legacy bridge; on ``_kiro/userInput`` an ``answered`` whose text says no
         person saw it): never a pick made on the person's behalf. So is one
         offering an answer the display redaction would change, as the chat's own
-        question path declines it.
+        question path declines it, every question of a run a Dashboard card's
+        turn started, and every question while the switch is off
+        (``router_gate._run_refusal``).
         """
         runtime, request_id = claim.runtime, claim.request_id
         session_id, method = claim.session_id, claim.method
         if not claim.owed():
             return  # its step was stopped or its turn ended meanwhile: answered cancelled
+        refused = await _r_gate._run_refusal(self, owner[0])
+        if refused:
+            await self._audit_question(claim, "decline", refused, owner)
+            await self._send(claim, asks.dismiss_result_for(method))
+            return
         if len(self._pending) + len(self._questions) >= self._max_pending:
             await self._audit_question(claim, "decline", "too many asks waiting", owner)
             await self._send(claim, asks.dismiss_result_for(method))
@@ -1211,6 +1238,7 @@ class KasWorkflowRouter:
         *,
         identity: IdentityReader,
         turn_channel: TurnChannelReader | None = None,
+        card_turn: CardTurnReader | None = None,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1224,6 +1252,8 @@ class KasWorkflowRouter:
         of its runs is judged under them. *turn_channel* is read once per run, when its
         first notification arrives, and its answer stays with the run; a chat
         that gave none counts every run its model starts as channel content's.
+        *card_turn* is read at the same moment: a run first seen while it says a
+        Dashboard card's turn runs is stopped (``router_gate._stop_card_run``).
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
@@ -1235,6 +1265,11 @@ class KasWorkflowRouter:
             self._slot_turn_channel[slot_key] = turn_channel
             while len(self._slot_turn_channel) > MAX_PARENT_SESSIONS:
                 self._slot_turn_channel.pop(next(iter(self._slot_turn_channel)))
+        if card_turn is not None:
+            self._slot_card_turn.pop(slot_key, None)
+            self._slot_card_turn[slot_key] = card_turn
+            while len(self._slot_card_turn) > MAX_PARENT_SESSIONS:
+                self._slot_card_turn.pop(next(iter(self._slot_card_turn)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode

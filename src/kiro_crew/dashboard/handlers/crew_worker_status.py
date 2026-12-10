@@ -29,7 +29,7 @@ STATUS_CLOSED = "closed"
 def _status(row: Mapping[str, Any], activity: tuple[SessionActivity, ...] = ()) -> str:
     if row.get("pending_approval"):
         return STATUS_NEEDS_APPROVAL
-    if row.get("needs_input"):
+    if row.get("own_needs_input"):  # its own question; a run's wait leaves it working
         return STATUS_ASKING
     if row.get("running") or row.get("subagents_running") or session_execution_active(activity):
         return STATUS_WORKING

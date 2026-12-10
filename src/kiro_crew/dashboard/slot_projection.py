@@ -525,9 +525,8 @@ class SlotProjection:
         # Gap 8: a workflow parked on a person counts as needs-input too, so the
         # chat's sidebar line, status and the needs-you filter fire for it — not
         # only for the chat's own ``ask_question`` hold.
-        needs_input = bool(slot._question_pending) or kas_slot_needs_person(
-            str(getattr(slot, "key", "") or "")
-        )
+        own_needs_input = bool(slot._question_pending)
+        needs_input = own_needs_input or kas_slot_needs_person(str(getattr(slot, "key", "") or ""))
         interrupted = not in_flight and is_turn_interrupted(rows)
         # Still `interrupted` for the row and the composer; only the bulk Resume
         # leaves it out (the sidebar's count and `collect_interrupted_idle`).
@@ -740,6 +739,9 @@ class SlotProjection:
             # ``assistant`` or ``""`` before either did. The Crew API chat list reads it.
             "last_conv_role": last_conv_role,
             "needs_input": needs_input,
+            # The chat's own question only, without a run's wait: what Pause all, the
+            # workers panel and the terminal chat read, since only it blocks the turn.
+            "own_needs_input": own_needs_input,
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),
             "interrupted": interrupted,
