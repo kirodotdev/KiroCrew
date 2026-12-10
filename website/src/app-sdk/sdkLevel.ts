@@ -251,5 +251,9 @@
  * Level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
  * which only the owner's own yes writes an older install's missing host-exec grant; a
  * page gains nothing at that level.
+ * Level 75 adds the backend SDK's `spawn_limited`, which starts a plan only
+ * `sandboxed_argv_async` issued under a resource-limit profile, and `tree=` on its
+ * `kill_and_reap`, which also ends a descendant that left the child's process group; a
+ * page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 74
+export const APP_SDK_LEVEL = 75

@@ -494,6 +494,20 @@ both again under the record lock ``disable_app`` holds. The answer is ``"granted
 no is kept until the gateway restarts, and every decision is a Security Event Log row
 attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
 the owner's enable of the app grants and nothing else.
+
+Level 75 adds the backend SDK's ``spawn_limited`` and ``tree=`` on its ``kill_and_reap``,
+for a backend that streams a long sandboxed run itself. ``sandboxed_argv_async`` now
+returns its ``(argv, env, cleanup)`` as a plan only that call issues, and
+``spawn_limited(plan, *, profile, stdin, stdout, stderr, cwd, start_new_session)``
+starts it once, unchanged, under the ``tool`` or ``build`` resource-limit profile,
+returning the ``asyncio`` process; any other value, a changed plan or a second start is
+refused with nothing started. ``kill_and_reap(proc, tree=True)`` takes only a process
+``spawn_limited`` returned: on POSIX it reads the child's descendants first, each tied to
+its start and only while the child's pid still names the process that started, then kills
+each one only while its pid still names it, and the child with its group, so one that left the group is ended too; on Windows it drains the tree through
+exact process handles. The child
+runs in the plan's own sandbox, under a ceiling never above the caller's own; it gains no
+reach the plan did not give it.
 """
 
-APP_SDK_LEVEL = 74
+APP_SDK_LEVEL = 75
