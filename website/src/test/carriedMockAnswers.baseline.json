@@ -164,9 +164,6 @@
       "mockApi.tailnetMobileQr",
       "mockApi.tailnetMobileUnpublish"
     ],
-    "src/components/UpdateModal.cov80.test.tsx": [
-      "relaunch"
-    ],
     "src/components/WelcomeView.cov80.test.tsx": [
       "branding",
       "suggestions"
@@ -610,9 +607,6 @@
     "src/test/App.appsMountRead.test.tsx": [
       "api.listApps"
     ],
-    "src/test/App.changelogModalApply.test.tsx": [
-      "armUpdate"
-    ],
     "src/test/App.discoverUpdatesBadge.test.tsx": [
       "api.listRegistry"
     ],
@@ -672,9 +666,6 @@
     "src/test/AppIconLocalFallback.test.tsx": [
       "getApp",
       "listRegistry"
-    ],
-    "src/test/AppRootCoverage.test.tsx": [
-      "api.applyUpdate"
     ],
     "src/test/AppSdkBrowserView.test.tsx": [
       "writes.chat",

@@ -272,21 +272,19 @@ describe('CommandBarOverlay rows', () => {
     expect(settingsTabLabel('computer-use')).not.toBe('computer-use')
   })
 
-  it('withholds the settings rows the other searches withhold', () => {
-    // A browser window: About draws the gateway's switch and no app updater, so a
-    // row for the app switch would land on a tab with nothing to flash.
+  it('offers the one automatic-update row About draws', () => {
     mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
     const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-    expect(options.some(o => o.includes('Update the gateway automatically'))).toBe(true)
+    expect(options.filter(o => o.includes('Update overnight'))).toHaveLength(1)
     expect(options.some(o => o.includes('Install app updates automatically'))).toBe(false)
   })
 
   it('finds a settings row by the synonyms the other searches use', () => {
-    // "auto-update" is in neither switch's label; it is the name both shipped under.
+    // "auto-update" is not in the switch's label; it is a word people search with.
     mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'auto-update' } })
-    const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Update the gateway automatically'))
+    const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Update overnight'))
     // The synonym that matched is drawn on the row, since neither its title nor
     // its subtitle carries the word.
     expect(option).toHaveTextContent('auto-update')
@@ -304,7 +302,7 @@ describe('CommandBarOverlay rows', () => {
     mount()
     scoreSettingEntry.spy!.mockClear()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
-    expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-the-gateway-automatically' }))
+    expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-overnight' }))
   })
 
   it('navigates and closes on a settings row', () => {

@@ -398,9 +398,9 @@ every wheel apply checks the pin again under the update lock before downloading
   authority's channel, else the subordinate's. The `cli.sh` installer still
   reads the file directly.
 - **`min_version`**: the minimum version the fleet may run. A host below it
-  gets a **mandatory** update notice, overriding the user's `auto_update=false`
-  (user config sits under the enterprise ceiling): the update prompt cannot be
-  dismissed. It never refuses to *boot*: bricking a fleet on a policy typo would
+  gets a **mandatory** update, overriding the user's `overnight_update=false`
+  (user config sits under the enterprise ceiling): the update button shows
+  even with "Remind me about updates" off. It never refuses to *boot*: bricking a fleet on a policy typo would
   remove the surface an admin needs to fix it. An unparseable floor imposes none,
   for the same reason. For the mandatory verdict (`UpdatePins.meets_min_version`)
   a prerelease, nightly or post stamp, on the floor or on the running build,
@@ -492,7 +492,7 @@ every wheel apply checks the pin again under the update lock before downloading
   checks or applies.
 - **`unattended_apply`** — a JSON boolean; absent or `null` reads `true`. `false`
   stops the gateway preparing an update by itself on every install shape,
-  whatever the user's `auto_update` says: the check still runs, the badge still
+  whatever the user's `overnight_update` says: the check still runs, the badge still
   lights, and a person's Update applies it. `auto_update_effect` answers `notify`
   but keeps the route, so the provider path still reads `can_apply` off it, the
   status frame's `update_auto_manual_only` is true, and About shows its "use

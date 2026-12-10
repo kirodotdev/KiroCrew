@@ -608,12 +608,14 @@ and the three Linux formats come from one backend tree packaged three times.
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
 app's own updater. By default a new release downloads in the background and
-installs the next time you quit the app (by default closing the window only hides
-it to the tray, and the first time it does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → General → Desktop app so the close button quits). To be asked first, turn off
-**Install app updates automatically** on the About page (an **Update the gateway
-automatically** switch beside it sets only an attached gateway's `auto_update`); the app then offers each release and
-downloads it when you click Download, in the update popup or on the About page.
+installs shortly after midnight in your time zone (on macOS and a Linux AppImage;
+on Windows and from a .deb or .rpm it waits for your quit), or the next time you
+quit the app, whichever comes first; chats that were running pick up where they stopped
+(by default closing the window only hides it to the tray, and the first time it
+does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
+after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
+choose, turn off **Update overnight** on the About page; the app then shows each
+release on the About page, and downloads it when you click Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
 another read-only volume, from a macOS translocated copy (move it to

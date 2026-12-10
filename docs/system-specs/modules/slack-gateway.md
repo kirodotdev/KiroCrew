@@ -656,32 +656,79 @@ At the top of `GatewayOrchestrator.run()` a task starts `workspace_boot_wait.wai
 
 ### Automatic apply on a managed-venv install
 
-**No unattended path updates or restarts a running gateway** (maintainer
-decision of 2026-11-10,
-[decision](../../decisions/2026-11-10-updates-never-restart-a-running-gateway.md)).
-Two exceptions, each a restart once idle. A policy refresh that refuses the bound
-address restarts the gateway ([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md),
-[governance](governance.md)), and the desktop app restarts the gateway it started
+**One unattended path restarts a running gateway for an update: the overnight
+update** ([decision](../../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md),
+superseding in part the
+[2026-11-10 decision](../../decisions/2026-11-10-updates-never-restart-a-running-gateway.md)).
+Two other restarts exist, each once idle: a policy refresh that refuses the bound
+address ([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md),
+[governance](governance.md)), and the desktop app restarting the gateway it started
 when its window shows the fallback page (below, "The stale-asset watchdog reports").
-The update coordinator may do exactly one thing on its own: build a new version
-BESIDE the running install and leave it staged. That is only possible on a
-`cli.sh` managed-venv install; a git checkout (`git reset`) and a policy
-`apply_command` rewrite the tree the process serves from, so
-`update_capability.auto_update_effect()` derives `notify` for them
-(`manual_only`, the route kept so a person's Update works), whatever
-`auto_update` says, and the coordinator only publishes the verdict and lights the
-badge (`push_refresh("update_available")`). A policy `min_version` floor keeps
-its prominent notice (`update_required`, no dismissal) and forces nothing: on a
-managed venv it stages the same way, on every other route it notifies. Nothing on
-this path restarts, pauses admission or applies in place: the scheduler has no
-restart code, and
-`test_updates_never_restart_a_running_gateway.py` walks every scheduler module
-and a full coordinator cycle on every route to prove none can reach a restart.
-A person's click on Update only ARMS the update, which applies at the next
+
+The update coordinator (`update_schedule._run_update_checks`) checks at boot,
+every 12 hours and once a night: `update_overnight.sleep_until_next` wakes it at
+the interval or at the next local 00:00 plus a per-host jitter (up to 20 minutes,
+seeded from the install id), whichever comes first. With `overnight_update` on, it
+builds a new version BESIDE the running install and leaves it staged. That is only
+possible on a `cli.sh` managed-venv install; a git checkout (`git reset`) and a
+policy `apply_command` rewrite the tree the process serves from, so
+`update_capability.auto_update_effect()` derives `notify` for them (`manual_only`,
+the route kept so a person's Update works), and the coordinator only publishes the
+verdict and lights the badge (`push_refresh("update_available")`). A policy
+`min_version` floor stages the same way on a managed venv, and notifies elsewhere.
+The removed update prompts' `dashboard.update_nudge` record is not read.
+
+A night's wake runs `update_overnight.run_night` after the check, in the same
+task, so the check, a staging build and the restart never overlap:
+
+- what it restarts for (`waiting_version`): a staged managed-venv build
+  (`update_restart_ready` `staged`) that the re-exec reaches
+  (`wheel_apply.restart_reaches`) while the last check still offers that version
+  with no channel move pending (`_offered_now`) and the install's effect, derived
+  fresh, still installs on the wheel route (`_wheel_installs`: `install`, or
+  `mandatory` below a policy floor while `unattended_apply_allowed()`; a policy
+  that turned unattended applies off stops it), or a version the edition's
+  `GatewayLifecycleProvider.overnight_target()` names. A gateway a service or the
+  launcher started through `crew-venv-current` never builds beside itself
+  (`wheel_apply.relaunch_before_apply`), so when the check offers an update its
+  night arms it (`update_next_start.arm`, `relaunch_first`) and restarts once:
+  the next start applies it before it serves or resumes anything
+  (`update_boot_apply`, the path an approved update takes there) and execs the
+  new tree, so the night cuts running work once. A restart that did not run
+  takes the arm back (`disarm`). A record an older build wrote for a
+  same-version relaunch (`relaunched`) leaves the night open. Apart from that
+  arm it never runs an installer, so the host step-up, a channel move, a source
+  override and a policy-managed host keep the badge only.
+  A gateway the desktop app hosts is skipped (the app runs its own cycle).
+- guards: a version other than the running one; at most one restart a night and
+  never a version that did not come in before (`overnight_update.json` in the
+  data home; `settle_last_night` at the coordinator's first cycle marks a restart
+  that came back on the old version and posts the one bell entry); a
+  `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
+- the restart: a checkpoint grace of at most `GRACE_SECS` (60 s) for running work
+  to settle (the quiescence census and `overnight_busy()`), then
+  `_restart_gateway(state, force=True)`. It does not wait for idle (the
+  maintainer's ruling: the resume carries the work), except for work no resume
+  record covers: a channel session task with no dashboard slot and a channel
+  handler still running, a sub-agent parked on its spawn approval, whose
+  card does not survive a restart, a running workflow run (the next start fails
+  it), a script cron run and a TaskRunner run (`_unresumable_work`), which it waits out up to
+  the window's end, then leaves the night unspent (`channel_turns`). Before the
+  restart it re-reads the target (`waiting_version` or `relaunch_first`) and
+  stops when it moved during the grace (`changed`), and re-reads the zone: it
+  restarts only while it is between midnight and the window's end in the zone in
+  force then, so a timezone changed during the check or the waits moves the
+  window (`window_closed`). The pause, the bounded
+  callback drain and the fence still run; `restart_resume.record_running_slots`
+  records every chat with a running turn in the order its run started, and the
+  next start resumes them in that order.
+
+`test_update_overnight.py` pins the zone, the trigger, the guards and the route
+table. A person's click on Update only ARMS the update, which applies at the next
 start (see "Update arms, the start applies" below).
 
 When the coordinator stages an update on a `cli.sh` managed-venv install
-(`auto_update` on, or a policy `min_version` floor that outranks it; the check's
+(`overnight_update` on, or a policy `min_version` floor that outranks it; the check's
 snapshot carries an installer command, `running_from_managed_venv()` is true,
 and `update_capability.auto_update_effect()` yields `route=wheel`; see
 [cli](cli.md), which owns that effect), `_auto_apply_wheel_update` runs
@@ -776,14 +823,10 @@ take the hold in `cli.main` after argument parsing.
   staged version is never newer than the offer, and a staged version newer than
   the offer was staged from another lane (an insider `0.14.1rc2` staged, then
   Stable picked with its feed at `0.14.0rc5`), where a restart would start it
-  and skip the switch. The update pill reads "Update ready", and the update
-  dialog's primary action becomes "Restart to update" when the note carries no
-  version or names the raw offer itself (`stagedConsumesOffer` in
-  `releaseVersion.ts`, equality by `compareVersions`, read by
-  `UpdateFoundModal`), as the About page's update card already offers Restart
-  only for the offer itself (`useInstalledAndWaiting`, `staged === offered`);
-  any other staged version, older or newer, keeps the offer's install action on
-  both.
+  and skip the switch. The update pill reads "Update ready", and the About
+  page's update card offers Restart only for the offer itself
+  (`useInstalledAndWaiting`, `staged === offered`); any other staged version,
+  older or newer, keeps the offer's install action.
   A diagnostics bundle the dashboard collects compares the running version with
   the staged one while no live-target pointer is set and
   `wheel_apply.restart_reaches` still holds for it ([cli](cli.md),

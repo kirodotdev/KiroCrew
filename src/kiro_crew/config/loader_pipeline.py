@@ -1372,6 +1372,13 @@ def build_config(
             if "auto_update" not in data
             else _coerce_bool(data.get("auto_update"), False)
         ),
+        # The same reading for the same reason: this key decides whether an
+        # unattended restart onto a new version runs.
+        overnight_update=(
+            top.default("overnight_update")
+            if "overnight_update" not in data
+            else _coerce_bool(data.get("overnight_update"), False)
+        ),
         connections_ui=top.read("connections_ui", _safe_bool),
         app_updates=app_updates,
         _degraded_sections=frozenset(_degraded | _OBSERVED_DEGRADED_SECTIONS),
