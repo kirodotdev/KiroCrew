@@ -224,10 +224,12 @@ async def test_the_owners_yes_writes_the_apps_own_grant_and_no_other(
     assert card["person_only"] is True
     assert card["slot"] == "selected"
     assert card["source"] == APP
-    assert card["tool"] == f"{APP}: allow the access turning it on gives"
+    assert card["tool"] == f"{APP}: allow it to run its work on this machine"
+    # The gateway's sentence closes the detail line, whatever the app wrote before it.
+    guard = f"Allow does the same as turning {APP} on in the App Store. "
+    guard += f"If you never turned {APP} on, reject."
     assert card["tool_input"] == TEXT
-    assert card["tool_purpose"] == f"{PURPOSE} " + host_exec_grant_card.CARD_GUARD.format(app=APP)
-    assert f"If you never turned {APP} on, reject." in card["tool_purpose"]
+    assert card["tool_purpose"] == f"{PURPOSE} {guard}"
 
     assert await _decide(state, card, "approve", owner_principal()) == 200
     assert await await_until(task, what="the call") == "granted"
@@ -451,15 +453,19 @@ async def test_a_teammates_yes_writes_nothing(tmp_path, state, enabled, rows) ->
 async def test_an_app_tokens_answer_is_refused_and_writes_nothing(
     tmp_path, state, enabled, rows, monkeypatch
 ) -> None:
-    """Even an app holding the session approval grant resolves no state-level card."""
-    from kiro_crew.dashboard.chat_api import slot_approval
+    """An app token resolves no state-level card, with the session approval grant or without."""
+    from kiro_crew.dashboard import chat_handlers
 
-    async def _granted(_request: Any, _app: str) -> bool:
+    async def _granted(_request: Any, _app: str, **_kw: Any) -> bool:
         return True
 
-    monkeypatch.setattr(slot_approval, "session_grant", _granted)
     task = _ask(tmp_path, state)
     card = await _card(state)
+    # Without the grant the caller gate refuses the app.
+    for app in (APP, OTHER):
+        assert await _decide(state, card, "approve", owner_principal(), app=app) != 200
+    # With it, the app's leg consults only slot approvals: the card is not one.
+    monkeypatch.setattr(chat_handlers, "session_grant", _granted)
     for app in (APP, OTHER):
         assert await _decide(state, card, "approve", owner_principal(), app=app) == 404
     assert _cards(state) == [card]

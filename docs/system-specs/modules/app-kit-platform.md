@@ -13465,12 +13465,14 @@ allow it. What it holds:
   source. One card per app is open at a time; a call made while it is open waits on that
   card. The app writes the question (`text`, the card's input) and the detail line
   (`purpose`), each a non-empty `str` of at most 2,000 characters (`TypeError` or
-  `ValueError` before anything is read). The gateway writes the title,
-  `<app>: allow the access turning it on gives`, and appends to the detail line
-  "Allow records the grant that turning `<app>` on in the App Store records. If you
-  never turned `<app>` on, reject.", so no app's wording drops the line #49181's design
-  review named as the guard against a habitual approve. The coordinator redacts and
-  bounds both, as it does for every approval card.
+  `ValueError` before anything is read). The gateway writes the title, which names the
+  access, `<app>: allow it to run its work on this machine` (a chat's approval bar shows
+  the title alone), and appends to the detail line "Allow does the same as turning
+  `<app>` on in the App Store. If you never turned `<app>` on, reject.", so no app's
+  wording drops the sentence #49181's design review named as the guard against a
+  habitual approve from the surfaces that show the detail line (the Command Center card,
+  where it wraps as a paragraph above the question's block, and the notification feed).
+  The coordinator redacts and bounds both, as it does for every approval card.
 - **The owner's own yes only.** After the card settles as approved, its shared-decision
   record (`decisions_for(state)` at `state_approval_decision_id`) must be `RESOLVED` and
   `approved`, with a responder `is_owner_principal` accepts. A Trust or YOLO sweep leaves

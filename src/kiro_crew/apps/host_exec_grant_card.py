@@ -31,8 +31,10 @@ calling session, and only an approval the owner gave writes the grant:
 
 The record is only the reason to ask, never the authority: a forged record raises the
 card at most. The app writes the card's question and detail line; the gateway writes
-its title and appends the line that tells the owner to reject when they never turned
-the app on, so no app's wording can drop it. The owner's "no" is remembered for that
+the title, which names the access (a chat's approval bar shows the title alone), and
+appends to the detail line the sentence that tells the owner to reject when they never
+turned the app on, so no app's wording can drop it from the surfaces that show the
+detail (the Command Center card, the notification feed). The owner's "no" is remembered for that
 app until the gateway restarts, so a looping caller cannot raise the card again; an
 unanswered card can be asked again on a later call.
 
@@ -68,10 +70,11 @@ MAX_CARD_TEXT_CHARS = 2000
 OPERATION = "host_exec_grant"
 APPROVAL_ID_PREFIX = "host-exec-grant-"
 
-#: The card's title and its last line, written by the gateway for every app.
-CARD_TITLE = "{app}: allow the access turning it on gives"
+#: The card's title and the sentence closing its detail line, written by the gateway
+#: for every app.
+CARD_TITLE = "{app}: allow it to run its work on this machine"
 CARD_GUARD = (
-    "Allow records the grant that turning {app} on in the App Store records. "
+    "Allow does the same as turning {app} on in the App Store. "
     "If you never turned {app} on, reject."
 )
 

@@ -156,8 +156,8 @@ class AppLifecycleSDK:
         of its ``X-Session-Key`` session. *text* is the card's question and *purpose*
         its detail line, each a non-empty ``str`` of at most 2,000 characters
         (``TypeError`` or ``ValueError`` before anything is read); the gateway writes
-        the card's title and appends the line telling the owner to reject when they
-        never turned the app on.
+        the card's title and appends to the detail line the sentence telling the owner
+        to reject when they never turned the app on.
 
         Returns ``"granted"`` when the grant stands now, the owner's yes included;
         ``"asked"`` when the card is still open after *wait_secs* (at most 30; a
