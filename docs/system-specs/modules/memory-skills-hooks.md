@@ -1004,8 +1004,10 @@ store lock so the pass goes on. There is no dashboard view of it.
 The prompt's `## Current Semantic Memory` block is bounded too, on BOTH passes
 (the preference-only pass builds the same block): the active table is read
 whole, in key-ordered pages of 500 (`_semantic_snapshot_in_pages`, keyset
-`get_all_semantic(limit=500, after_key=...)` from a `""` cursor, on the key index,
-the store lock released between pages), rendered as the JSON array the model updates
+`get_all_semantic(limit=500, after_key=..., consolidation_columns=True)` from a `""`
+cursor, on the key index, the store lock released between pages; each row carries
+only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector),
+rendered as the JSON array the model updates
 against, and the rendering is held under
 `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION = 65_536` characters
 (`_bounded_semantic_table`). A table that fits renders byte-identical to the
@@ -1018,8 +1020,8 @@ update or delete only keys it can see. The cap bounds the prompt copy only:
 every active key stays in the `snapshot` the writers read for a correction's
 check and the V1 retirement, reduced once the block is built to each row's
 `value_json`, `updated_at` and (on the private path) `record_revision` as read
-before the model call; the full rows, their stored vectors and the entry list
-the block was cut from are released before the turn starts. The keys the
+before the model call; the page rows and the entry list the block was cut
+from are released before the turn starts. The keys the
 bounded copy showed travel with the model's answer as `visible_keys`: a
 `delete` of a key the model never saw is
 withheld (logged once per key) on both write paths, the V1 writer and the
