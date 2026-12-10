@@ -6806,21 +6806,20 @@ kept, a file stays a file and a symlink a symlink, every overlay name must
 replace something). The x64 overlay's sha256 flag is `--onnx-overlay-sha256`,
 the arm64 one's `--onnx-overlay-linux-arm64-sha256`. An overlaid tarball is then
 no longer the same tar bytes as the build's; every other platform still is.
-The KAS Publish workflow (`.github/workflows/kas-publish.yml`, schedule and
-manual only) publishes a new engine release without a person
-(`packaging/kas-al2/README.md`, "Automated publish"), with three scripts:
-`scripts/kas_bundle_build.py` packages the engine tarballs itself from the
-published `@kiro/agent` npm package (an npm install per platform, kept to the
-server and the dependency closure of its `acp-server.externals.json`, only the
-platform's natives, refused when a Kiro-owned package ships a sourcemap or raw
-source or the server is not minified, staged only outside the checkout);
+Packaging a new engine release and uploading it happen outside this repository
+(the engine's registry is not reachable from GitHub); the publisher uses these
+scripts, and an agent proposes the pin with `scripts/kas_pin_bump.py`; no
+scheduled workflow publishes or bumps KAS (`packaging/kas-al2/README.md`,
+"New engine releases"):
 `scripts/kas_al2_reuse.py` reads the AL2 Node tarballs and onnxruntime overlays
 back out of the AL2 release the pin names (every byte checked against that
 manifest, whose digest is the pin's, and the overlay's file names taken from its
 `provenance.json`), and exits 3 instead when the new release changes the Node or
 the `onnxruntime-node` version, which needs a rebuild; `scripts/kas_pin_bump.py`
 reads both new releases back from the CDN, requires every listed file to serve
-its sha256, rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
+its sha256 (with `--find-newest` it first finds the newest release past the pin
+whose normal and AL2 manifests are both served, by probing the unlistable CDN),
+rewrites only `KAS_PIN_VERSION`, `KAS_PIN_MANIFEST_SHA256`, the
 `-al2[.<n>]` suffix of `KAS_PIN_AL2_VERSION` and `KAS_PIN_AL2_MANIFEST_SHA256`,
 and with `--open-pr` pushes `chore/kas-pin-<al2-version>` and opens the pull request
 a person merges; where the workflow token may not open one, it comments once per
