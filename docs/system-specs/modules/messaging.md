@@ -2339,6 +2339,10 @@ join. `_handle_compact` keeps its key in `_compacting` from `try_acquire` until 
 automatic compaction; while either holds the key, a message takes the queue path and
 is answered once the compaction gives the session back.
 
+Teams applies the same rule with its own `_compacting`, which holds the key for as
+long as `_handle_compact` holds the session and while the hard-threshold compaction in
+`_maybe_notice` runs.
+
 Discord applies the same rule with `_turn_channels`, the channel and provider a
 turn records once it holds the session (in its `prepare` hook) and only that turn
 removes. It is not the published renderer: that is built before the acquire, so a
