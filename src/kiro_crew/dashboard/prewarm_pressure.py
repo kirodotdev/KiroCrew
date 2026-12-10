@@ -94,12 +94,12 @@ def wire_prewarm_pressure(state: "DashboardState") -> None:
     def _on_sample(status: "ResourceStatus") -> "asyncio.Task[None] | None":
         """Start a trim when more pre-warms are live than the posture admits; return it."""
         hold.note_posture(status.decision_posture)
-        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat_runner import prewarms_beyond, shutdown_event
 
-        if running or chat_runner.shutdown_event.is_set():
+        if running or shutdown_event.is_set():
             return None  # one trim at a time; none while the gateway stops
         allowance = resource_status.prewarm_allowance_for_posture(status.decision_posture)
-        if not chat_runner.prewarms_beyond(allowance):
+        if not prewarms_beyond(allowance):
             return None
         task = asyncio.get_running_loop().create_task(_trim(sessions, allowance, hold))
         running.add(task)
@@ -110,10 +110,10 @@ def wire_prewarm_pressure(state: "DashboardState") -> None:
 
 
 async def _trim(sessions: Any, allowance: int, hold: PrewarmHold) -> None:
-    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_runner import trim_prefetches_for_pressure
 
     try:
-        ended = await chat_runner.trim_prefetches_for_pressure(sessions, allowance)
+        ended = await trim_prefetches_for_pressure(sessions, allowance)
     except asyncio.CancelledError:
         raise
     except Exception:
