@@ -1779,6 +1779,12 @@ async def _serve_package(
         # rather than re-implemented: this is the one place a package's values are
         # produced, so a value that did not cross it cannot reach a browser.
         redact=page_safe_for(state, slot),
+        # The crewmate's own panel record, as `read_fields` picks it for the turn block,
+        # so a `panel` field resolves on the tab too. A teammate's one-shot read keeps
+        # the empty record it always had.
+        read_panel=(
+            None if teammate else member_dashboard_fields.owned_panel_reader(slot, slug, member)
+        ),
     )
     if teammate:
         # Disarmed in the same worker call that armed it, so neither a raise inside
