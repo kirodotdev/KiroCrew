@@ -215,6 +215,9 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       const steerAuthor = messageAuthor(steerMeta && typeof steerMeta === 'object' ? (steerMeta as Record<string, unknown>) : undefined)
       dispatch(appendSlotMessage({
         slot: (data as { slot?: string }).slot || store.getState().chat.activeSlot || '',
+        // The gateway held its segment cut inside an open widget, fence or
+        // options marker: the streaming message stays live above the row.
+        ...((data as { held?: unknown }).held === true ? { held: true } : {}),
         message: { role: 'user', content: (data as { content?: string }).content || '', cls: 'msg msg-u', meta: { steer: true, ...(typeof steerSid === 'string' && steerSid ? { sendId: steerSid } : {}), ...(typeof steerState === 'string' && steerState ? { steerState } : {}), ...(typeof steerMid === 'string' && steerMid ? { mid: steerMid } : {}), ...(steerRetract ? { steerRetract: true } : {}), ...(Array.isArray(steerFiles) ? { files: steerFiles } : {}), ...(Array.isArray(steerDirs) ? { dirs: steerDirs } : {}), ...(steerQuote ? { quote: steerQuote } : {}), ...(steerBanner ? { banner: steerBanner } : {}), ...(steerRelay ? { relay: steerRelay } : {}), ...(steerAuthor ? { author: steerAuthor } : {}) }, ts: (data as { ts?: string }).ts },
       }))
       // Steering is the other way to type into a busy session, so it

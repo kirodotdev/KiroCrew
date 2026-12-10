@@ -241,8 +241,10 @@ class TestApiChatSteer:
         slot._acp_client = client_mock
 
         roles_at_cut: list[str] = []
+        cut_kwargs: list[dict] = []
 
-        def _cut() -> None:
+        def _cut(**kwargs) -> None:
+            cut_kwargs.append(kwargs)
             # Snapshot the transcript at cut time, then flush like the real
             # closure does (persist the accumulated segment as assistant).
             roles_at_cut.extend(m["role"] for m in slot.messages)
@@ -259,6 +261,8 @@ class TestApiChatSteer:
 
         # Cut ran before the user append: no user message in the snapshot.
         assert "user" not in roles_at_cut
+        # Only the person's steer may hold the cut over an open construct.
+        assert cut_kwargs == [{"steer": True}]
         # Persisted order: pre-steer assistant ABOVE the steer user bubble.
         roles = [m["role"] for m in slot.messages]
         assert roles.index("assistant") < roles.index("user")
@@ -290,6 +294,29 @@ class TestApiChatSteer:
         assert any(m["role"] == "user" and m.get("meta", {}).get("steer") for m in slot.messages)
         events = [c.args[0] for c in state.broadcast_ws.call_args_list]
         assert "steer_push" in events
+        assert "held" not in self._steer_push_payload(state), "a failed cut held nothing"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", [True, False])
+    async def test_steer_push_tells_the_clients_whether_the_cut_is_held(
+        self, tmp_path, monkeypatch, _patch_sel, held
+    ):
+        """The clients keep the streaming message live above the steer only when the
+        gateway held its cut, so they never judge the construct from the text."""
+        state, slot = self._steer_capable_state(tmp_path, monkeypatch)
+        slot._steer_segment_cut = MagicMock(return_value=held)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat", json={"slot": "test", "message": "go left", "steer": True}
+            )
+            assert (await resp.json()).get("steered") is True
+
+        payload = self._steer_push_payload(state)
+        if held:
+            assert payload["held"] is True
+        else:
+            assert "held" not in payload
 
     @staticmethod
     def _steer_capable_state(tmp_path, monkeypatch):

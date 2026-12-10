@@ -1000,13 +1000,20 @@ describe('appendSlotMessage steer reconcile', () => {
 describe('finalize-on-steer (stuck streaming marker fix)', () => {
   const initial = reducer(undefined, { type: '@@INIT' })
 
-  it('optimistic steer bubble freezes the live streaming message; next chunk opens a NEW one below', () => {
+  const steerEcho = (ts: string) => appendSlotMessage({ slot: 'A', message: { role: 'user', content: 'go left', cls: 'msg msg-u', ts, meta: { steer: true } } })
+
+  it('steer echo freezes the streaming message above the optimistic bubble; next chunk opens a NEW one below', () => {
     // Repro of the bug: mid-text-stream steer. Without the freeze, the chunk
     // reducer (backwards scan for role==='streaming') kept streaming the rest
-    // of the segment into the message ABOVE the bubble.
+    // of the segment into the message ABOVE the bubble. The freeze waits for
+    // the echo, which follows the gateway's cut.
     let state = { ...initial, activeSlot: 'A' }
-    state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: 'pre-steer text' }))
+    state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: 'pre-steer' }))
     state = reducer(state, appendMessage({ role: 'user', content: 'go left', cls: 'msg msg-u', ts: 't1', meta: { steer: true, optimistic: true } }))
+    // Text the gateway sent before it cut still belongs above the bubble.
+    state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: ' text' }))
+    expect(state.messages.map(m => m.role)).toEqual(['streaming', 'user'])
+    state = reducer(state, steerEcho('t2'))
     // Pre-steer text is frozen as assistant ABOVE the bubble.
     expect(state.messages.map(m => m.role)).toEqual(['assistant', 'user'])
     expect(state.messages[0].content).toBe('pre-steer text')
@@ -1021,6 +1028,7 @@ describe('finalize-on-steer (stuck streaming marker fix)', () => {
     let state = { ...initial, activeSlot: 'A' }
     state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: '…' }))
     state = reducer(state, appendMessage({ role: 'user', content: 'go left', cls: 'msg msg-u', ts: 't1', meta: { steer: true, optimistic: true } }))
+    state = reducer(state, steerEcho('t2'))
     expect(state.messages.map(m => m.role)).toEqual(['user'])
   })
 
@@ -1042,15 +1050,16 @@ describe('finalize-on-steer (stuck streaming marker fix)', () => {
     expect(state.slotMessages['B'].map(m => m.role)).toEqual(['assistant', 'user'])
   })
 
-  it('echo reconcile does NOT freeze a live post-steer streaming message', () => {
-    // Freeze happened at optimistic-push time; by the time the echo arrives a
-    // NEW post-steer streaming message can be live below the bubble. The
-    // reconcile path must leave it streaming.
+  it('echo reconcile does NOT freeze a live streaming message below the bubble', () => {
+    // A segment cut between the bubble and its echo (a tool call) already
+    // froze the text above, so a NEW streaming message can be live below the
+    // bubble when the echo arrives. The reconcile path must leave it streaming.
     let state = { ...initial, activeSlot: 'A' }
     state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: 'pre' }))
     state = reducer(state, appendMessage({ role: 'user', content: 'go left', cls: 'msg msg-u', ts: 't1', meta: { steer: true, optimistic: true } }))
+    state = reducer(state, sseChatMessage({ slot: 'A', role: '_segment' }))
     state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: 'post' }))
-    state = reducer(state, appendSlotMessage({ slot: 'A', message: { role: 'user', content: 'go left', cls: 'msg msg-u', ts: 't2', meta: { steer: true } } }))
+    state = reducer(state, steerEcho('t2'))
     expect(state.messages.map(m => m.role)).toEqual(['assistant', 'user', 'streaming'])
     expect(state.messages[1].ts).toBe('t2')
     expect(state.messages[2].content).toBe('post')

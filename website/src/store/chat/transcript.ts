@@ -609,6 +609,21 @@ export const finalizeTrailingStreaming = (msgs: ChatMessage[]) => {
   }
 }
 
+/** At the steer echo that reconciles this tab's optimistic `bubble`: freeze
+ *  the streaming message above it, where the gateway cut the segment. The
+ *  caller skips this when the echo says the cut is held: the message then
+ *  stays live, and the chunk reducer, which appends to the last `streaming`
+ *  row, keeps growing it until the `chat_segment` that pays the cut. A
+ *  streaming message below the bubble is a newer segment and stays live. */
+export const finalizeStreamingAboveSteer = (msgs: ChatMessage[], bubble: ChatMessage) => {
+  for (let i = msgs.indexOf(bubble) - 1; i >= 0; i--) {
+    if (msgs[i].role === 'streaming') {
+      finalizeStreamingAt(msgs, i)
+      return
+    }
+  }
+}
+
 /** Finalize every live segment in a copied stale history page. A stop card can
  * split one reply into multiple folded streaming rows, and none may remain as
  * an append target for a successor turn. */

@@ -291,9 +291,9 @@ export function useBusyTurnControls({
     // whichever path the server took (#6075).
     const steerSendId = mintSendId()
     // Drain the per-frame chunk buffer first: a pre-steer chunk still pending
-    // in useWebSocket's buffer means appendMessage's finalize-on-steer finds
-    // no streaming row to freeze, so that text would flush BELOW this card
-    // and post-steer chunks would append to it (see lib/pendingChunkDrain.ts).
+    // in useWebSocket's buffer has no streaming row yet, so that text would
+    // flush BELOW this card, out of reach of the echo's finalize-on-steer, and
+    // post-steer chunks would append to it (see lib/pendingChunkDrain.ts).
     drainPendingChunks()
     dispatch(appendMessage({ role: 'user', content: llmTxt, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { steer: true, optimistic: true, sendId: steerSendId, ...(steerFiles ? { files: steerFiles } : {}), ...(steerQuote ? { quote: steerQuote } : {}) } }))
     announceSent?.(llmTxt)

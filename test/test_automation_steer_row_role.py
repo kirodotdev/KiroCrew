@@ -75,6 +75,25 @@ class TestSteeredRow:
         assert slot._steer_automation == {WAKE: NUDGE}
 
     @pytest.mark.asyncio
+    async def test_an_automation_steer_cuts_at_once_inside_an_open_construct(
+        self, tmp_path, monkeypatch
+    ):
+        """Its row reaches the clients with an unconditional ``chat_segment``, which
+        freezes the streaming text there, so the gateway must not hold the cut."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = _running_slot(state)
+        slot._acp_client = _steer_client()
+        slot._steer_segment_cut = MagicMock(return_value=False)
+
+        await steer_into_running_turn(
+            state, slot, WAKE, user_origin=False, admission={}, nudge_meta=NUDGE
+        )
+
+        slot._steer_segment_cut.assert_called_once_with(steer=False)
+
+    @pytest.mark.asyncio
     async def test_other_tabs_get_the_row_while_a_stream_reader_holds_the_turn(
         self, tmp_path, monkeypatch
     ):

@@ -1121,10 +1121,15 @@ async def steer_into_running_turn(
     # …] — the order the client rendered live. Without this the whole segment
     # lands BELOW the steer bubble at end-of-turn and the refresh visibly
     # reorders the reply. Best-effort: a cut failure must never lose the steer.
+    # Only a steer that goes out on `steer_push` may hold its cut inside an open
+    # construct: that frame carries the hold to the clients. The nudge row below
+    # is told to the clients with an unconditional `chat_segment`, so it cuts at
+    # once.
     cut = getattr(slot, "_steer_segment_cut", None)
+    cut_held = False
     if cut is not None:
         try:
-            cut()
+            cut_held = cut(steer=nudge_meta is None) is True
         except Exception:
             logger.warning("steer segment cut failed for slot %s", slot.key, exc_info=True)
 
@@ -1290,6 +1295,12 @@ async def steer_into_running_turn(
     }
     if _retractable:
         push_payload[STEER_RETRACTABLE_META] = True
+    if cut_held:
+        # The gateway held its cut inside an open construct, so every tab keeps
+        # its streaming message live above this row until the `chat_segment`
+        # that pays the cut. The clients read the hold from here rather than
+        # judging the text themselves, so the two sides cannot disagree.
+        push_payload["held"] = True
     # The row's own id, so the client stores it and the later state patch -- which
     # is keyed on `mid` -- can find this row. Without it the client row has no
     # `mid`, the mid-keyed patch matches nothing, and the promotion is a silent

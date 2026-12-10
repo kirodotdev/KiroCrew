@@ -157,6 +157,8 @@ describe('useWebSocket: steer with a chunk still pending in the frame buffer (#9
       drainPendingChunks()
       globalStore.dispatch(appendMessage({ role: 'user', content: 'steer message', cls: 'msg msg-u', ts: 't1', meta: { steer: true, optimistic: true, sendId: 'sid-1' } }))
     })
+    // The gateway's echo of that steer is what freezes the text above it.
+    act(() => { ws.simulateMessage({ type: 'steer_push', data: { slot: 'slot-1', content: 'steer message', sendId: 'sid-1' } }) })
 
     act(() => { ws.simulateMessage(chunk('slot-1', 'post-steer text')) })
     runFrames()
