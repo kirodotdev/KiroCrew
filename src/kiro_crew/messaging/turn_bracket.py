@@ -85,7 +85,10 @@ def rearm_first_turn(
 
 
 def stop_reason_landed(stop_reason: str | None) -> bool:
-    """Whether the turn that ended with *stop_reason* landed, for re-injection.
+    """Whether the turn that ended with *stop_reason* succeeded, for the landed settles.
+
+    The re-injection re-arm reads :func:`reinjection_landed` instead, which also
+    keeps a capped turn.
 
     ``None`` means no completion was observed at all -- the stream exhausted or
     was cut without an ``EVENT_COMPLETE`` -- and that is never landed: nothing
@@ -121,6 +124,29 @@ def driver_turn_landed(driver: Any) -> bool:
     return stop_reason_landed(getattr(driver, "last_stop_reason", "") or "")
 
 
+def reinjection_landed(stop_reason: str | None) -> bool:
+    """Whether the copy of the re-injected context a turn carried is in the conversation.
+
+    The verdict :func:`rearm_reinjection` reads, and only it: the stop class is
+    ``kept``. That is :func:`stop_reason_landed`, plus a turn the backend cut at
+    its token or step cap (``max_tokens``, ``max_turn_requests``): its steps
+    already ran and the backend keeps it, so re-arming would send the whole block
+    a second time. The dashboard's re-arm reads it too. ``None`` (no completion)
+    and every other terminal still re-arm.
+    """
+    if stop_reason is None:
+        return False
+    return classify_stop_reason(stop_reason).kept
+
+
+def driver_reinjection_landed(driver: Any) -> bool:
+    """:func:`reinjection_landed` for a completed ``TurnDriver.run``, read as
+    :func:`driver_turn_landed` reads it."""
+    if not getattr(driver, "completion_observed", False):
+        return reinjection_landed(None)
+    return reinjection_landed(getattr(driver, "last_stop_reason", "") or "")
+
+
 def rearm_reinjection(
     sessions: Any,
     session_key: str,
@@ -150,9 +176,9 @@ def rearm_reinjection(
     keeps its guards: only the record that took it, never while a newer mark is
     armed.
 
-    ``landed`` means the turn was recorded a success; a cancelled turn is NOT
-    landed, since the backend drops it from its transcript. Call from the turn's
-    ``finally``. Never raises.
+    ``landed`` is :func:`reinjection_landed`'s verdict: the turn's copy is in the
+    conversation. A cancelled turn is NOT landed, since the backend drops it from
+    its transcript. Call from the turn's ``finally``. Never raises.
     """
     if consumed and landed and not compacted:
         # The copy this turn carried is in the conversation: the persisted mark
@@ -282,6 +308,9 @@ class TurnBracket:
       finished ``TurnDriver`` through :func:`driver_turn_landed`. Not called
       means not landed, which is the fail-safe reading for an exit by exception.
       A landed verdict is also noted on the session (:func:`note_turn_landed`).
+      The re-arm in :meth:`settle` reads the re-injection's own verdict from the
+      same evidence (:func:`reinjection_landed`), which also keeps a capped turn;
+      a ``bool`` sets both verdicts.
     * :meth:`compacted` -- record the latest attempt's ``TurnDriver``
       ``compaction_completed``; it is kept current, so reading it in ``finally``
       covers an exit by exception. Not called means no compaction.
@@ -302,6 +331,8 @@ class TurnBracket:
         self._fresh_latest = False
         self._claimed_provider: Any = None
         self._landed = False
+        #: The re-injection's own verdict (:func:`reinjection_landed`), for settle.
+        self._copy_landed = False
         self._compacted = False
         self._settled = False
         self._cancelled_from: Any = None
@@ -381,11 +412,13 @@ class TurnBracket:
 
     def landed(self, evidence: Any) -> bool:
         if isinstance(evidence, bool):
-            self._landed = evidence
+            self._landed = self._copy_landed = evidence
         elif evidence is None or isinstance(evidence, str):
             self._landed = stop_reason_landed(evidence)
+            self._copy_landed = reinjection_landed(evidence)
         else:
             self._landed = driver_turn_landed(evidence)
+            self._copy_landed = driver_reinjection_landed(evidence)
         if self._landed:
             note_turn_landed(self._sessions, self._session_key)
         return self._landed
@@ -408,7 +441,7 @@ class TurnBracket:
             self._sessions,
             self._session_key,
             consumed=self._consumed or self._resume_owed or fresh_owed,
-            landed=self._landed
+            landed=self._copy_landed
             and (self._resume_latest or self._fresh_latest or not self._resume_owed),
             compacted=self._compacted,
         )

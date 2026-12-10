@@ -701,8 +701,21 @@ re-adds, once:
     sub-agent run or a session opened with `session_create` is still told what its
     parent withheld. Nothing when nothing was withheld.
 
-If that turn does not land (cancelled, refused, errored), `rearm_reinjection` puts
-the flag back, so the context is never lost to a failed turn. A minimal-context turn
+If that turn does not land (cancelled, stalled, refused, errored, no completion),
+`rearm_reinjection` puts the flag back, so the context is never lost to a failed
+turn. A turn the backend cut at its token or step cap (`max_tokens`,
+`max_turn_requests`) did land: the backend keeps it, so the channel, cron and
+heartbeat loops pass `reinjection_landed` (or `driver_reinjection_landed`) to the
+re-arm, and no second copy goes out. The dashboard re-arms on the same verdict
+(`prompt_assembly._copy_landed`): a turn it counts as landed (`_turn_lands`) keeps
+the copy owed unless its completion arrived with a kept stop; an empty-response
+give-up counts against it only when it left the prompt unanswered (no tool, thought
+or shown text), and a turn whose next session will not hold its prompt (a discarded
+conversation, a reset before a real `end_turn`) keeps it owed. The
+task runner keeps its success verdict: a capped turn ends its step as failed,
+with no further attempt on that session. That verdict is the
+re-arm's only; `stop_reason_landed` still gates `note_turn_landed` and the other
+settles. A minimal-context turn
 gets back only the agent contract and the reply-style preferences; the critical
 rules, the scope notice, memory index, skills index, lessons, steering resources, folder steering,
 member section and work ledger stay withheld

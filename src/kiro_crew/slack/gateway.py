@@ -363,6 +363,7 @@ from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     open_turn_crew_log,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     stop_reason_landed,
 )

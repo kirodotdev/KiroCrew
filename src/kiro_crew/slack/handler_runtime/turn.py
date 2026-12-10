@@ -111,6 +111,7 @@ if TYPE_CHECKING:
         record_interaction_event,
         redact,
         redact_local_paths,
+        reinjection_landed,
         resolve_channel_crew,
         rollback_skill_bodies,
         run_in_embed_pool,
@@ -555,6 +556,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     # whether the backend reported that it compacted the session.
     _needs_reinjection = False
     _turn_landed = False
+    # Whether the context this turn carried is in the conversation, which a
+    # capped turn also counts as (``reinjection_landed``); the re-arm reads it.
+    _reinjection_landed = False
     # Whether this turn took the session's soft-cancel flag, and the session it
     # took it from, to give it back if the turn's prompt never goes out.
     _took_cancel_flag = False
@@ -1170,6 +1174,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _turn_landed = stop_reason_landed(
                 (_stop_reason or "") if _completion_observed else None
             )
+            _reinjection_landed = reinjection_landed(
+                (_stop_reason or "") if _completion_observed else None
+            )
             if _turn_landed:
                 note_turn_landed(sessions, session_key)
 
@@ -1470,7 +1477,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=_turn_compacted,
         )
         # The replies watermark moves only past a turn that landed after a good

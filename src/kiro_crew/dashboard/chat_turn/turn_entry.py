@@ -1039,7 +1039,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _needs_reinjection = False
     turn._needs_reinjection = _needs_reinjection
     # Set ONLY where the turn is recorded as successful. _turn_settle_debts restores
-    # the re-injection flag when this is still False, which covers every
+    # the re-injection flag when this is still False (and when the copy did not
+    # land on a landed turn, _copy_landed), which covers every
     # non-landing exit — the early `return`s (stale-recover, tool-stall, error
     # re-queue), every `except` arm, and a hard CancelledError — not just the
     # graceful-cancel and empty-re-queue paths that reach the success check.

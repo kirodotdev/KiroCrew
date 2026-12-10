@@ -46,6 +46,7 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    driver_reinjection_landed,
     driver_turn_landed,
     rearm_reinjection,
     rollback_skill_bodies,
@@ -713,9 +714,12 @@ async def handle_message_transport(
     # Whether a re-projection left this turn holding the replay gap.
     _reprojected = False
     # Post-compaction re-injection bookkeeping for the finally: whether this
-    # turn consumed the one-shot flag, and whether it landed (recorded success).
+    # turn consumed the one-shot flag, whether it landed (recorded success), and
+    # whether its context is in the conversation (``driver_reinjection_landed``,
+    # which also keeps a capped turn); the re-arm reads the last.
     _needs_reinjection = False
     _turn_landed = False
+    _reinjection_landed = False
     # The settle call for the tab notices THIS turn's build read, settled in the finally.
     _tab_notices: list[Any] = []
     # The turn's driver, for the finally: it records whether the backend
@@ -1353,6 +1357,7 @@ async def handle_message_transport(
         # turn completed, so the finally must NOT restore the one-shot flag --
         # unless the user cancelled it, which discards that prompt.
         _turn_landed = driver_turn_landed(driver)
+        _reinjection_landed = driver_reinjection_landed(driver)
         if _turn_landed:
             note_turn_landed(sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone: a Stop
@@ -1761,7 +1766,7 @@ async def handle_message_transport(
             sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=getattr(driver, "compaction_completed", False) is True,
         )
         # The replies watermark moves only past a turn that landed after a good
