@@ -30,6 +30,7 @@ from . import rm_floor as _rm
 from . import shell_normalizer as _shell
 from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
+from .shell_normalizer_wrappers import _cmd_line_args
 
 #: Programs that run another command from their arguments, as
 #: ``wrapper -> (options that take a value, positional words before the command)``:
@@ -296,24 +297,6 @@ def _program_args(tokens: "list[str]") -> "tuple[str, list[str]] | None":
     if i is None:
         return None
     return _shell._program_basename(tokens[i]), tokens[i + 1 :]
-
-
-def _cmd_line_args(args: "list[str]") -> "list[str] | None":
-    """The words after ``/c`` or ``/k`` in a ``cmd`` argv, past other ``/x`` switches.
-
-    cmd.exe also takes the switch glued to another switch or to the line (``/s/c``,
-    ``/c"dir"``); the rest of that word is then the first word of the line.
-    """
-    for i, arg in enumerate(args):
-        if not arg.startswith("/"):
-            return None
-        low = arg.lower()
-        for switch in ("/c", "/k"):
-            at = low.find(switch)
-            if at != -1:
-                tail = arg[at + 2 :]
-                return ([tail] if tail else []) + args[i + 1 :]
-    return None
 
 
 def _win_program_index(tokens: "list[str]") -> "int | None":

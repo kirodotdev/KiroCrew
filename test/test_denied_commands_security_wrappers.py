@@ -79,6 +79,13 @@ def test_start_process_runs_its_program_with_the_argument_list(verb: str, rule: 
         f"Start-Process -FilePath {_CLI} -ArgumentList '{spaced}'",
         f"Start-Process -ArgumentList {comma_list} -FilePath {_CLI}",
         f"Start-Process -WindowStyle Hidden {_CLI} -Args {comma_list}",
+        f"Start-Process -FilePath {_CLI} -WorkingDirectory . -ArgumentList '{spaced}'",
+        f"pwsh -c \"Start-Process -FilePath {_CLI} -WorkingDirectory . -ArgumentList '{spaced}'\"",
+        f"Start-Process {_CLI} -Verb RunAs -ArgumentList '{spaced}'",
+        f"Start-Process -Wait -PassThru {_CLI} -ArgumentList '{spaced}'",
+        f"Start-Process -Confirm -Verbose {_CLI} -ArgumentList '{spaced}'",
+        f"Start-Process {_CLI} -Wait -PassThru -ArgumentList '{spaced}'",
+        f"Start-Process {_CLI} -RedirectStandardOutput:out.txt -ArgumentList '{spaced}'",
         f"saps {_CLI} {comma_list}",
         f"Start-Process -FilePath:{_CLI} -ArgumentList {comma_list}",
         f"Start-Process {_CLI} -ArgumentList:{','.join(words)}",
@@ -124,6 +131,63 @@ def test_payloads_are_the_words_each_wrapper_runs() -> None:
     assert wrapper_payloads(["start-process", "p", "-argumentlist", "x,y"]) == ["p x y"]
 
 
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "-WorkingDirectory",
+        "-Work",
+        "-Verb",
+        "-WindowStyle",
+        "-Credential",
+        "-RedirectStandardInput",
+        "-RedirectStandardOutput",
+        "-RedirectStandardError",
+        "-Environment",
+        "-UnknownLauncherParameter",
+    ],
+)
+@pytest.mark.parametrize("colon", [False, True])
+@pytest.mark.parametrize("before_program", [False, True])
+def test_start_process_discards_launcher_values(
+    parameter: str, colon: bool, before_program: bool
+) -> None:
+    launcher = [f"{parameter}:value"] if colon else [parameter, "value"]
+    program = ["-FilePath", "p"]
+    words = launcher + program if before_program else program + launcher
+    assert wrapper_payloads(["start-process", *words, "-ArgumentList", "x,y"]) == ["p x y"]
+
+
+@pytest.mark.parametrize(
+    "switch",
+    ["-NoNewWindow", "-PassThru", "-Wait", "-UseNewEnvironment", "-LoadUserProfile", "-Lup", "-Wa"],
+)
+@pytest.mark.parametrize("colon", [False, True])
+def test_start_process_switches_do_not_consume_positional_words(switch: str, colon: bool) -> None:
+    option = f"{switch}:$false" if colon else switch
+    assert wrapper_payloads(["start-process", option, "p", option, "x,y"]) == ["p x y"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["-FilePath:p", "-ArgumentList:x,y"],
+        ["-File", "p", "-Arg", "x,y"],
+        ["-p", "p", "-args", "x,y"],
+        ["p", "x,y"],
+        ["-WorkingDirectory:", "p", "x,y"],
+        ["-filepath", "start-process", "p", "x,y"],
+        ["p", "-argumentlist", "start-process,x,y"],
+        ["p", "-argumentlist", "Start-Process.exe,saps.cmd,start.bat,x,y"],
+    ],
+)
+def test_start_process_keeps_child_words_without_launchers(words: "list[str]") -> None:
+    assert wrapper_payloads(["start-process", *words]) == ["p x y"]
+
+
+def test_start_process_launcher_value_ends_its_own_command() -> None:
+    assert wrapper_payloads(["start-process", "p", "-verb", "runas;", "saps", "q"]) == ["p", "q"]
+
+
 def test_a_joined_frame_does_not_join_again() -> None:
     # The walk marks a joined payload so its own frame reads no join: see eval's join.
     joined: "set[str]" = set()
@@ -135,6 +199,23 @@ def test_a_joined_frame_does_not_join_again() -> None:
     assert wrapper_payloads(["start-process", "start-process", "p"]) == ["p"]
     assert wrapper_payloads(["saps", "a;", "saps", "b"]) == ["a", "b"]
     assert wrapper_payloads(["start-process", "-filepath:p", "-argumentlist:x,y"]) == ["p x y"]
+
+
+def test_cmd_switches_glued_together_still_name_the_line() -> None:
+    # cmd.exe reads ``/s/c"x"`` as ``/s /c "x"``; one parser reads cmd's switches.
+    assert _rule_of(f'cmd /s/c"{_CLI} restart"') == "self-protection-restart"
+    assert _rule_of(f'cmd /d/q/c "{_CLI} restart"') == "self-protection-restart"
+    assert wrapper_payloads(["cmd", "/s/ca", "b"]) == ["a", "a b"]
+
+
+def test_the_join_ends_with_the_command_that_owns_it() -> None:
+    # The words after ``&&`` / ``;`` / ``|`` are the next command, not cmd's line.
+    assert is_denied(f'cmd /c "npm run build" && git commit -m "fix {_CLI} restart loop"') is None
+    assert wrapper_payloads(["cmd", "/c", "a", "b;", "c", "d"]) == ["a", "a b"]
+    assert wrapper_payloads(["cmd", "/c", "a", ";", "c"]) == ["a"]
+    assert wrapper_payloads(["pwsh", "-c", "a", "b", "|", "c"]) == ["a", "a b"]
+    # The next command is still read on its own.
+    assert _rule_of(f"cmd /c dir; {_CLI} restart") == "self-protection-restart"
 
 
 def test_a_grep_count_flag_is_not_a_wrapper_flag() -> None:

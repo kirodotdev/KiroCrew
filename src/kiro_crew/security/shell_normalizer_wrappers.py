@@ -34,6 +34,25 @@ _WRAPPER_PROGRAMS = _CMD_PROGRAMS | _POWERSHELL_PROGRAMS | _SCRIPT_PROGRAMS
 # Start-Process parameters that name the program and its arguments.
 _FILE_PATH_PARAMS = ("filepath", "path", "pspath")
 _ARGUMENT_LIST_PARAMS = ("argumentlist", "args")
+_START_PROCESS_WORDS = frozenset(
+    name + suffix for name in _START_PROCESS_PROGRAMS for suffix in ("", ".exe", ".cmd", ".bat")
+)
+# Its switches, the PowerShell common switches included; every other parameter takes a
+# value. PowerShell refuses an unknown or ambiguous name, so such a line runs nothing,
+# and a parameter's exact name wins over a longer one it begins (``-Verb``, ``-Verbose``).
+_START_PROCESS_VALUE_PARAMS = frozenset({"verb"})
+_START_PROCESS_SWITCH_PARAMS = (
+    "confirm",
+    "debug",
+    "verbose",
+    "whatif",
+    "nonewwindow",
+    "passthru",
+    "wait",
+    "usenewenvironment",
+    "loaduserprofile",
+    "lup",
+)
 
 
 def _ends_command(token: str) -> bool:
@@ -58,11 +77,23 @@ def _is_powershell_command_flag(token: str) -> bool:
     return name is not None and "command".startswith(name)
 
 
-def _cmd_command_payload(token: str) -> "str | None":
-    """``""`` for cmd's bare ``/c`` / ``/r`` / ``/k``, the glued text for ``/cX``, else ``None``."""
-    if len(token) < 2 or token[0] != "/" or token[1] not in "crk":
-        return None
-    return token[2:]
+def _cmd_line_args(args: "list[str]") -> "list[str] | None":
+    """The words after ``/c``, ``/r`` or ``/k`` in a ``cmd`` argv, past other ``/x`` switches.
+
+    cmd.exe also takes the switch glued to another switch or to the line (``/s/c``,
+    ``/c"dir"``); the rest of that word is then the first word of the line. The one
+    reader of cmd's switches: ``argv_rules`` and :func:`wrapper_payloads` both use it.
+    """
+    for i, arg in enumerate(args):
+        if not arg.startswith("/"):
+            return None
+        low = arg.lower()
+        for switch in ("/c", "/r", "/k"):
+            at = low.find(switch)
+            if at != -1:
+                tail = arg[at + 2 :]
+                return ([tail] if tail else []) + args[i + 1 :]
+    return None
 
 
 def _script_command_payload(token: str) -> "str | None":
@@ -95,10 +126,10 @@ def _start_process_payload(
 
     The named program first, then the other words in order, then the argument list, its
     commas read as word breaks. A parameter's value is the next word or the text after
-    its colon (``-FilePath:x``). Parameter names are dropped and an unnamed parameter's
-    value is kept as a word: the floors look for the program at any word of a command,
-    so a stray value in front of it costs nothing. A ``Start-Process`` word is dropped
-    too, so the payload holds no launcher of its own and its frame adds no reading.
+    its colon (``-FilePath:x``). Launcher-only parameters and their values are dropped;
+    switches take no next word. Positional words name the program then its arguments.
+    A ``Start-Process`` word is dropped too, so the payload holds no launcher of its own
+    and its frame adds no reading.
     """
     program: list[str] = []
     rest: list[str] = []
@@ -108,7 +139,7 @@ def _start_process_payload(
         token = tokens[i]
         last = _ends_command(token)
         word = token.rstrip(";&|") if last else token
-        name = _param_name(word) if word.startswith("-") else None
+        name = _param_name(word.lower()) if word.startswith("-") else None
         i += 1
         if name is not None:
             into = None
@@ -116,8 +147,13 @@ def _start_process_payload(
                 into = program
             elif any(full.startswith(name) for full in _ARGUMENT_LIST_PARAMS):
                 into = arguments
-            value = word.partition(":")[2]
-            if into is not None and not value and not last and i < len(tokens):
+            _, colon, value = word.partition(":")
+            switch = (
+                into is None
+                and name not in _START_PROCESS_VALUE_PARAMS
+                and any(full.startswith(name) for full in _START_PROCESS_SWITCH_PARAMS)
+            )
+            if not switch and not colon and not last and i < len(tokens):
                 last = _ends_command(tokens[i])
                 value = tokens[i].rstrip(";&|")
                 i += 1
@@ -127,7 +163,14 @@ def _start_process_payload(
             rest.append(word.replace(",", " "))
         if last:
             break
-    return " ".join(program + rest + arguments), i
+    return (
+        " ".join(
+            word
+            for word in " ".join(program + rest + arguments).split()
+            if program_basename(word).lower() not in _START_PROCESS_WORDS
+        ),
+        i,
+    )
 
 
 def wrapper_payloads(
@@ -159,7 +202,8 @@ def wrapper_payloads(
     for i, token in enumerate(tokens):
         if i < skip_to:
             continue
-        base = program_basename(token).removesuffix(".exe")
+        base = program_basename(token)
+        base = base[:-4] if base.endswith((".exe", ".cmd", ".bat")) else base
         if base in _START_PROCESS_PROGRAMS and not is_data_word(i):
             armed = None
             # Each launcher's own command, in any frame: its payload holds no launcher.
@@ -170,7 +214,8 @@ def wrapper_payloads(
             armed = base
             continue
         if armed in _CMD_PROGRAMS:
-            glued = _cmd_command_payload(token)
+            rest = _cmd_line_args([token])
+            glued = None if rest is None else "".join(rest)
         elif armed in _POWERSHELL_PROGRAMS:
             glued = "" if _is_powershell_command_flag(token) else None
         elif armed in _SCRIPT_PROGRAMS:
@@ -182,13 +227,22 @@ def wrapper_payloads(
                 payloads.append(glued)
             elif i + 1 < len(tokens):
                 payloads.append(tokens[i + 1])
-            # ``script`` runs one word; cmd and PowerShell run all the words that follow,
-            # joined once per frame and not in a joined frame, as ``eval``'s join is.
-            # A lone word after a bare flag is already its payload.
-            more = i + (1 if glued else 2) < len(tokens)
-            if armed not in _SCRIPT_PROGRAMS and allow_join and not joined and more:
-                joined = True
-                _add_joined(" ".join(([glued] if glued else []) + tokens[i + 1 :]))
+            # ``script`` runs one word; cmd and PowerShell run the words that follow up to
+            # the end of their command (``cmd /c x && git y`` runs ``x`` only), joined once
+            # per frame and not in a joined frame, as ``eval``'s join is. A lone word
+            # after a bare flag is already its payload.
+            if armed not in _SCRIPT_PROGRAMS and allow_join and not joined:
+                words = [glued] if glued else []
+                for word in tokens[i + 1 :]:
+                    last = _ends_command(word)
+                    word = word.rstrip(";&|") if last else word
+                    if word:
+                        words.append(word)
+                    if last:
+                        break
+                if len(words) > 1:
+                    joined = True
+                    _add_joined(" ".join(words))
             armed = None
         elif _ends_command(token):
             armed = None

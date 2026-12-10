@@ -118,16 +118,6 @@ def _emit_push_allow_event(command: str) -> None:
         )
 
 
-def _cmd_c_payload(tokens: "list[str]") -> "list[str]":
-    """The quoted line of ``cmd /c "<line>"`` (or ``/k``), read as a nested command."""
-    rules = _submodule("argv_rules")
-    found = rules._program_args(tokens)
-    if found is None or rules._strip_win_program_suffix(found[0]) != "cmd":
-        return []
-    rest = rules._cmd_line_args(found[1])
-    return rest if rest is not None and len(rest) == 1 and " " in rest[0].strip() else []
-
-
 # An escape INSIDE a word (cmd ``a^w^s``, PowerShell ``a`w`s``) that the shell drops.
 # Only between two ASCII alphanumerics, so a PowerShell line continuation, ``git^``,
 # ``$(...)`` and POSIX command substitution (`` `date` ``) are left alone.
@@ -332,7 +322,6 @@ def _deny_segment_views(segment: str, emit_self: bool = True) -> tuple[str, ...]
             )
             # A redirect before the ``-c`` operand hides the script from the payloads.
             payloads = [*payloads, *_submodule("shell_commands").redirect_hidden_payloads(source)]
-            payloads += _cmd_c_payload(tokens)
             programs = _shell_normalizer._argv_programs(tokens) if payloads else []
             # Both values below read ONLY ``tokens``, which is fixed for this
             # whole walk, so they are charged ONCE here instead of once per
