@@ -23,7 +23,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { resolveSettingElementStrict } from '../hooks/useSettingHighlight'
-import { atPage, findGuideAnchor, findOpenerLocation, findUiLocation, isPickedName, pickCandidate, pickItems, type GuideStepPlan, type GuideTarget } from './guideActions'
+import { atPage, onPageTab, findGuideAnchor, findOpenerLocation, findUiLocation, isPickedName, pickCandidate, pickItems, type GuideStepPlan, type GuideTarget } from './guideActions'
 import { predicateState, selectedAliases, selectedIdentity, selectedName, selectionState, unmetPredicates } from './guidePredicates'
 import { UI_OPENER_FACT_PREDICATES } from '../uiLocations/conditions'
 import { firstShown, isDisplayed, liveTarget, scopeOpen, soleShown, uiLocationCopies } from './liveRegistry'
@@ -231,7 +231,7 @@ export type GuideStepMissingDetail = 'ambiguous' | 'predicate_unmet' | 'gate_off
 export function factVerdict(step: GuideStepPlan): 'done' | 'blocked' | 'waiting' | 'point' | null {
   const c = step.complete
   if (c.kind === 'arrive') {
-    return atPage(c.route, window.location) ? 'done' : null
+    return (c.tab !== undefined ? onPageTab(c.route, c.tab) : atPage(c.route, window.location)) ? 'done' : null
   }
   if (c.kind === 'gate') {
     const s = predicateState(c.gate)
@@ -336,7 +336,7 @@ export function clippedSideways(el: Element): boolean {
  */
 export function offStepRoute(step: GuideStepPlan): boolean {
   const c = step.complete
-  return c.kind === 'ack' && c.at !== undefined && !atPage(c.at, window.location)
+  return c.kind === 'ack' && c.at !== undefined && !(c.tab !== undefined ? onPageTab(c.at, c.tab) : atPage(c.at, window.location))
 }
 
 /** Rendered and painted: connected, non-empty box, not hidden or inert. */
