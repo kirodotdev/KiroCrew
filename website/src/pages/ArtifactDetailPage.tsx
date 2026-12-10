@@ -41,6 +41,7 @@ import {
 } from './useArtifactDetailPageComments'
 import { pickBoundSlot, useArtifactDetailPageCompanion } from './useArtifactDetailPageCompanion'
 import { useArtifactDetailPageMenu, ArtifactDetailPageHeader } from './ArtifactDetailPageHeader'
+import { useUploadToDrive } from '../components/library/UploadToDrive'
 import { ArtifactDetailPageBody } from './ArtifactDetailPageBody'
 import { lazyRetry } from '../components/lazyRetry'
 import { artifactCompanionContextPrompt } from '../components/artifactCompanionContext.prompt'
@@ -346,6 +347,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
   useEffect(() => { if (editing || !isCurrent) clearSelectionState() }, [editing, isCurrent, clearSelectionState])
   const threadsRead = useArtifactDetailPageThreads({ durableComments, stateRead, documentRead, composerRead })
   const menuRead = useArtifactDetailPageMenu({ stateRead, documentRead, composerRead, companionRead })
+  const drive = useUploadToDrive(artifact)
   if (detailQuery.isLoading || (!isCurrent && versionQuery.isLoading))
     return <>{confirmDialog}<div className="p-6 text-muted">{i18nT('pages.artifactDetailPage.loading')}</div></>
   // A failed historical-snapshot fetch used to fall through to "Not found"
@@ -404,7 +406,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
         artifact={artifact} displayCommentCount={displayCommentCount} panel={panel}
         toggleSidebar={toggleSidebar} handleRevert={handleRevert} openCompanionChat={openCompanionChat}
         popout={popout} stateRead={stateRead} documentRead={documentRead} editorRead={editorRead}
-        composerRead={composerRead} menuRead={menuRead}
+        composerRead={composerRead} menuRead={menuRead} drive={drive}
       />
 
       <ArtifactDetailPageBody

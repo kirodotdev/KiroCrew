@@ -32,7 +32,7 @@ import { api } from '../api/client'
 import { artifactDocxUrl } from '../api/client/artifacts'
 import { downloadBlob, downloadUrl, isAndroidWebView } from '../utils/download'
 import { ArtifactPopoutMenuItems } from '../components/ArtifactPopoutMenuItems'
-import { UploadTargetsError, UploadToDriveError, UploadToDriveMenuItems, useUploadToDrive } from '../components/library/UploadToDrive'
+import { UploadTargetsError, UploadToDriveError, UploadToDriveMenuItems, type UploadToDrive } from '../components/library/UploadToDrive'
 import { USER_SELECTABLE_KINDS } from '../lib/artifactKinds'
 import { COMPARE_NONE, compareChoices, isComparableKind, stateLabel } from '../lib/artifactCompare'
 import type { Artifact } from '../types'
@@ -270,7 +270,7 @@ export type ArtifactDetailPageMenuRead = ReturnType<typeof useArtifactDetailPage
 /** The sticky header: title, chips, version picker, row actions and the More menu. */
 export function ArtifactDetailPageHeader({
   stateRead, documentRead, editorRead, composerRead, menuRead, artifact, displayCommentCount, panel,
-  toggleSidebar, handleRevert, openCompanionChat, popout,
+  toggleSidebar, handleRevert, openCompanionChat, popout, drive,
 }: {
   stateRead: ArtifactDetailPageStateRead
   documentRead: ArtifactDetailPageDocumentRead
@@ -284,6 +284,8 @@ export function ArtifactDetailPageHeader({
   handleRevert: () => Promise<void>
   openCompanionChat: (opts?: { address?: boolean }) => Promise<void>
   popout: boolean
+  /** The one-click upload, from the page's own `useUploadToDrive`. */
+  drive: UploadToDrive | null
 }) {
   const {
     slug, navigate, confirm, renaming, nameDraft, setNameDraft, selectedVersion,
@@ -316,7 +318,6 @@ export function ArtifactDetailPageHeader({
   // while editing (the buffer is not a saved state) and for kinds with no text.
   const compareKeys = !editing && isComparableKind(artifact.kind) ? compareChoices(selectedVersion, versions) : []
   const compareValue = compareKeys.includes(compareWith) ? compareWith : COMPARE_NONE
-  const drive = useUploadToDrive(artifact)
   const driveName = drive?.target.display_name ?? ''
   return (
     <div className="sticky top-0 z-10 bg-bg border-b border-border">

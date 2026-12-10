@@ -26,11 +26,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import type { Artifact, PublishProviderDescriptor } from '../../types'
 
 /** The destination a one-click upload of `kind` goes to, or null when there is none. */
-export function useUploadTarget(kind: string): PublishProviderDescriptor | null {
+export function useUploadTarget(kind: string | undefined): PublishProviderDescriptor | null {
   const { data } = useQuery({
     queryKey: ['publish-providers', kind],
-    queryFn: () => api.getArtifactPublishProviders(kind),
+    queryFn: () => api.getArtifactPublishProviders(kind as string),
     staleTime: 300_000,
+    enabled: !!kind,
   })
   const name = data?.default_provider
   if (!name) return null
@@ -52,17 +53,20 @@ export interface UploadToDrive {
   error: string | null
 }
 
-/** Upload state for one artifact, or null when no one-click upload applies to it. */
-export function useUploadToDrive(a: Artifact): UploadToDrive | null {
+/** Upload state for one artifact, or null when no one-click upload applies to
+ *  it. Takes the artifact before it has loaded, so a page's own hook can call
+ *  it ahead of its early returns. */
+export function useUploadToDrive(artifact: Artifact | undefined): UploadToDrive | null {
   const qc = useQueryClient()
-  const target = useUploadTarget(a.kind)
-  const pub = a.publication
+  const target = useUploadTarget(artifact?.kind)
+  const pub = artifact?.publication
+  const slug = artifact?.slug ?? ''
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!target) throw new Error('no upload destination')
+      if (!target || !slug) throw new Error('no upload destination')
       const r = (pub
-        ? await api.overwriteRemote(a.slug)
-        : await api.publishArtifactToCoreProvider(a.slug, target.name, 'PRIVATE', [])) as Artifact & {
+        ? await api.overwriteRemote(slug)
+        : await api.publishArtifactToCoreProvider(slug, target.name, 'PRIVATE', [])) as Artifact & {
         error?: string
         overwrite_result?: { overwritten?: boolean; reason?: string }
       }
@@ -81,15 +85,15 @@ export function useUploadToDrive(a: Artifact): UploadToDrive | null {
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['artifacts'] })
-      void qc.invalidateQueries({ queryKey: ['artifact', a.slug] })
+      void qc.invalidateQueries({ queryKey: ['artifact', slug] })
       // The viewer's sync banner reads this, as after its own overwrite.
-      void qc.invalidateQueries({ queryKey: ['upstream-status', a.slug] })
+      void qc.invalidateQueries({ queryKey: ['upstream-status', slug] })
     },
   })
   // A viewer reused for another artifact must not show this one's outcome.
   const { reset } = mutation
-  useEffect(() => { reset() }, [a.slug, reset])
-  if (!target) return null
+  useEffect(() => { reset() }, [slug, reset])
+  if (!target || !slug) return null
   if (pub && (pub.expired || (pub.provider && pub.provider !== target.name))) return null
   const url = mutation.data?.publication?.view_url || pub?.view_url || ''
   return {

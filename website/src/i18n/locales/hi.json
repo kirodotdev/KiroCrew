@@ -9527,7 +9527,7 @@
       "uploading_to_provider": "{{provider}} पर अपलोड हो रहा है…",
       "upload_to_provider_failed_title": "{{provider}} पर अपलोड विफल रहा",
       "live_links_check_failed_detail": "यहाँ सार्वजनिक वेब कॉपी के लिंक गायब हो सकते हैं। Artifact Deploy पेज बताता है कि कौन-सी AWS profile पढ़ी नहीं जा सकी।",
-      "live_links_check_failed_prompt": "Artifacts पेज यह जाँच नहीं सका कि कौन-से artifact सार्वजनिक वेब पर हैं। साइट सूची ने बताया: {{reasons}}। कारण पता करो और मुझे बताओ कि इसे कैसे ठीक करें।",
+      "live_links_check_failed_prompt": "Artifacts पेज यह जाँच नहीं सका कि कौन-से artifact सार्वजनिक वेब पर हैं। साइट सूची ने बताया: {{reasons}}। कारण पता करो और मुझे बताओ कि इसे ठीक कैसे करना है।",
       "upload_destinations_check_failed": "अपलोड के गंतव्य रीफ़्रेश नहीं हो सके"
     },
     "capabilitiesPage": {
