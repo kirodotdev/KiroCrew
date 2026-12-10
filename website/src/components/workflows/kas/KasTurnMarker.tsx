@@ -10,7 +10,6 @@
 import { useState } from 'react'
 import { ChevronDown, PanelRightOpen, Workflow } from 'lucide-react'
 
-import type { ChatMessage } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import { IconButton } from '../../../components/ui'
@@ -24,6 +23,7 @@ import type { KasTurnMarker } from './kasTurnMarkers'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { setKasSelection } from './kasSelection'
 import { useKasStepStatus } from './useKasWorkflows'
+import type { KasEventMarker, KasEventNote, KasEventOutcome } from './kasChatParts'
 
 /** A marker that draws a line: every kind but an observe turn's. */
 export type KasDrawnTurnMarker = Exclude<KasTurnMarker, { kind: 'observe' }>
@@ -45,70 +45,6 @@ export function KasTurnMarkerRow({ marker }: { marker: KasDrawnTurnMarker }) {
       <span className="truncate min-w-0">{markerText(marker)}</span>
     </div>
   )
-}
-
-// ── Event marker rows (gap 10): the gateway appends ONE transcript row for a
-//    run end or a step note, as role 'notice' carrying meta.kas_event, and
-//    this renders it localized from the structured fields. ──
-
-type KasEventSeverity = 'info' | 'success' | 'warning' | 'error'
-
-export interface KasEventOutcome {
-  type: 'outcome'
-  name: string
-  status: 'completed' | 'failed' | 'aborted' | string
-  durationSecs: number | null
-  /** The run that ended, so the row can open it. */
-  workflowId: string | null
-}
-
-export interface KasEventNote {
-  type: 'note'
-  name: string
-  severity: KasEventSeverity
-  message: string
-  step: string | null
-  agent: string | null
-  /** The run and step the note came from, so its title can open that step. */
-  workflowId?: string | null
-  nodeId?: string | null
-}
-
-export type KasEventMarker = KasEventOutcome | KasEventNote
-
-function readStr(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value : null
-}
-
-/** Parse a `meta.kas_event` run-end / step-note marker, or null (gap 10). */
-export function parseKasEventMarker(message: Pick<ChatMessage, 'meta'>): KasEventMarker | null {
-  const event = message.meta?.kas_event
-  if (!event || typeof event !== 'object') return null
-  const e = event as Record<string, unknown>
-  const name = readStr(e.name) ?? readStr(e.workflowId) ?? 'workflow'
-  if (e.type === 'outcome') {
-    return {
-      type: 'outcome',
-      name,
-      status: readStr(e.status) ?? 'completed',
-      durationSecs: typeof e.durationSecs === 'number' && Number.isFinite(e.durationSecs) ? e.durationSecs : null,
-      workflowId: readStr(e.workflowId),
-    }
-  }
-  if (e.type === 'note') {
-    const sev = e.severity
-    return {
-      type: 'note',
-      name,
-      severity: sev === 'success' || sev === 'warning' || sev === 'error' ? sev : 'info',
-      message: readStr(e.message) ?? '',
-      step: readStr(e.step),
-      agent: readStr(e.agent),
-      workflowId: readStr(e.workflowId),
-      nodeId: readStr(e.nodeId),
-    }
-  }
-  return null
 }
 
 function outcomeText(marker: KasEventOutcome): string {

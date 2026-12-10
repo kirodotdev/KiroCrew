@@ -28,26 +28,26 @@ const chat = (markerAt: number) => [
 ]
 
 /** Draws `rows` and answers the time line shown above each row, or null. */
-function timeLines(rows: ChatMessage[], bot: boolean): (string | null)[] {
+async function timeLines(rows: ChatMessage[], bot: boolean): Promise<(string | null)[]> {
   const renderers = mergeRenderers(createTranscriptRenderers(bot ? { slot: 'member-scout', crewmate: { name: 'scout' }, crewmateTranscript: () => rows } : { slot: 's1' }))
   renderWithProviders(<>{rows.map((m, index) => {
     const ctx: MessageRenderContext = { index, messages: rows, running: false, key: `k${index}`, hideCardOwnedOAuth: false, autoDeniedIds: new Set<string>(), wrapper: (c: ReactNode) => c, row: (c: ReactNode) => c }
     return <div key={index} data-testid={`row-${index}`}>{resolveRenderer(m, renderers)?.render(m, ctx)}</div>
   })}</>)
-  expect(within(screen.getByTestId('row-2')).getByTestId('kas-turn-marker')).toBeInTheDocument()
+  expect(await within(screen.getByTestId('row-2')).findByTestId('kas-turn-marker')).toBeInTheDocument()
   return rows.map((_, i) => within(screen.getByTestId(`row-${i}`)).queryByTestId('crewmate-time-divider')?.textContent ?? null)
 }
 
 describe("a workflow marker row in a Bot's chat", () => {
-  it('shows the time above a marker 5 minutes or more after the last message, and none above the reply after it', () => {
-    expect(timeLines(chat(12), true)).toEqual([fmtMessageTime(at(0)), null, fmtMessageTime(at(12)), null])
+  it('shows the time above a marker 5 minutes or more after the last message, and none above the reply after it', async () => {
+    expect(await timeLines(chat(12), true)).toEqual([fmtMessageTime(at(0)), null, fmtMessageTime(at(12)), null])
   })
 
-  it('adds no time line for a marker less than 5 minutes after the last message', () => {
-    expect(timeLines(chat(3), true)).toEqual([fmtMessageTime(at(0)), null, null, null])
+  it('adds no time line for a marker less than 5 minutes after the last message', async () => {
+    expect(await timeLines(chat(3), true)).toEqual([fmtMessageTime(at(0)), null, null, null])
   })
 
-  it("draws no time line in a chat that is not a Bot's", () => {
-    expect(timeLines(chat(12), false)).toEqual([null, null, null, null])
+  it("draws no time line in a chat that is not a Bot's", async () => {
+    expect(await timeLines(chat(12), false)).toEqual([null, null, null, null])
   })
 })
