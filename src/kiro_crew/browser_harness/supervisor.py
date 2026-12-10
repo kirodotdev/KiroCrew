@@ -189,6 +189,12 @@ _SESSION_RESTORE_FILES: tuple[str, ...] = (
     "Last Tabs",
 )
 _HEADLESS_ARG = "--headless=new"
+#: Headless only. With no screen, Chromium composites a headless tab through
+#: SwiftShader WebGL in its GPU process, and a tab that never stops animating (a
+#: carousel, a live-chat widget) grows that process by about 50 MB a minute, to
+#: gigabytes over hours, and keeps it past the tab. Without GPU compositing the
+#: frames are drawn in software, which screenshots and the live view read the same.
+_DISABLE_GPU_ARG = "--disable-gpu"
 #: Only as root: Chromium refuses to start sandboxed as uid 0 (a container), and a
 #: sandbox-less Chromium for anyone else would be a widening for no reason.
 _NO_SANDBOX_ARG = "--no-sandbox"
@@ -1025,7 +1031,13 @@ class HarnessSupervisor:
             f"--user-data-dir={profile}",
         ]
         if choice.headless:
-            argv.extend([_HEADLESS_ARG, *user_agent.headless_launch_args(state.chromium)])
+            argv.extend(
+                [
+                    _HEADLESS_ARG,
+                    _DISABLE_GPU_ARG,
+                    *user_agent.headless_launch_args(state.chromium),
+                ]
+            )
         if platform_compat.effective_uid() == _ROOT_UID:
             argv.append(_NO_SANDBOX_ARG)
         if platform_compat.IS_WINDOWS:

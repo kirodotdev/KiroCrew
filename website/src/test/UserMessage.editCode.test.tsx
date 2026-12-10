@@ -12,13 +12,14 @@ import { ReadOnlyCodeCtx } from '../components/markdown/contexts'
 
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn().mockResolvedValue(undefined), copyCode: vi.fn().mockResolvedValue(true) }))
 vi.mock('../utils/shareUrl', () => ({ copySessionLink: vi.fn().mockResolvedValue(undefined) }))
-// The editor stands in as a textarea seeded with the file; its handle focuses it.
+// The editor stands in as a textarea seeded with the file; its handle focuses
+// it, and `data-overflow` shows how it was told to draw long lines.
 vi.mock('../pierre', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  PierreEditor: forwardRef(function MockEditor({ file, onChange }: { file: { name: string; contents: string }; onChange: (v: string) => void }, ref) {
+  PierreEditor: forwardRef(function MockEditor({ file, options, onChange }: { file: { name: string; contents: string }; options?: { overflow?: string }; onChange: (v: string) => void }, ref) {
     const ta = useRef<HTMLTextAreaElement>(null)
     useImperativeHandle(ref, () => ({ jumpToLine: () => ta.current?.focus(), focus: () => ta.current?.focus() }))
-    return <textarea ref={ta} aria-label={`editor ${file.name}`} defaultValue={file.contents} onChange={e => onChange(e.target.value)} />
+    return <textarea ref={ta} aria-label={`editor ${file.name}`} data-overflow={options?.overflow ?? 'scroll'} defaultValue={file.contents} onChange={e => onChange(e.target.value)} />
   }),
 }))
 
@@ -39,6 +40,7 @@ function mount(props: Partial<ComponentProps<typeof UserMessage>> = {}) {
 const edit = () => fireEvent.click(screen.getByTitle('Edit & Resend'))
 const codeEditors = () => screen.getAllByRole('textbox', { name: /^editor / })
 const send = () => fireEvent.click(screen.getByRole('button', { name: /Send/ }))
+const wrapToggles = () => screen.getAllByTestId('edit-code-wrap-toggle')
 
 beforeEach(() => { vi.clearAllMocks() })
 
@@ -153,5 +155,68 @@ describe('the Code view | Plain text switch', () => {
     edit()
     expect(screen.getByRole('textbox', { name: 'Edit message' })).toHaveValue('just words')
     expect(screen.queryByRole('radiogroup', { name: 'Editor view' })).toBeNull()
+  })
+})
+
+describe('long lines in a code part', () => {
+  it('scroll until Wrap lines is pressed, and the press keeps the edit', () => {
+    const { onEditResend } = mount()
+    edit()
+    const [editor] = codeEditors()
+    const [toggle] = wrapToggles()
+    expect(editor).toHaveAttribute('data-overflow', 'scroll')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(toggle).toHaveAttribute('title', 'Wrap lines')
+
+    fireEvent.change(editor, { target: { value: 'x = 10\ny = 2' } })
+    fireEvent.click(toggle)
+    expect(codeEditors()[0]).toBe(editor)
+    expect(editor).toHaveAttribute('data-overflow', 'wrap')
+    expect(editor).toHaveValue('x = 10\ny = 2')
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(toggle).toHaveAttribute('title', 'Unwrap lines')
+
+    fireEvent.click(toggle)
+    expect(editor).toHaveAttribute('data-overflow', 'scroll')
+    send()
+    expect(onEditResend).toHaveBeenCalledWith(0, 't1', 'Fix this:\r\n```py\r\nx = 10\r\ny = 2\r\n```\r\nthanks')
+  })
+
+  it('wrap from the start when the chat already wraps its code blocks', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ codeWrap: 'wrap' }))
+    mount()
+    edit()
+    expect(codeEditors()[0]).toHaveAttribute('data-overflow', 'wrap')
+    expect(wrapToggles()[0]).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('wrap by default in a prose fence, as its read-only block does', () => {
+    mount({ content: '```md\nwords\n```\n```py\nx\n```' })
+    edit()
+    expect(codeEditors().map(e => e.getAttribute('data-overflow'))).toEqual(['wrap', 'scroll'])
+  })
+
+  it('share one choice with every editor and with the code blocks in the transcript', () => {
+    mount({ content: '```py\nx\n```\n```js\ny\n```' })
+    edit()
+    fireEvent.click(wrapToggles()[0])
+    expect(codeEditors().map(e => e.getAttribute('data-overflow'))).toEqual(['wrap', 'wrap'])
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    for (const toggle of screen.getAllByTestId('code-block-wrap-toggle')) expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('still wrap, and say the choice lasts only until a reload, when the storage refuses it', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage disabled') })
+    try {
+      mount()
+      edit()
+      fireEvent.click(wrapToggles()[0])
+      expect(codeEditors()[0]).toHaveAttribute('data-overflow', 'wrap')
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save the line wrap choice in this browser. It applies until you reload.")
+      fireEvent.click(screen.getByRole('button', { name: /dismiss/i }))
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      setItem.mockRestore()
+    }
   })
 })
