@@ -16,6 +16,12 @@ describe("HOSTNAME_RE", () => {
     assert.ok(HOSTNAME_RE.test("dev-box"));
   });
 
+  it("accepts an SSH config alias with an underscore", () => {
+    for (const host of ["my_host", "_box", "box_", "host_1.example.com", "build_box-2"]) {
+      assert.ok(HOSTNAME_RE.test(host), host);
+    }
+  });
+
   it("rejects dangerous hostnames", () => {
     // SSH option injection
     assert.ok(!HOSTNAME_RE.test("-evil.com"));
@@ -29,6 +35,11 @@ describe("HOSTNAME_RE", () => {
     assert.ok(!HOSTNAME_RE.test("a..b"));
     assert.ok(!HOSTNAME_RE.test("-host.example.com"));
     assert.ok(!HOSTNAME_RE.test("host-.example.com"));
+    assert.ok(!HOSTNAME_RE.test("my_host-"));
+    assert.ok(!HOSTNAME_RE.test("-_box"));
+    // The form has no user or port field.
+    assert.ok(!HOSTNAME_RE.test("user@host"));
+    assert.ok(!HOSTNAME_RE.test("host:2222"));
   });
 
   it("accepts shortest valid FQDN (a.b)", () => {
@@ -125,6 +136,7 @@ describe("validateRemoteSettings", () => {
   it("accepts SSH config alias as hostname", () => {
     assert.equal(validateRemoteSettings("clouddesk", "/usr/bin/kirocrew"), null);
     assert.equal(validateRemoteSettings("dev-box", "~/.toolbox/bin/kirocrew"), null);
+    assert.equal(validateRemoteSettings("my_host", "", "", ""), null);
   });
 
   it("rejects hostname with SSH option injection", () => {

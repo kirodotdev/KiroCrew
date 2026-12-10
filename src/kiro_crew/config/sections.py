@@ -39,6 +39,14 @@ from kiro_crew import _facade_mirror, model_registry
 # literal.
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND, resolve_selected_backend
 from kiro_crew.appearance_packs import safe_pack_id as _safe_pack_id
+from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
+from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
+from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
+from kiro_crew.computer_use.types import (
+    DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
+)
+from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
+from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import (  # noqa: F401
     _COLOR_HEX_RE,
     _coerce_int,
@@ -56,12 +64,6 @@ from kiro_crew.config.fields import (  # noqa: F401
 )
 from kiro_crew.config.integration_sections import (  # noqa: F401
     _CONNECT_TIMEOUT_CEILING,
-    _CU_DEFAULT_ATTACH_SCREENSHOT,
-    _CU_DEFAULT_MAX_TREE_DEPTH,
-    _CU_DEFAULT_MAX_TREE_NODES,
-    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-    _CU_DEFAULT_SCREENSHOT_MAX_PX,
-    _CU_DEFAULT_TEXT_LIMIT,
     _DEFAULT_BACKOFF_MAX,
     _DEFAULT_MAX_RECOVERY,
     _DEFAULT_PROBE_FAILS,
@@ -77,7 +79,6 @@ from kiro_crew.config.integration_sections import (  # noqa: F401
     MANAGED_STUB_FOLLOWERS,
     AppSettingsConfig,
     AwsConfig,
-    ComputerUseConfig,
     ExternalRegistryConfig,
     InstancesConfig,
     McpConfig,
@@ -266,6 +267,7 @@ from kiro_crew.config.sections_channels import (  # noqa: F401
     _normalize_threshold_pair,
     _threshold_pct,
 )
+from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
     DEFAULT_APPROVAL_MODES,
@@ -291,18 +293,29 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
     _BROWSER_LOCAL_HOSTS,
+    _BROWSER_LOCAL_NAME,
+    _BROWSER_LOCAL_NAME_RE,
     _GITHUB_PUBLIC_HOSTS,
     _GITLAB_HOST_NAME_RE,
+    _GITLAB_PUBLIC_HOSTS,
+    _GITLAB_URL_ROOT_CHARS,
+    _GITLAB_URL_ROOT_MAX_SEGMENTS,
+    _URL_ROOT_SEP,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     _coerce_bitbucket_server_hosts,
     _coerce_gerrit_hosts,
     _coerce_github_hosts,
     _coerce_gitlab_hosts,
+    _coerce_gitlab_url_root,
     _coerce_jira_hosts,
     _coerce_link_patterns,
     coerce_browser_local_origins,
+    gitlab_host_authorities,
+    gitlab_url_root_segments,
     link_pattern_url_ok,
+    split_gitlab_host_entry,
 )
 from kiro_crew.config.sections_decisions import (  # noqa: F401
     DECISION_BUCKET_MAX,
@@ -605,6 +618,7 @@ _OWNERS = (
     "kiro_crew.config.sections_telegram",
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
+    "kiro_crew.config.sections_computer_use",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",
 )

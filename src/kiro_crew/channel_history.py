@@ -139,7 +139,6 @@ class ChannelHistory:
         )
         buf.append(entry)
 
-        # Persist to disk for observe channels
         if is_observe:
             self._append_to_disk(channel_id, entry)
 

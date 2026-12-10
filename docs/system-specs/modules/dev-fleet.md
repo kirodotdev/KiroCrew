@@ -575,13 +575,28 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home, pin, checkout, build}`, as `pod status --json` reports it |
-| GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home, pin, checkout, build, backend_present}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu, unit, home, provisioned}]}` for every pod active on the host, unfiltered by repo, the rows as `pod ls --json` prints them |
 
 Contract:
 
 - **Gated on the app's host-exec grant** (`_require_enabled` reads `host_exec_granted`, which the gateway writes on an owner enable, not the agent-writable `installed.json`), since routes are
   registered at startup and Dev Fleet ships `defaultEnabled: false`.
+- **An install enabled before the grant existed is asked once** (`grant_card.py`). When
+  an agent's pod tool call (`agent_tools.handle_agent_tool`) finds no grant while
+  `installed.json` says Dev Fleet is on, the gateway raises one person-only approval
+  card in the calling chat (`DashboardState.request_approval`, `person_only`). The
+  card states only what the gateway measured: an agent asks to start pods, which run
+  code outside the sandbox, and Dev Fleet shows as on but holds no grant. It never
+  claims the owner turned the app on, since the record is agent-writable. The grant is written only when the card's shared-decision record names the
+  owner as the responder (`is_owner_principal`) and the record still says enabled.
+  A Trust or YOLO sweep leaves the card open; an app token cannot resolve it; an answer
+  with no verified person (the bare resolver, a channel button, an expiry) or a
+  teammate's answer writes nothing. The record is only the reason to ask: a forged one
+  raises the card at most. One card is open at a time; the call waits up to
+  `ANSWER_WAIT_SECS` (20s) and is otherwise refused with "the owner was asked, call
+  again". The owner's own no is kept until the gateway restarts, so no second card follows
+  it. The owner's own pod buttons and the other routes never raise the card.
 - **A start boots only a checkout the owner registered** (`pod_trust.start_refusal`,
   called from `worktree_ops_pods._pod_up_locked`, which every Dev Fleet start
   reaches: these routes, the dashboard's Up and Restart, and Windows' down-then-up

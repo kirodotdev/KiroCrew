@@ -27,7 +27,10 @@ the other does not, and a ``/model`` pick made between them is kept.
 Only the Bot's own chat changes: other chats on the Bot's agent, the sessions the
 Bot dispatches and every other chat keep their own picks. A live session started
 on the old value is not touched mid-turn: the clear queues the reset a model pick
-queues, which the chat's next turn runs when the session is idle.
+queues, which the chat's next turn runs when the session is idle. A change of the
+Bot's effort queues it for a chat with no level of its own too, since that chat's
+live session runs the Bot's old level, unless the same save's harness reload has
+respawned the chat on the new level (:func:`follow_reload`).
 """
 
 from __future__ import annotations
@@ -70,6 +73,16 @@ def follow_mark() -> int:
     return next(_SEQ)
 
 
+def follow_reload(state: Any, name: str, agent: Any) -> None:
+    """Record a harness reload of Bot *name*'s chat as the follow of its effort.
+
+    The reload clears the chat's own level and respawns it on the saved one, so
+    the save's follow and the watcher's find the effort already followed and do
+    not restart the chat again. Synchronous, so it records before either claims.
+    """
+    _followed(state)[(name, "reasoning_effort")] = (agent.reasoning_effort or "", next(_SEQ))
+
+
 async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], agent: Any) -> None:
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard.session_control import arm_model_switch_reset
@@ -107,21 +120,31 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot._model_pick_gen += 1
             slot._deferred_model_switch_key = ""
             cleared = True
-        if "reasoning_effort" in fields and (
-            slot.reasoning_effort or (pending is not None and pending.reasoning_effort is not None)
-        ):
-            restart = restart or slot.reasoning_effort not in ("", agent.reasoning_effort or "")
-            # The level the chat's spawn wrote stays in the workspace cli.json, so
-            # its next spawn clears it (``effort_overlay_mark``).
-            slot._effort_overlay_clear = slot._effort_overlay_clear or bool(slot.reasoning_effort)
-            slot.reasoning_effort = ""
-            slot._effort_pick_gen += 1
-            cleared = True
-        if not cleared:
-            return
+        if "reasoning_effort" in fields:
+            # With no level of its own (a queued pick has not landed) the live
+            # session runs the Bot's old one: the rebuilt factory reaches new
+            # sessions only.
+            restart = (
+                restart
+                or not slot.reasoning_effort
+                or slot.reasoning_effort != (agent.reasoning_effort or "")
+            )
+            if slot.reasoning_effort or (
+                pending is not None and pending.reasoning_effort is not None
+            ):
+                # The level the chat's spawn wrote stays in the workspace cli.json, so
+                # its next spawn clears it (``effort_overlay_mark``).
+                slot._effort_overlay_clear = slot._effort_overlay_clear or bool(
+                    slot.reasoning_effort
+                )
+                slot.reasoning_effort = ""
+                slot._effort_pick_gen += 1
+                cleared = True
         if restart:
             # Lands at the next turn's start, never during one.
             arm_model_switch_reset(state, slot)
+        if not cleared:
+            return
         slot._dirty = True
         history_key = slot_history_key(slot)
     # Not forced: the slot is dirty, so the save writes it, and a forced full save

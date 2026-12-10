@@ -592,10 +592,9 @@ framer's `onStop` (it runs inside `stop()`, before that late `onComplete`) and d
 arrival that comes after it.
 
 **A MODAL LAYER owns every touch inside it, read from its `role`.** A dialog is not
-necessarily portaled out of the shell: the changelog and update-error overlays are plain
-`fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
-renders, and both the update-error overlay and `ChangelogModal` from
-`shell/updates/updateFlow.tsx` mount inside it), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
+necessarily portaled out of the shell: an App-root dialog such as the shortcuts dialog is
+plain `fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
+renders), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
 The hook therefore stands down for any `role="dialog"` / `role="alertdialog"` in the
 chain. Read as a rule rather than a list of overlays, because `src/` declares dozens of
 dialogs and a list means the next one silently fights the drawer — the same reasoning as
@@ -910,7 +909,7 @@ has no back action of its own.
 A named member's Memory view is Settings → Memory with its store in the URL
 (`/settings/memory?store=<named-store>`). Settings draws its back row and the
 Memory title as it does for any other tab: `SettingsPage` sets
-`SidePanelLayout.paneOwnsHeader` only for Overview's Usage and WakaTime drill-ins.
+`SidePanelLayout.paneOwnsHeader` only for the Usage tab's Usage and WakaTime drill-ins.
 The picker updates router search parameters, so the view follows selection and
 reload. The member workspace uses separate Memories, Profile and Recovery
 sections; profile drafts remain mounted while hidden. `MemoryTab` publishes

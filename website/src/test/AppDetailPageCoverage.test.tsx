@@ -474,8 +474,10 @@ describe('AppDetailPage — uncovered surfaces', () => {
     // The streaming log panel is dropped: nothing landed on the gateway.
     expect(screen.queryByText('Install complete')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy command' }))
+    const copy = screen.getByRole('button', { name: 'Copy command' })
+    fireEvent.click(copy)
     expect(writeText).toHaveBeenCalledWith(resolved)
+    await waitFor(() => expect(copy.querySelector('.lucide-check')).not.toBeNull())
   })
 
   it('falls back to the app platform block and a host placeholder', async () => {
@@ -1433,7 +1435,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText('Chat approval modes it can set')).toBeInTheDocument()
     // Each mode carries the picker's gloss, so "Trust" here cannot be read as
     // the consent verb.
-    expect(screen.getByText(/checks with you before anything else/)).toBeInTheDocument()
+    expect(screen.getByText(/It usually asks before making changes/)).toBeInTheDocument()
     expect(screen.getByText('sessionApproval')).toBeInTheDocument()
     expect(screen.getByText('Normal')).toBeInTheDocument()
     expect(screen.getByText('Reads')).toBeInTheDocument()

@@ -35,6 +35,7 @@ from kiro_crew.config.memory_sections import (
 )
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
+    _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
@@ -463,6 +464,9 @@ def resolve_exact_rule(
             stored_scope = _lesson_scope(decoded)
             if stored_scope:
                 enriched["repo_scope"] = stored_scope
+            # A trigger changes only through ``update_lesson_trigger``.
+            if "trigger" in decoded:
+                enriched["trigger"] = decoded["trigger"]
             # Tier is write-once too, so enrichment never demotes a standing rule
             # to a past finding. Re-tiering is its own call
             # (``update_lesson_applies``); re-scoping and recategorizing are a
@@ -529,7 +533,13 @@ def tier_permissions(existing: dict, applies: str | None) -> tuple[bool, bool]:
 
 
 def lesson_keywords(text: str) -> set[str]:
-    """Extract significant words from a lesson rule, ignoring stop words."""
+    """Extract significant words from a lesson rule, ignoring stop words.
+
+    A word is a run of letters, digits, underscores and combining marks, so a word whose
+    vowel signs or virama are combining marks (Devanagari, Tamil) is one keyword, and the
+    "longer than 2" rule counts its code points, marks included. Text with no combining
+    mark splits exactly as ``\\W+`` splits it.
+    """
     stop = {
         "always",
         "never",
@@ -562,7 +572,12 @@ def lesson_keywords(text: str) -> set[str]:
         "no",
         "yes",
     }
-    return {w for w in re.split(r"\W+", text) if len(w) > 2 and w not in stop}
+    if text.isascii():
+        words = re.split(r"\W+", text)
+    else:
+        # The shared table spaces an underscore, which ``\w`` keeps inside a word.
+        words = "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
+    return {w for w in words if len(w) > 2 and w not in stop}
 
 
 def _lesson_words(text: str) -> set[str]:
@@ -1765,7 +1780,8 @@ def _shared_lesson_stems(
             # CJK-heavy stores show up in the ranking profile.
             sizes.append(len(set(re.findall(r"\w+", normalized_text)) | parts))
         else:
-            # No parts: ``tokens`` is the memo's own entry, which carries the count.
+            # No parts: ``tokens`` is the row tokenizer's own result, which carries
+            # the count whether or not the scan fits the memo.
             sizes.append(_text_scoring._row_distinct_words(tokens, normalized_text))
         for token in shared:
             document_frequency[token] = document_frequency.get(token, 0) + 1

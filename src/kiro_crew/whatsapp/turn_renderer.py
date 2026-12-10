@@ -41,6 +41,11 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_CLASS_CANCELLED,
+    STOP_CLASS_SUCCEEDED,
+    classify_stop_reason,
+)
 from kiro_crew.constants import (
     OPTIONS_RE_TRAILER,
     relocate_glued_tail_marker,
@@ -56,7 +61,7 @@ from kiro_crew.messaging.approval import (
     open_approval,
 )
 from kiro_crew.messaging.display_safety import joins_to_a_credential
-from kiro_crew.messaging.markup import open_thinking_start, strip_thinking_tags
+from kiro_crew.messaging.markup import open_table_start, open_thinking_start, strip_thinking_tags
 from kiro_crew.messaging.outbound_files import Rejection, hide_local_refs, open_ref_start
 from kiro_crew.messaging.renderer import (
     Renderer,
@@ -76,6 +81,7 @@ from kiro_crew.whatsapp.group_gate import SILENCE_SENTINEL
 from kiro_crew.whatsapp.renderer import (
     _redact_all,
     display_safe_text,
+    open_diagram_start,
     render_chunks,
     render_chunks_off_loop,
 )
@@ -101,6 +107,8 @@ _EDIT_INTERVAL_S = 2.5
 _MIN_FIRST_FLUSH_CHARS = 24
 
 _ERROR_TEXT = "Something went wrong on my side. Please try again."
+#: The stop classes a turn reads as done on; every other class closes as failed.
+_ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 
 def _strip_options(text: str) -> str:
@@ -135,6 +143,38 @@ def _clean_cut(text: str, following: str) -> int:
     while cut > 0 and not text[cut - 1].isspace():
         cut -= 1
     return cut
+
+
+def _settled_end(text: str) -> int:
+    """How much of *text*, a run of finished lines, converts the same whatever follows.
+
+    All of it but a construct a later line still rewrites: a pipe table waiting
+    for its first data row, or a diagram fence still open, each read by the helper
+    beside the code that converts it. Read on the raw lines; a rewrite that reaches
+    back over the whole text (the screen rejoining a key that markup split, a
+    credential pattern spanning lines) is not covered here.
+    """
+    starts = [len(text), open_table_start(text), open_diagram_start(text)]
+    return min(start for start in starts if start is not None)
+
+
+def _trailing_off(chunk: str, limit: int) -> str:
+    """*chunk* ending in "..." for a bubble sealed with the answer continuing below.
+
+    A fold can stop the bubble mid-sentence, so the dots say the text goes on. They
+    take a line of their own after a code fence, which they would otherwise break,
+    and replace a full stop rather than follow it, inside any closing emphasis
+    marks (``*Done.*`` becomes ``*Done*...``). A chunk the dots would push
+    past the message limit keeps its text: the bubble is already on screen and
+    splitting it again would show a stub.
+    """
+    head = chunk.rstrip()
+    if head.endswith("```"):
+        marked = head + "\n..."
+    else:
+        body = head.rstrip("*_~")
+        marked = body.rstrip(".…") + head[len(body) :] + "..."
+    return marked if len(marked) <= limit else chunk
 
 
 def _is_silence(body: str) -> bool:
@@ -250,8 +290,11 @@ class WhatsAppRenderer(Renderer):
         #: the delivered text is dialect-converted, and conversion changes length
         #: (``**x**`` becomes ``*x*``), so slicing raw text by a converted length
         #: drifts and re-sends what the reader already has. The shared splitter is
-        #: prefix-stable on the converted text, so chunk *i* never changes once
-        #: chunk *i+1* exists, which is what makes a count sufficient.
+        #: prefix-stable on the converted text (a chunk with another after it never
+        #: changes as text is added) and settled lines (``_settled_end``, which names
+        #: what it does not cover) convert the same whatever follows, so a chunk the
+        #: settled lines alone cut, with more of them after it, is final. That is
+        #: what makes a count sufficient (``_render_live`` seals no other).
         self._sealed_count = 0
         #: The last chunk SHOWN, stripped as the reader sees it. A boundary graded
         #: when a chunk sealed says nothing about text that arrives afterwards, and
@@ -280,7 +323,7 @@ class WhatsAppRenderer(Renderer):
     def note_message_below(self) -> None:
         """A folded follow-up and its receipt now sit below the live bubble.
 
-        Called by the dispatcher before it posts "Folded into the current reply.":
+        Called by the dispatcher before it posts its fold receipt (``FOLD_NOTE``):
         an edit does not move a message, so once a bubble shows part of this reply
         the rest must arrive as a new message below the receipt. The cut is
         recorded here and sealed by this renderer's own next placement, so it
@@ -311,16 +354,22 @@ class WhatsAppRenderer(Renderer):
             return
         raw = "".join(self._buf)
         if fold == len(raw) and not final:
-            return  # whether the last word is finished is not known yet
-        self._fold_at = None
+            return  # nothing follows the fold yet: a fast path of the blank-text wait
         # Off the loop: the construct reads scan the whole segment.
         end = self._segment_start + await asyncio.to_thread(
             _clean_cut, raw[self._segment_start : fold], raw[fold:]
         )
+        # Read as a frame would show it, so a control tag still arriving is not text.
+        below = await self._rendered_chunks(start=end, live=not final)
+        forward = "".join(chunk.strip() for chunk in below)
+        if not forward and not final:
+            # Only blank or hidden text follows yet, so whether the answer goes on
+            # below is not known, and sealing now would leave off the "...".
+            return
+        self._fold_at = None
         chunks = await self._rendered_chunks(end=end)
         if len(chunks) <= self._sealed_count:
             return  # the cut is not inside the live bubble
-        forward = "".join(chunk.strip() for chunk in await self._rendered_chunks(start=end))
         head = chunks[-1].strip()
         joined = bool(forward) and await asyncio.to_thread(
             joins_to_a_credential, head, forward, _redact_all
@@ -331,7 +380,7 @@ class WhatsAppRenderer(Renderer):
         if self._undelivered_from is not None:
             start = min(start, self._undelivered_from)
         try:
-            shipped = await self._ship(chunks[start:], close_last=True)
+            shipped = await self._ship(chunks[start:], close_last=True, trail_off=bool(forward))
         except Exception:  # noqa: BLE001: the final pass reopens from here
             await self._close_live()
             if self._undelivered_from is None:
@@ -343,12 +392,18 @@ class WhatsAppRenderer(Renderer):
         self._sealed_count = 0
         self._undelivered_from = None
 
-    async def _ship(self, chunks: list[str], *, close_last: bool) -> list[str]:
+    async def _ship(
+        self, chunks: list[str], *, close_last: bool, trail_off: bool = False
+    ) -> list[str]:
         """Show each chunk as its own message, repaired against the one above it.
 
-        Returns what shipped, repair included, for the redaction tally. The count
+        Returns what shipped as it was left on screen, repair included, for the
+        redaction tally. The count
         advances only after ``_show``, which is what knows whether a chunk landed.
-        A send that fails raises; the caller decides what that means.
+        A send that fails raises; the caller decides what that means. With
+        *trail_off* the last chunk ends in "..." (``_show_trailing_off``), added
+        after the repair so no unrepaired text is ever placed; it goes with
+        *close_last*, since a later edit of a bubble left live would drop the dots.
         """
         shipped: list[str] = []
         for index, chunk in enumerate(chunks):
@@ -356,13 +411,37 @@ class WhatsAppRenderer(Renderer):
                 repaired_after_a_sent_tail, self._sent_tail, chunk, _redact_all
             )
             chunk = repaired if repaired is not None else chunk
-            await self._show(chunk)
+            # Graded without the dots: they are this renderer's, not the reply's.
+            graded = chunk.strip()
+            if trail_off and index == len(chunks) - 1:
+                chunk = await self._show_trailing_off(chunk)
+            else:
+                await self._show(chunk)
             if close_last or index < len(chunks) - 1:
                 await self._close_live()
             self._sealed_count += 1
-            self._sent_tail = chunk.strip()
+            self._sent_tail = graded
             shipped.append(chunk)
         return shipped
+
+    async def _show_trailing_off(self, chunk: str) -> str:
+        """Place *chunk* ending in "...", and return the text left on screen.
+
+        When the live bubble already shows *chunk*, only the dots are new, so an
+        edit that is refused or past the edit window leaves the bubble as it is:
+        posting it again below the receipt would be worse than losing the dots.
+        Any other placement goes through ``_show`` like every chunk.
+        """
+        dotted = _trailing_off(chunk, self.capabilities.max_message_chars)
+        if self._live_id and self._live_text == chunk:
+            if not self._edit_window_closed():
+                await self._edit_live(dotted)  # a refusal closes the bubble
+                if self._live_id:
+                    return dotted
+            await self._close_live()
+            return chunk
+        await self._show(dotted)
+        return dotted
 
     async def on_turn_start(self) -> None:
         if self._started:  # idempotent (dispatch + driver both call it)
@@ -378,6 +457,24 @@ class WhatsAppRenderer(Renderer):
         # only then awaits the decider, so the next event is the first news of it.
         self._resume_typing()
         self._schedule_flush()
+
+    async def retract_text(self) -> None:
+        """Drop the forming text; the live bubble, if open, is edited into the replay's.
+
+        Every placement renders the live segment from the joined ``_buf``, so the
+        next flush or the final pass rewrites an open bubble with the replay's
+        text in place of the notices. Only while nothing is final: a sealed chunk
+        or a fold cannot be taken back, and their offsets index this buffer.
+        shortcut: a reply already past its first seal keeps the notices; a
+        notice-only attempt never reaches one (they are far shorter than a message).
+        A bubble whose edit is refused, or whose edit window closed before the
+        replay writes, is closed by ``_show`` and keeps them too.
+        """
+        if self._sealed_count or self._sealed_segments or self._segment_start:
+            return
+        if self._fold_at is not None:
+            return
+        self._buf.clear()
 
     def _schedule_flush(self) -> None:
         """Arm one coalescing flush. Single-flight by construction.
@@ -408,9 +505,10 @@ class WhatsAppRenderer(Renderer):
     async def _render_live(self) -> None:
         """Show the newest text, opening or editing exactly one bubble.
 
-        Splitting decides where a bubble ENDS. The shared splitter is
-        prefix-stable, so every chunk but the last is final: those are sealed as
-        their own messages and only the tail stays editable.
+        Splitting decides where a bubble ENDS. A chunk the segment's settled
+        lines cut on their own, with more of them after it, is final: those are
+        sealed as their own messages and only the first chunk after them stays
+        editable. It never edits a bubble down to less than it already shows.
         """
         if self._finalized:
             return
@@ -418,9 +516,10 @@ class WhatsAppRenderer(Renderer):
         chunks = await self._rendered_chunks(live=True)
         if not chunks or self._sealed_count >= len(chunks):
             return
-        # Every chunk before the last is final: the splitter is prefix-stable, so
-        # later text can never revise one. What it cannot promise is that the
-        # BOUNDARY is safe, so each one is graded against everything that follows
+        # A chunk the settled lines cut, with more of them after it, is final: the
+        # splitter is prefix-stable and those lines convert the same whatever
+        # follows, so later text can never revise one. What that cannot promise is
+        # that the BOUNDARY is safe, so each one is graded against everything that follows
         # before the chunk is counted final -- a key whose halves land either side
         # reads whole down the screen, and a sealed message cannot be taken back.
         # A chunk that does not pass is NOT shown: this returns before the tail is
@@ -435,8 +534,20 @@ class WhatsAppRenderer(Renderer):
         # the splitter and a hard cut can leave a remainder starting with one, so
         # the case is reachable rather than theoretical.
         rendered = [chunk.strip() for chunk in chunks]
+        finished: list[str] | None = None
         while self._sealed_count < len(chunks) - 1:
             index = self._sealed_count
+            # Markup converts line by line, so a span still open on the line being
+            # written converts once its closer arrives (``**b`` shows as typed,
+            # ``**b**`` as ``*b*``, ``[u](u`` as typed, ``[u](u)`` as ``u``), which
+            # moves every boundary after it. A chunk stays the live bubble until the
+            # settled lines alone cut it the same way AND run past it: their last
+            # chunk ends only because they do, and the line being written can still
+            # shrink back into it.
+            if finished is None:
+                finished = await self._finished_line_chunks()
+            if index >= len(finished) - 1 or finished[index] != chunks[index]:
+                break
             forward = "".join(rendered[index + 1 :])
             # Off the loop: the grade redacts and rescans the whole reply, and one
             # loop carries every channel and the liveness heartbeat.
@@ -457,10 +568,10 @@ class WhatsAppRenderer(Renderer):
             sealed = repaired if repaired is not None else chunks[index]
             await self._seal_chunk(sealed)
             self._sent_tail = sealed.strip()
-        tail = chunks[-1]
+        tail = chunks[self._sealed_count]
         if not self._live_id and len(tail) < _MIN_FIRST_FLUSH_CHARS and not self._sealed_count:
             return  # too early to be worth a bubble
-        # The tail is NOT final -- the splitter can still revise it -- so this is
+        # The tail is NOT final -- later text can still revise it -- so this is
         # the one placement that does not advance the count. ``_show`` owns every
         # question about which bubble it lands in.
         #
@@ -472,7 +583,36 @@ class WhatsAppRenderer(Renderer):
         repaired = await asyncio.to_thread(
             repaired_after_a_sent_tail, self._sent_tail, tail, _redact_all
         )
-        await self._show(repaired if repaired is not None else tail)
+        shown = repaired if repaired is not None else tail
+        held = bool(self._live_id) and self._sealed_count < len(chunks) - 1
+        if held and len(shown) < len(self._live_text):
+            # The loop stopped at a chunk it cannot seal yet, so the text after it
+            # has no bubble this frame. One already showing more than that chunk
+            # keeps it: editing it down would take back text the reader has, and
+            # the seal, once the line is finished, places the rest below. Unless
+            # this frame screens what the bubble does not: a key whose last
+            # characters arrived since reads redacted now, and the prefix on screen
+            # gives way with the rest.
+            remainder = "".join(rendered[self._sealed_count :])
+            if count_redaction_tags(remainder)[0] <= count_redaction_tags(self._live_text)[0]:
+                return
+        await self._show(shown)
+
+    async def _finished_line_chunks(self) -> list[str]:
+        """The live segment's chunks as its settled lines alone cut them.
+
+        Settled: finished, and outside any construct a later line still rewrites
+        (``_settled_end``).
+        """
+        raw = "".join(self._buf)
+        end = raw.rfind("\n", self._segment_start)
+        if end < 0:
+            return []
+        # Off the loop: both reads scan the whole segment.
+        end = self._segment_start + await asyncio.to_thread(
+            _settled_end, raw[self._segment_start : end]
+        )
+        return await self._rendered_chunks(live=True, end=end)
 
     async def _rendered_chunks(
         self, *, live: bool = False, start: int | None = None, end: int | None = None
@@ -738,7 +878,11 @@ class WhatsAppRenderer(Renderer):
     async def _finish(self, stop_reason: str) -> None:
         await self._cancel_flush()
         await self._stop_typing()
-        ok = stop_reason != "error"
+        # Only a succeeded or cancelled stop reads as done. Every other class is a
+        # failure: the ``error:`` family the ACP layer synthesises (a tool stall,
+        # a pipe death), a refusal, the limit and timeout stops, and the bare
+        # ``error`` this renderer's own teardown passes.
+        ok = classify_stop_reason(stop_reason).name in _ENDED_WELL
         self.failed = not ok
         body = self.text()
         if self._unprompted and _is_silence(body):

@@ -74,6 +74,10 @@ if __name__ == "__main__":
         import gc
 
         gc.disable()
+        # The gateway never reads a docstring and keeps every module it loads.
+        from kiro_crew.docstring_drop import install
+
+        install()
 
     from kiro_crew.cli import main  # noqa: E402
 

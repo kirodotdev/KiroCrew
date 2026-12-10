@@ -105,7 +105,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "add_entity": ("function", "fc113ff01d75", "entity_graph"),
     "add_entity_aliases": ("function", "dc8cff7ac442", "entity_graph"),
     "add_entity_relation": ("function", "dd9f11760b73", "entity_graph"),
-    "add_item": ("function", "97f1ab4d6091", "item_rows"),
+    "add_item": ("function", "288481ecd0c6", "item_rows"),
     "add_mention": ("function", "123c2662e807", "entity_graph"),
     "add_source": ("function", "a571982a4ff8", "source_rows"),
     "add_source_location": ("function", "4cf2da4b899d", "item_ownership"),
@@ -562,13 +562,15 @@ def test_a_module_name_an_owner_binds_is_the_same_object_on_the_facade(owner: st
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 

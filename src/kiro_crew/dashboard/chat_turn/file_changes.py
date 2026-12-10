@@ -1011,7 +1011,7 @@ def _note_reply_row(slot: "_ChatSlot", row: dict[str, Any]) -> None:
         if len(mids) >= _MAX_SLOT_MESSAGES:
             del mids[0]
         mids.append(mid)
-    # A Regenerate turn replaces the previous reply with its first reply row at
+    # A Regenerate turn replaces the previous reply with its last reply row at
     # the turn's end; this is how that step learns which row it is.
     note_regenerate_reply(slot, row)
 

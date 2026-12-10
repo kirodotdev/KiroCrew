@@ -511,6 +511,30 @@ def test_stop_acts_on_the_members_bucket_when_that_is_the_live_one():
     assert [t for _, t in transport.sent] == [STOPPED_TEXT]
 
 
+@pytest.mark.parametrize(
+    "still_held,reply",
+    [
+        # A turn still building its prompt holds the session with no provider
+        # turn; the Stop ``stop_turn`` recorded ends it before the prompt goes out.
+        (True, "STOPPED_TEXT"),
+        # The turn finished during the cancel and gave the session back.
+        (False, "STOP_NOTHING_RUNNING_TEXT"),
+    ],
+)
+def test_stop_on_an_idle_outcome_follows_whether_the_session_is_still_held(still_held, reply):
+    from kiro_crew.whatsapp import transport_dispatch as td
+
+    d, _client, sessions, transport = _make(busy=True)
+
+    async def stop_turn(key):
+        sessions._busy = still_held
+        return "idle"
+
+    sessions.stop_turn = stop_turn  # type: ignore[attr-defined]
+    asyncio.run(d._handle_stop(_GROUP))
+    assert [t for _, t in transport.sent] == [getattr(td, reply)]
+
+
 def test_a_repeat_stop_while_compacting_forces_and_keeps_the_shared_queue():
     """The first /stop during a compaction is declined; the second inside the
     window forces. The force keeps the queue: under a unified ``dm_scope`` it
@@ -557,7 +581,7 @@ def test_busy_session_folds_into_current_reply_when_steerable():
     d, _client, _sessions, transport = _make(provider=provider, busy=True)
     asyncio.run(d.handle_message(_msg("more context")))
     assert provider.steered == ["more context"]
-    assert any("folded" in t.lower() for _, t in transport.sent)
+    assert [t for _, t in transport.sent] == ["Got it, adding that to this reply."]
 
 
 @pytest.mark.parametrize("folded", [True, False], ids=["folded", "refused"])
@@ -643,7 +667,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
     asyncio.run(d.handle_message(inbound))
     assert provider.steered == ([text] if voice else [])
     assert [t for _, t in transport.sent] == (
-        ["Folded into the current reply."] if voice else [BUSY_NOTE]
+        ["Got it, adding that to this reply."] if voice else [BUSY_NOTE]
     )
 
 

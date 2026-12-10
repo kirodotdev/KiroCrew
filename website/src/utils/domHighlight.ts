@@ -1,4 +1,4 @@
-import { escapeRegex } from './highlightText'
+import { searchPattern } from './highlightText'
 
 /**
  * Transcript search highlights, painted through the CSS Custom Highlight API
@@ -81,7 +81,7 @@ export function applySearchHighlights(
   if (!term) return
   const api = highlightApi()
 
-  const re = new RegExp(escapeRegex(term), caseSensitive ? 'g' : 'gi')
+  const re = new RegExp(searchPattern(term), caseSensitive ? 'g' : 'gi')
   // `data-message-search-skip` marks chrome inside a bubble that is not message text
   // (a display label, a disclosure control), so it never counts as a match.
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {

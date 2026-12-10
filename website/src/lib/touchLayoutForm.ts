@@ -3,6 +3,7 @@ import { FOLD_TWO_PANE_QUERY } from '../hooks/useViewportSegments'
 import { isChatRoute } from './chatRoute'
 import { appPathname } from './basePath'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** The width the phone form ends at; `useIsMobile` re-exports it. Kept here, in
  *  a module tests do not stub. */
@@ -40,6 +41,12 @@ export function saveTouchLayoutChoice(choice: TouchLayoutChoice) {
   unsavedChoice = safeSetItem(TOUCH_LAYOUT_KEY, choice) ? null : choice
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(TOUCH_LAYOUT_CHANGED_EVENT))
 }
+
+/** Test seam: storage holds the choice again, as at load. */
+export function __resetTouchLayoutFormForTests(): void {
+  unsavedChoice = null
+}
+registerModuleStateReset(__resetTouchLayoutFormForTests)
 
 /** Coarse primary pointer that cannot hover: the devices the choice applies to. */
 export function isTouchFirst(): boolean {

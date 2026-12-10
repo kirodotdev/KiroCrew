@@ -1240,6 +1240,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_options import _ACTION_PAYLOAD_CAP  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PREFIX  # noqa: F401
     from kiro_crew.slack.interactions_options import _ALREADY_ANSWERED  # noqa: F401
+    from kiro_crew.slack.interactions_options import _IMPORT_THREAD_MAX_MESSAGES  # noqa: F401
     from kiro_crew.slack.interactions_options import _shared_answer_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _shared_destination_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _NOT_AUTHORIZED  # noqa: F401

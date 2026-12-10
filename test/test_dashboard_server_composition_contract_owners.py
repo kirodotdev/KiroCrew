@@ -499,9 +499,15 @@ async def test_the_watchdog_budget_falls_back_to_the_managed_service_grace(
     monkeypatch.setattr(server, "resolve_loop_stall_exit_after", lambda *, environ: 40)
     watchdog = MagicMock()
     monkeypatch.setattr(server, "LoopStallWatchdog", watchdog)
+    monkeypatch.setattr(server, "hosted_by_desktop", lambda: False)
     assert await server._open_loop_watchdog({"KIROCREW_MANAGED": "1"}) is watchdog.return_value
     assert steps == ["sweep", "rotate"]
-    expected: dict[str, Any] = {"dump_file": "dump.txt", "exit_after": 40.0}
+    expected: dict[str, Any] = {
+        "dump_file": "dump.txt",
+        "exit_after": 40.0,
+        "desktop_hosted": False,
+        "host_stalled": server.host_memory_stalled,
+    }
     if is_macos:
         expected["loop_major_faults"] = server.read_loop_pageins_under_pressure
         expected["paging_grace_max"] = server.PAGING_GRACE_MAX_SECS_MACOS

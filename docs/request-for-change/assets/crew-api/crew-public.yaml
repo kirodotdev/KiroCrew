@@ -415,7 +415,9 @@ paths:
       - responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -443,7 +445,8 @@ paths:
         as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02:
         (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation''s
         latest turn ended, and reads 404 not_found once the conversation''s retention is over; its input items follow
-        the same rule.'
+        the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own
+        grant created, with either scope; any other response, the owner''s included, reads 404 not_found.'
   /v1/responses/{response_id}/cancel:
     post:
       operationId: post_v1_responses_response_id_cancel
@@ -498,7 +501,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         request-headers:
         - Idempotency-Key
@@ -584,7 +589,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -597,7 +604,8 @@ paths:
       description: 'Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) `instructions` is not
         an input item and is not listed. (2) An input item keeps the role it was sent with, `developer` and `system`
         included. (3) A query value the parameters do not allow, or an `after` that names no item of this response,
-        is 400 invalid_request.'
+        is 400 invalid_request. Amendment, 2026-12-08, proposed: (4) An app credential reads the input items of
+        only the responses its own grant created; any other response, the owner''s included, reads 404 not_found.'
   /v1/files:
     post:
       operationId: post_v1_files
@@ -733,7 +741,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -753,7 +763,13 @@ paths:
         and so is reading a turn that ran in it: the stored responses of a conversation''s turns are kept exactly
         as long as the conversation.
         (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and
-        a dashboard chat has no conv_ id.'
+        a dashboard chat has no conv_ id.
+        Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential''s grant keeps 1,000
+        conversations with no turn in them, this request is 403 permission_error conversation_limit_reached,
+        carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting
+        does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each
+        take the last place. A turn that starts a conversation is not refused by this limit, and the machine
+        owner has no such limit.'
       requestBody:
         required: true
         content:
@@ -809,7 +825,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -880,7 +898,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -955,7 +975,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1033,7 +1055,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1107,7 +1131,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1438,7 +1464,9 @@ paths:
       - bots:wake
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1461,9 +1489,11 @@ paths:
         the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
         deletes its responses and events. When since is older than the oldest retained event, 410 resync_required
         with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant.
-        Served so far, to the machine owner: the conversation stream as paged JSON, with `since`, `limit` and
+        Served so far: the conversation stream as paged JSON, with `since`, `limit` and
         `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created,
-        approval.requested, approval.decided and turn.completed; and the instance stream, in both forms, with
+        approval.requested, approval.decided and turn.completed, to the machine owner and to a local app
+        credential, each for the conversations it started itself (an app: the ones its grant opened; any other
+        conversation is 404); and the instance stream, in both forms, to the machine owner alone, with
         the events conversation.created, conversation.deleted and grant.revoked. Not served yet: an app''s own
         instance stream; the `bot` parameter is not read; the other event types are not sent; the event
         retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
@@ -1479,8 +1509,8 @@ paths:
         once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be
         stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`,
         `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while
-        it waited reads denied, a turn cancelled while it waited reads expired with timeout, turn_cancelled is
-        never sent, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
+        it waited reads denied, a turn cancelled while it waited reads expired with turn_cancelled, and
+        approval.decided carries that reason, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
         ending that cannot be stored is not announced and leaves the stream broken, as in (5). No
         approval.decided is sent after its turn''s turn.completed, nor for an approval the
         gateway''s stop cut, which also reads expired with reason gateway_restart after the restart.
@@ -1518,7 +1548,8 @@ paths:
         SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a
         reconnect is then 404), when the client stops reading for 120 seconds (the gateway''s deadline for any
         SSE write), and when the credential it was opened with is no longer valid (signed out, expired or
-        revoked). That credential is checked again no later than 15 seconds (the keepalive interval) after the
+        revoked) or, for an app credential, when the owner has paused its grant. No frame is sent after the
+        check fails, and the reconnect is 401, or 403 grant_paused for a paused grant. That credential is checked again no later than 15 seconds (the keepalive interval) after the
         last check, except while one write is blocked on a client that reads slowly, which can last up to 120
         seconds, or one read of the stream''s record is in progress; so such a stream ends at most 15 seconds after
         the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A
@@ -1535,8 +1566,8 @@ paths:
         amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to
         the machine owner alone. The owner''s instance stream is numbered from 1 on its own and holds every
         instance event of this Kiro Crew, whichever grant or conversation it is about. A grant''s own instance
-        stream, numbered for that grant alone, is not served yet: an app credential is refused on this operation
-        as before. (2) The instance stream holds conversation.created when a conversation is made, by `POST
+        stream, numbered for that grant alone, is not served yet: an app credential that sends no `conversation`
+        is answered 403 owner_only before anything is read. (2) The instance stream holds conversation.created when a conversation is made, by `POST
         /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when
         `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through
         local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an
@@ -1568,7 +1599,13 @@ paths:
         continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same
         parameters, cursor rules and ending as a conversation stream, except that no conversation can be
         deleted under it. Instance streams count toward the same 10 as conversation streams and `wait`
-        requests.'
+        requests. Amendments, 2026-12-09, proposed: (1) The 10 of (8) and of the 2026-12-04 amendment (6) are
+        counted for each caller on its own: the machine owner, and each grant, whichever of its tokens it
+        uses. One caller''s streams and waits never make another''s request 429. The instance ceiling is not
+        built. (2) A `wait` request of an app credential checks the credential again before it answers. A
+        grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events.
+        (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope
+        there, whatever other scope it holds.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals
@@ -1630,7 +1667,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1707,7 +1746,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -2182,16 +2223,20 @@ paths:
       - name: after
         in: query
         required: false
-        description: Not supported in this version. Supplying after returns 400 invalid_request.
+        description: A chat id from an earlier page. The page starts past the place where this gateway last served
+          that chat, so a chat that closed since does not end the read, else past its place in the list. Any other
+          id, such as one no longer listed after a gateway restart, is 400 invalid_request.
         schema:
           type: string
       - name: limit
         in: query
         required: false
-        description: Not supported in this version. The whole list is returned; supplying limit returns 400
-          invalid_request.
+        description: 1 to 100, with no default. Without limit the page runs to the end of the list, so a request
+          with neither after nor limit gets the whole list.
         schema:
           type: integer
+          minimum: 1
+          maximum: 100
       - name: order
         in: query
         required: false
@@ -2215,7 +2260,9 @@ paths:
       - name: If-None-Match
         in: header
         required: false
-        description: The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+        description: The ETag of an earlier answer. It covers the whole list the caller may see, whatever page is
+          asked; while that list is unchanged the answer is 304 with no body, so the copy of the page the client
+          holds is current. Send it only with a page you hold.
         schema:
           type: string
       responses:
@@ -2239,7 +2286,8 @@ paths:
               schema:
                 $ref: ./components.yaml#/components/schemas/ChatList
         '304':
-          description: Not modified. The If-None-Match header names this answer's ETag; no body.
+          description: Not modified. The If-None-Match header names the ETag of the whole list, which has not
+            changed; no body.
           headers:
             ETag:
               description: The same validator.
@@ -2354,14 +2402,18 @@ paths:
         chat''s transcript are never listed. On a Kiro Crew where Shared Crew runs, only
         the chats whose recorded creator is the person who approved the grant. (3) A chat''s title is written from
         its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while
-        the grant''s chat_titles is on, which it is unless the owner turned it off when approving. (4) The whole
-        list is returned, newest first by default, by created_at, then id; has_more is always false. Paging is not
-        supported in this version: after and limit return 400 invalid_request. (5) One weak ETag covers the whole
+        the grant''s chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest
+        first by default, by created_at, then id. (5) One weak ETag covers the whole
         list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant.
         (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET
         /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope''s terms
         were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403
-        grant_paused and a revoked one 401 token_revoked, as on every route that serves an app.'
+        grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment,
+        2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default;
+        without limit a page runs to the end of the list, so a request with neither gets the whole list. A page
+        starts past the place where this gateway last served the after chat, else past its place in the list, so a
+        chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
+        gateway restart the read starts again. The one ETag covers every page.'
       x-crew-stability: preview
   /v1/crew/artifacts:
     get:
@@ -4027,7 +4079,8 @@ paths:
         The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation
         GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused,
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
-        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
+        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
+        decision and has not taken back (proposed amendment, 2026-12-07).
 components:
   securitySchemes:
     delegatedCredential:
@@ -4038,7 +4091,9 @@ components:
         authorization, where a client on the same machine runs authorization code + PKCE against this gateway on
         a loopback redirect and the gateway signs the token with a local key. The token carries the claims scope
         (what the user consented to) and ent (the app''s entitlements, an array of strings, see x-crew-entitlements;
-        a grant from local authorization starts with only the scopes that need no entitlement). The gateway checks
+        a grant from local authorization holds an entitlement only when the app asked for it in the entitlements
+        parameter of GET /oauth/authorize and the owner gave it, and the gateway keeps only those the grant still
+        holds on each request: proposed amendment, 2026-12-07). The gateway checks
         ent before scope: a missing entitlement is 403 entitlement_required, an entitlement without the scope is
         403 insufficient_scope. How credentials are issued, refreshed and revoked is out of scope for this API.'
     firstPartySession:

@@ -68,7 +68,6 @@ def _resolve_tool(name: str, fallback: str) -> str:
 
 # Absolute paths for the system commands the metrics read, resolved once at import.
 _SYSCTL = _resolve_tool("sysctl", "/usr/sbin/sysctl")
-_VM_STAT = _resolve_tool("vm_stat", "/usr/bin/vm_stat")
 _NETSTAT = _resolve_tool("netstat", "/usr/sbin/netstat")
 _PS = _resolve_tool("ps", "/bin/ps")
 # No fixed fallback: with no system ``pgrep`` the darwin child count reads 0.
@@ -421,64 +420,18 @@ def _get_owner_hash(state: DashboardState) -> str:
     return h
 
 
-def _parse_vm_stat(vm_stat_output: str) -> tuple[int, dict[str, int]]:
-    """Parse `vm_stat` output into ``(page_size, {stat_name: pages})``.
+def _macos_memory_gb(total_bytes: int, available_gb: float) -> tuple[float, float]:
+    """Return ``(used_gb, free_gb)`` with free as the spawn floor's available figure.
 
-    Page size defaults to 16 KiB (Apple Silicon) if the header is absent.
+    *available_gb* is ``subagent._macos_available_memory_gb()``, the Mach
+    reading the spawn floor and ``resource_status`` throttle on and the one
+    ``memory_pressure`` prints as its free percentage. Reading that one probe
+    keeps the header's MEM gauge and the scheduler on a single number. Used is
+    the rest of physical memory.
     """
-    page_size = 16384
-    counts: dict[str, int] = {}
-    for line in vm_stat_output.splitlines():
-        if "page size of" in line:
-            with contextlib.suppress(ValueError, IndexError):
-                page_size = int(line.split()[-2])
-            continue
-        key, sep, val = line.partition(":")
-        if not sep:
-            continue
-        val = val.strip().rstrip(".")
-        if val.isdigit():
-            counts[key.strip()] = int(val)
-    return page_size, counts
-
-
-def _macos_memory_gb(total_bytes: int, vm_stat_output: str) -> tuple[float, float]:
-    """Return ``(used_gb, free_gb)`` matching macOS Activity Monitor's numbers.
-
-    Activity Monitor's "Memory Used" is ``App Memory + Wired + Compressed``:
-
-        App Memory = anonymous pages - purgeable pages   (dirty app allocations)
-        Wired      = wired-down pages                     (kernel/non-pageable)
-        Compressed = pages occupied by the compressor
-
-    Everything else — free pages plus the reclaimable file-backed cache
-    ("Cached Files") — is reported as free/available, so ``used + free`` equals
-    total.
-
-    The previous implementation counted *every* inactive page as free and
-    ignored compressed memory entirely, which under-reported "used" by several
-    GB versus Activity Monitor and `memory_pressure` (e.g. it showed 28 GB used
-    where Activity Monitor reported ~33 GB on a 48 GB machine). "Pages inactive"
-    includes dirty anonymous pages that are genuinely in use, not just
-    reclaimable cache, so it must not be treated as free.
-    """
-    page_size, counts = _parse_vm_stat(vm_stat_output)
-
-    anonymous = counts.get("Anonymous pages", 0)
-    purgeable = counts.get("Pages purgeable", 0)
-    wired = counts.get("Pages wired down", 0)
-    compressed = counts.get("Pages occupied by compressor", 0)
-
-    if anonymous:
-        app_pages = max(0, anonymous - purgeable)
-    else:
-        # Legacy vm_stat without the "Anonymous pages" line: fall back to the
-        # active-page count as an approximation of app memory.
-        app_pages = counts.get("Pages active", 0)
-
-    used_bytes = (app_pages + wired + compressed) * page_size
-    # Never exceed physical memory (guards against a parse/field mismatch).
-    used_bytes = max(0, min(used_bytes, total_bytes))
+    # Never exceed physical memory (the probe's page size is not sysctl's total).
+    available_bytes = max(0, min(int(available_gb * (1024**3)), total_bytes))
+    used_bytes = total_bytes - available_bytes
 
     used_gb = round(used_bytes / (1024**3), 1)
     free_gb = round((total_bytes - used_bytes) / (1024**3), 1)
@@ -656,14 +609,19 @@ def _collect_system_metrics() -> dict[str, object]:
         if sys.platform == "darwin":
             out = subprocess.check_output([_SYSCTL, "-n", "hw.memsize"], timeout=2).decode().strip()
             total_bytes = int(out)
-            vm = subprocess.check_output([_VM_STAT], timeout=2).decode()
-            mem_used, mem_free = _macos_memory_gb(total_bytes, vm)
+            from kiro_crew import subagent
+
+            available_gb = subagent._macos_available_memory_gb()
             # Published only once BOTH reads succeeded: a sysctl that answers
-            # and a vm_stat that then fails must not leave a live total beside
-            # a log line saying the live figures are unavailable.
-            data["mem_total_gb"] = round(total_bytes / (1024**3), 1)
-            data["mem_used_gb"] = mem_used
-            data["mem_free_gb"] = mem_free
+            # and an available probe that then fails must not leave a live
+            # total beside a log line saying the live figures are unavailable.
+            if available_gb > 0:
+                mem_used, mem_free = _macos_memory_gb(total_bytes, available_gb)
+                data["mem_total_gb"] = round(total_bytes / (1024**3), 1)
+                data["mem_used_gb"] = mem_used
+                data["mem_free_gb"] = mem_free
+            else:
+                _live_mem_probe_unavailable("the Mach available-memory probe returned nothing")
         elif sys.platform == "win32":
             mem = platform_compat.system_memory()
             if mem:

@@ -444,7 +444,7 @@ def _launch(**options):
         env={},
         strip_python_env=False,
         cwd=options.pop("cwd", None),
-        hidden=options.pop("hidden", ()),
+        masks=spawn.SpawnMasks(hidden=options.pop("hidden", ())),
         merge_stderr=options.pop("merge_stderr", False),
         has_input=options.pop("has_input", True),
         stop_grace=0,

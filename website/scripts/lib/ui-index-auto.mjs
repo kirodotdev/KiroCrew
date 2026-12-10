@@ -21,7 +21,7 @@ import { posix as posixPath } from 'node:path'
 
 import ts from 'typescript'
 
-import { findAttr, matchRoute, staticAttrString, tagName, unwrapExpr } from './ui-index-source.mjs'
+import { collectClosedSpans, findAttr, matchRoute, staticAttrString, tagName, unwrapExpr } from './ui-index-source.mjs'
 
 /**
  * The dashboard shell (App.tsx's top bar): drawn over every page, so a
@@ -40,6 +40,34 @@ export const SHELL_SURFACE = 'shell'
  * which of its regions uses the module; an edge with no binding is used
  * wherever the file is.
  */
+/**
+ * The exports a lazy import picks, `import('./x').then(m => ({ default: m.Name }))`:
+ * the names the callback reads as `m.Name` when it reads its module no other
+ * way, else null (the whole module counts).
+ */
+function thenPicks(call) {
+  const access = call.parent
+  if (!access || !ts.isPropertyAccessExpression(access) || access.name.text !== 'then') return null
+  const thenCall = access.parent
+  if (!thenCall || !ts.isCallExpression(thenCall) || thenCall.expression !== access) return null
+  const fn = thenCall.arguments[0] ? unwrapExpr(thenCall.arguments[0]) : null
+  if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return null
+  const param = fn.parameters[0]?.name
+  if (!param || !ts.isIdentifier(param) || fn.parameters.length !== 1) return null
+  const names = new Set()
+  let whole = false
+  const visit = (n) => {
+    if (ts.isIdentifier(n) && n.text === param.text && n !== param) {
+      const p = n.parent
+      if (p && ts.isPropertyAccessExpression(p) && p.expression === n) names.add(p.name.text)
+      else whole = true
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(fn.body)
+  return !whole && names.size > 0 ? [...names].sort() : null
+}
+
 export function scanImports(sf) {
   const edges = []
   const bound = new Set()
@@ -81,7 +109,15 @@ export function scanImports(sf) {
     }
     if (ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && !node.isTypeOnly) {
-        edges.push({ spec: node.moduleSpecifier.text, binds: [] })
+        // What the re-export forwards: exported name -> the target's own name,
+        // or '*' for `export * from`. resolveReexports follows it by name.
+        const ec = node.exportClause
+        let reexport = '*'
+        if (ec && ts.isNamedExports(ec)) {
+          reexport = {}
+          for (const e of ec.elements) if (!e.isTypeOnly) reexport[e.name.text] = (e.propertyName ?? e.name).text
+        } else if (ec) reexport = { [ec.name.text]: '*' } // `export * as ns from`: the whole module
+        edges.push({ spec: node.moduleSpecifier.text, binds: [], reexport })
       }
       return
     }
@@ -89,7 +125,10 @@ export function scanImports(sf) {
       const calls = importsIn(node.initializer)
       if (calls.length === 1) {
         bound.add(calls[0])
-        edges.push({ spec: calls[0].arguments[0].text, binds: [node.name.text] })
+        const spec = calls[0].arguments[0].text
+        const picked = thenPicks(calls[0])
+        if (picked) for (const name of picked) edges.push({ spec, binds: [node.name.text], imported: { [node.name.text]: name } })
+        else edges.push({ spec, binds: [node.name.text] })
       }
     }
     if (ts.isCallExpression(node) && literalImport(node) && !bound.has(node)) {
@@ -99,6 +138,83 @@ export function scanImports(sf) {
   }
   visit(sf)
   return edges
+}
+
+/**
+ * The module graph with every re-export followed by name. A barrel
+ * (`export { default as MemoryTab } from './MemoryTab'`) forwards each name to
+ * its own module, so a file importing `{ SkillsTab }` from it draws SkillsTab's
+ * module and none of the others the barrel lists. Each import of a barrel
+ * becomes an edge to the module that defines each name it imports, under the
+ * same local binding; a namespace import, a lazy binding or a bare import
+ * still reaches every module the barrel forwards. A barrel's own re-export
+ * edges are dropped, since its importers now carry them, except where
+ * `keepFrom(file)` holds (a file that is a root itself, which no importer
+ * expands). Edges are `{ to, binds, imported, reexport? }`, as
+ * planAutoCandidates builds them from {@link scanImports}.
+ */
+export function resolveReexports(graph, { keepFrom = () => false } = {}) {
+  const reexportsOf = (f) => (graph.get(f) ?? []).filter((e) => e.reexport !== undefined)
+  // The modules that define name `x` imported from `b` ('*': the whole module).
+  const targets = (b, x, seen) => {
+    const k = `${b}\0${x}`
+    if (seen.has(k)) return []
+    seen.add(k)
+    const res = reexportsOf(b)
+    // The whole module: its own code, everything `export *` forwards, and
+    // each name a named re-export forwards (only that name of its module).
+    if (x === '*') {
+      return [{ to: b, name: '*' }, ...res.flatMap((e) => (e.reexport === '*'
+        ? targets(e.to, '*', seen)
+        : Object.values(e.reexport).flatMap((n) => targets(e.to, n, seen))))]
+    }
+    const named = res.find((e) => e.reexport !== '*' && Object.hasOwn(e.reexport, x))
+    if (named) return targets(named.to, named.reexport[x], seen)
+    // Not forwarded by name: b's own export, or one an `export *` forwards
+    // (which never forwards `default`). Which star module defines it is not
+    // read here, so each is counted: a wider claim, never a missed one.
+    if (x === 'default') return [{ to: b, name: x }]
+    return [{ to: b, name: x }, ...res.filter((e) => e.reexport === '*').flatMap((e) => targets(e.to, x, seen))]
+  }
+  const out = new Map()
+  for (const [f, edges] of graph) {
+    const next = []
+    for (const e of edges) {
+      if (e.reexport !== undefined && !keepFrom(f)) continue
+      if (reexportsOf(e.to).length === 0) {
+        next.push(e)
+        continue
+      }
+      const named = Object.entries(e.imported ?? {})
+      const byName = new Set(named.map(([local]) => local))
+      const whole = e.binds.filter((b) => !byName.has(b))
+      if (e.binds.length === 0 || whole.length > 0) {
+        for (const t of targets(e.to, '*', new Set())) next.push({ to: t.to, binds: whole, imported: {} })
+      }
+      for (const [local, x] of named) {
+        for (const t of targets(e.to, x, new Set())) {
+          next.push({ to: t.to, binds: [local], imported: t.name === '*' ? {} : { [local]: t.name } })
+        }
+      }
+    }
+    out.set(f, next)
+  }
+  return out
+}
+
+/**
+ * Only the edges that can draw their module: an import of a `.tsx` module
+ * (any export there may return JSX, as a renderer table does), one that binds
+ * a component name (PascalCase, as JSX needs it), a lazy or namespace binding,
+ * or one with no binding at all (a side effect, a bare `import()`). A file
+ * that takes only a helper or a constant from a `.ts` module (`import {
+ * prefetchAppRegistry } from './appRegistryPrefetch'`) draws none of the
+ * components that module imports.
+ */
+export function drawingEdges(graph) {
+  const draws = (e) => e.binds.length === 0 || e.to.endsWith('.tsx')
+    || e.binds.some((b) => !Object.hasOwn(e.imported ?? {}, b) || COMPONENT_NAME(b))
+  return new Map([...graph].map(([f, edges]) => [f, edges.filter(draws)]))
 }
 
 function isDeclarationOrNonUse(id) {
@@ -170,7 +286,9 @@ export function collectTabPanels(sf, tabKeys) {
         if (!param || !ts.isIdentifier(param)) continue
         const visitBody = (n) => {
           if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-            const cmp = unwrapExpr(n.left)
+            // `tab === 'people' && previewOn && <Panel />`: the key test leads the chain.
+            let cmp = unwrapExpr(n.left)
+            while (cmp && ts.isBinaryExpression(cmp) && cmp.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) cmp = unwrapExpr(cmp.left)
             if (cmp && ts.isBinaryExpression(cmp) && cmp.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
               const [a, b] = [unwrapExpr(cmp.left), unwrapExpr(cmp.right)]
               const lit = ts.isIdentifier(a) && a.text === param.text && ts.isStringLiteral(b) ? b.text
@@ -211,10 +329,19 @@ function reach(graph, starts, blocked) {
   return seen
 }
 
+const COMPONENT_NAME = (b) => /^[A-Z]/.test(b) && /[a-z]/.test(b)
+
+/**
+ * The regions of a host file that draw an edge's module. When the edge binds
+ * a component, only that component's uses count: a constant taken from the
+ * same module (`CHANNEL_KEYS` beside `ChannelsPanel`) draws nothing where it
+ * is read.
+ */
 function edgeRegions(edge, uses) {
   if (edge.binds.length === 0) return ['*']
+  const components = edge.binds.filter(COMPONENT_NAME)
   const out = new Set()
-  for (const b of edge.binds) for (const r of uses.get(b) ?? []) out.add(r)
+  for (const b of components.length ? components : edge.binds) for (const r of uses.get(b) ?? []) out.add(r)
   return [...out]
 }
 
@@ -232,9 +359,11 @@ function edgeRegions(edge, uses) {
  * {@link collectTabPanels}) also gives the tab, when the file is reached
  * through that one tab's panel and through no other path from the page.
  *
- * Returns `byFile` (rel -> { page, tab|null }), `owners` (rel -> roots) and
+ * Returns `byFile` (rel -> { page, tab|null }), `owners` (rel -> roots),
  * `tabFiles` (tab location id -> every file its panel reaches, whether or not
- * other roots reach that file too).
+ * other roots reach that file too), `starts` (root label -> the files it
+ * starts from) and `placeOn(file, page)`: '*' when the bare page shows the
+ * file, a tab id when that one tab alone does, null when no one place is proven.
  */
 export function buildPageMap({ graph, appRel, mainRel, appUses, routeLabel, tabHosts, isAppFile }) {
   const blocked = new Set([appRel, mainRel])
@@ -263,6 +392,7 @@ export function buildPageMap({ graph, appRel, mainRel, appUses, routeLabel, tabH
   }
   const byFile = new Map()
   const tabFiles = new Map()
+  const places = new Map()
   for (const [f, o] of owners) {
     if (o.size !== 1) continue
     const [label] = o
@@ -284,6 +414,17 @@ export function buildPageMap({ graph, appRel, mainRel, appUses, routeLabel, tabH
     }
     const restReach = reach(graph, rest, hostBlocked)
     const tabReach = [...perTab].map(([r, s]) => [r.slice('tab:'.length), reach(graph, s, hostBlocked)])
+    // Where on this page each file it reaches is shown on arrival: the bare
+    // page ('*'), one tab, or nowhere provable (null: two tabs, or none).
+    const place = new Map()
+    for (const [key, set] of tabReach) {
+      for (const f of set) {
+        if (restReach.has(f)) continue
+        place.set(f, place.has(f) || !h.tabs.has(key) ? null : h.tabs.get(key))
+      }
+    }
+    for (const f of restReach) place.set(f, '*')
+    places.set(h.page, place)
     for (const [key, set] of tabReach) {
       if (!h.tabs.has(key)) continue
       const tabId = h.tabs.get(key)
@@ -296,7 +437,103 @@ export function buildPageMap({ graph, appRel, mainRel, appUses, routeLabel, tabH
       if (hits.length === 1 && h.tabs.has(hits[0][0])) m.tab = h.tabs.get(hits[0][0])
     }
   }
-  return { byFile, owners, tabFiles }
+  // Where `file` shows on arrival at `page`: the page itself ('*'), one of its
+  // tabs, or null when no one place is proven. A page with no tab host shows
+  // what it reaches.
+  // A page with a tab host this map could not resolve (a host two roots own)
+  // proves nothing.
+  const hostPages = new Set([...tabHosts.values()].map((h) => h.page))
+  const placeOn = (file, page) => (places.has(page) ? places.get(page).get(file) ?? null : hostPages.has(page) ? null : '*')
+  return { byFile, owners, tabFiles, starts, placeOn }
+}
+
+/**
+ * Whether a file is drawn as soon as a root (`starts`, buildPageMap's) opens:
+ * reached without passing an import that its file uses only inside content
+ * that opens later (a closed container, an entry of a keyed panel map; see
+ * collectClosedSpans). `<MemoryPageShell panels={{ graph: <MemoryGraphPanel /> }}>`
+ * hides MemoryGraphPanel, and so every control it draws, until its tab opens.
+ * `sfOf(file)` is the parsed source, or undefined.
+ */
+export function shownOnArrival({ graph, starts, blocked, sfOf }) {
+  const open = new Map()
+  for (const [f, edges] of graph) {
+    const sf = sfOf(f)
+    const spans = sf ? collectClosedSpans(sf) : []
+    if (spans.length === 0) { open.set(f, edges); continue }
+    const uses = classifyUses(sf, new Set(edges.flatMap((e) => e.binds)), spans)
+    const hidden = (b) => { const u = uses.get(b); return Boolean(u && u.size > 0 && !u.has('*')) }
+    open.set(f, edges.filter((e) => !(e.binds.length > 0 && e.binds.every(hidden))))
+  }
+  const byRoot = new Map()
+  const components = new Map()
+  const componentOf = (f) => {
+    if (!components.has(f)) components.set(f, sfOf(f) ? exportedComponent(sfOf(f)) : null)
+    return components.get(f)
+  }
+  // Reaching a file is not reaching every component in it: a page that takes
+  // `StatusBadge` from InstancesPanel.tsx does not draw `InstancesPanel`. So a
+  // file proves its controls only when it exports ONE component and an import
+  // that takes that component (or the whole module) reaches it, or a root
+  // starts at it.
+  return (file, root) => {
+    if (!byRoot.has(root)) byRoot.set(root, reach(open, starts.get(root) ?? [], blocked))
+    const seen = byRoot.get(root)
+    if (!seen.has(file)) return false
+    // A root's own file is on screen when its page opens, whatever else it exports.
+    if ((starts.get(root) ?? new Set()).has(file)) return true
+    const name = componentOf(file)
+    if (name === null) return false
+    for (const g of seen) {
+      for (const e of open.get(g) ?? []) {
+        if (e.to !== file) continue
+        if (e.binds.length === 0 || e.binds.some((b) => !Object.hasOwn(e.imported ?? {}, b) || e.imported[b] === name)) return true
+      }
+    }
+    return false
+  }
+}
+
+/**
+ * The one component a module exports: its export name ('default' for a default
+ * export), or null when it exports none or several (PascalCase values, which is
+ * what JSX can render). Re-exports belong to the module they come from.
+ */
+export function exportedComponent(sf) {
+  const names = new Set()
+  const exported = (n) => (ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Export) !== 0
+  const isDefault = (n) => (ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Default) !== 0
+  // A context object is not drawn as a page part, so it does not count.
+  const component = (name) => /^[A-Z]/.test(name) && /[a-z]/.test(name) && !/Context$/.test(name)
+  for (const st of sf.statements) {
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && exported(st)) {
+      if (isDefault(st)) names.add('default')
+      else if (st.name && component(st.name.text)) names.add(st.name.text)
+    } else if (ts.isVariableStatement(st) && exported(st)) {
+      for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && component(d.name.text)) names.add(d.name.text)
+    } else if (ts.isExportAssignment(st) && !st.isExportEquals) {
+      names.add('default')
+    } else if (ts.isExportDeclaration(st) && !st.moduleSpecifier && !st.isTypeOnly && st.exportClause && ts.isNamedExports(st.exportClause)) {
+      for (const e of st.exportClause.elements) {
+        if (e.isTypeOnly) continue
+        if (e.name.text === 'default') names.add('default')
+        else if (component(e.name.text)) names.add(e.name.text)
+      }
+    }
+  }
+  return names.size === 1 ? [...names][0] : null
+}
+
+/**
+ * Every file a tab of the agent's own ceiling (TRUST_ROOT_PARENTS) reaches
+ * through its panel, whoever else draws it too: no site in one is ever
+ * guided. Pass {@link buildPageMap}'s inputs with the FULL import graph, as
+ * written: a narrowed graph (drawingEdges) drops edges, and a dropped edge
+ * here would lose a deny, not just a guide.
+ */
+export function trustRootFileSet(pageMapInputs) {
+  const { tabFiles } = buildPageMap(pageMapInputs)
+  return new Set(TRUST_ROOT_PARENTS.flatMap((t) => [...(tabFiles.get(t) ?? [])]))
 }
 
 /**

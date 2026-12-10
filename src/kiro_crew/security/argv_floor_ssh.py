@@ -97,6 +97,7 @@ from .argv_floor_ssh_words import (  # noqa: F401  (served under these names fro
     _mask_sq_apostrophes,
     _unmask_separators,
 )
+from .argv_floor_ssh_written import _resolves_no_option_word, _written_bodies, _written_nested
 from .shell_commands import (
     _double_quoted_substitution_bodies,
     _proven_body_spans,
@@ -567,14 +568,17 @@ def _bind_positional_parameters(
     return bound
 
 
-def _function_call_binds_self(text: str) -> bool:
-    """True if a bound (def, call) pair opens an ssh channel to this host."""
+def _function_call_binds_self(text: str, written: "str | None" = None) -> bool:
+    """True if a bound (def, call) pair opens ssh to this host; bodies read in *written*'s case."""
     # The caller hands over masked text: a quoted ``{`` rides as a sentinel
     # byte while its closing ``}`` stays literal, which breaks the DEF
     # regex's balanced-brace body capture on ``"${10}"``.  Restore ONLY the
     # parameter-expansion opener -- ``${`` is an expansion, never a command
     # boundary -- so quoted braced positionals capture and bind.
     text = text.replace("$\x06", "${")
+    written = None if written is None else written.replace("$\x06", "${")  # sliced as *text*
+    if written is not None and (len(written) != len(text) or written.lower() != text):
+        written = None
     for def_count, m in enumerate(_FUNCTION_DEF_RE.finditer(text)):
         if def_count >= _FUNCTION_BIND_CAP:
             # Past the cap the binder cannot resolve what a definition does,
@@ -589,8 +593,11 @@ def _function_call_binds_self(text: str) -> bool:
         body = _unmask_separators(body)
         if "$" not in body:
             continue  # nothing to bind
+        written_body = written and _unmask_separators(written[m.start(3) : m.end(3)])
         call_count = 0
-        for segment in re.split(r"[;&|\n]", text[m.end() :]):
+        segments = re.split(r"[;&|\n]", text[m.end() :])
+        written_segments = segments if written is None else re.split(r"[;&|\n]", written[m.end() :])
+        for segment, written_segment in zip(segments, written_segments):
             words = segment.split()
             # Skip leading assignment words and invocation keywords
             # -- both still invoke the function.  Any OTHER leading word means
@@ -610,7 +617,11 @@ def _function_call_binds_self(text: str) -> bool:
                 return True
             args = [w.strip("\"'") for w in words[idx + 1 :]]
             bound = _bind_positional_parameters(body, args)
-            if bound != body and _is_ssh_to_self(bound):
+            written_args = [w.strip("\"'") for w in written_segment.split()[idx + 1 :]]
+            written_bound = written_body and _bind_positional_parameters(written_body, written_args)
+            if bound != body and _is_ssh_to_self(
+                bound, raw_text=_unsubstituted(_written_nested(bound, written_bound))
+            ):
                 return True
     return False
 
@@ -671,6 +682,15 @@ def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str
     # can be spliced from statically-known text. Values are separator-free by
     # construction, so the substitution cannot fabricate a command boundary.
     return _resolve_line_assignments(spliced, aligned)
+
+
+def _unsubstituted(written: "str | None", walked: "str | None" = None) -> "str | None":
+    """*written*, or None where its pre-walk (*walked*) changes it or the frame tokens of
+    it or its masked copy put a ``-`` into a word (:func:`_resolves_no_option_word`)."""
+    if written is None or (walked or _ssh_floor_unmasked_text(written)) != written:
+        return None
+    masked = _mask_quoted_separators(written, blank_bodies=True)
+    return written if _resolves_no_option_word(written, masked) else None
 
 
 class _FrameEnvironment:
@@ -1066,14 +1086,19 @@ def _judge_ssh_to_self(
     # Bind one level of function-call arguments (``f(){ ssh "$1"
     # id; }; f localhost``) and recurse on the bound body -- the literal call
     # argument is the destination the walk below cannot see through ``$1``.
-    if _function_call_binds_self(kept):
+    # The same pre-walk on the words as written, for the frames and nested readings below.
+    written_unmasked = None if cased_text is None else _ssh_floor_unmasked_text(cased_text)
+    nested_written = written_unmasked if _unsubstituted(cased_text, written_unmasked) else None
+    written_kept = None if nested_written is None else _mask_quoted_separators(nested_written)
+    if _function_call_binds_self(kept, written_kept):
         return True
     # The mask above keeps double-quoted text as data, but bash runs a ``$(...)``
     # there, so each such body is judged as a command line of its own. Under the reset,
     # message text is cut only on an own line it left as written: a body and closing
     # line it removed leave a heredoc bash never reads.
     bodies = _double_quoted_substitution_bodies(unmasked, messages)
-    if any(map(_is_ssh_to_self, bodies)):
+    written_bodies = _written_bodies(bodies, unmasked, nested_written, messages)
+    if any(_is_ssh_to_self(b, raw_text=_unsubstituted(w)) for b, w in zip(bodies, written_bodies)):
         return True
     # A self-targeting ``RSYNC_RSH`` set in one frame is inherited by LATER frames
     # (an exported value, or a command-scoped prefix spawning a nested ``sh -c``
@@ -1096,13 +1121,11 @@ def _judge_ssh_to_self(
     # goes through the same rewrites into frames that keep its case.  A line
     # with no upper case is its own cased frames.  Where a cased frame does not
     # lower to the frame read here word for word (a rewrite that only matched
-    # one spelling), that frame keeps today's lowered reading; so does every
-    # line the floor reaches by recursion, which has no submitted text.
+    # one spelling), that frame keeps today's lowered reading; so does a line
+    # the floor reaches by recursion with no submitted text (``_written_nested``).
     cased_frames: "list[list[str] | None]" = [tokens if same_case else None for tokens in frames]
-    if cased_text is not None:
-        cased_text = _mask_quoted_separators(
-            _ssh_floor_unmasked_text(cased_text), blank_bodies=True
-        )
+    if written_unmasked is not None:
+        cased_text = _mask_quoted_separators(written_unmasked, blank_bodies=True)
         cased_framed = _self_frames(cased_text, literal)
         cased_all = [tokens for _source, tokens in cased_framed]
         if len(cased_all) == len(frames):
@@ -1112,7 +1135,7 @@ def _judge_ssh_to_self(
             ]
     # Each frame's source as written, for the case reading below: the lowered
     # source when the line had no upper case, the cased one where its frame lines
-    # up, else none (a line reached by recursion has no submitted text).
+    # up, else none (a line reached by recursion may have no submitted text).
     written_sources: "list[str | None]" = [source if same_case else None for source, _ in framed]
     if cased_text is not None and len(cased_all) == len(frames):
         written_sources = [

@@ -207,6 +207,11 @@ def register_security_parser(sub: _Commands) -> None:
         ),
     )
     sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
+    report = sec_sub.add_parser(
+        "report", help="Write one evidence file of the security facts; changes no security setting"
+    )
+    help_text = "Write the report to FILE (owner-only; never overwrites), else print it"
+    report.add_argument("--out", metavar="FILE", help=help_text)
 
 
 def register_eval_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) -> None:
@@ -535,6 +540,19 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Provision (venv + SPA dist) if needed before bringing the pod up",
     )
+    pod_up.add_argument(
+        "--checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Boot this checkout instead of the one the worktree name resolves to. "
+            "PATH is resolved once to its real path (every link followed), and that "
+            "path is the one pinned and booted; a path that does not resolve to a "
+            "directory refuses. The pin is written under the pod's lock, and a pod "
+            "already pinned to another checkout, or whose pin cannot be read, "
+            "refuses and nothing is started"
+        ),
+    )
     pod_up.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
     pod_up.add_argument(
         "--no-token",
@@ -673,8 +691,49 @@ def register_pod_parser(sub: _Commands) -> None:
             "refuses, and nothing is stopped"
         ),
     )
+    pod_down.add_argument(
+        "--expect-missing",
+        dest="expect_missing",
+        action="store_true",
+        help=(
+            "With --expect-checkout, also refuse unless nothing is at that path (a link "
+            "there counts as present). Checked under the same lock, after the pin "
+            "compare and before anything is stopped; without --expect-checkout it is a "
+            "usage error"
+        ),
+    )
+    pod_down.add_argument(
+        "--json",
+        action="store_true",
+        help=(
+            "Print one {name, outcome, pin, checkout, was_up, had_home, refused, error} "
+            "object. outcome is stopped, reclaimed, handed_over or failed, and the exit "
+            "status is 0 only for stopped and reclaimed; every failed stop is failed, "
+            "a refusal names its guard in refused"
+        ),
+    )
     pod_ls = pod_sub.add_parser("ls", help="List running pods")
     pod_ls.add_argument("--json", action="store_true", help="Emit rows as JSON")
+    pod_ls.add_argument(
+        "--orphans",
+        action="store_true",
+        help=(
+            "With --json, print {pods, orphans}: pods is the usual row array and "
+            "orphans lists every pod HOME left with no pod ({name, home, age, "
+            "unused}, age in seconds since its last activity or null). Without "
+            "--json the orphans are always listed"
+        ),
+    )
+    pod_ls.add_argument(
+        "--usage",
+        action="store_true",
+        help=(
+            "With --json, add usage to each pod row: on Linux the unit's MemoryCurrent, "
+            "MemoryMax, CPUUsageNSec, TasksCurrent and InvocationID from one "
+            "service-manager query; null where there is no such readout (macOS, "
+            "Windows, or a query that fails). Without --usage no row carries it"
+        ),
+    )
     pod_prune = pod_sub.add_parser(
         "prune", help="Reclaim orphaned pod HOMEs in bulk (the N-at-once `pod down`)"
     )

@@ -405,8 +405,14 @@ export function useComposerDraftLifecycle({
       if (prevSlot.current) setSessionRefDraft(sessionRefDrafts.current, prevSlot.current, pendingSessionsRef.current)
       flushDrafts()
     }
+    // pagehide too: a frame its host removes (a relayed pane evicted or
+    // reconnected) gets no beforeunload, only pagehide.
     window.addEventListener('beforeunload', h)
-    return () => window.removeEventListener('beforeunload', h)
+    window.addEventListener('pagehide', h)
+    return () => {
+      window.removeEventListener('beforeunload', h)
+      window.removeEventListener('pagehide', h)
+    }
   }, [flushDrafts, prevSlot, drafts, inputRef, fileDrafts, pendingFilesRef, pasteDrafts, pasteBlocksRef, sessionRefDrafts, pendingSessionsRef])
   // Answers a retired question card hands back land in this composer or in that slot's stored draft.
   // Off screen it counts only once the text draft is stored: on a failed save the

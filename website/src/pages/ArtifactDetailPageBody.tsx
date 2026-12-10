@@ -484,7 +484,7 @@ export function ArtifactDetailPageBody({
         <div className="mb-3 flex items-start gap-2 px-3 py-2 rounded-md border border-warn/40 bg-warn-subtle text-[13px] text-warn-text">
           <AlertCircle size={14} className="lucide-inline shrink-0 mt-0.5" />
           <span>
-            <strong>{i18nT('pages.artifactDetailPage.heads_up')}</strong> {i18nT('pages.artifactDetailPage.this_artifact_is_regenerated_by_a_cron_job_your')}
+            <Trans i18nKey="pages.artifactDetailPage.heads_up_regenerated_by_cron" components={{ strong: <strong /> }} />
           </span>
         </div>
       )}
@@ -731,12 +731,11 @@ export function ArtifactDetailPageBody({
           : i18nT('pages.artifactDetailPage.showing_v_historical', { version: effectiveVersion })}
         {dirty && <span className="ml-2 text-warn">{i18nT('pages.artifactDetailPage.unsaved_changes')}</span>}
         {commentable && displayCommentCount === 0 && (
-          <span className="ml-2 text-muted/80">{i18nT('pages.artifactDetailPage.tip_select_text_to_anchor_a_comment_or_use_the')} <strong>{i18nT('pages.artifactDetailPage.comments')}</strong> {i18nT('pages.artifactDetailPage.panel_to_add_one')}</span>
+          <span className="ml-2 text-muted/80"><Trans i18nKey="pages.artifactDetailPage.tip_select_text_or_comments_panel" components={{ strong: <strong /> }} /></span>
         )}
         {!commentable && !editing && isCurrent && (
           <span className="ml-2 text-muted/80">
-            {i18nT('pages.artifactDetailPage.tip_use_the')} <strong>{i18nT('pages.artifactDetailPage.comments')}</strong> {i18nT('pages.artifactDetailPage.panel_to_comment')}
-            {i18nT('pages.artifactDetailPage.or')} <strong>{i18nT('pages.artifactDetailPage.agent_chat')}</strong> {i18nT('pages.artifactDetailPage.to_chat_with_the_agent')}.
+            <Trans i18nKey="pages.artifactDetailPage.tip_comments_panel_or_agent_chat" components={{ strong: <strong /> }} />
           </span>
         )}
       </div>

@@ -50,6 +50,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
@@ -364,10 +366,11 @@ def _resolve_prompt_mention(
 
     Returns ``(expanded_message, "ok", chip)`` if a prompt was resolved,
     ``(original_message, "blocked", "")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large", "")`` if file exceeds size limit, or
-    ``(original_message, "not_found", "")`` if no match. *chip* is the
-    user-visible "Loaded prompt" line the caller is expected to surface, empty
-    unless the status is ``ok``.
+    ``(original_message, "too_large", "")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding", chip)`` if the file is saved as UTF-16
+    or UTF-32, or ``(original_message, "not_found", "")`` if no match. *chip* is
+    the user-visible line the caller is expected to surface: "Loaded prompt" for
+    ``ok``, the refusal naming the encoding for ``wrong_encoding``, else empty.
 
     A package's prompt body is context, not the person's words, so its expansion
     is a :class:`SegmentedPrompt` whose only user segment is the text typed beside
@@ -457,6 +460,12 @@ def _resolve_prompt_mention(
         # unreadable file, so a refusal reveals nothing a link's target could be
         # probed with.
         return message, "not_found", ""
+    reason = wide_bom_reason(raw)
+    if reason is not None:
+        # A saved prompt is UTF-8, as a skill or a steering file is: a UTF-16 or
+        # UTF-32 one is refused with the shared re-save reason, never decoded into
+        # the turn as NUL-filled text.
+        return message, "wrong_encoding", f"Prompt **@{match['fullName']}** blocked — {reason}."
     content = raw.decode("utf-8", errors="replace")
     # Strip display-metadata frontmatter BEFORE redaction and the char count,
     # so both the redaction pass and the user-visible "Loaded prompt … chars"
@@ -588,7 +597,9 @@ def _expand_prompt_mention(
 
     Returns ``(expanded_message, "ok")`` if a prompt was resolved,
     ``(original_message, "blocked")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large")`` if file exceeds size limit, or
+    ``(original_message, "too_large")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding")`` if the file is saved as UTF-16 or
+    UTF-32 (its refusal line is surfaced here), or
     ``(original_message, "not_found")`` if no match.
 
     Local prompts resolve against THIS chat slot's project (per-slot), the same
@@ -1260,6 +1271,23 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not _is_synthetic
             and not turn._turn_actor
         )
+        # Read by the helpers the tool gate decides by. A card's turn takes neither
+        # grant, and a reply typed in a linked channel thread is not told: the note
+        # is for a person in the dashboard chat.
+        _auto_approves = (
+            not turn._turn_actor
+            and not turn._card_origin
+            and not turn._directive_channel_origin
+            and _session_auto_approves(state, slot)
+        )
+        # A Slack message the linked-thread route handed over names its sender on
+        # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
+        from kiro_crew.slack.sender_label import label_of
+
+        _slack_user = label_of(_current_replay_message)
+        _slack_user_kwargs: dict[str, Any] = (
+            {"user_display_name": _slack_user} if _slack_user else {}
+        )
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1324,6 +1352,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
+                **({"auto_approves": True} if _auto_approves else {}),
+                **_slack_user_kwargs,
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)

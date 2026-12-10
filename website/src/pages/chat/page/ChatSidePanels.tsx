@@ -1,5 +1,5 @@
 import type { MotionValue } from 'motion-dom'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Search } from 'lucide-react'
@@ -15,6 +15,7 @@ import type { PreviewActions } from '../../../components/chatHistorySearch/ChatH
 import SidePanel, { type SidePanelLeadingTab } from '../SidePanel'
 import { lazyRetry } from '../../../components/lazyRetry'
 import { i18nT } from '../../../i18n/t'
+import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { coversPaneProps } from '../../../hooks/paneVisibility'
 import { useSidePanelHealth } from '../../../hooks/useSidePanelHealth'
 import { historySearchHostMarks } from '../../../hooks/useMessageSearch'
@@ -105,13 +106,36 @@ const DESK_SLIDE_MOTION = {
 /**
  * The panels beside the chat pane: the inline side panel (phone overlay or embed width reveal), and the side panel portaled into the shell's activity column.
  */
-export default function ChatSidePanels({
+export default memo(ChatSidePanels, sameSidePanelsProps)
+
+/** Props whose value is a hook's result object, rebuilt by the page on every
+ *  render with the same members. Compared one level down, member by member. */
+const RESULT_OBJECT_PROPS: ReadonlySet<string> = new Set(['search', 'chatNav', 'trackpad'])
+
+/** `memo`'s shallow compare, except that the hook-result props above compare
+ *  their members: the page renders on every slot-list change, and the panels
+ *  show none of it unless one of their own inputs moved. */
+function sameSidePanelsProps(a: ChatSidePanelsProps, b: ChatSidePanelsProps): boolean {
+  const keys = Object.keys(a) as (keyof ChatSidePanelsProps)[]
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every(k => Object.is(a[k], b[k]) || (RESULT_OBJECT_PROPS.has(k) && sameMembers(a[k], b[k])))
+}
+
+function sameMembers(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  const ka = Object.keys(a)
+  if (ka.length !== Object.keys(b).length) return false
+  return ka.every(k => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
+function ChatSidePanels({
   mode, activeSlot, connected, isMobile, activityOpen, insertDashboardReply, addSourceCommentToChat, handleArtifactOpen, handleFileOpen, handleFileSave,
   handleOpenWorkingTreeDiff, hasBrowserTab, hasLiveAppTab, panelIssues, panelSources, dismissSource, reconcileIssueUrl, reconcileSourceUrl, search, selectedIssueUrl, selectedSourceUrl, selectIssueUrl,
   selectSourceUrl, tabsCtl, submitComments, currentSlot, handleAddToContext, sidePanelDock, sidePanelDockAnim, effectiveSidebarWidth, toggleAct, chatNav, chatPins, chatPinsLoading, handleJumpToPin, handlePutPinInComposer,
   handleUnpinById, historyActions, activeSlotTitle, activitySlot, refreshActivitySlot, embedded, chatPaneEl, hasTaskDashboard, sidebarOpen, sideOverlayPanelRef, sideOverlayPhase, sideOverlayX, panelFillWidth, panelMaximized,
   pinSummary, trackpad,
 }: ChatSidePanelsProps) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const { deskSlide, deskSpacerW, deskPanelWrapRef } = trackpad
   // The render that hands a settled drag back to the column must not run the
   // column's width reveal: the column already stands at the panel's width.

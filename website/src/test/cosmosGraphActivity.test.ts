@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 
-import { ACTIVITY_GLSL, SET_LINK_COLORS_NOW, SET_POINT_ACTIVITY, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
+import { ACTIVITY_GLSL, INK_GLSL, SET_LINK_COLORS_NOW, SET_POINT_ACTIVITY, SEARCH_GLSL, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
 import { roundMarks } from '../../scripts/cosmos-rounded-marks.mjs'
 
 const COSMOS = path.resolve(__dirname, '../../node_modules/@cosmos.gl/graph/dist/index.js')
@@ -36,13 +36,41 @@ describe('lit marks in cosmos.gl point shader', () => {
     expect(out.split('this._isPointerOnCanvas = i.pointerType !== "touch"')).toHaveLength(3)
     expect(out).not.toContain('this._isPointerOnCanvas = !0')
     expect(ACTIVITY_GLSL).toContain('flash * 0.45')
-    expect(out).toContain('  vec4 kcLight;\n} drawVertex;')
+    expect(out).toContain('  vec4 kcSearch;\n  float kcInk;\n} drawVertex;')
     expect(out).toContain('uniform vec4 kcClock;')
     expect(out).toContain('kcClock: "vec4<f32>"')
     expect(out).toContain('kcClock: t.kcActivity ? t.kcActivity.clock')
     expect(addGraphActivity(out)).toBe(out)
     // Either transform may run first.
     expect(roundMarks(addGraphActivity(code))).toBe(out)
+  })
+
+  it('lights a search hit in the shader by colour alone, at its own size and shape', () => {
+    const out = addGraphActivity(roundMarks(readFileSync(COSMOS, 'utf8')))
+    expect(out).toContain(SEARCH_GLSL)
+    expect(out).toContain('uniform vec4 kcSearch;')
+    expect(out).toContain('kcSearch: t.kcActivity ? t.kcActivity.search')
+    // A hit changes only its colour and opacity: no size, no sprite grown for a glow.
+    expect(SEARCH_GLSL).not.toContain('pointSize')
+    expect(SEARCH_GLSL).not.toContain('pointShape')
+    expect(out).not.toContain('kcGlowV')
+    // Recall yields to a search, and the search runs first.
+    expect(ACTIVITY_GLSL).toContain('kcSearch.y < 0.5')
+    expect(out.indexOf(SEARCH_GLSL)).toBeLessThan(out.indexOf(ACTIVITY_GLSL))
+  })
+
+  it("inks a point's own alpha from one uniform, before any light reads it", () => {
+    const out = addGraphActivity(roundMarks(readFileSync(COSMOS, 'utf8')))
+    expect(out).toContain('#define kcInk drawVertex.kcInk')
+    expect(out).toContain('uniform float kcInk;')
+    expect(out).toContain('kcInk: "f32"')
+    expect(out).toContain('          kcInk: 1\n')
+    // Without the tab's runner the ink stays full.
+    expect(out).toContain('kcInk: t.kcActivity ? t.kcActivity.ink : 1')
+    expect(INK_GLSL).toContain('pointColor.a *= kcInk;')
+    // Right after the colour is resolved, and before the search and recall code reads its alpha.
+    expect(out).toContain('    : resolveColor(targetColor, exit);\n' + INK_GLSL + SEARCH_GLSL)
+    expect(out.split(INK_GLSL)).toHaveLength(2)
   })
 
   it('fails the build when the shader it rewrites moved', () => {

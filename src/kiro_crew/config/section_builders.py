@@ -83,8 +83,10 @@ from kiro_crew.config.memory_sections import (
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
     lesson_topic_index_mode_from,
+    lesson_triggers_mode_from,
     member_lesson_dedup_mode_from,
     pinned_memory_mode_from,
+    pref_kind_routing_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -418,6 +420,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         writes_enabled=section.read("writes_enabled", _safe_bool),
         lesson_extraction_enabled=section.read("lesson_extraction_enabled", _safe_bool),
         kind_routing=kind_routing_mode_from(section.get("kind_routing")),
+        pref_kind_routing=pref_kind_routing_mode_from(section.get("pref_kind_routing")),
         extraction_instructions=extraction_instructions_from(
             section.get("extraction_instructions")
         ),
@@ -437,6 +440,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
             section.get("inject_lessons_per_turn")
         ),
+        lesson_triggers=lesson_triggers_mode_from(section.get("lesson_triggers")),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
@@ -677,6 +681,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),
@@ -955,7 +960,6 @@ def _build_code_channel_defaults(raw: object) -> CodeChannelDefaultsConfig:
         model=_code_channel_default_str(data.get("model")),
         reasoning_effort=effort if is_valid_effort(effort) else None,
         approval_mode=_code_channel_approval_mode(data.get("approval_mode")),
-        # Only a real ``true`` is stored on; anything else reads as off (unset).
         conductor_mode=True if data.get("conductor_mode") is True else None,
     )
 
@@ -1035,6 +1039,7 @@ def _build_weixin_config(weixin_data: dict) -> WeixinConfig:
         base_url=str(section.get("base_url") or section.default("base_url")),
         dm_policy=str(section.get("dm_policy") or section.default("dm_policy")),
         allowed_user_ids=_coerce_opaque_str_ids(section.get("allowed_user_ids")),
+        owner_user_id=_owner_text(section.get("owner_user_id")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
     )

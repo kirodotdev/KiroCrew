@@ -203,6 +203,7 @@ def test_list_renders_every_metadata_bit_when_a_row_carries_them_all(get):
                     "title": "Rollout",
                     "agent": "kirocrew",
                     "messages": 12,
+                    "size_bytes": 15_600_000,
                     "created": "2026-09-16T10:00:00+00:00",
                     "preview": "first line",
                 }
@@ -212,7 +213,8 @@ def test_list_renders_every_metadata_bit_when_a_row_carries_them_all(get):
     out = s._crew_list_sessions("chick", 10, KEY)
     assert "Rollout" in out
     assert "agent=kirocrew" in out
-    assert "~12 msgs" in out
+    assert "transcript 15.6 MB" in out
+    assert "msgs" not in out
     assert "2026-09-16T10:00" in out
     assert "first line" in out
 
@@ -224,10 +226,26 @@ def test_list_truncates_the_created_stamp_to_minutes(get):
     assert "123456" not in out
 
 
-def test_list_renders_a_zero_message_count_rather_than_dropping_it(get):
-    """``is not None``, not truthiness — a real empty session reports ~0 msgs."""
-    get({"sessions": [{"key": "k", "messages": 0}]})
-    assert "~0 msgs" in s._crew_list_sessions("chick", 10, KEY)
+def test_list_renders_a_zero_size_rather_than_dropping_it(get):
+    """A zero size is a size, not a missing field."""
+    get({"sessions": [{"key": "k", "size_bytes": 0}]})
+    assert "transcript 0 B" in s._crew_list_sessions("chick", 10, KEY)
+
+
+@pytest.mark.parametrize(
+    "size_bytes, label",
+    [(999, "transcript 999 B"), (1500, "transcript 1.5 KB"), (2_500_000, "transcript 2.5 MB")],
+)
+def test_list_prints_the_transcript_size_in_its_unit(get, size_bytes, label):
+    get({"sessions": [{"key": "k", "size_bytes": size_bytes}]})
+    assert label in s._crew_list_sessions("chick", 10, KEY)
+
+
+@pytest.mark.parametrize("size_bytes", [-1, True, "12", 1.5, 10**400])
+def test_list_omits_a_size_that_is_not_a_byte_count(get, size_bytes):
+    get({"sessions": [{"key": "k", "messages": 7, "size_bytes": size_bytes}]})
+    out = s._crew_list_sessions("chick", 10, KEY)
+    assert "transcript" not in out and "msgs" not in out
 
 
 def test_list_emits_no_metadata_line_when_a_row_has_none_of_the_optional_fields(get):

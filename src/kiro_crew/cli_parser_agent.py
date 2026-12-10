@@ -67,6 +67,7 @@ Examples:
   kirocrew chat                      # Interactive mode
   kirocrew chat -m 'check my CRs'    # Single message
   git diff | kirocrew chat -m -      # Single message read from stdin
+  kirocrew chat -m 'hi' --json       # Its result as one JSON line, for scripts
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
   kirocrew chat --resume ID          # Reopen the chat --list shows with this id
@@ -176,7 +177,7 @@ Tool permission prompt (same keys as kiro-cli chat):
         "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
     )
     headless.add_argument(
-        "--json", action="store_true", help="Print the run's result as one JSON object"
+        "--json", action="store_true", help="Print the result as one JSON object (also with -m)"
     )
     headless.add_argument(
         "--keep-open",
@@ -1238,9 +1239,11 @@ def register_memory_parser(sub: _Commands) -> None:
         choices=[
             "lesson_tier_policy",
             "fact_origin_gate",
+            "pref_kind_routing",
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
+            "lesson_triggers",
             "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",

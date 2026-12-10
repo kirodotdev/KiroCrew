@@ -9,6 +9,9 @@ backend: the session handle ends an unanswered cancel with a ``cancel_unacked``
 terminal of its own, and the per-session client raises. Neither is the backend's
 terminal, so neither writes a usage row (the "sub-agent stopped at a limit records its
 prompt's credits" entry in ``docs/decisions/``).
+
+:func:`keep_streamed_partial` keeps the text a run's other cut endings (its deadline,
+a reap, a cancel, a give-up) streamed the way a limit's is kept.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:
     As at the run's own ending, the text loses the steering acks, quoted directive
     markers and ``[OPTIONS:]`` tags and is redacted whole before the keep cuts it, so a
     cut never strands a secret away from the label its redactor reads. With no text
-    left the result is ``_Partial output._``, not flagged.
+    left, or only whitespace, the result is ``_Partial output._``, not flagged.
     """
     # Imported when a limit is hit: messaging.driver and slack.format load the
     # messaging layer, which this module does not otherwise need.
@@ -40,13 +43,25 @@ def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:
     from kiro_crew.slack.format import extract_options
 
     cleaned = extract_options(strip_quoted_markers(strip_steering_markers(text)))[0]
-    info.partial = bool(cleaned)
+    info.partial = bool(cleaned.strip())
     info.result = "_Partial output._"
-    if cleaned:
+    if info.partial:
         cleaned, _ = redact_exfiltration_urls(cleaned)
         cleaned, _ = redact_credentials(cleaned)
         info.result_truncated = max_chars > 0 and len(cleaned) > max_chars
         info.result = apply_completion_keep(cleaned, mode, max_chars)
+
+
+def keep_streamed_partial(info: Any, manager: Any) -> None:
+    """Keep what a run streamed as its partial when its failed ending left no result.
+
+    A deadline, a reap, a cancel and the overflow and session-not-found give-ups cut a
+    run mid-turn, so its output is the text it streamed. It is kept as
+    :func:`keep_limit_partial` keeps a limit's, under the manager's completion keep.
+    """
+    if not info.result and info.streaming_text:
+        mode, max_chars = manager._completion_keep, manager._completion_keep_chars
+        keep_limit_partial(info, info.streaming_text, mode, max_chars)
 
 
 async def end_limited_prompt(

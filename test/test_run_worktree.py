@@ -14,15 +14,17 @@ import shutil
 import subprocess
 
 import pytest
-from test_crewmate_worktree import (  # noqa: F401
+from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _commit_in,
     _git,
     _init,
     _not_a_worktree_reason,
-    git_here,
+    edition_runtime_fixture,
+    git_here_fixture,
 )
 
 from kiro_crew import crewmate_worktree as cw
+from kiro_crew.platform.defaults import DefaultAgentRuntime
 
 RUN_A = "0123456789abcdef"
 RUN_B = "fedcba9876543210"
@@ -246,6 +248,22 @@ def test_a_cwd_in_no_repository_is_refused(tmp_path, git_here):  # noqa: F811
     plain.mkdir(parents=True)
     with pytest.raises(cw.WorktreeRefused, match="not in a git repository"):
         cw.make_run_worktree(str(plain), RUN_A, [str(tmp_path / "projects")])
+
+
+def test_a_repository_the_edition_lays_out_per_worker_is_refused(projects, edition_runtime):
+    root, repo = projects
+
+    class _PerWorker(DefaultAgentRuntime):
+        """A build that needs ``<workspace root>/src/<package>``, as a worker's own worktree has."""
+
+        def worker_worktree_subpath(self, repo: str):
+            return ("ws", "src", os.path.basename(repo))
+
+    edition_runtime(_PerWorker())
+    with pytest.raises(cw.WorktreeRefused, match="lays out each worker's worktree"):
+        cw.make_run_worktree(repo, RUN_A, [root])
+    assert not os.path.lexists(_dest(repo, RUN_A))
+    assert _registered(repo).count("worktree ") == 1
 
 
 def test_a_checkout_filter_is_refused(projects):

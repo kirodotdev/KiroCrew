@@ -95,7 +95,6 @@ def _view(grant_id: str | None, bot_id: str) -> dict[str, Any]:
         slug = members_mod.member_slug(bot_id, cfg)
     except MemberSlugError:
         slug = ""
-    # With no slug there is no record to read: the empty record is answered.
     rec = member_goals.read_goals(slug, bot_id) if slug else member_goals.empty_record()
     return member_goals.public_view(rec if grant_id is None else _masked(rec))
 

@@ -472,6 +472,96 @@ def scope_unit_name(token: str, prefix: str = _SCOPE_UNIT_PREFIX) -> str | None:
     return f"{prefix}{token}.scope"
 
 
+# Whether systemd here takes ``OOMPolicy=`` on a transient scope: True, False, or
+# None until a probe has answered. Upstream added it for scopes in systemd 253.
+_SCOPE_OOM_POLICY_OK: bool | None = None
+# Monotonic start time of the last probe thread, so a probe that cannot answer is
+# retried at most every _SCOPE_OOM_POLICY_RETRY_SECS rather than on every spawn.
+_SCOPE_OOM_POLICY_PROBED_AT: float | None = None
+_SCOPE_OOM_POLICY_RETRY_SECS = 60.0
+_SCOPE_OOM_POLICY_LOCK = threading.Lock()
+
+
+def probe_scope_oom_policy() -> bool | None:
+    """Start one empty scope with ``OOMPolicy=continue`` and record whether systemd took it.
+
+    Blocking (one ``systemd-run`` call, up to 10s): run it off the event loop. A
+    systemd-run or user manager too old for the property refuses it before the
+    command runs (``Unknown assignment`` from the client, ``unknown property`` from
+    the manager), which is recorded as False. Any other failure (no bus yet, a
+    timeout) leaves the answer unknown so a later spawn asks again.
+    """
+    global _SCOPE_OOM_POLICY_OK
+    if _SCOPE_OOM_POLICY_OK is not None:
+        return _SCOPE_OOM_POLICY_OK
+    systemd_run = platform_compat.trusted_system_bin("systemd-run")
+    true_bin = platform_compat.trusted_system_bin("true")
+    if not systemd_run or not true_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                systemd_run,
+                "--user",
+                "--scope",
+                "--collect",
+                "-q",
+                "-p",
+                "OOMPolicy=continue",
+                true_bin,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.info("scope OOMPolicy probe could not run (%s); will retry", exc)
+        return None
+    if proc.returncode == 0:
+        _SCOPE_OOM_POLICY_OK = True
+    elif "unknown" in (proc.stderr or "").lower():
+        _SCOPE_OOM_POLICY_OK = False
+        logger.info(
+            "systemd here does not take OOMPolicy= on a scope (%s); an OOM kill in an agent "
+            "scope follows the manager's own handling.",
+            (proc.stderr or "").strip()[:200],
+        )
+    return _SCOPE_OOM_POLICY_OK
+
+
+def _scope_oom_policy_props() -> list[str]:
+    """``-p OOMPolicy=continue`` once a probe has shown systemd takes it, else nothing.
+
+    The manager's default, ``stop``, ends the whole scope (the runtime and every
+    session on it) after the kernel kills one runaway child. Passing the property
+    to a systemd that predates it would fail every spawn instead, so until the
+    probe has answered True it is left out and the probe is started in the
+    background: this runs on the event loop.
+    """
+    global _SCOPE_OOM_POLICY_PROBED_AT
+    if _SCOPE_OOM_POLICY_OK:
+        return ["-p", "OOMPolicy=continue"]
+    if _SCOPE_OOM_POLICY_OK is None:
+        now = time.monotonic()
+        with _SCOPE_OOM_POLICY_LOCK:
+            due = (
+                _SCOPE_OOM_POLICY_PROBED_AT is None
+                or now - _SCOPE_OOM_POLICY_PROBED_AT >= _SCOPE_OOM_POLICY_RETRY_SECS
+            )
+            if due:
+                _SCOPE_OOM_POLICY_PROBED_AT = now
+        if due:
+            try:
+                threading.Thread(
+                    target=probe_scope_oom_policy, name="scope-oom-policy-probe", daemon=True
+                ).start()
+            except RuntimeError as exc:
+                logger.info("scope OOMPolicy probe thread did not start (%s)", exc)
+    return []
+
+
 def cgroup_scope_argv(argv: list[str]) -> list[str]:
     """Wrap *argv* in a transient systemd --user --scope with cgroup v2 limits.
 
@@ -487,8 +577,10 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     throttle) plus an OPT-IN ``CPUQuota`` hard cap
     (``resource_limits.max_cpu_percent``, off by default because hard quotas
     slow legitimate builds), so the spawned agent AND all its MCP-server/tool
-    descendants are bounded as one cgroup and the kernel kills the scope on
-    breach. ``--scope`` execs into the target (it does NOT fork a wrapper), so
+    descendants are bounded as one cgroup. On a memory breach the kernel kills
+    one process in it; where systemd takes it (:func:`probe_scope_oom_policy`),
+    ``OOMPolicy=continue`` keeps systemd from then stopping the rest of the
+    scope. ``--scope`` execs into the target (it does NOT fork a wrapper), so
     the returned argv's eventual PID is the real child — parent PID tracking,
     ``killpg``, and descendant scans are unaffected. ``--collect`` makes the
     manager drop the unit once the scope ends, a failed scope included, so no
@@ -500,7 +592,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     (``MemoryHigh``, see :func:`_ensure_agent_slice_memory_high`) — a
     host-derived constant (75% of RAM) — is ensured before each wrap on the
     PARENT, throttling the SUM of all concurrent agent trees before the slice's
-    hard ``MemoryMax`` (:func:`ensure_agents_slice_limits`) OOM-kills a scope.
+    hard ``MemoryMax`` (:func:`ensure_agents_slice_limits`) OOM-kills a process.
     cgroup v2 bounds a descendant by the minimum effective limit along its
     ancestor chain, so nesting one level deeper does not loosen either ceiling.
 
@@ -509,8 +601,10 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
 
     The ceiling is per SPAWN, and therefore per agent RUNTIME rather than per
     SESSION: one process can serve several sessions (a parent and the subagents
-    whose sessions are created on its runtime), and cgroup v2 kills a breaching
-    scope as ONE unit, so every session on that runtime goes together. The
+    whose sessions are created on its runtime), and they all share one
+    ceiling: one session's runaway child throttles the others at memory.high,
+    and when the kernel's OOM victim is the runtime process itself, every
+    session on that runtime goes together. The
     per-scope values come from :func:`_cgroup_limits_from_config`, which is where
     a ceiling that scales with the number of sessions a runtime serves would
     attach -- it is the single place both the value and its config source are
@@ -588,6 +682,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
         *memory_high,
         "-p",
         "MemorySwapMax=0",
+        *_scope_oom_policy_props(),
     ]
     # CPU properties only when the cpu controller is delegated — otherwise the
     # kernel won't enforce them and systemd may warn on every spawn.
@@ -1074,8 +1169,8 @@ _SLICE_OOM_SEEN: dict[str, int] | None = None
 def check_agents_slice_pressure() -> str | None:
     """Report (and log) new OOM kills inside the agents slice, else None.
 
-    With an aggregate ceiling on the slice, a breach OOM-kills SOME scope in
-    it — the kernel picks the victim, not necessarily the spawn that grew.
+    With an aggregate ceiling on the slice, a breach OOM-kills a process in SOME
+    scope in it — the kernel picks the victim, not necessarily the spawn that grew.
     Without attribution the operator-visible failure is "a random subagent
     died". This turns it into a diagnosable event: which scopes took kills
     (each scope's own ``memory.events.local oom_kill``), the slice's

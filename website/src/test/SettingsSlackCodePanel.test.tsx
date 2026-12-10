@@ -156,7 +156,7 @@ describe('Code channels card', () => {
     expect(section).not.toHaveTextContent(/adds 6 permissions/)
     expect(section).not.toHaveTextContent('later release')
     expect(section).toHaveTextContent('Off: nothing changes, and you can remove the permissions in Slack later.')
-    expect(section).toHaveTextContent('You can turn code channels off and remove their permissions later.')
+    expect(screen.getByTitle(/You can turn code channels off and remove their permissions later\./)).toBeInTheDocument()
     expect(section).not.toHaveTextContent("changes your Slack app's manifest")
   })
 
@@ -959,13 +959,13 @@ describe('Code channels card', () => {
     expect(preview).toHaveTextContent('Built-in default')
     expect(screen.queryByTestId('slack-code-approval-warning')).toBeNull()
     // The field says what the picked mode does (the dashboard picker's words).
-    expect(card).toHaveTextContent(/looks things up on its own.*but checks with you before anything else/)
+    expect(card).toHaveTextContent(/read-only shell commands on its own\. It usually asks before making changes/)
 
     await userEvent.click(within(card).getByLabelText('Approval mode'))
     await userEvent.click(await screen.findByRole('option', { name: 'Reads' }))
     expect(preview).toHaveTextContent('Reads')
-    expect(card).toHaveTextContent(/In each new code channel and the sessions it starts, .*also searches its memory, past chats, skills and knowledge library on its own, but asks for everything else/)
-    expect(card).not.toHaveTextContent(/In this chat/)
+    expect(card).toHaveTextContent(/Each new code channel and the sessions it starts can also search memory, past chats, skills and the knowledge library without asking/)
+    expect(card).not.toHaveTextContent(/this chat/i)
     // Reads adds only searches: no warning.
     expect(screen.queryByTestId('slack-code-approval-warning')).toBeNull()
 
@@ -973,9 +973,9 @@ describe('Code channels card', () => {
     await userEvent.click(await screen.findByRole('option', { name: 'Trust' }))
     const warning = screen.getByTestId('slack-code-approval-warning')
     // Trust keeps its own description too, like every other mode, above the warning.
-    expect(card).toHaveTextContent(/In each new code channel and the sessions it starts, .*works without asking you first/)
-    // This page sets defaults for new channels, so no mode says "In this chat".
-    expect(card).not.toHaveTextContent(/In this chat/)
+    expect(card).toHaveTextContent(/Each new code channel and the sessions it starts can run commands and edit files without asking/)
+    // This page sets defaults for new channels, so no mode says "this chat".
+    expect(card).not.toHaveTextContent(/this chat/i)
     expect(warning).toHaveTextContent('anyone allowed to talk to the bot in this channel')
     expect(warning).toHaveTextContent('sessions it starts inherit that')
     expect(preview).toHaveTextContent('Trust')

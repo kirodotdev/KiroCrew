@@ -32,6 +32,7 @@ from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
 from kiro_crew.cron_service.schedule import (
+    ONE_SHOT_TIME_IGNORED_WARNING,
     format_schedule,
     get_local_tz,
     is_valid_skip_date,
@@ -43,6 +44,7 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.mcp_caller import current_caller
+from kiro_crew.mcp_core_parts.gateway import session_identity_headers
 from kiro_crew.mcp_core_parts.identity import (
     _resolve_session_key,
     require_strict_session_key,
@@ -686,7 +688,7 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     ``cron_add`` stamps the CALLER's key as the owner (a Bot's helper chat: the Bot's
     thread) and every mutating tool then demands an exact match, so a caller whose
     own key does not outlive the job has just written a row only ``kirocrew cron
-    adopt`` can rescue. Both branches below succeed today and report a bare success,
+    adopt`` can rescue. The branches below succeed today and report a bare success,
     which is the defect: the loss is silent at the one moment the caller still has
     the id in front of it and could act.
 
@@ -706,9 +708,14 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     it instead -- the human is the only principal who can execute the remedy, and
     the deny rule and this text now point the same way.
 
-    Neither branch is reachable from the surfaces that already work: a chat tab is
-    ``dashboard:<slot>`` and a durable cron is ``cron:<job_id>``, and both outlive
-    the jobs they create.
+    A Bot's terminal chat owns its jobs under its run's own ``cli_chat:<id>`` key,
+    minted fresh for each run, so the job keeps running as the Bot while no later
+    terminal chat can manage it. The plain ``cli_chat`` key is the same on every run
+    and gets no note.
+
+    None of these branches is reachable from the surfaces that already work: a chat
+    tab is ``dashboard:<slot>`` and a durable cron is ``cron:<job_id>``, and both
+    outlive the jobs they create.
     """
     if session_key.startswith("subagent:"):
         return (
@@ -718,6 +725,18 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
             "resolving at all once the conversation is released or reaped. Tell the "
             "user: either have the parent create the job, or run `kirocrew cron adopt "
             f"{job_id} --session-of <parent session>` to transfer it."
+        )
+    # Imported here: the cron server answers its first call without this module.
+    from kiro_crew.cli_chat_run_session import is_run_session_key
+
+    if is_run_session_key(session_key):
+        return (
+            " Note: the owner recorded is this terminal chat's own run key, which no "
+            "later terminal chat presents, so a later chat cannot list, pause, update, "
+            "or remove this job; the job keeps running as scheduled. Tell the user: "
+            "manage it from the dashboard's Schedule page, or run `kirocrew cron adopt "
+            f"{job_id} --session-of <session>` to hand it to a chat session that can "
+            "manage it."
         )
     # Asked of the JOB RECORD, never of the key's shape. Two different minting
     # paths produce a three-segment ``cron:`` key -- an ephemeral per-fire run id
@@ -846,6 +865,14 @@ def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
 def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     """Execute a cron tool (post-validation)."""
     svc = _on_first_use("CronService")(base_dir=config_dir())
+    # A corrupt store loads as an EMPTY list, which the tools below would answer
+    # as "No cron jobs." or "job not found". cron_add refuses it itself, after its
+    # channel-agent containment and capability gate, so it keeps that order.
+    if name != "cron_add":
+        try:
+            svc.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return f"Error: {exc}"
 
     if name == "cron_list":
         verbose = bool(args.get("verbose", False))
@@ -877,7 +904,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # already forced verbose on, so the precedence is stated in the description
         # the same way `ids over verbose` already is.
         if bool(args.get("json", False)):
-            return _render_cron_list_json(jobs)
+            return _render_cron_list_json(jobs, session_identity_headers(session_key))
         if verbose:
             return _render_cron_list_full(jobs)
         return _render_cron_list_compact(jobs)
@@ -1154,7 +1181,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
             f"Tell the user: scheduled for {sched_str}.{caveats}"
-            + (" Note: at/delay/at_time is not used; the job repeats." if ignored else "")
+            + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
             + _never_fires_note(job)
         )
@@ -1419,7 +1446,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # is paired to the instance actually serving and the job runs here.
         port = resolve_serving_port()
         secret_path = config_dir() / ".local_secret"
-        ok, msg = _on_first_use("trigger_cron_job")(jid, port, secret_path)
+        ok, msg = _on_first_use("trigger_cron_job")(
+            jid, port, secret_path, session_identity_headers(_authz_session_key())
+        )
         sel().log_api_access(
             caller="mcp",
             operation="cron.trigger",

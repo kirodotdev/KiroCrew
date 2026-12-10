@@ -52,8 +52,8 @@ is defined in an owner module beside it. Import and patch every one as
     leader, its process group, whether this process has a supervisor's child's
     shape, and its thread count, answered without a signal that acts on it;
   - `platform_compat_identity`: who a process is: its parent, image, command line and
-    argv match, start identity and start time, owning user, Linux namespaces and
-    cgroups, and macOS sandbox;
+    argv match, start identity and start time, owning user, the user at the other end
+    of a unix socket, Linux namespaces and cgroups, and macOS sandbox;
   - `platform_compat_ports`: which process is behind a TCP endpoint: the peer of a
     loopback connection and the listeners on a port;
   - `platform_compat_descendants`: a process's descendants, walked from one snapshot of
@@ -114,7 +114,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Need | Use (`platform_compat`) | NOT |
 |------|--------------------------|-----|
 | Read a file another program may hold open | `open_file_for_shared_read(path)` returns a binary read descriptor (caller closes). A log reader uses it too, so the writer can rotate the log by rename during a read. Windows opens through `CreateFileW` granting read, write and delete sharing, so a file held with delete access (Word and Excel hold every open document that way) still opens, and this handle never blocks the holder's own rename or delete; a holder that does not share reading still refuses it with `winerror` 32 or 33, which the raised `OSError` carries. It follows a link at the name, as `os.open` does, so a caller that must refuse one checks the name first (the dashboard file viewer's `_open_rb_nofollow` keeps its `lstat` guard). Never use it to pin a path: the name can be renamed or deleted while the handle is held. On POSIX it is a plain read-only open. | `os.open` on Windows (the CRT omits `FILE_SHARE_DELETE`, so the open is a sharing violation while an Office app holds the file) |
-| Tell a replace that failed because another program holds the destination open from one that is genuinely denied | `file_held_open_elsewhere(path)`, asked only after the replace failed. On Windows a held destination fails `os.replace` with `winerror` 5, the same code an ACL or a read-only attribute gives. The helper opens the file once through `CreateFileW` with no sharing and closes it, and answers True only for `ERROR_SHARING_VIOLATION`. Anything else (it opened, access denied, not found, any error) is False. It writes nothing and never raises. Always False on POSIX, where an open handle never blocks a rename. The descriptor-pinned replace (`_pinned_replace`) uses it to answer `"busy"` instead of `"refused"` | reading every `winerror` 5 from a replace as busy (an ACL or read-only denial is persistent); an `os.open` probe (the CRT maps a sharing violation to `EACCES` and drops the `winerror`) |
+| Tell a replace that failed because another program holds the destination open from one that is genuinely denied | `file_held_open_elsewhere(path)`, asked only after the replace failed, or after the open before it failed with `PermissionError`. On Windows a held destination fails `os.replace` with `winerror` 5, the same code an ACL or a read-only attribute gives, and a holder that shares nothing fails the open with no `winerror` at all. The helper opens the file once through `CreateFileW` with no sharing and closes it, and answers True only for `ERROR_SHARING_VIOLATION`. Anything else (it opened, access denied, not found, any error) is False. It writes nothing and never raises. Always False on POSIX, where an open handle never blocks a rename. The descriptor-pinned replace (`_pinned_replace`) uses it to answer `"busy"` instead of `"refused"` | reading every `winerror` 5 from a replace as busy (an ACL or read-only denial is persistent); an `os.open` probe (the CRT maps a sharing violation to `EACCES` and drops the `winerror`) |
 | File lock | `file_lock(fd, exclusive=)` / `acquire_lock`+`release_lock` / `try_acquire_lock`, which reads every failure as not taken; `try_acquire_lock_or_raise` returns `False` only when another holder has the lock and raises the `OSError` of a filesystem that cannot lock, so a caller that retries on busy never retries forever. Windows takes a byte-range lock on byte 0 (`msvcrt.locking`), acquired by spinning on the non-blocking code because msvcrt's own blocking code gives up with `EDEADLOCK`; the spin is bounded so a stuck holder is reported rather than waited on forever, and both platforms fail CLOSED past the ceiling. That range lock is MANDATORY, unlike POSIX advisory `flock`: while it is held, byte 0 is unreadable and unwritable through every other descriptor, including another descriptor of the holding process. So a lock descriptor is never written through — not even to place a byte for the range to cover, which a sibling's acquire turns into `EACCES` on the writer. A byte-range lock covers byte 0 of a ZERO-LENGTH file and still excludes every other descriptor and process, so a lock sidecar stays empty. On the event-loop thread the acquire is a single attempt on both platforms, and `flock` counts a sibling thread's descriptor as a competing holder, so a caller that must wait runs it through `asyncio.to_thread`; the refusal names the wait and the limit | `fcntl.flock`; writing a byte through a lock descriptor to make its range "lockable" |
 | Open a lock file the sweep will lock AND unlink while held | `open_lock_file_for_sweep(path)`: `O_RDWR \| O_NOFOLLOW` on POSIX; on Windows it opens with `FILE_SHARE_DELETE`, so the held lock's file can still be unlinked | `os.open` (the Windows CRT omits `FILE_SHARE_DELETE`, so unlinking a held lock fails) |
 | Create-or-open a lock sidecar race-safely | `open_create_or_existing(path, flags, mode, dir_fd=)` creates the name EXCLUSIVELY first and, when a sibling already made it, reopens WITHOUT `O_CREAT` so both hold the sibling's inode; never truncates; returns the raw fd the caller owns. `open_lock_file(path)` is the context-managed form for a plain lock file; `open_lock_file(path, create=False)` opens an existing one only and raises `FileNotFoundError` when it is absent, for a deleter that must not recreate what it locks. A leaf that vanishes between the two opens is a genuine `ENOENT` left to the caller. Every by-name lock-sidecar open under `src/kiro_crew` routes through it; the one standalone skill script that cannot import the package (`five-whys`) spells out the same two opens. `test/test_dir_fd_create_race_ratchet.py` refuses a new `dir_fd=` open whose flags carry `O_CREAT` without `O_EXCL`, and a by-name `os.open` of a lock-named path (the path expression or the enclosing function says `lock`) with the same flags; its `LOCK_ALLOWED` list carries a reason for each site left as it is | nonexclusive `O_CREAT`, which can return `ENOENT` on Darwin when two callers race to create the same absent name |
@@ -147,6 +147,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Compare process cgroups | `process_cgroups_match(pid, reference_pid)`; compares stable unified cgroup v2 membership and returns `None` off Linux, on cgroup v1, on unreadable/changing membership, or when identity is otherwise inconclusive. Fixture tests may pass `proc_root=`. | comparing one `/proc/<pid>/cgroup` read without stability rechecks |
 | Process start time (PID-reuse guard) | `process_start_time(pid)` | `/proc/<pid>/stat` / `ps -o lstart=` (both answer `None` on Windows, so the guard silently never confirms) |
 | This process's effective uid, to derive a per-user path from (`/run/user/<uid>/bus`) | `effective_uid()`: `os.geteuid()` on POSIX, `None` on Windows, which has no uid; a caller reads `None` as "no such path on this platform" (`github_runner._user_bus_socket_candidates` then offers no uid-derived candidate and the provider CLI child gets no `DBUS_SESSION_BUS_ADDRESS` at all; `unchanged_file.already_holds` compares it with a file's owner and reads `None` as "not this user's file", so the write goes ahead) | `os.geteuid()` / `os.getuid()` reached directly (neither exists on Windows, so the import-time or call-time `AttributeError` takes the whole builder down); formatting a guessed uid into the path |
+| The uid at the other end of a connected unix socket, before anything is sent to a socket whose name any local user could have bound (an abstract name) | `unix_socket_peer_uid(sock)`: the effective uid `SO_PEERCRED` reports on Linux, recorded by the kernel when the peer connected or listened; `None` on every other platform and on a read that fails or comes back short. The caller decides what `None` means: `dbus_client.connect` keeps an abstract listener it cannot read | `getsockopt(SOL_SOCKET, SO_PEERCRED)` unpacked at a new call site (OpenBSD defines `SO_PEERCRED` with another struct layout, so the option existing does not make the layout Linux's). `mcp_gateway.socketsec` keeps its own read: the gateway's admission also needs the peer pid and macOS's `LOCAL_PEERCRED` |
 | Is this pid a PROCESS rather than a thread | `is_thread_group_leader(pid)` for one pid; `live_thread_group_leaders()` once for a whole sweep | `pid_exists(pid)` alone (Linux numbers threads from the pid space and POSIX permits signalling a tid, so a pid recycled as a THREAD of an unrelated process reads as alive forever). Both answer `None`, never `False`, when unknowable — treat `None` as "retain", never as licence to act |
 | Signals | `platform_compat.SIGKILL` / `SIGTERM` | `signal.SIGKILL` (undefined on Windows) |
 | Spawn isolation | `start_new_session=IS_POSIX` + `creationflags=CREATE_NEW_PROCESS_GROUP` | bare `start_new_session=True` |
@@ -655,9 +656,12 @@ their queued writes. The path resolver's `SubprocessPoolExecutor`
 its `submit` runs on the `-inline` pool (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
-waits on it. Its `shutdown()` shuts both down. Other stdlib pools outside
-`kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is checked for
-a loop-thread submit.
+waits on it. Its `shutdown()` shuts both down. The loop also submits to an in-process app's own
+pool: the backend SDK's `blocking_pool` (App Kit seam level 68,
+[app-kit-platform](../modules/app-kit-platform.md) §40) builds a new one of the class
+below on each call, which the app owns and shuts down. Other stdlib
+pools outside `kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is
+checked for a loop-thread submit.
 
 All of them are `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor`
 (`configure_default_executor` installs it as the default executor). Its `submit` takes
@@ -692,7 +696,11 @@ with their queue, apart from their pool, as the stdlib records its own, so a poo
 already shut down without `wait` and dropped (the default executor after
 `loop.close()`, the per-pass memory-preparation pool) still has its running work
 joined. A pool first built while the hook runs takes no work, so its idle daemon
-threads end with the interpreter. Those hooks run in reverse order of registration and
+threads end with the interpreter. A pool built with `join_at_exit=False` is left out
+of the join: computer use's dispatch pool (`computer_use/dispatch_pool.py`), whose
+calls wait on another program that may never answer. It refuses new work from then on
+like every other pool, and its daemon workers end with the interpreter, so a call
+still stuck there cannot hold the exit. Those hooks run in reverse order of registration and
 this module registers after `concurrent.futures.thread`, so this hook runs just before
 the stdlib's, while stdlib pools still accept work, and both run before the non-daemon
 threads are joined and before `atexit`. `shutdown_maintenance_executor()`, the
@@ -723,7 +731,11 @@ leaves the call to the running worker; a spawn whose pool cannot be built raises
 start error; cap, results and errors; cancel and shutdown; a worker counts as idle
 once; a dropped pool's threads stop; at a normal interpreter exit a running call and a
 queued call on a live pool, and a running call on a pool shut down without `wait` and
-dropped, all finish, and a pool built while the hook runs refuses its submit).
+dropped, all finish, a pool built while the hook runs and a `join_at_exit=False` pool
+both refuse their submit, and the process still exits while that pool holds a call
+that never returns; one child interpreter checks all of it), and
+`test/test_app_backend_sdk_blocking_pool.py` (an app pool's `submit` returns while
+another thread holds the stdlib's lock, and starts no thread on the submitting thread).
 
 ## Windows session-tree teardown
 
@@ -1092,7 +1104,7 @@ runs on a darwin-sensitive path, on the `ci:macos` label, on a 1-in-50 SHA sampl
 `*.py`/`*.sh` line uses a Linux-only primitive such as `/proc/` or GNU `stat -c`; the path, sample and
 content switches are refused while the lane already holds `LANE_MAX_LIVE_RUNS` live runs of the hosted
 macOS pool (the ceiling moves with the shard count, so the value lives in the workflow), the
-label never is) and the static side of
+label never is, and a `darwin_uncapped` path such as `.github/scripts/*.sh` queues instead) and the static side of
 this table. A shard passing is still not
 evidence that a gateway starts: files listed in
 `test/windows-collect-ignore.txt` are excluded on Windows, with further node ids in

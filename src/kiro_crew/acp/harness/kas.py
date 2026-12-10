@@ -64,11 +64,13 @@ from kiro_crew.acp.harness.base import (
 from kiro_crew.acp.harness.kas_missing_agent import _kiro_cli_builtin_reason, _missing_agent_reason
 from kiro_crew.acp.harness.kas_spec_projection import (
     _skill_scope,
+    folder_hook_checkout,
     mate_worker_projection,
     muted_stubs,
     resolve_projected_spec,
     session_projects_folder_hooks,
     withdrawn_worker_stubs,
+    withheld_servers,
 )
 from kiro_crew.acp.harness.kas_version_floors import (
     KAS_AGENT_PROMPT_MIN_KIRO_CLI,
@@ -103,7 +105,7 @@ from kiro_crew.acp.kas_settings_mcp import (
     include_mcp_json,
     stamp_settings_mcp,
 )
-from kiro_crew.acp.kas_shell_refused import shell_refused_notice
+from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
 from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
@@ -766,8 +768,9 @@ class KasHarness(MembershipHarness):
         (``apply_node_system_ca_env`` in its ``launch.rs``), so the relay needs
         nothing from Crew.
 
-        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` on Linux, unless
-        the operator already set it or a ``glibc.malloc.arena_max`` tunable
+        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` and
+        ``MALLOC_MMAP_THRESHOLD_=32768`` on Linux, each unless the operator
+        already set it or its ``glibc.malloc.*`` tunable
         (:func:`kiro_crew.platform_compat_metrics.engine_malloc_arena_env`). The
         relay is a kiro-cli, so its route is left to it.
 
@@ -973,6 +976,20 @@ class KasHarness(MembershipHarness):
         # Under the settings this process was started with, not the configured ones,
         # which may have changed since without a restart.
         vault_identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self)
+        # A run that requires a harness guarantee (``required_harness``): the session's
+        # own route and engine version are checked before anything is projected.
+        from kiro_crew import required_harness
+
+        required = required_harness.session_pick(session_key)
+        if required is not None:
+            try:
+                required_harness.check_session_engine(
+                    required,
+                    bundle=bool(getattr(self.spawn_route, "bundle", False)),
+                    engine_version=self.bundle_engine_version,
+                )
+            except required_harness.RequiredHarnessUnavailable as exc:
+                raise AcpRuntimeError(str(exc)) from None
         if not agent:
             # No entry is built for this session, so a parent's denies have no carrier.
             if session_key.startswith("subagent:") and await asyncio.to_thread(
@@ -999,6 +1016,7 @@ class KasHarness(MembershipHarness):
             frozenset[str],
             str,
             str,
+            tuple[tuple[str, str], ...],
         ]:
             helper_for: list[str] = []
             agent_mod.require_fork_governance(agent, work_dir)
@@ -1042,6 +1060,8 @@ class KasHarness(MembershipHarness):
                 from kiro_crew.template_mcp_additions import merge_at_spawn
 
                 spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
+                # No file to name: the app's line names the app instead.
+                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
             else:
                 kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
                 read_from: list[Path] = []
@@ -1094,6 +1114,9 @@ class KasHarness(MembershipHarness):
                     # Refused, never the bare base: what could not be read may
                     # hold the crewmate's own limits.
                     raise AcpAgentUnavailable(str(exc), agent=agent) from exc
+                spec_notices.extend(
+                    n for n in (worker_shell_refused_notice(spec, session_key),) if n
+                )
             else:
                 from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -1157,6 +1180,8 @@ class KasHarness(MembershipHarness):
 
             scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
             withdrawn: frozenset[str] = frozenset()
+            # The worker stubs withdrawn below, the only withdrawal recorded as one.
+            worker_withdrawn: frozenset[str] = frozenset()
             if worker_stub_names is not None and agent == MATE_WORKER_AGENT:
                 # A crewmate's worker: the names of the stubs its session/new
                 # carries, from the caller's one overlay lookup
@@ -1168,6 +1193,7 @@ class KasHarness(MembershipHarness):
                 # so a server muted or removed in between is withdrawn from the
                 # session-level array too: this payload is the later reading.
                 withdrawn = withdrawn_worker_stubs(spec, worker_stub_names, scope_muted=scope_muted)
+                worker_withdrawn = withdrawn
             elif agent == Path(LITE_AGENT_FILENAME).stem:
                 # The background helper mounts nothing, so every stub its spec does
                 # not mount unmuted is withdrawn: its stubs are looked up by name
@@ -1201,10 +1227,19 @@ class KasHarness(MembershipHarness):
             # did not change has to compare against this snapshot rather than against a
             # fresh read of the file.
             withheld: kas_agents_mod.WithheldOut = {}
+            # The session's own agent only: a sub-agent target's drops are not its.
+            dropped: dict[str, str] = {}
             prompt_unread: list[Path] = []
             scope_rules, skill_copies = _skill_scope(
                 agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
             )
+            if required is not None:
+                # The spec rules again, on the spec object this session projects: an
+                # edit to the agent file since the spawn check cannot widen the run.
+                try:
+                    required_harness.check_session_spec(spec)
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
             projected = spec
             if skill_copies:
                 # Crew's own copies of the spec's skills, not a widening of the
@@ -1230,12 +1265,16 @@ class KasHarness(MembershipHarness):
                 session_key=session_key,
                 skill_scope_rules=scope_rules,
                 withheld_out=withheld,
+                dropped_out=dropped,
                 prompt_unread_out=prompt_unread,
                 engine_features=engine_features,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 governance_app=governance_app,
                 scope_muted=scope_muted,
                 prereg_out=prereg_clients,
+                # The folder whose own .kiro/hooks files the session fires
+                # (``spec_hooks.kas_hook_checkout``); none for a scheduled turn's batch.
+                hook_checkout=folder_hook_checkout(session_cwd or work_dir, session_key),
             )
             from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -1344,6 +1383,9 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                # A required run gets no engine-mounted tool on its own entry,
+                # whatever the preview and ``engine_subagents_on`` say.
+                mount_nothing=required is not None,
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
@@ -1379,10 +1421,20 @@ class KasHarness(MembershipHarness):
                 head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
                 custom_agents = session_head.with_head(custom_agents, head)
             folder = session_cwd or work_dir
-            if gated or (folder and prompt_dir == paths_mod.project_agents_dir(folder)):
-                from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
+            from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
+            from kiro_crew.agent_sdk.project_hook_files import project_files_pre_tool
 
-                custom_agents = with_folder_pre_tool_mark(custom_agents, agent, spec, bool(gated))
+            # A PreToolUse hook in the folder's .kiro/hooks files marks the batch as a
+            # folder agent's own one does, so a scheduled turn re-projects without it.
+            files_gate = project_files_pre_tool(folder_hook_checkout(folder, session_key))
+            if (
+                gated
+                or files_gate
+                or (folder and prompt_dir == paths_mod.project_agents_dir(folder))
+            ):
+                custom_agents = with_folder_pre_tool_mark(
+                    custom_agents, agent, spec, bool(gated or files_gate)
+                )
             try:
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
@@ -1394,6 +1446,27 @@ class KasHarness(MembershipHarness):
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
             # Last, over the finished batch: a grant's session asks for every call.
             custom_agents = kas_grant_batch.batch_for_session(custom_agents, agent, session_key)
+            if required is not None:
+                # The sent-entry check: the session agent's finished entry holds only
+                # what ``_project_tools`` returned for the spec. Any tool added after
+                # the projection closes the start.
+                # shortcut: the read-only memory tool ``attach_kas_custom_agents`` adds
+                # at wire time is not seen here; move this check there if it must be.
+                try:
+                    required_harness.check_sent_entry(
+                        custom_agents, agent, kas_agents_mod._project_tools(projected, agent)
+                    )
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
+            held = withheld_servers(
+                agent,
+                spec,
+                dropped,
+                worker_withdrawn,
+                custom_agents,
+                registry_files,
+                kas_agents_mod._registry_governed(),
+            )
             return (
                 custom_agents,
                 snapshot,
@@ -1402,6 +1475,7 @@ class KasHarness(MembershipHarness):
                 withdrawn,
                 notice,
                 "".join(helper_for[-1:]),
+                held,
             )
 
         try:
@@ -1413,6 +1487,7 @@ class KasHarness(MembershipHarness):
                 withdrawn_stubs,
                 withheld_notice,
                 helper_parent,
+                held_servers,
             ) = await asyncio.to_thread(
                 # The session's agent and each of its sub-agent targets read the same
                 # app manifests, skill files and agent specs: one start reads each once.
@@ -1426,6 +1501,7 @@ class KasHarness(MembershipHarness):
                 managed_entries=managed_entries,
                 app_launches=app_launches,
                 withdrawn_stub_names=withdrawn_stubs,
+                withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=kas_client_secret.declared_clients(built, agent, prereg_clients),

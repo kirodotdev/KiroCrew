@@ -359,6 +359,8 @@ async def _remove_member_leftovers(
     crons: Any,
     actor: str,
     sessions: Any = None,
+    *,
+    state: Any = None,
 ) -> list[tuple[str, str, str]]:
     """Remove what a deleted crewmate leaves outside its config record. Never raises.
 
@@ -370,7 +372,9 @@ async def _remove_member_leftovers(
     state in memory may rewrite them), the git
     worktrees its workers ran in, and its private template copy. *cfg* is the config
     captured while the record was still in it and *bound_template* the binding
-    read inside the delete's critical section, as each step documents.
+    read inside the delete's critical section, as each step documents. *state* is
+    the gateway's dashboard state, read for which workers may still be working in
+    their own worktrees; without it (the CLI) every worker's own worktree is kept.
 
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
@@ -438,8 +442,22 @@ async def _remove_member_leftovers(
     # own checkouts are never touched.
     # Worktrees sit under the slug, so a slug another live crew still derives
     # keeps them, as it keeps the goal check-ins.
-    from kiro_crew.crewmate_worktree import remove_for_member
+    from kiro_crew.dashboard.crewmate_worktree_scope import (
+        live_worker_keys,
+        remove_for_deleted_bot,
+    )
+    from kiro_crew.dashboard.handlers.sessions import _open_slot_transcript_keys
     from kiro_crew.members import member_slug
+
+    # Read on the loop just before the removal: a worker whose turn or start is
+    # still working in its worktree keeps it, clean or not.
+    live = None if state is None else live_worker_keys(state)
+    # A state without a slot map, or a slot without a key, has no open transcript.
+    slots = [s for s in getattr(state, "_slots", {}).values() if hasattr(s, "key")]
+    open_transcripts = (
+        frozenset() if state is None else frozenset(_open_slot_transcript_keys(state, slots))
+    )
+    log = None if state is None else getattr(state, "conversation_log", None)
 
     def _trees() -> tuple[list[str], list[str]] | None:
         try:
@@ -447,7 +465,14 @@ async def _remove_member_leftovers(
         except Exception:
             logger.warning("crew delete: could not resolve the slug of %r", name, exc_info=True)
             return None
-        return ([], []) if claimed else remove_for_member(name, cfg)
+        if claimed:
+            return [], []
+        if state is None:
+            from kiro_crew.history import ConversationLog
+
+            # No gateway state (the CLI): the transcripts are read from disk.
+            return remove_for_deleted_bot(ConversationLog(), name, cfg, None)
+        return remove_for_deleted_bot(log, name, cfg, live, open_transcripts)
 
     trees = await _drained_to_thread(_trees)
     if trees is None:
@@ -673,6 +698,7 @@ async def _delete_crew_member(
             getattr(state, "crons", None),
             source,
             getattr(state, "sessions", None),
+            state=state,
         )
         if ("removed", "private template copy", bound_template) in leftovers:
             clear_list_agents_cache()

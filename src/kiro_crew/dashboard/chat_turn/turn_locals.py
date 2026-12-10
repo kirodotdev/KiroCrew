@@ -166,6 +166,8 @@ class _ChatTurn:
     _live_context_reading: "tuple[int, int] | None"
     _live_context_at: "float"
     _crew_log_actor: "str"
+    # No person started this turn: positively known automation (``turn_entry``).
+    _turn_is_automation: "bool"
     _crew_log_error: "str"
     _crew_log_sid: "str"
     _crew_log_step: "int"
@@ -283,6 +285,7 @@ class _ChatTurn:
     _recovering_compaction: "bool"
     _recovering_infra: "bool"
     _recovering_promise: "bool"
+    _queued_own_recovery: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -311,6 +314,10 @@ class _ChatTurn:
     _saw_terminal_event: "bool"
     _saw_text_chunk: "bool"
     _seen_tool_identity: "dict[str, tuple[str, str]]"
+    # The agent's own tool calls (never a sub-agent's) a live YOLO or the chat's
+    # "Trust all tools" approved this turn: the only calls whose confirm-only MCP
+    # ask that grant may accept (``grant_answers.elicitation_answered_by``).
+    _grant_approved_calls: "set[str]"
     _sel_tool_labels: "dict[str, tuple[str, str]]"
     _send_receipt_selectors: "dict[str, str]"
     _session_deny_waivers: "frozenset[str]"
@@ -324,7 +331,7 @@ class _ChatTurn:
     _prompt_segments: "tuple[Any, ...]"
     _spec_hooks: "list[Any]"
     _spec_hooks_cwd: "str | None"
-    _spec_hooks_unreadable: "bool"
+    _spec_hooks_unreadable: "bool | str"
     _stall_command: "str"
     _stall_evidence: "str"
     _stall_status: "StructuredStatus | None"

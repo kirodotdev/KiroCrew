@@ -34,6 +34,7 @@ from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
     AppResult,
     InstalledApp,
+    InstalledRecordShapeError,
     _approved_grants_after_manifest_change,
     _approved_grants_snapshot,
     _card_approved_agent_tools,
@@ -81,6 +82,7 @@ from kiro_crew.apps.manager_tree import (
     _validate_source_path,
     copy_app_tree_as_installed,
     gateway_data_dir_obstruction,
+    git_checkout_obstruction,
     preserved_data_awaits,
 )
 from kiro_crew.apps.manifest import AppManifest
@@ -276,7 +278,15 @@ def install_app(
 
     # Check if already installed — reject, use update_app() or uninstall first
     hold_app_record_lock(name)
-    existing = _read_installed(name)
+    try:
+        existing = _read_installed(name)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if existing:
         from kiro_crew.apps.market_source import MARKET_OVERWRITE_HINT, is_market_source
 
@@ -733,7 +743,15 @@ def update_app(
     # the record's pending state must not depend on a second manifest read.
     hold_app_record_lock(name)
     old_manifest = get_app_manifest(name)
-    existing = _read_installed(name, manifest=old_manifest)
+    try:
+        existing = _read_installed(name, manifest=old_manifest)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if not existing:
         return AppResult(ok=False, name=name, error=f"app {name!r} is not installed")
 
@@ -951,6 +969,20 @@ def update_app(
             error=refusal,
         )
         return AppResult(ok=False, name=name, error=refusal)
+
+    # BEFORE the transaction opens, too: an app folder that is a git checkout keeps
+    # its files. The update route and install_from_registry refuse it before they
+    # stop or clone anything; this binds every caller that reaches the swap.
+    checkout = git_checkout_obstruction(dest)
+    if checkout:
+        sel().log_api_access(
+            caller="app_update",
+            operation="git_checkout",
+            outcome="rejected",
+            resources=f"name={name!r}",
+            error=checkout,
+        )
+        return AppResult(ok=False, name=name, error=checkout, error_code="app_update_git_checkout")
 
     # BEFORE the transaction opens, too: the temp name must be free or the
     # gateway's own stale copy (see _temp_data_name_obstruction and install_app).

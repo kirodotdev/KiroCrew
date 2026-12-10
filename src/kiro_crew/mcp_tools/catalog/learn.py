@@ -152,6 +152,21 @@ def schemas() -> list[dict[str, Any]]:
                         "enum": ["always", "on_topic"],
                         "description": LESSON_APPLIES_INSTRUCTION,
                     },
+                    "trigger": {
+                        "type": "object",
+                        "description": (
+                            "Optional: show this lesson again at the tool call it is "
+                            "about: {tool: 'shell', command} or {tool, arg, value}."
+                        ),
+                        "properties": {
+                            "tool": {"type": "string"},
+                            "command": {"type": "string"},
+                            "arg": {"type": "string"},
+                            "value": {"type": "string"},
+                            "match": {"type": "string", "enum": ["contains", "prefix"]},
+                        },
+                        "required": ["tool"],
+                    },
                 },
                 "required": ["rule", "category"],
             },

@@ -113,17 +113,12 @@ duty cycle, while waiting interactive queries take priority. A full inference
 queue leaves new rows pending and permits keyword retrieval, so additional
 members do not create unbounded native work.
 
-Private V2 execution requires `agent.sandbox=auto` and working Linux/WSL namespaces
-or macOS outer Seatbelt. Native Windows, unconfined execution, unsupported MCP
-backends and Kiro internal delegation refuse private member turns with a reason.
-The owner can still manage memory in the dashboard. A member's memory store is
-chosen when the member is created and cannot be rebound afterwards. Existing
-members, including the default assistant selection, keep their declared V1
-memory after upgrading. To give a Bot private V2 memory, create a new crew
-member: new members receive V2 automatically, starting empty, and V1 stores
-remain available for an explicit copy of selected starting knowledge. Check the
-execution requirements above first. A V2 member never falls back to V1 on
-failure.
+A member's memory store is chosen when the member is created and cannot be
+rebound afterwards. Existing members, including the default assistant
+selection, keep their declared V1 memory after upgrading. To give a Bot private
+V2 memory, create a new crew member: new members receive V2 automatically,
+starting empty, and V1 stores remain available for an explicit copy of selected
+starting knowledge. A V2 member never falls back to V1 on failure.
 
 ## Install paths
 
@@ -613,12 +608,14 @@ and the three Linux formats come from one backend tree packaged three times.
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
 app's own updater. By default a new release downloads in the background and
-installs the next time you quit the app (by default closing the window only hides
-it to the tray, and the first time it does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → General → Desktop app so the close button quits). To be asked first, turn off
-**Install app updates automatically** on the About page (an **Update the gateway
-automatically** switch beside it sets only an attached gateway's `auto_update`); the app then offers each release and
-downloads it when you click Download, in the update popup or on the About page.
+installs shortly after midnight in your time zone (on macOS and a Linux AppImage;
+on Windows and from a .deb or .rpm it waits for your quit), or the next time you
+quit the app, whichever comes first; chats that were running pick up where they stopped
+(by default closing the window only hides it to the tray, and the first time it
+does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
+after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
+choose, turn off **Update overnight** on the About page; the app then shows each
+release on the About page, and downloads it when you click Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
 another read-only volume, from a macOS translocated copy (move it to
@@ -645,7 +642,9 @@ step is required. The fixed install path is what makes all of that durable.
 Updates arrive through the app's updater described above (or **Check for
 updates** on the About page), which hands the package to `dpkg` / `rpm`. That needs root, so expect one
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
-manager doing the write, not the app. `sudo apt remove kirocrew` /
+manager doing the write, not the app. If that install fails, the app says so
+before it quits and shows the `sudo dpkg -i` / `sudo rpm -U` command that
+installs the downloaded package by hand. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 

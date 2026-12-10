@@ -753,7 +753,8 @@ def collect_intent(worktree: str, no_description: str) -> tuple[str, str]:
         if title:
             body = (payload.get("body") or "").strip() or no_description
             return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
-    rc, out, _ = run(["git", "log", "-1", "--pretty=%B"], cwd=worktree)
+    # Under log.showSignature a signed commit's verification lines print first.
+    rc, out, _ = run(["git", "log", "-1", "--no-show-signature", "--pretty=%B"], cwd=worktree)
     message = out.strip()
     if not message:
         return "", "unavailable"

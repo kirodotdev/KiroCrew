@@ -272,10 +272,7 @@ an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
 same store). Every other local KAS session states `disabled` for itself, and
 while the setting is off that is every local KAS session. Other
-harnesses carry no native memory setting. Kiro Cloud Sessions are excluded: their relay does not forward this
-policy, so the toggle grants nothing and rotates no cloud SID, and the Kiro
-Cloud harness (`acp/harness/kas_cloud.py`) removes the memory setting from its
-own requests, so the runtime validates no acknowledgement for them. A remote
+harnesses carry no native memory setting. A remote
 workspace whose KAS engine still runs locally is distinct and remains eligible.
 Crew global memory, consolidation and Bot/V2 store selection are unchanged.
 
@@ -817,6 +814,37 @@ gets an entry. Both writers append only a non-blank string entry (V1 in
 `_consolidate`, V2 in `apply_consolidation`), so an empty answer writes no dated
 line while the marker still advances.
 
+**The person's identity** (`consolidation_person_facts.py`). A guessed name, once
+written, comes back in every later session's Recent History and semantic facts,
+where the agent and the next pass read it as if the person had said it. So Crew's
+consolidation prompt and a memory provider's extraction prompt both carry
+`PERSON_FACTS_RULE`: call the person "the user" with singular they unless a USER
+turn states their name in their own words or the speaker note names them, and never
+take a name, role, employer, pronouns or location from a username, an email, a path,
+the assistant's words or stored memory. The rule sits under its own `## The Person`
+heading right after the key list. The code adds one floor, on CREATE only: after
+`_reroute_lesson_semantic_keys`, `drop_unwritten_names` removes a `user.name` fact
+(and its spellings: `first_`/`last_`/`family_`/`chinese_`/... `name`,
+`surname`, `name_<xx>`, `profile.name`; never `user.pet.name`, `user.team_name` or
+`user.<other>.name`, which a shared Crew keys by a writer the system stamped) for
+a key the store does not hold yet, unless its value appears as a whole word in a
+user turn the person wrote (`person_wrote`, after Unicode NFC on both): not inside
+a path, an email address or an identifier (`rkim.py`, `j_rkim`), and never in an
+agent relay, an automation turn (every envelope `session_summary.is_injected_text`
+names, and a cron run, which carries the automation principal) or a turn stamped
+with another person. Email addresses are blanked out of the turn before the
+search. The rule asks the model to store a name exactly
+as the user wrote it, in their script, so the check can find it. It stops a name that appears nowhere in the person's words. Three
+limits are accepted. The check reads no meaning, so a quoted coworker's name
+passes it. A process that never learned the configured owner id (`kirocrew
+consolidate` when the gateway runs with one) cannot tell the owner's stamped turns
+from another person's, so a name the owner wrote there is dropped, never invented. A key the store already holds, and a delete, pass
+unchanged: a wrong stored name is fixed by the paths every fact takes (V1: a later
+consolidation write; V2: the person approves the pending proposal, or edits the
+fact on the Memory page). History prose, episodes, the other identity facts and
+the memory provider's free-text items rest on the prompt alone.
+Pinned by `test_consolidation_person_facts.py`.
+
 Per-consolidation extraction caps (`vector_memory_constants.py`, also
 interpolated into the LLM prompt so the model is told the same numbers):
 `_MAX_SEMANTIC_PER_CONSOLIDATION = 20`, `_MAX_EPISODIC_PER_CONSOLIDATION = 10`,
@@ -1004,8 +1032,10 @@ store lock so the pass goes on. There is no dashboard view of it.
 The prompt's `## Current Semantic Memory` block is bounded too, on BOTH passes
 (the preference-only pass builds the same block): the active table is read
 whole, in key-ordered pages of 500 (`_semantic_snapshot_in_pages`, keyset
-`get_all_semantic(limit=500, after_key=...)` from a `""` cursor, on the key index,
-the store lock released between pages), rendered as the JSON array the model updates
+`get_all_semantic(limit=500, after_key=..., consolidation_columns=True)` from a `""`
+cursor, on the key index, the store lock released between pages; each row carries
+only `key`, `value_json`, `confidence` and `updated_at`, never the stored vector),
+rendered as the JSON array the model updates
 against, and the rendering is held under
 `_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION = 65_536` characters
 (`_bounded_semantic_table`). A table that fits renders byte-identical to the
@@ -1018,8 +1048,8 @@ update or delete only keys it can see. The cap bounds the prompt copy only:
 every active key stays in the `snapshot` the writers read for a correction's
 check and the V1 retirement, reduced once the block is built to each row's
 `value_json`, `updated_at` and (on the private path) `record_revision` as read
-before the model call; the full rows, their stored vectors and the entry list
-the block was cut from are released before the turn starts. The keys the
+before the model call; the page rows and the entry list the block was cut
+from are released before the turn starts. The keys the
 bounded copy showed travel with the model's answer as `visible_keys`: a
 `delete` of a key the model never saw is
 withheld (logged once per key) on both write paths, the V1 writer and the
@@ -1906,7 +1936,7 @@ SQLite table `semantic_memory` — structured key-value store with:
 
 Retrieval formats `key: value` pairs in a `[Semantic Memory]` block and excludes `lesson.*` keys. With a query it uses `_SEMANTIC_VECTOR_WEIGHT` 0.6 × vector_score + `_SEMANTIC_KEYWORD_WEIGHT` 0.4 × keyword_score; `_stored_similarity_scorer` embeds the query once and reads stored vectors. When the query vector is available, a row without a vector contributes zero on that term; without embeddings, retrieval uses keyword scoring. Explicit identity terms supplement keys and values. V1 startup reads eligible `pref.*` rows through `get_preferences_context`, with the DATA-only wrapper and no query embedding, as protected context bounded by the `prefs_startup` allowance: below the cap the block is complete; past it whole rows are kept in request-relevance order up to the cap, and an omission notice naming the count and pointing at `memory_recall` is always emitted; with `memory.inject_activity` on, the other semantic facts arrive query-ranked in the budgeted `[Memory activity]` block through `get_semantic_context(facts_only=True)`, which embeds the request. On both V1 and V2, `get_semantic_context` skips a fact line that does not fit the remaining `cap` and keeps trying the lower-ranked lines, so one oversized row never empties the rest of the block. With the switch off they are retrieved explicitly through `memory_recall` or the activity-enabled Python reader. V2 also leaves fragment retrieval to `memory_recall`, which has its own total response cap. Each line of `memory_recall`'s `semantic_context` and `episodic_context` starts with `memory_recall.context_line_head`: `[memory:<id>]` and, when the row carries an ISO date, `(recorded YYYY-MM-DD)` (a fact's `updated_at`, an episode's `created_at`), so two facts stating one rule under different keys read apart without the JSON evidence; `recall_once`'s `fit` budgets that same head.
 
-The keyword half's ROW side — the regex scan, set build, and Snowball expansion over a row's key and value — depends only on that row's own text, so it is memoized by `_row_stem_tokens`, bounded at `_ROW_STEM_CACHE_SIZE` entries. The memo is keyed on the TEXT rather than on a row key or rowid: an updated value hashes to a different entry, so no write path has an invalidation step to forget and a stale token set can never be served for text the row no longer holds. Only the row side goes through it — query text has one distinct value per user message, so memoizing it would evict the bounded row population the memo exists to keep. This is a separate memo from the per-word `_stem_one` cache (`_STEM_CACHE_SIZE`), which the row memo populates on a miss. A memo entry is a `_RowTokens` — the frozenset itself, carrying the text's distinct `\w+` word count from the same `re.findall` — so lesson ranking's length factor (`_shared_lesson_stems`, through `_row_distinct_words`) reads it instead of re-scanning every lesson on every query; an unmemoized (wide) scan still counts per call. Because the entry is keyed on the text, an edited lesson gets its own count.
+The keyword half's ROW side — the regex scan, set build, and Snowball expansion over a row's key and value — depends only on that row's own text, so it is memoized by `_row_stem_tokens`, bounded at `_ROW_STEM_CACHE_SIZE` entries. The memo is keyed on the TEXT rather than on a row key or rowid: an updated value hashes to a different entry, so no write path has an invalidation step to forget and a stale token set can never be served for text the row no longer holds. Only the row side goes through it — query text has one distinct value per user message, so memoizing it would evict the bounded row population the memo exists to keep. This is a separate memo from the per-word `_stem_one` cache (`_STEM_CACHE_SIZE`), which the row memo populates on a miss. A memo entry is a `_RowTokens` — the frozenset itself, carrying the text's distinct `\w+` word count from the same `re.findall` — so lesson ranking's length factor (`_shared_lesson_stems`, through `_row_distinct_words`) reads it instead of re-scanning every lesson on every query. `_row_stem_tokens_uncached` is the function the memo wraps, so a scan too wide for the memo gets a `_RowTokens` too and still runs one `re.findall` per row, not two. Because the entry is keyed on the text, an edited lesson gets its own count.
 
 **A scan wider than the cache bypasses the memo, by design.** Both row-side callers (`get_semantic_context` and `_rank_lessons`) ask `_row_stem_tokens_for_scan()` for the form to use, passing the number of entries the pass will touch — two per row for the semantic scan, one per lesson — and get `_row_stem_tokens_uncached` when that exceeds `_ROW_STEM_CACHE_SIZE`. A repeated full-table scan is LRU's worst case: past the bound every lookup evicts the entry the next one needs, so the hit rate is not degraded but exactly zero, and the memo costs the wrapper plus the retained frozensets while returning nothing. Nothing caps `semantic_memory` — only `_MAX_SEMANTIC_PER_CONSOLIDATION` per run, and `promote`/`import`/`migrate` bulk-write — so a store crosses that width on its own, which is why the width is checked per scan rather than assumed. Note also that the bound is in ENTRIES and therefore does not bound bytes: an entry retains its text plus a frozenset of words and stems, so a filled cache spans roughly 9 MiB for ordinary values to ~296 MiB for `_MAX_VALUE_BYTES` values of short words, held for the process's life. Size the constant against that ceiling.
 
@@ -2136,26 +2166,10 @@ and the re-read on a tab shown again are `lib/pollWhileVisible.ts`'s. Neither
 the return nor the timer re-reads while a draft is open or a document editor
 has focus (a pending read disables the editor and drops its focus); closing the
 draft, or the next tick after the editor loses focus, catches up.
-On the Graph tab that re-read asks only for the overview: its memories are read
-again when the overview's `revision` or `layout` differs from the one they were
-read under, when the overview has no `revision` (an older gateway), after a
-rebuilt layout, on Refresh, and about every 10 minutes while the tab is running,
-checked at each poll (`REREAD_AFTER_MS`, on the tab's own clock, which does not
-run while the computer sleeps; a hidden tab does not poll, so a window that
-ended while it was hidden is caught at the first poll after it is shown again).
-Refresh and that periodic re-read ask the overview with `reconcile=1` first, and
-the server reconciles the layout whatever the store's stamps say, at most once
-every 5 s per store (`StoreGraph.refresh`'s `force`, `FORCED_RECONCILE_SECS`;
-any other value of the parameter is the plain poll); the memories are read again
-under that answer. A memory read again keeps its tile drawn until the new read
-of that tile lands; only a new build drops the tiles. A plain poll reconciles only when the store's file stamp or
-its revision counter moved, so it shows a change when one of those moved, and
-anything else shows at the next Refresh or periodic re-read. At the same
-revision a plain poll asks again for tiles whose latest read did not land.
-A tile's read-error notice shows while a tile in view has a failed read, even
-if its old dots are still drawn. Retry keeps the notice until the last failed
-tile in view reads successfully or leaves the view (`settleTileNotice`); a search
-or box-count notice stays.
+On the Graph tab that re-read reads nothing: the graph is drawn from the store's
+stored picture and read again only by its own refresh (below). A change of the
+store, of the overview's `revision`, or the page's own poll shows at the next
+refresh; a person who wants it now presses Refresh.
 The revision (`memory_graph_layout_api._nodes_revision`) joins three parts. The
 first is the layout's build time and three counters in its meta
 (`LayoutSidecar.nodes_revision`): placements (a new row, or one whose vector
@@ -2173,7 +2187,7 @@ unchanged; a failed counter read keeps the last value. The second part is a
 token of the gateway process, since label code can change with an upgrade; the
 third is a digest of the redaction chain's inputs besides the text
 (`memory_graph_redact.exemptions`: its code and the installed context's two
-exemption sets), since labels and the salted node ids depend on them. A write
+exemption sets), since labels and the redacted record ids depend on them. A write
 that changes no memory record (a recall's `last_accessed_at`, an audit event, a
 `memory_meta` row) leaves the revision as it was, and a vector write leaves the
 content counter alone. A change of confidence or source alone, a new conflict
@@ -2282,11 +2296,18 @@ always reachable. The rail and the record detail open and shut over 225 ms
 (width with the list reflowing beside it, the content clipped; the detail also
 slides and fades, and switching records only crossfades); reduced motion snaps.
 `ref` filters to exact records by ten hex digits of `sha256("kind:id")`
-(`memory_record_facets.record_ref`, at most 500). `box` (`x0,y0,x1,y1` in layout
-units, `memory_record_facets.parse_box`) requires `box_layout`, the layout revision the
-Graph drew from, and accepts optional `box_kinds`. It filters to the
-rows whose stored layout point lies in that box (`resolve_box`, read from the
-layout file with no cap). List, selection refresh, preview and apply reject a
+(`memory_record_facets.record_ref`, at most 500). `box` (one box per disc the
+Graph's box covers, `[disc, x0, y0, x1, y1]` in the layout's build frame, each
+disc once, at most 2,048 and no more than the layout has discs,
+`memory_record_facets.parse_disc_boxes`) requires `box_layout`, the layout
+revision the Graph drew from, and accepts optional `box_kinds`. It filters to
+the rows of each disc whose stored layout point lies in that disc's box
+(`resolve_box`, `LayoutSidecar.ids_at_revision`, read from the layout file with
+no cap, on the index `(cluster, x)`, which a build makes and the background pass
+adds to a file built without it). Such a list has more numbers than a URL holds,
+so the list sends it as `POST /api/memory/records`, the same parameters as a
+JSON body (at most 256 KB) with `box` as its list; the query string carries no
+box, and a body without a box is refused (any other list goes by GET). List, selection refresh, preview and apply reject a
 missing revision with 400 and a changed revision with 409 `stale_memory_box`,
 before resolving any rows; the list shows the error and asks for a new box.
 The Graph tab's hand-off carries the box and layout revision. Each node carries its
@@ -2303,31 +2324,80 @@ The graph stays mounted behind it, so closing (or
 Escape) returns to the same zoom and place. A box drawn on empty canvas offers "N selected" (`/api/memory/graph/select`)
 and Show in Memories, which replaces the list's search, kind and filters with
 one removable chip. The Graph fills the content width and the window height
-below it (at least 420 px) and re-fits on resize. On desktop it follows the
+below it (at least 420 px; where less than that shows at once, as on a phone held
+sideways, the height in view less a margin, never under 240 px, so the count chip
+at the canvas's top and the controls at its bottom show together: `canvasFloor`)
+and re-fits on resize. On desktop it follows the
 Figma model: wheel or two-finger swipe pans, pinch or Ctrl/Cmd + wheel zooms at
-the pointer, drag on empty canvas selects, Space + drag or middle-drag pans
-(Space is taken only while focus is on the page body or inside the graph, so a
-focused control elsewhere keeps it), and one line at the graph's bottom left says
-"Hold Space to pan" (kept clear of labels; not shown on a touch screen, which has
-no Space key, `useIsTouchDevice`); touch pans with one finger and pinches with
-two (`memoryGraphGestures.ts`). A pinch zooms around the previous finger midpoint,
+the pointer, a mouse drag or a middle-button drag pans (a press on a memory stays
+its click, and a plain click on empty canvas clears the selection), and Space has
+no meaning there; touch pans with one finger and pinches with two
+(`memoryGraphGestures.ts`). A box is drawn through one switch, the same with a
+mouse and on a touch screen: it sits with the fit and zoom buttons
+(`GraphViewControls`, named "Select an area", `aria-pressed`; with a mouse it shares
+a group with Fit, at the usual size). While it is on, a mouse drag or one finger
+draws the box, over a memory too; two fingers still zoom and move the map, and a
+second finger drops a box being drawn. While it is on, one line at the graph's bottom left (on a touch screen, above the controls) says
+"Drag to select an area" (`select_drag_hint`; it takes no pointer, describes the switch through
+`aria-describedby`, and the names keep clear of its corner), and it goes when the switch goes off.
+It turns itself off when a box that took a drawn memory is lifted (a mouse or a finger)
+(`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
+lit), since the next move is a pan or a tap on the count's actions. That is
+decided in the lift's own handler, never by the count, which takes a few tenths
+of a second on a large store. Only the person's press, Escape and the lift write
+the switch; no reply does (a count, a recount, a search's lit set, a new picture).
+A count the picture did not show leaves it on with the selection standing, and
+the person presses it to pan; a box the count finds empty after the lift took
+something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
+Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection, and it turns the switch off whichever Escape layer answers, so the next drag pans. While it is
+on the button is filled and the canvas border takes the accent colour, both with
+no transition on a touch screen, so the switch reads off in the frame the finger
+lifts; it adds no text. On a touch screen the four buttons are one row of two groups
+8 px in from the canvas's lower right and 8 px apart: [switch, fit] and [zoom out,
+zoom in], left to right, 40 px targets with 18 px glyphs (`CONTROLS_BOX` keeps a
+186 x 56 px corner clear of labels for it). The two in a group touch each other, so a
+tap between them lands on one; two to a group keeps the row within the two-buttons rule. There the "Drag to select an area" hint sits 8 px above
+the row, right-aligned with it, with the canvas's width less 16 px, so it reads on one
+line at 390 px wide and no word sits under a button. With a mouse the switch and fit
+share one group above a vertical zoom group, at the usual size.
+The selection's count chip ends with a close button ("Clear selection"),
+the way to drop a selection where no empty canvas is left to tap. The close stands
+in its own region behind a thin divider at the chip's right end
+(`memoryGraph/SelectionChip.tsx`), so the group with Show in Memories and Copy to…
+keeps two buttons; on a touch screen it is a 44 px target. While a selection
+stands (from the lift when the box took a drawn memory, while it is counted,
+until the chip goes; a box over empty canvas dims nothing until its count finds
+a memory; a new box drops the standing selection at its lift, so while it is
+counted the chip offers no actions and a count that gives up leaves nothing
+selected), everything
+outside the selected area is dimmed, so the selected memories are the ones in
+full colour: four strips of the canvas's colour lie around the area
+(`memoryGraph/SelectionDim.tsx`), the same after a mouse box and a touch box. The
+box's outline is not kept. The area is held in the layout's coordinates and the
+strips are placed again at each camera move, so they stay on the graph through a
+pan or a zoom; nothing fades in or out. A pinch zooms around the previous finger midpoint,
 then pans by the midpoint's movement, keeping the same layout point under it
 unless the pan reaches the layout bounds. These gestures are the camera's only
 owner: cosmos.gl's own d3-zoom stays on its canvas even with `enableZoom: false`
 and would start a pan on a one-finger touch event or a mouse press over a point,
 from a transform `setViewTransform` never updates, so the tab gives it a filter
-that rejects every event (`memoryGraph/cosmosZoom.ts`). The arrow keys move focus to the nearest memory
-on screen in that direction, at every zoom, Enter opens the focused memory, and
-Escape clears it; the focus line reads the memory's title, its topic and that
-topic's count; Escape anywhere on the
+that rejects every event (`memoryGraph/cosmosZoom.ts`). The arrow keys walk the topic names drawn on
+screen first: the first press focuses the name nearest the centre, the next ones
+the nearest name in that direction, and Enter flies into the focused topic through
+the same `flyIntoTopic` a press on its name uses. From a focused name with no name
+further that way, and from a focused memory, the keys move to the nearest memory on
+screen in that direction, at every zoom, and Enter opens it. A name a pan carried past
+the canvas edge is no target. A focused name is ringed in the accent, as a focused dot
+is, and the focus line reads its name and count; for a memory it reads the title, its
+topic and that topic's count. Escape clears the focus; Escape anywhere on the
 page also cancels an active box drag or a pending count and clears the selection,
 through the shared Escape stack (`useEscapeLayer`); a cancelled drag selects
 nothing on pointer-up, and a cancelled count cannot restore the selection.
 The selection has one clear (`clearSelection`, which moves `selectGen`) and one
 writer of a count's answer (`takeSelection`, which takes it only under the
 generation it was asked at; one check, `countIsCurrent`, compares the
-generation, and only the writer and a count that waits for a newer placement ask
-it: a stale answer, or a Retry of one, does nothing): Escape, a click on empty canvas, a new box, a kind
+generation, and only the writer and a count asked again after a forget ask it:
+a stale answer, or a Retry of one, does nothing): Escape, a click on empty canvas, a new box, a kind
 change, new search words, a new layout and Copy to all clear through it, so a
 count that lands after any of them is dropped.
 Labels and the focus ring are DOM text over the canvas. Tags are filter toggles in rows and in the detail panel, which
@@ -2348,7 +2418,8 @@ tile; only Confidence below 0.5 is red.
 
 The page's Graph tab, after Memories, draws every fact, lesson and experience
 of the selected store from a layout the server builds and keeps
-(`memory_graph_layout.py`, `memory_graph_sidecar.py`, `memory_graph_service.py`;
+(`memory_graph_layout.py`, `memory_graph_sidecar.py` with its disc slot finder
+`memory_graph_slots.py`, `memory_graph_service.py`;
 routes `/api/memory/graph/{overview,nodes,search,select}?store=`, the same
 owner-gated resolver as the profile documents; a bot's lessons come from its own
 vector tier, never the Global lessons file). The layout lives in
@@ -2383,36 +2454,132 @@ layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
 nearest the middle when the file has none. A row placed later, or placed again
 (a row that gets its vector moves from where its tags put it), then takes the
-free slot of its topic's sunflower nearest that place (`LayoutSidecar.place`,
+free slot of its topic's sunflower nearest that place, every row of a batch that
+is placed again leaving its place before any row takes a slot (`LayoutSidecar.place`,
 the build's count per topic kept as `slots` in the file's meta), so the slot a
 moved row leaves is filled by its topic's next placement and a topic keeps one
-filled round between builds; once a topic's slots are all taken, a row keeps
-the place its map gave it. The file holds positions, the
+filled round between builds. A slot counted free is still tested against the
+dots of its own disc really there (any dot of that disc within half a spacing of
+it, held by a neighbouring slot or off its slots, makes it taken); another disc's
+dots are not, since a grown disc overlaps its neighbours in the build's frame
+and the page draws the discs apart (below). Once a topic's slots are all taken,
+the disc takes the next slot of its own sunflower, one past its last
+(`_Slots.grow`: the radius goes to `r * sqrt((n + 1) / n)`, which leaves every
+slot it had where it was). So every row sits on a slot, no row lands on another,
+and growth never moves another row. The no-topic disc takes slots the same way. A file built before `slots` was kept gets the
+counts worked out once by the background pass (`derived_slots`: a build gives a
+disc of `count` rows the radius `DISC_UNIT * sqrt(count)`). Once per build,
+after its placements, the pass also corrects dots already in a wrong place
+(`LayoutSidecar.misplaced_plan`): a dot not on a slot of its own disc (within
+`_ON_SLOT`, 1e-4 of half a slot spacing, above the rounding of a stored place),
+and every dot but the nearest (ties: the smallest id) on a slot another holds,
+leaves its place (all of a disc's such dots first, so none keeps another from
+a free slot) and takes the free slot of its own topic nearest it, or with none free the next slot
+of its sunflower as above; every other dot keeps its place, no topic is
+re-packed, the token sums a later row is placed by move with the dots (as a
+build makes them from where its rows ended), and meta `slots_on_slot` names the
+build the pass planned on. The pass writes `slots_checked` beside it with the
+same value: that key is what an older package's check (which kept a dot within
+half a spacing of its slot) reads, so a file this check ran on is not checked
+again by it, and a file only that older check ran on (its build named by
+`slots_checked` alone) is checked once more by this one. Beside `slots_on_slot` the check stores the positions
+counter as it left it (`on_slot_at`), and every placement this package makes moves
+that stamp with the counter; so when the counter moved without it (an older
+package placed rows after a rollback, possibly between slots) the check is due
+again for the same build. The file holds positions, the
 per-cluster maps and each node's redacted id and label (`redacted`, below), never
 unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
 before opening databases (`memory_graph_files.is_graph_layout_file`,
 `snapshot_archive._staging_ignore`), so a hot layout journal cannot fail a backup.
 Redaction keeps the same exclusion as defence in depth
-(`snapshot_redact._is_derived_index`); the next graph read rebuilds the layout. Each graph read first
-reconciles the file with the store (`StoreGraph.refresh`, keyed on the store
-file's stat and a 16-byte fingerprint of each row's vector): new rows are
-placed through their cluster's stored linear map, gone rows are removed, and
-when more rows were placed this way than 20% of the rows the last build laid
-out (`REBUILD_DRIFT`; a build of an empty store counts as one row), or the layout
-version or vector width changed, a full build runs in the background while the
-old file keeps serving. The finished build of an open store is reconciled with the store in its own
-work file before it replaces the served one, so a graph read, which runs outside
-the store's lock, is never answered from rows that miss the writes made while the
-child ran; a reconcile that fails there leaves the build for the next read or memory pass to
-finish, not to a new build. Drift waits while the store is still embedding (its count
+(`snapshot_redact._is_derived_index`); the next graph read rebuilds the layout. A graph
+read never waits for the file to catch up with the store: it answers from the file
+as it is (`StoreGraph.serve`: two stats, the file's meta row and the store's revision
+counter, nothing that grows with the store). When the store's files moved since the
+last catch-up, a build exited, the weights' day or decay settings changed, or the
+read is forced (Refresh, `reconcile=1`), it asks for a background catch-up and
+answers. The page's progress poll (`poll=1`) reads the state and asks for none, so
+a store whose files move with every recall is not caught up again for every poll.
+After a pass that placed and removed nothing, a read whose store moved with no new
+revision (an access stamp, a vector) asks for none for `IDLE_PASS_SECS` (20 s); a
+real add, edit or forget moves the revision counter and is asked for at once. One
+catch-up thread runs per store (`memory-graph-upkeep-<store>`); a read during it
+starts none and waits for none, and a change that lands during it is caught up by
+one more pass after it, which nobody forced waits `PASS_GAP_SECS` (2 s) after the
+last one (a forced ask wakes it). The worker decides it has nothing more to do and
+stops being the store's worker in one step, so an ask as it ends starts a new one;
+`forget_graphs` stops each graph before it leaves the registry, and keeps (and logs)
+a graph whose pass has not ended within `STOP_JOIN_SECS` (60 s), so no second graph
+works on that file beside it. Passes are numbered per store: a forced read is told
+the number of the pass that covers it (`pass_asked`, the next pass to start, which
+reads its plan after the ask) and every overview carries the last one that ended
+(`pass_done`). Every write of a pass, its two meta writes (`ensure_slots`,
+`note_content`) included, starts through one helper
+(`memory_graph_sidecar.begin_write`): the write transaction first (`BEGIN
+IMMEDIATE`), then the check that the file is still the build its plan was read
+from (`same_build`, the file's `built_at`), so no other writer comes between
+the check and the writes; a file another build or graph replaced makes the write raise
+`LayoutReplaced`, write nothing and end the pass (logged). A failed pass leaves
+no stamp, so the next pass redoes its work. A pass (`StoreGraph._pass`, under the store's
+upkeep lock, which an adoption also takes, so a build and a catch-up never write the
+file together) adopts a finished build, checks the store's vector width (a scan, so
+never in a read), and reconciles the file with the store, keyed on the store file's
+stat and a 16-byte fingerprint of each row's vector. The finished build of an open store is reconciled with the store in its own work file before it replaces the served one (`StoreGraph._finish_build`), so a graph read is never answered from rows that miss the writes made while the child ran; a reconcile that fails there leaves the build for the next read or pass to finish, not to a new build. A pass, and the background starter (both hold the upkeep lock), reconcile it with the store's lock let go, so requests answer from the served file meanwhile and nobody else finishes that build; they take the store's lock again to adopt it, and adopt nothing when the store's build changed meanwhile (`stop`). With no file served yet, the request that finds the build finished does this itself, under the store's lock: there is no file a request could answer from until it ends. The comparison runs inside
+SQLite with the store attached read-only to the layout file
+(`LayoutSidecar.catch_up_plan`, once per pass, outside the file's lock): only
+counts, the ids to remove and the ids of the rows to place come back. New rows are
+placed through their cluster's stored linear map, `PLACE_BATCH` (512) rows at a
+time: each batch's vectors are read from the store and its places computed outside
+the file's lock, which only the batch's few writes take, so a read waits for one
+batch's writes at most; gone rows are removed in one transaction; a store that
+does not fade weighs every experience in one statement. Every set goes to SQLite as
+one JSON value and comes back as one aggregated value, because each row a statement
+returns is a step that gives up the interpreter lock, and taking it back can cost a
+5 ms switch interval per busy thread in the process. A pass stops at its next batch
+on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), which
+joins its thread; no pass starts after it. While a pass runs, the overview carries
+`catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
+Topic names come from the layout file as it is; the pass that removes a forgotten
+row clears the name of a topic it was in only when the name came from forgotten
+rows alone (see below). Until that pass, a topic that still
+holds a row the store forgot goes unnamed in every overview, a poll's too
+(`memory_graph_forgotten.forgotten_in`, the forgotten rows with their topics),
+since its name may be made of that memory's words. Which rows the
+store forgot since the last pass is read from its revision and event logs after
+the marks that pass recorded in the layout's meta (`forget_marks`: each log's last
+id and that row's time, `memory_graph_forgotten.store_marks`). When a marked row
+is not the one recorded, the database was replaced since (a snapshot restore, a
+copy of an older store), so the store and the layout are compared whole until the
+next pass records new marks. A forget that writes neither log (a write that
+bypasses the store's own writers) is not seen this way: the next pass removes it.
+A failed pass is reported as `catchup: {failed: true}`, logged, and asked again
+after `BUILD_RETRY_SECS` or at once by a forced read (Refresh, and every Retry on
+the tab). The SQL needs SQLite 3.24 with the
+JSON functions (the task queue's floor) and no `UPDATE ... FROM`; a SQLite without
+the JSON functions is logged once and every graph read answers 503, with no build;
+a background pass or build start refuses the same way, and the page's progress poll
+stops at a 503.
+A node page is sorted after its rows are decoded, and its cursor compares the
+stored weight of the cursor's row. A node page leaves out a node whose
+memory was forgotten since the last catch-up (the label read takes live rows only),
+so its id and text never come back; a dots page leaves it out too, a link to it is
+left out with it, and a box (`memory_edit._with_box`) takes only live rows, so no
+count, list or copy takes it (`memory_graph_forgotten.live_ids`). When more rows were placed this way than 20% of
+the rows the last build laid out (`REBUILD_DRIFT`; a build of an empty store counts
+as one row), or the layout version changed (both read from the file's meta by the
+read itself), or the vector width changed (seen by the pass), a full build runs in
+the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
 the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` until it is adopted; starting a build first tries to remove every such file left beside
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
 failure cannot fail a write. Until the first build finishes every route answers
-`{"status": "building"}`. The build child keeps its progress in a status file
+`{"status": "building"}`; when it failed and no new one runs, `{"status": "failed"}`
+(`StoreGraph._unbuilt_status`), and the tab shows "The graph could not be built."
+with Retry. The next build starts at the first graph read after `BUILD_RETRY_SECS`,
+or at once on a forced read (Retry). The build child keeps its progress in a status file
 named after that attempt's work file (`.graph_layout.sqlite.<pid>.<random>.building-progress`,
 `memory_graph_progress`), staged under `<status file>.tmp` (created new, never through
 a link) and renamed over it at each phase change, at most every 0.25 s inside a phase,
@@ -2518,8 +2685,12 @@ neighbours sit about 70 px apart and a phone's view still holds dozens of
 memories; a pan keeps the view's centre over the layout's bounds (`panBy`), so
 neither ever leaves the canvas showing empty space, which read as a blank canvas
 on a phone. Its opacity follows the screen-saturation rule (`inkAlpha`): a
-cluster's dots ink about 60% of its disc on screen, never below 18% opacity,
-so a crowded topic reads light at the overview and turns solid as it spreads.
+topic's dots ink about 60% of its round on screen, never below 18% opacity,
+so a crowded view reads light at the overview and turns solid as it spreads.
+The view takes one ink for every dot (`viewInk`): the build sizes each round by
+√count, so `inkAlpha` gives every topic the same value right after a build, and
+the view's ink is the one for the median r²/count of every topic the overview
+returned. A topic that grew or shrank since the build, or a pan, does not move it.
 Labels are plain text with a halo, always horizontal. A topic's name sits over
 its cluster in a deeper (light theme) or paler (dark theme) shade of its colour,
 semibold, one size for every topic (13 px on a canvas under 600 px, 15 wider),
@@ -2542,12 +2713,19 @@ first and never twice: a taken name falls to the next term alone, then to the
 title of a row near the centre. A name is one to three title-case words
 (`topic_name`), a phrase alone ("PR Review"), within 30 characters with an "&",
 acronyms in capitals and small words lower case inside it ("Drive to Green").
-A name comes from the rows' own text, so forgetting a memory clears the name of
-the topic it was in (`LayoutSidecar.remove`) and counts toward `REBUILD_DRIFT`,
-and a row that moves to another topic clears the name of the one it left
-(`LayoutSidecar.place`);
-the topic draws no name until the next build names it from the rows left, and
-its hover text is its count. A file built before this (no `forget_clears_names`
+A name comes from the rows' own text, so the build records the rows each name
+came from (`name_parts`, `name_rows`, meta `name_rows`): one part per term of the
+name, holding the topic's rows that carry the term, or the one row whose title
+it is. Forgetting a memory (`LayoutSidecar.remove`) drops it from those rows and
+counts toward `REBUILD_DRIFT`; a row that moves to another topic
+(`LayoutSidecar.place`) leaves the rows of the one it left. A topic's name is
+cleared only when one of its parts has no row left (`_unname`), so no name
+carries words that came only from forgotten rows, and a name the remaining rows
+still give stays; a topic whose rows are all forgotten loses it. A cleared
+topic draws no name until the next build names it from the rows left, and its
+hover text is its count. A file built before the names recorded their rows (no
+`name_rows` in its meta) clears the name of every topic a forget or move
+touches. A file built before this (no `forget_clears_names`
 in its meta) is rebuilt once, in the background, while it keeps serving with
 its topics unnamed (`LayoutSidecar.clusters`).
 The build puts each full source text, tag and dot-separated fact-key namespace
@@ -2566,7 +2744,7 @@ canvas wraps a name over at most 2 lines of 150 px (96 px on a canvas under
 a name that still does not fit drops its last word (`topicLines`). Each name
 stands over its topic's memories, sliding in just far enough to show whole near
 an edge. A tap or click on a topic's name flies the camera into that topic
-(`flyIntoTopicAt`), also when the name covers a memory's dot. Names are placed in spiral order (`topicOrder`): with the whole
+(`flyIntoTopicAt`), fitting its disc as drawn (`reach`), also when the name covers a memory's dot. Names are placed in spiral order (`topicOrder`): with the whole
 store in view, by distance from the layout's middle; zoomed in, by distance
 from the topic nearest the middle of the screen, so the place being looked at
 is named first. A name is skipped when its grid cell already has one (cells
@@ -2637,75 +2815,335 @@ reference, any run of 4+ digits, a bare number) and spellings that differ only
 by `-`, `_` or `.`. On a phone the kind pills keep one row that scrolls
 sideways, its clipped edges faded, so the canvas stays on screen. The graph draws
 memories at every zoom; there is no cluster stage and no cap on the rows read or
-kept. The memories of the selected kinds are read whole, for a store of any size:
-the tab sums those kinds' overview totals (all kinds when none is selected) and
-reads them in parallel, on one fixed grid of tiles per layout (`gridStep`, 4 × 4;
-a selection of one page is one read), following the cursor over pages of at most
-2,000 (`PAGE_CAP`). Tiles are read nearest the middle of the view first, and each
-tile is drawn as it arrives: nothing waits for the full set. Nothing is drawn
-under the dots: a topic shows as its dots and its name alone, on the canvas's
-own background, so a tile that has not landed yet is empty canvas. A topic's
-name stands on one of its drawn memories, so a topic with none drawn yet has no
-name. A pass that starts with nothing drawn (no tile read and no held picture,
-so the first read of a store) shows the tab's loading line ("Loading graph
-data...") over the canvas's top left until that pass ends, so a half-read view
-reads as loading; a re-read with memories drawn shows none. A row that
-gains a vector is placed again and leaves its old slot empty until the next
-full build ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)).
-The tab keeps the last store's tiles while it is
-unmounted (`keptTiles`): a return draws every dot it knew at once and reads each
-tile again in place; a tab that mounts for another store drops them, a new
-build drops them, and a page reload starts empty. When the overview query was
-dropped while the tab was away, the first overview that lands makes that choice
-(same build: read again in place; another build: dropped). A re-read tile that no longer
-holds a row keeps it drawn at its last place until the re-read pass ends, so a
-row that moved to a tile read later never blinks out. A read that started before the last store change never replaces a row that a newer read already brought (`NodeCache` keeps each row's read epoch), so a memory read first in its new tile stays there. When a pass has read again
-every tile the current kind filter and bounds need, every other cached tile that
-was read before the store last changed (of another filter, of bounds the layout
-no longer has, or a whole-store read the total has outgrown) is dropped with the
-rows only it held (`NodeCache.retain`): no pass would read it again. Until then
-the old tiles stay drawn, so a change of filter or bounds never empties the
-picture. Another filter's tiles read since the last store change stay, so going
-back to that filter reads nothing; the next store change makes them stale and the
-pass after it drops them. Overview clusters still include all
-kinds until cluster replies carry per-kind counts. A tile is read in the
-background and joins the drawing when it arrives; a fresh cached tile is not read
-again, and no tile is evicted. A store change under one build (a row placed,
-a weight or a record changed, Refresh, the periodic re-read; `sameBuild`) keeps
-every cached tile drawn and marks it stale; each is read again and replaced
-whole as its read lands, and a read that started before the change stays stale
-and is read once more. Only a new build (another `built_at`) drops the tiles:
-then the drawn memories stay as they are until every tile in view is back (at
-most 15 s, `HOLD_MAX_MS`), so the graph never shows a few tiles of the whole;
-then each mark moves from where it was drawn to its new place over 900 ms
-(`MORPH_MS`, `morphStart`; at once under reduced motion). A memory forgotten
+kept. The graph draws from the store's picture (`memoryGraph/useGraphPicture.ts`,
+`graphPicture.ts`): every dot of the store, read whole in one pass of dots pages
+(`GET /api/memory/graph/nodes?fields=dots`: id, kind, place, topic and weight,
+no memory text), four tiles at a time on one 4 x 4 grid, following each cursor
+over pages of at most 2,000 (`PAGE_CAP`); a store of one page is read in one full
+page with its titles. Every page is of the overview's own layout, placement
+included: pages of two placements of one build can each miss a memory the newer
+placement moved between their tiles. A page of another build starts the read
+again (at most twice); a page of the same build placed anew (the server placing
+new vectors, as while a store is still being embedded) starts it again. While
+the read's overview reports the server's catch-up running, the read reads no
+pages: it polls the overview each second until no catch-up runs, then starts
+again, with no time bound and no error, the drawn picture staying meanwhile.
+With none running it starts again after 1 s, for up to a minute
+(`PLACEMENT_WAIT_MS`), and only then is the read a failure. A read started
+again asks for no pass of its own (`poll=1` on the overview and on the nodes
+route, which then serves the file as it is) and does not reconcile: only a
+Refresh's first attempt does. Meanwhile the read shows its own stage, `Reading memories` with the
+memories read of the overview's total, from 0 again on each new read (the bar
+never goes back). A box's titles (`readDetails`) are read again from the first
+page, at most twice, when its pages are of two layouts. The picture is kept in the browser's IndexedDB
+(`memoryGraph/pictureStore.ts`, database `kirocrew-memory-graph`), one record per
+memory store: per dot its opaque graph id, kind, place, topic and weight;
+per topic its id, place, radius, count and shift (below); the build, the bounds,
+the kind totals and the overview's `gone_at` it was read under (version 5; a
+version-4 record, which kept no shifts, a version-3 record, which kept no
+`gone_at`, a version-2 record, which named a person, and a version-1 record,
+which held fact keys, are dropped on first read). A record is not kept
+per person: every store's graph is read by the same people on a gateway (the
+owner and Shared Crew teammates pass the same owner gate,
+`resolve_requested_memory_store`, for every store, and every other dashboard
+session is refused for every store), the record holds no text, and another
+gateway is another origin with its own browser store. When the server refuses a
+store's graph read (the owner gate's 403, not a lapsed sign-in), the record for
+that store is deleted, nothing kept is drawn again, and the tab shows the
+refusal as a first read's failure; a later session the server lets in reads the
+store anew. Topic names,
+memory titles, links and records are never stored: the names come with one
+overview read, and the titles, links and records of a view of at most 2,000
+memories are read for it, one read per disc the view meets with the view's box
+moved back by that disc's shift and cut to that disc's square (widened by
+1/100, the rounding of the drawn places its radius comes from), four at a time
+(`readDrawnDetails`), as one unit: a page of another build, or two pages of a
+disc that name different builds, mark none of them read (pages of two
+placements of one build are one read of it: placing a row moves only that row), and a failed read
+ends only once every lane has (the picture's own read of its tiles likewise); the rest
+are joined to its dots in place, with no new points for the canvas. Places are the server's, in the frame
+of the layout's last full build, where a disc that grew since (`_Slots.grow`)
+can cover a neighbour. When a picture is read (at open, and at Refresh) the
+page works out where each disc is drawn: from the build's centres and the radii
+just read, each widened to the farthest of its dots the read brought (`reach`:
+a row placed between the overview and the tiles can sit on a grown slot past it;
+the disc boxes and the fit of a tap on a topic's name use the same radius, names and ink keep the server's), the build's own push-apart (`memoryGraph/discPack.ts` `discShifts`,
+`_separate`'s arithmetic on Float64 in the same order, gap 0.35 of the median
+radius, the same bits as Python: `test/test_memory_graph_disc_pack.py` and
+`discPack.test.ts` share `website/src/test/fixtures/discPack.json`), 200
+rounds, then one round at a time while two rims touch (at most 1,800 more),
+then, should rims still touch, every centre moves out from their mean by the
+factor that clears the closest pair. Discs on one centre, which no round can push
+apart, are first set a thousandth of their two radii apart; a topic whose place
+or radius is not a number is left out at the read. Each disc's shift is kept with the picture;
+nothing else moves a disc. A dot is drawn at its place plus its disc's shift,
+and topic names, links, search hits and the bounds for fitting and zoom follow
+(the build's bounds stay the ones the tiles are read with); a search lights and
+fits only the hits the picture holds, where it draws them. What starts from a
+region on screen asks the server by disc in the build's frame (`discBoxes`):
+the zoomed titles read, a box select, the count of a kept box after a swap, and
+the hand-off to the Memories list (a box means the picture it was begun on: a
+drag begun while a swap holds or moves the marks is cancelled at its start, and
+every new picture cancels a drag in flight, since the canvas then shows neither
+picture's places; at release the picture and the drawn layout must still be the
+ones the drag began on, for a picture rendered before the page swaps it in; a box that meets no disc clears the selection and any count
+still pending, as every other clear does); a tap, the naming of one dot and the read of
+one dot after an edit ask at the dot's own place. A record read back is checked
+(version, store, shape, opaque and distinct ids, bounds in order, finite
+places, weights and shifts, one shift per topic, no radius below zero, no two
+discs overlapping or meeting where they are drawn (`drawable`, the same rule a
+fresh read must meet before it is published), at most 1,000,000 rows) and one
+that does not check is
+deleted, never drawn; a picture that would not check is never written. The
+record, the evictions and the index of records change in one read-write
+transaction, so two browser tabs cannot lose an entry. At most 12 stores and
+48 MB are kept, the oldest record going first, with no message. Opening the tab,
+returning to it or reloading the page draws the stored picture before any network
+answer; only a first open whose browser store answered that it holds nothing
+shows the loading card, with the
+one bar: the build's share (`progress`) fills its first half while the server
+builds, the tiles read whole of the tiles to read the rest (all of it with no build),
+never backwards and never full before the picture shows. Until the canvas draws
+its first frame of dots the age, Refresh and the controls hold their place unseen
+and the wait shows over the canvas (entering after 300 ms). The picture is read
+again once, in the background and unseen, when the tab is entered with a stored
+one this page has not read yet or with one older than 10 minutes
+(`REFRESH_EVERY_MS`; that read reconciles first, as Refresh does), and on
+Refresh, never on a timer: while the tab stays open it changes only on Refresh.
+Coming back to the Graph tab from another Memory tab is an open: it makes the
+same age check against the same bound (`GraphTabShown`), a hidden tab never
+checks, and a return within the bound does nothing. Refresh
+asks the server to reconcile first (`reconcile=1`) and takes the layout once the
+server's catch-up is done, so the picture is swapped once; a first read, and the
+one over a stored picture, take the file as it is and never wait for the
+catch-up. A Refresh that stopped waiting (`REFRESH_WAIT_MS`) swaps the picture
+it read but keeps the drawn picture's age. One read at a
+time per store, and a press while one runs starts none. Only a read a person
+asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
+a press during the unseen read makes it show. While such a read waits for a layout
+build, the loading card lists the build's stages under its bar, as during any
+build; while it waits for the catch-up, one stage `Placing N new memories` (N, the
+rows the server places; "new" keeps it apart from the store's total on the same
+screen) with its rows placed of N (`catch_up_placing`, `build_count`);
+while the tiles are read, one stage `Reading memories` with the memories
+read of the overview's total (`build_phase_read`, `build_count`). A read under
+Refresh shows one stage at a time in the age's own slot, the stage's name and
+its count in place of `Updated …`, with a 2 px bar (`GraphBar`) along the slot's
+bottom edge inside the row's height, so the title row keeps its height before,
+during and after the read and nothing under it moves; a screen reader hears each
+stage's name once (an `aria-live` region holding the name alone, never a count).
+While the server catches the layout up with no read waiting, its stage and count
+take the same slot with no bar (on a phone the count alone), and Refresh turns
+primary when a reply named a newer build than the drawn one.
+On a screen too narrow for the row, the row shrinks to it and Refresh stays
+whole: the stage's name (or the age) is cut with an ellipsis and the count is
+kept; the bar's name and the live region keep the full text.
+`Reading memories` stays the copy of a Refresh's tile read too: it names the
+step the read is in, the same words as the loading card's stage. While the fresh read after a failed gone
+check runs, nothing of the dropped picture takes input or is drawn (its names
+only fade out over `MOTION_MS`, 250 ms, hidden from screen readers), and nothing
+moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
+fieldset, with the last kind counts), only the canvas is cleared, and the same
+stage shows inside it (`memory-graph-rereading`, in the tab's one main render),
+entering after 300 ms so a read that ends sooner shows only the cleared canvas.
+An opened detail stays mounted through it, with its edit box and typed text; when
+the fresh picture lands it stays if that picture holds the memory, or while its
+edit box is open (saving a memory gone meanwhile meets the edit's own error), and
+closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
+on it (after a first read, under the unseen read) takes the age's place in the title
+row, with no bar: its words alone, the same on a phone and a desktop
+(`Placing N new memories`, `catch_up_placing`, or `Placing new memories`,
+`catch_up_placing_unknown`, until the server has counted them: never a wrong or
+zero number). It shows no rows-placed count: the person did not start it and acts
+on nothing it counts. The words are never cut or shortened; where they do not fit
+beside Refresh (a narrow phone), Refresh goes to the next line and the words wrap.
+It is polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked
+again). When it ends the age comes back. If the poll that saw it end names a
+new placement of the drawn picture's own build, or its placement at a later revision
+(the last batch landed between the read's revision and its bounds), one unseen read moves the
+picture to it by itself, keeping the view and the selection as any same-build
+swap does; if a read is running then, that read ends first (landed or failed)
+and the unseen read follows it. Another build is not swapped in: Refresh is
+marked due. The names an answer carries are taken as they are (an empty set
+is "no topic named"). Refresh polls (asking for no pass) until
+`pass_done` reaches its `pass_asked`, whatever other readers or writes do, for at
+most `REFRESH_WAIT_MS` (60 s), after which it logs one console line and reads the
+layout as it is; a gateway that numbers no passes is waited on until no catch-up
+runs. A poll of the read (the build's, or Refresh's wait) whose answer is lost (the
+network, a 500, 502 or 504) is asked again, each wait twice the last up to 8 s, for at
+most `REFRESH_WAIT_MS` after the first loss; a 503 (a gateway that cannot serve the
+graph), another refusal and a pass the server reports failed are answers, not losses. A Refresh that meets a failed catch-up keeps the
+picture and shows the load error with Retry. A catch-up nobody waits on that failed
+shows nothing: the picture stays as drawn, with its age, and the page asks the
+overview again quietly, at most three times a minute apart (`CATCH_UP_TRIES`,
+`CATCH_UP_RETRY_MS`; the server runs a failed pass again on a request a minute or
+more later, `BUILD_RETRY_SECS`). A notice whose reason is unknown shows its title
+as its one line. The bar under Refresh follows the
+loading card's rules: an empty track before a number, a sweep only after 3 s
+with none, and a sweep fades before a fill. The drawn picture stays usable
+(pan, zoom, tap, search, box select) until the read is done; then the new one is
+swapped in whole, in one step: the drawn marks hold until the view is read from
+it and each moves from where it was drawn to its new place over 900 ms
+(`MORPH_MS`, `morphStart`; at once under reduced motion). A failed background
+read (the unseen one, Refresh or Retry) keeps the drawn picture and says so above it
+until a read lands, through Retry too, or until the person closes it; the unseen read that failed shows no bar.
+A failure on the Graph tab has a close control (`ErrorNotice`'s `onDismiss`) only when something the person
+can use is under it: the failed view, title, link or box read (`memory-graph-read-error`, with Retry), the
+failed read over a drawn picture (Refresh stays in the header), the failed read over an empty store ("No
+memory data" and Refresh stay), and search by meaning not ready. A failure that is all an area shows is that
+area's state and has none: the failed first read (its Retry stays beside it) and the canvas that could not
+start. A closed notice stays gone for that failure; the next failure shows again whatever its text, and so
+does whatever a read leaves when it ends (`useClosable`). Over a drawn graph every notice stands in one
+column over the canvas's top edge (`memoryGraph/GraphNotices.tsx`, `memory-graph-notices`), so none moves or
+resizes the canvas: the lit and box counts first, then a copy's status, then the failures, each on the card's own ground. The column takes no pointer events around
+what it holds, keeps clear of an open detail panel on the right; on a canvas under 676 px (12 + `NOTICES_MIN_PX` 280 +
+`PANEL_PX` 360 + 24) it takes the full width and at most half the height, and the panel starts under it
+(`MemoryGraphDetail`'s `top`), so no notice covers the panel's title, close, Edit or Forget. It ends above the zoom controls (and the
+select line while it shows); taller than that, it scrolls inside itself. With no graph drawn (the first
+read, an empty store) a notice stays in the card's flow. A failure's title says what to do by what is
+on screen: over a drawn picture a failed read says to press Retry to bring the graph up to date
+(`refresh_failed`), any other failed read over the drawn graph says to press Retry to load what is missing
+(`read_failed`), and with nothing drawn the title says the graph did not load (`load_failed`). The tiles of the drawn picture are read from it in
+memory, so no tile read of its own fails. A swap keeps the titles and
+links read for views only when its revision is unchanged and nobody asked for
+it; it never moves the camera (a search read again updates what is lit), and a
+selection on the same build is counted again at the new layout, unless the new
+picture draws one of its discs at another shift: its dim would then lie over the
+old places, so the selection is cleared, as a box is at its lift (`discsMoved`). The title line shows how old
+the drawn picture is (`Updated …`, the product's own `fmtRelative`, short style:
+`now`, then seconds under a minute, then minutes, hours, days) and Refresh; the
+title never breaks, the age and Refresh always have their own line under it on
+a phone (and wrap below it as one group on any other screen too narrow for
+them), and while an asked read runs its stage and bar take the age's slot. Nothing is drawn under the dots: a
+topic shows as its dots and its name alone. A row that gains a vector is placed
+again and leaves its old slot empty until the next full build
+([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot
+whose record no view has read yet reads the memories at its place first: only
+an answer at the layout that gave that place, lacking it, takes it out of the
+picture (and the stored record), and nothing opens; an answer while the layout
+builds, or at another layout, leaves the dot. Every read at a dot's place (a tap,
+a hover's or a focus's title, an edited dot's re-read, and their retries) takes
+the place and its layout from the current picture at the moment it reads
+(`placeOf`), never from the row pressed, hovered or focused earlier, which a swap
+may have moved; a dot the current picture no longer holds reads nothing. Only the latest tap opens. A dot whose record is
+read opens at once, and the detail reads that exact record again before it shows
+any text, closing and taking the dot out of the picture when the record is gone.
+A hover or a keyboard focus on a dot with no title yet (a far view) reads that
+dot's title and names it when it lands. A memory forgotten
 from the Graph tab's detail leaves the canvas with its name and links in the
-frame the forget succeeds, before any read (`NodeCache.forget`; a read that
-started before the forget does not bring it back), and stays when the forget
-fails. During a new build's hold or a running morph it leaves when that ends.
+frame the forget succeeds, before any read, and stays when the forget
+fails. The page keeps one forget count per store (`useGraphPicture`'s `forgets`): a forget
+on the page raises it and drops the browser's kept picture of that store (`dropPicture`);
+an edit in the detail raises it too (`edited`), so no answer begun before it writes the
+memory's old title over the new one.
+Every graph read the page asks for takes the count when it starts, whether its answer
+carries text, ids or only a number, and one that started under an older count is dropped
+whole and asked again (`startedBeforeForget`, the one check): a picture read, the names for
+a kept picture, the kept picture's look-up, a view's titles, a hovered or focused dot's
+title, a tapped dot's read, an edited dot's re-read, a search, and a box count (a drawn box
+and a kept box counted again over a swap). A recall's live lights are pushed, not asked
+for, and carry ids only: the page lights only an id that is in the drawn picture and drops
+every other one, so a forgotten memory's id lights nothing. What the screen worked out
+from the picture keys on the same count, in one place (`useForgetDerived`): on a forget a
+kept box is counted again, a lit search is asked again, a hover name and a keyboard focus
+are dropped, and the canvas names of dots that left (and every topic name) go at once and
+are placed again. A number worked out before the forget (a box count, "N found") may be one
+too high until its recount lands. A forget starts no graph read
+of its own. During a new build's hold or a running morph it leaves when that ends.
 A memory forgotten anywhere else (the Memories tab, an agent, another browser
-tab or device) leaves at the next overview read, however the tile reads are
-going: the layout file records every row that leaves it (`LayoutSidecar.remove`
-writes `removed`, keeping the newest `REMOVED_KEEP` = 20,000), the overview
-carries `gone_at`, and the next overview the tab asks with `gone_since` names in
-`gone` every page id that left since (`LayoutSidecar.removed_since`, one
-snapshot). The tab drops each from every reader at once (`forgotten`: the cache,
-the lights, the hover title, the focus, an opened detail, placed names); a tile
-read begun before cannot bring it back. `gone: null` (another process or
-redaction set, a token older than the kept removals) drops the whole picture
-and reads it again, never a guess. The tab asks every 30 s while shown
-(`MEMORY_PAGE_POLL_MS`, its own `refetchInterval`) and on the invalidation of
-the `memory-graph` queries. A kept picture (`keptTiles`) keeps its `gone_at`
-and acts on nothing (no title, open or focus) until an overview of the new
-mount lands; one without a token is dropped. Until a gone dot's repaint (the
-end of a motion, or a new build's hold) it acts on nothing. A memory moved by a
-placement can sit at its old place until its new tile is read, about one whole
-re-read pass (about 4 s on a 22k store, 11.6 s on a 92,060-row one at full
-network speed). Tiles that arrive within 250 ms join
+tab or device) leaves at the tab's next gone check, with no picture read: the
+layout file records every row that leaves it (`LayoutSidecar.remove` writes
+`removed`, keeping the newest `REMOVED_KEEP` = 20,000), the picture keeps the
+overview's `gone_at` it was read under (`goneAt`, so `PICTURE_VERSION` 4), and
+the check asks one overview with `gone_since`, whose `gone` names the graph id
+of every row that left since (`LayoutSidecar.removed_since`, one snapshot), and
+of every row the store forgot that the file still holds until the catch-up
+removes it (`memory_graph_forgotten.forgotten_in`; named at every check until
+then, and taken out only when the picture holds it). Every graph route that
+answers with memories passes its rows through one exit last,
+`memory_graph_forgotten.only_live`: the ids live in the store at that moment.
+The dots page and the full page (its rows and every link), the search hits and
+the box count use it, so a memory forgotten while the route read the layout
+file, even one a catch-up placed in between, is not returned. The overview's
+topic names are the one exception, since a name holds no ids to filter: they
+take the forgotten rows read before and again after the names, so such a
+memory's topic goes unnamed, and the layout file's removals counter brackets the
+three reads: when a removal landed among them the names are read again, at most
+`NAMES_TRIES` (3) times, and then the reply names no topic (the page then shows
+a topic's count alone). `test_memory_graph_live_exit.py` has one test that fails
+when a route skips the exit and names the overview as the exception. Every
+selection on the page has one clear and one writer (`clearSelection`,
+`takeSelection`), and Show in Memories and Copy to are off while a box is
+counted again. Each
+leaves through the same path as a forget on the page (`useGraphPicture`'s
+`checkGone`), so the forget count moves everything above, and an opened detail
+of it closes. A failed request (network, timeout, any reply that is not a
+success) is no answer: the picture stays as drawn, with no notice, and the next
+check (the page's poll, or the next picture) asks again; a refusal ends as any
+refused read does. When the server answers but cannot say what left, the check
+fails closed: an answer that is not a ready overview with a list of ids (a layout
+being rebuilt, a missing or malformed list), and `gone: null` (another build,
+process or redaction set, a token older than the kept removals) drop the picture,
+here and in the browser's store, and read it again; only
+when that read fails too, or the check on that fresh read's own picture fails
+too, does the load error show, with Retry, and no further read starts until
+Retry. An answer for a picture since replaced checks the new one at once, and
+every picture a read swaps in is checked at once (`checks`). A picture from the
+browser's store is drawn only until its first check answers: it takes no
+hover, tap or key input and names nothing on the canvas (`answering`). When the
+check answers, what was held back is placed again at once, with no camera move:
+the names on the canvas (and with them the keyboard's topic targets), a hover
+the pointer is still on, and the focused mark's line for a screen reader.
+
+One writer sets what is drawn (`useGraphPicture`'s `commit`), and one drops it
+(`invalidate`). Every writer that waits on the network (a read, the stored copy,
+the topic names, a view's titles) takes the store's generation when it starts;
+a forget, an edit, a check that cannot answer and a refusal move it, and
+`commit` drops an answer begun under an older one. A drop also stops the read
+in flight, and the fresh read carries on as asked (a person's Refresh stays
+theirs, reconciled first). Every id a gone check names, held by the picture or
+not, and every id forgotten here, joins the store's gone list, marked with how
+many reads had started; `commit` takes those out of every picture it sets, so a
+read begun before the check, or the stored copy, cannot draw one. A read started
+after the mark settles it (`settleGone`): the server forgot the memory before that
+read began and answers only live memories, so an id it still returns was written
+again under the same key (a fact's graph id comes from its key) and is drawn. A
+gone list of many memories leaves the picture in one pass (`withoutDots`, one
+forget, one node-cache pass). Through a re-read the title row is the same element,
+the Card's first child in every state, with the dropped picture's age held unseen
+and Refresh off. The picture, names and titles are never changed in
+place (`Readonly` types; `memoryGraphPicture.test.tsx` also fails on a
+`pictures.set` or `pictures.delete` outside `commit` and `invalidate`). Every drop, and every swap to a picture of another build, runs the tab's
+one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so
+a drop is seen even when the next picture lands before a render without one):
+the box selection and its count, an opened detail, the search hits (asked again),
+the hover title and the canvas names go; a new build's first draw drops a
+keyboard focus. A mark can outlive its memory until the canvas redraws (after a
+running motion, or the next tile swap): the hover title, the keyboard focus row,
+arrow keys, a tap, Enter and the names placed on the canvas all go through one
+lookup of live memories (`memoryGraph/liveMarks.ts`, `liveMark`: the memory is in
+the current picture), so such a mark is draw-only. A refusal of the check is not
+told apart: the fresh read meets it and ends as any refused read does. The
+tab checks once as soon as a picture is drawn, a stored one included, then every
+30 s while the page is shown (`MEMORY_PAGE_POLL_MS`, `pollWhileVisible`). Until
+that first check lands, a stored picture can draw a dot of a memory forgotten
+while the page was closed; a title, a tap, a box and a copy all ask the server,
+which has no row for it. A picture from an older gateway has no token and asks
+nothing. A memory moved by a placement can sit at its old place until the next
+read. Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
-mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
-their look never jumps when the zoom stops, and repaints once more when it
-settles. A settle keeps every name already shown first, a topic's while its
+mark. A zoom sizes and inks the dots in the frame the camera moves and sends no
+per-dot buffer: the zoom's dot size goes to cosmos.gl's `pointSizeScale` and its
+ink (`viewInk`) to the patched shader's `kcInk` uniform, which scales each dot's
+own alpha before the search and recall lights read it, so a lit hit and a recall
+flash stay as bright as before. The per-dot buffers keep only what differs per
+memory: its kind's size factor (`KIND_SIZE`), its topic colour and an experience's
+fade; they are sent for theme, filter, focus and new memories only. Links fade with
+the zoom too and get one colour buffer every frame of a zoom through
+`setLinkColorsNow`, with no `render()`, so the look never steps and a running
+motion keeps running. Without the shader patch (the dev pre-bundle) the stock
+`pointOpacity` carries the ink, and a zoom frame only stages the link colours,
+which take the zoom's ink at the settle's draw. A settle keeps every name already shown first, a topic's while its
 disc stays on screen at least 24 px wide (`KEEP_TOPIC_PX`) even when another
 name now shares its grid cell, and adds others only where there is room. Placed names stay visible during
 the move until their replacements are ready, and each one rides the camera the
@@ -2827,8 +3265,8 @@ request was not slower (median 17-27 ms with or without a build). A store must p
 passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
-build of those stores whose child has exited, under the store's lock as a graph read
-does: reconciles it with the open store and adopts it (or, for a store not open, adopts
+build of those stores whose child has exited, as an upkeep pass does: reconciles it
+with the open store (the store's lock let go) and adopts it under the store's lock (or, for a store not open, adopts
 it alone), logs it, or logs the failure and leaves the retry to the next graph read
 (`BUILD_RETRY_SECS`). Then, unless any build child runs, it starts the build of the
 first store in that order that has memories and no usable
@@ -2904,48 +3342,88 @@ is about 1.3 MB of JSON and 0.3 MB gzipped, so a whole 23,015-memory store is
 width is read again only when its files change.
 The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own
-group above a vertical +/− group, with a gap between them. A failed node, search or box read shows an error with Retry, never
+group above a vertical +/− group, with a gap between them. That fit view (the
+overview's bounds in the frame, whatever kind pill is on) is the farthest the camera
+rests (`memoryGraph/zoomFloor.ts`): − and its key stop on it, and − is drawn disabled
+there (`aria-disabled`, so it keeps focus); any flight that would end further out
+(a step, a search's fit) ends on it. A pinch or Ctrl/Cmd + wheel may pull past it
+against growing resistance (`stretchK`: in log zoom the overshoot is
+`ln(1/0.7) * (1 - e^(-input / ln(1/0.7)))`, so the first step moves at the input's
+pace and the graph never shows below 70% of its fit size), and when the hand lets go
+(the last finger or a pan drag lifts, or 200 ms pass with no wheel event, a zoom or a
+pan) the camera flies back over the usual 250 ms ease-out to exactly the fit view,
+never while a hand still holds the view; a new pinch, wheel or drag during that flight
+takes the camera at once, and its own release flies back again. A release, a resize or
+a new overview never stops a camera move already under way: that move's target is
+already held at the fit view or closer. Under reduced motion there is no stretch: a zoom out
+stops on the fit view. A resize, a rotation or a new overview that leaves the view at
+rest past the new fit view jumps to it. A failed node, search or box read shows an error with Retry, never
 an empty result, and Refresh reads the overview, the nodes in view and the search
-again. The detail panel's shared refresh after an edit, forget, restore or proposal
-resolution uses that same reload: it clears cached nodes and pending selections,
-drops old replies and refetches the visible tiles even when the layout revision
-has not changed. A successful overview refetch after a Memories-tab write also
+again. A change made in the detail panel reads no whole picture: a forget takes
+the dot out at once, and any other change reads the memory's own row again at its
+place (`rereadDot`) and asks the search again, so a memory that no longer matches
+goes dark. A successful overview refetch after a Memories-tab write also
 clears cached nodes and reads the visible tiles again, including when React Query
 reuses an identical overview. It keeps the camera; layout changes still invalidate
-box selections. Search runs on the server (up to 50,000 matches): it uses the
-Memories list's default word search (`memory_edit.matching_scores`), with every
-match scored 1. It reads the list's cached light summaries and applies the list's
-kind and filters (box included) to them, so no full record is built per match
-under the store lock. The graph does not add matches from the list's separate meaning
-mode or apply a recall cutoff. The reply says `meaning: false`; an embedding
-model is not needed. The canvas lights the
-set (`memoryGraph/graphLight.ts`): each hit glows by its score relative to the
-set's own range (opacity 0.7 to 1, drawn 1.5 to 2.2 times its size), every other mark dims to
-0.1 opacity and turns 80% grey, links between two hits grow 3× stronger and the
-rest dim, only the topics holding hits keep their names, each with its hit count
-(`topic · 12`), a chip says how many are lit (`12 found`), and the
-camera fits the lit set for a new query, kind filter, store or build. The same
-query read again under a newer placement of the same build (a poll after a
-write) updates the lights and leaves the camera where the person put it. Lighting, changing and clearing (the search box is a
-search field: its clear button and Escape empty it) fade over the same 250 ms
-ease-out as a camera move, and jump straight to the end under reduced motion.
+box selections. Search runs on the server (up to 50,000 matches) and lights
+exactly the rows the Memories list lists for the same words in the same mode
+(`memory_edit.matching_scores`, which shares the list's matcher, cut-off and kind
+filter, and reads the list's cached light summaries with its filters, box
+included, so no full record is built per match under the store lock). The search box carries the list's Words / Meaning switch
+(`SearchModeSwitch`), flush at the box's end, or on its own row under it on a
+phone. Words (the default) scores every match 1, needs no embedding model and
+replies `meaning: false`. Meaning (`mode=meaning`) lights every row at or above
+`MEANING_CUTOFF` with its meaning `match` as its score and replies
+`meaning: true`; the rows under the cut-off, which the list counts and offers to
+show, stay dark. Without an embedding model it answers 409
+`meaning_unavailable`, and the graph shows the list's "Search by meaning is not
+available" notice with its Search by words button. A box drawn over a lit search
+counts (`/api/memory/graph/select` with `q` and `mode`) and hands to the Memories
+list the same words in the same mode. The canvas lights the set on its dots, in
+the patched point shader (`memoryGraph/graphSearchLight.ts` plans it,
+`ActivityRunner.setSearch` uploads two per-point buffers once per search,
+`SEARCH_GLSL` in `scripts/cosmos-graph-activity.mjs` draws it, so no dot is
+repainted on the CPU while it moves): hits light by score rank, the best at once and
+the last 900 ms later (earlier ranks closer together), each rising over 220 ms and
+brightened by its score relative to the set's own range; a hit is its own dot made
+bright, at its own size and shape, with no glow around it; the best ten flash
+brighter once; every other dot dims to 0.1 opacity and turns 80% grey over the same
+1,120 ms. Links between two hits grow 3× stronger and the rest dim over that beat,
+only the topics holding hits keep their names, each with its hit count
+(`topic · 12`), a chip says how many are lit (`12 found`), and the camera fits the
+lit set for a new query, mode or kind filter; the same query read again (a swap,
+a poll after a write) leaves the camera where the person put it. The same answer again (the same matches and scores in the same order, as a re-run after a placement brings) keeps the lights as they are (`sameMatches`). A new search starts from how dim the graph already is; clearing (the search
+box is a search field: its clear button and Escape empty it) returns every dot over
+380 ms; recall lights nothing while a search is lit. Under reduced motion, or with
+the tab hidden, the end state shows at once. A search that answers before the
+canvas's WebGL device is up is sent again once it is (`g.ready`), and one sent
+before the dots are placed is sent again when they are (`ActivityRunner.refit`).
 The graph also shows memory reads as they happen. `GET /api/memory/recall` (the
 agent's `memory_recall`, the page's Test recall) and a session's first prompt send
 a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only
 (`broadcast_ws_owners`, and only while one is open): the store, the kind
-(`recall` or `session_start`), at most 64 memory ids through the graph's own id
+(`recall` or `session_start`), memory ids through the graph's own id
 redaction, and the time, never memory text. A recall names the stored ids of
 exactly the rows its bounded reply carries, by the positions
 `bound_recall_payload` reports in `kept`, never by matching redacted text, which
 two ids can share. A bounded lookup of those ids in the
 existing layout runs off the event loop and adds their cluster ids and the layout
-revision. It never builds a layout. The tab lights memories by id only: ids are
-salted per layout file, the same across placements, so a frame lights its dots
+revision; the frame then keeps every id the layout places, in read order, and
+leaves out an id it does not place, which is drawn nowhere. Its size is bounded by
+what one read carries (one prompt's lessons and findings, or one bounded recall
+reply), with no count cap, so a kind filter that hides one read memory of a
+cluster still leaves the others to light it; a read that names no placed id sends
+no frame. It never builds a layout; with no usable layout no frame is sent, since
+a stored id would light no dot. The tab lights memories by id only: ids are the
+graph's opaque ids, keyed per layout file and the same across placements, so a frame lights its dots
 whatever placement it was read at, and the tab does not read the frame's cluster
 ids or layout revision. A frame naming a memory not drawn yet lights nothing. The tab of that store
-(`memoryGraph/graphActivityRunner.ts`) lights at most 20 hits a second, coalesced.
-A session start lights its own marks without spreading. A recall lights its origin
-and up to four nearest marks within 14% of the cluster's radius immediately,
+(`memoryGraph/graphActivityRunner.ts`) keeps one waiting origin per cluster and
+lights every waiting cluster, whatever kind of read named it: a session start
+lights each cluster it touches whole, as a recall does. One step starts at most
+`STEP_MARKS` (6,000) marks; the clusters left light in the next frames, so a read
+over every cluster of a large store never holds one long frame, and none is dropped. It lights each
+origin and up to four nearest marks within 14% of the cluster's radius immediately,
 then spreads radially through that cluster in 200 ms. Arrival is linear with
 distance; each arriving mark rises with an 80 ms smoothstep. Neighbouring clusters
 stay unchanged. Full coverage triggers a 60 ms ease-out-back strike
@@ -2983,7 +3461,7 @@ own colours (hover, focus and greying still apply on top): a tween of link
 colours in flight uses them from then on, and colours a
 `setLinkColors` staged for a later `render()` are replaced. When it cannot
 upload (no device yet, links waiting for a `render()`, another link count) it
-keeps nothing and returns false. The tab does not call it yet. Lights stop under
+keeps nothing and returns false; the tab then stages them with `setLinkColors`. Lights stop under
 reduced motion, while the browser tab is hidden and while the canvas is off
 screen (scrolled away, or its tab hidden), and reads received while stopped are
 dropped. The canvas holds memories whose own position or whose cluster disc
@@ -3005,21 +3483,35 @@ and filters stay usable. Each kind pill carries a dot in the colour its nodes ar
 drawn in, the graph's colour key. Every string in a node or search reply passes
 through the same memory redaction as the Memories list, including node ids,
 record ids, link ids and search match ids, so search still highlights the
-redacted nodes. A node, link or match id that redaction changed also carries `#`
-and a short digest of the stored id keyed with the layout file's own random
-salt (`_graph_id`, `id_salt` in the sidecar's meta, never sent), so two keys that redact alike
-stay two nodes, each opening its own memory; `record.id` stays the plain redacted id the
-Memories list shows. The record
+redacted nodes. Every graph route (dots page, full page, links, search, activity
+frames) names a memory by one opaque id: `m` and 16 hex digits of a digest of the
+stored id keyed with the layout file's own random salt (`_graph_id`, `id_salt` in
+the sidecar's meta, never sent). A fact's stored id is its key, words a person or
+an agent wrote; the opaque id carries none of them, cannot be read back and cannot
+be checked against a guess, and it stays the same for a memory while the layout
+file lasts. Two keys that redact alike stay two nodes, each opening its own
+memory; only the full page's `record.id` carries the redacted stored id the
+Memories list opens a row by, and the browser never stores it. The record
 ref stays opaque. A node's label is redacted whole, then cut to
 80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the build
 on which the box was drawn: after a new build, Retry clears the selection
-without a request. Under one build every other memory keeps its place, so the
-box is counted under the newest placement the overview names, and a count is
-accepted only for that layout. A count that comes back from a newer placement
-(a memory written elsewhere since) reads the overview again and counts the same
-box once more when that read lands, so the person does not drag twice; a second
-newer placement clears the box. The hand-off carries the layout it was counted
-under as `box_layout`. With an active word search, a box selects
+without a request. Under one build every other memory keeps its place, so a
+count that comes back from any placement of the drawn build (a memory written
+elsewhere since) is the same box and is taken at once, with no second drag and
+no other read; a count from another build clears the box, reads nothing, and
+shows Refresh as the primary button (`GraphAge`'s `due`), since only Refresh
+brings that build's picture; a search reply from another build clears what is
+lit the same way, and so do a kept box counted again on another build after a
+swap, a names overview or a progress poll of another build, a zoomed view's
+titles, and the one-dot reads of a tap, a hover and an edit; a reply that names
+no layout, or one read across a rebuild (`changed`), names no build and marks
+nothing. Refresh stays due for the store (a
+forget or a return to the tab keeps it) until a read lands. A box is sent as one box per disc it covers, in the build's
+frame and cut to that disc's square widened by 1/100 (the dots route rounds
+places to 1/100, so a rim dot drawn inside the box is inside its cut), so a swap to a newer placement of the same build counts a selected box
+again by the same rule, and it still means the same memories whatever the new
+picture shifted the discs by. The hand-off carries the layout the server counted under as
+`box_layout`. With an active word search, a box selects
 only the matches the graph lights inside it: the box and kind filter cut to the
 first 50,000 matches of the graph search's word matcher, in its order
 (`memory_graph_selection.lit`). Every reader of a box resolves it in one place,
@@ -3036,11 +3528,9 @@ before its adoption counts what it places.
 A reply read across a placement of the same build names the newer placement; only one
 read across a rebuild says `changed`. A box count names the revision it was counted at,
 so its hand-off takes exactly the rows counted.
-A reply from another build makes the tab drop its cached nodes and box count
-and read the overview again; a node reply from a newer placement of
-the same build is used as it is, since every other row kept its place. A search
-reply from a newer placement is lit as it is and the overview is read again, so
-the tiles that hold a hit placed since are read again and every hit has a dot. The build
+A reply from another build makes the tab drop its box count and read the
+picture again; a node or search reply from a newer placement of
+the same build is used as it is, since every other row kept its place. The build
 child reads both of its passes in one SQLite read transaction, starts with `-P`
 and `embeddings_child._child_creationflags()`, and files the vector fingerprint
 of every row that has one, whatever its width, so a mixed-width store is not
@@ -5056,13 +5546,14 @@ By default embeddings run in-process via the vendored llama-cpp-python 0.3.34 ru
 - **Weight repacking is an opt-out (`memory.embedding_weight_repack`, default `true`)**: llama.cpp's CPU backend keeps a repacked, anonymous copy of the weights beside the mmap'd file (`CPU_REPACK model buffer size = 446.25 MiB` for the shipped model, against `CPU_Mapped 600.68 MiB`, which is clean and file-backed). `embedding_weight_repack()` reads the raw `memory` section once per load and only an explicit `false` passes `use_extra_bufts=False` to the vendored `Llama` (a `kiro_crew DIVERGENCE FROM UPSTREAM` listed in `_vendor/README.md`, inert at its `None` default), so the default constructor call is unchanged and stored vectors stay byte-identical. Measured on macos_arm64 with the shipped model and four threads, repack on against off: footprint after a long input 1.6 GB against 1.2 GB, a 534-token embed 0.89 s against 1.09 s, a 9-token query 21 ms against 28 ms; cosine against repacked vectors 0.999559 to 0.999853 over inputs of 9 to 561 tokens, on every platform because Linux's `libggml-cpu` repacks too. That vector movement and the slower bulk embed are why turning it off is the operator's choice, never the default. `test/test_embeddings_weight_repack.py` pins the reader, the call site and the vendored parameter.
 - **Idle unload**: once loaded, a daemon evictor (`kc-embed-evict`) unloads the model after `memory.embedding_idle_evict_secs` (default `"auto"`: 600 s on a `small_memory_host()`, physical memory of 16 GiB or less, read once per process through `platform_compat.host_total_mib`, and 3600 s elsewhere; any stored number of seconds is the operator's and is kept, 3600 included; `0` never unloads) with no embed and nothing queued or running (`evict_if_idle()`), freeing ~1 GB (GGUF mapping ~600 MB plus context ~400 MB) and trimming the native heap; the next embed reloads it. It also refuses while any call is inside `embed_batch()` (`_inflight`: a build or recall waiting on its vector, or on a load it kicked) and while a background sweep is pausing between two texts (`_bulk_ready_at` ahead of now). A reload must map the same file the backend first published (`_published_stamp`: device, inode, size, mtime, ctime); a file changed in place is refused with one ERROR and the load is marked failed, because `model_id` was fixed when the backend was built. `can_load_on_demand()` reports a not-in-memory model as loadable (file present, not protected, no failed load since the last `close()`), which is what lets the knowledge availability check answer yes without starting a load. `InProcessEmbedder.model_resident_async()` is a pure `is_ready()` check: the knowledge watcher's bulk self-heal asks it every pass and must never bring an unloaded model back. Memory preparation calls `prefetch()` at startup so the first recall does not pay the load on its own path. On a small machine `warm_embedder_for_person()` (`embeddings_shared`) calls the backend's `keep_warm()` (restart a loaded model's idle clock, or start the load; never blocks, never builds an embedder) from the dashboard focus frame (`ws._handle_slot_focused`), the dashboard chat send, and channel admission (`messaging.dispatch_admission`: a person's routed message, `human_input` with a route, never a monitor completion), so a new conversation's session-start build finds the model loaded; elsewhere it calls the backend's `wake()` (below)
 - **Idle rest**: the same evictor rests a loaded model after `_IDLE_REST_SECS` (120 s) with no embed, under the same refusals as `evict_if_idle()` and holding the inference lock (`embeddings_rest.rest_if_idle`): the model's read-only GGUF mappings get `madvise(MADV_DONTNEED)` (Linux; `/proc/self/maps` names them), so the ~600 MB of weight pages leave the process while the model, its context and the mapping stay. `wake()` (`wake_embedder`) maps them back on a `kc-wake-embed-pages` daemon thread with `MADV_POPULATE_READ` (`MADV_WILLNEED` on a kernel without it); every `embed_batch()` entry and every `warm_embedder_for_person()` calls it, and it never blocks. A child-process model gets `op: rest` / `op: wake` lines and does the same in the child. Only clean, read-only file pages are advised, which the kernel may drop and re-read at any time, so vectors are unchanged. A model that maps no file pages here (another platform, a test fake) is never rested again (`_rest_unsupported`). The idle unload above is unchanged
+- **A load reads its weight pages in on Windows** (`embeddings_rest.populate_weight_pages`): llama.cpp maps the GGUF with `MAP_POPULATE` on Linux, so the load itself brings every weight page into the process, but on Windows it only prefetches the file into the system cache (`PrefetchVirtualMemory`) and the first embed faults the pages in. When Windows has reclaimed that cache by then (low memory, a gateway at background priority), the first context build after a reload reads about 600 MB from disk. So on Windows the loader, and the embedding child, copy every committed view of the model file (`VirtualQuery`, with the view's `K32GetMappedFileNameW` name matched against the file's opened NT name) into a 1 MiB scratch buffer a chunk at a time (`ctypes.memmove`, which releases the GIL while the pages fault in) before the model is published or reported ready; the load's own time includes that read, as it does on Linux. A view it cannot find or read is skipped and the first embed faults it in as before. Other platforms are unchanged
 - **A person's embed stops a background text inside the model** (`embeddings_preempt.py`): a started native call cannot be stopped from Python, but llama.cpp's CPU backend calls an abort callback between the graph nodes of a decode and ends it with status 2. `install_preempt_flag()` installs one on every in-process vendored model at load (not on a child-process model or a fake): the C runtime's `strlen` (`platform_compat.c_strlen_address()`) over a two-byte buffer, so the callback never takes the interpreter lock. While a `PRIORITY_BULK` text is inside the model, `_infer_bulk_text()` records it as `_preemptible`; `_submit_infer()` arms the flag when it queues a `PRIORITY_INTERACTIVE` job (a prompt build, a recall, a search a person waits on), `promote_pending()` arms it when a person joins a queued bulk text, and so does the start of a bulk text when one is already queued. The decode stops at its next node, the binding raises, the worker runs the waiting jobs (`_serve_waiting()`), and the text starts over. llama.cpp removes the cache cells the stopped decode wrote and `Llama.embed` clears the cache before every input, so the new start returns the vector an uninterrupted call returns, byte for byte (checked on the shipped model over texts of 571 to 6,864 characters). A text that was stopped starts over on the interactive thread count (`_retry_class()`; the thread count does not change the vector); after `_MAX_BULK_PREEMPTS` (3) stops it runs to its end, so a steady stream of people's embeds cannot starve background work. `promote_pending()` disarms a text a person joined, and a `RuntimeError` that nobody asked for still fails the job. Normal-priority work never stops a bulk text. Measured on a 32-core Linux host: a prompt build that met a 500, 2,000 or 6,000-character background text took 1,509 to 1,628 ms, 5,064 to 5,073 ms (the 5 s deadline, vectors lost) and 5,064 to 5,072 ms before, and 141 to 150 ms after; the stop itself takes 0.4 to 12 ms, at most one graph node (182 ms once, a whole output matmul on one thread)
 - The underlying `Llama` object is NOT thread-safe — inference on a loaded model is serialized behind a lock (tens of ms per short text)
 - **A bulk batch yields between its texts** (`_run_bulk_yielding()`): a `PRIORITY_BULK` job of several texts runs one text at a time on `kc-embed-infer`, and before each later text it runs every queued interactive or normal job first (`_serve_waiting()`). Each text can also be stopped by a person's embed as above. Each text is embedded to completion once, the result keeps input order, and bulk pacing counts the batch's own model time, stopped attempts included. The lock is released between texts and between a stopped text and its new start, so each attempt re-checks the published model: a `close()` or idle unload in that gap fails the batch (`None`; its rows stay pending for the next sweep)
 - **The model can run in a child process** (`memory.embedding_child_process`, default `false`, which keeps the in-process model; `true` takes effect at the next load). The default stays off because a `ChildLlama` has no abort callback (`install_preempt_flag` returns None for it), so a person's embed cannot stop a running bulk text. A child that cannot start or load is not a lost model: `_construct_llama` re-runs the protected-path and file-stamp checks, then logs a warning and builds the same model in the gateway; a path or file that fails them is refused, not opened here. The loader builds a `ChildLlama` (`embeddings_child.py`) instead of the vendored `Llama`: `python -m kiro_crew.embeddings_child` loads the same file with the same constructor arguments, applies the same KV-clear and bounded-decode installs, re-checks the file stamp, and answers `create_embedding` over its own stdin/stdout pipes as newline-delimited JSON (no socket, no port; the protocol uses a private copy of stdout and fd 1 is pointed at stderr, so native output cannot corrupt it). Floats cross as JSON `repr`, which round-trips exactly, so vectors are bit-identical to the in-process path. Everything else stays in the gateway: the priority queue, `kc-embed-infer` (which now waits on the pipe), bulk pacing, thread-class programming (forwarded as an `op: threads` line and re-applied on respawn) and idle eviction (which stops the child). The child runs at `_CHILD_NICE` (10) on POSIX and below-normal priority on Windows, for interactive and bulk work alike, and opens no console window. A caller's `EmbeddingWork` deadline ends its wait during inference too (the child's late answer is dropped); the request the child is running that goes unanswered for `_CHILD_CALL_BASE_SECS` (60 s) plus `_CHILD_CALL_SECS_PER_TEXT` (30 s) per text, counted from the child's last answer, kills the child, and every waiting caller checks it, including for a request whose own caller already gave up, so interactive-only traffic still recovers a wedged child. All writes to the child go through one writer thread per child, so neither a caller nor shutdown ever blocks on a full pipe. A dead child fails its waiters (`embed_batch` returns `None`, the keyword-search path) and is respawned in the background after 1, 2, 4 ... up to 300 s; the backoff resets only after a child has stayed up `_CHILD_STABLE_SECS` (60 s) and answered an embed. While it is down embeds fail at once. The child is started with `python -P`, so the gateway's working directory is never on its import path. A respawn must report the same width and see the same file stamp. A stop asks the child to exit and waits `_CHILD_STOP_WAIT_SECS` (5 s) before it kills it: a child still running then logs one WARNING with the budget and the seconds waited, a stop that took over `_CHILD_SLOW_STOP_SECS` (1 s) logs one INFO, and a quicker one logs nothing. The child exits on EOF from stdin, which the parent's death delivers, and when its parent is gone (a changed parent pid on POSIX, `pid_exists` false on Windows). Only the vendored class is moved: an injected class (a test fake, another backend) cannot be re-imported in another interpreter and runs in-process
 - **Consolidation's vector writes can run in a child process** (`memory.consolidation_write_child_process`, default `false`, which keeps them in the gateway; `true` takes effect at the next pass). `consolidation_write_offload.py` wraps `HistoryConsolidator._write_structured_memory` and the vector branch of `_save_lessons`: with the switch on and a V1 `VectorMemoryStore` over a database file, the job goes to `python -m kiro_crew.consolidation_write_child` (`consolidation_write_child.py`), a lower-priority interpreter that opens its own `VectorMemoryStore` on the same `memory.db` and its own `ConversationLog`, and runs those same methods. The child takes the same publication hold per write (transcript lock, lease token re-read under it, the persistence switches before the run's first commit) and reports the run's committed latch back. Embeddings stay in the gateway: the child sends each text over its pipe and the gateway answers from the store's own embedder with the embedding-space token. A child that cannot start, crashes, or runs past its 600 s deadline is killed and the gateway runs the job itself (1..300 s exponential backoff before the next spawn), so no write is lost; the child stops after 900 s idle. Only the vector writes move: the Markdown files, history entry, lease, marker, and the member-store `apply_consolidation` path stay in the gateway.
 - **Turn-context recall can run in child processes** (`memory.recall_pool_processes`, default `0`, which keeps the reads in the gateway; `1` to `8` takes effect within a second). `VectorMemoryStore.get_semantic_context`, `get_episodic_context` and `get_lessons_context` call `recall_pool.offload` first: with the switch on and a real V1 `VectorMemoryStore` over a database file, the read goes to one of that many `python -P -m kiro_crew.recall_pool` children (`recall_pool.py`), each of which opens its own `VectorMemoryStore` on the same `memory.db`, keeps its own resident scoring sets, and runs the same method on plain data (query text, the optional query vector, the caps), returning the rendered text. Nothing is re-implemented. The query embedding stays in the gateway (the child asks over its pipe and the gateway answers from its own embedder, with the embedding-space token); the `last_accessed_at` touch of an episodic hit is reported back, buffered, and written by the gateway through its debounce at most every 5 minutes (each write is a commit that makes every child rebuild its sets), so a child never commits; a kept child store re-applies `memory.*` only when it changed, since `reconfigure` drops the resident episodic set; the lessons read checks its query vector against the embedding space in the gateway first, so a stale vector is dropped there with the in-process outcome; the child runs each read under its own `context_omissions` and `injection_receipts` collectors and returns what they hold, which the gateway replays into the turn's collectors (a record the read made replaces the earlier one, one it cleared is cleared). A child's resident sets are valid for one in-process generation and one SQLite `data_version`, so a commit by any other connection makes each child rebuild on its next read (reads still see every committed write). A child that cannot start, has less than `memory.recall_pool_worker_max_mb` free on the host, crashes, runs past 120 s or reports an error is killed and the caller runs the same read in the gateway (1..300 s exponential backoff before the next spawn); a child whose resident memory passes `memory.recall_pool_worker_max_mb` after a read exits and the next read starts a fresh one; children stop after 900 s idle and exit with the gateway. A private member store (V2) and anything that is not a real `VectorMemoryStore` keep reading in the gateway. Episodic reads in a child use the numpy scoring tier, not a FAISS view. After each answer is sent (and not when the child is exiting to recycle), the child calls `platform_compat._malloc_trim()` (`recall_pool._return_freed_heap`), so the scratch a read freed goes back to the OS instead of staying in glibc's heap: on a synthetic two-store bench a warm child dropped from ~265 MB to ~165 MB PSS with no change in p95. It is always on and has no setting; it is a no-op off glibc, where a child keeps whatever its allocator holds.
-- **A V2 member store's `memory_recall` runs in recall-pool children** (`recall_pool_v2.py`, always on, no setting). `api_memory_recall` hands every recall to `recall_pool_v2.answer`, which waits for a child on the module's own `kc-recall2` threads (32, with the caller's context copied) and runs the recall through `run_in_embed_pool` on the gateway's eight recall threads only when no child answers, so a burst that children answer never holds those threads. A store is eligible when its tier is a V2 `VectorMemoryStore` whose file `named_store_of_db` maps to the name the request resolved; anything else (the default store, a V1 store, a provider) runs `tier.recall` in the gateway as before. Each eligible store has its own `StorePool`, which holds no process until the store is wanted: the second recall of the store within `REPEAT_WINDOW_SECS` (30 s) starts `START_CHILDREN` (2) children in the background, each a `python -P -m kiro_crew.recall_pool` child that opens exactly that store (`store_for(..., follower=True)`), runs one warm-up recall, builds its index, and refuses any job naming another file or name, so a child never answers from another bot's store. A caller that finds every warm child busy waits up to `WAIT_FOR_CHILD_SECS` (10 s) and asks for one more child per waiting caller, up to `CEILING` (8) per store. A child above `START_CHILDREN` idle for `SHRINK_IDLE_SECS` (60 s) is stopped, the last ones after `IDLE_STOP_SECS` (600 s), so a quiet store holds no process, and a pool whose tier the gateway released stops whole. The machine holds at most `MAX_CHILDREN` recall children across all stores (half the cores, at most 8; each spawn also needs `CHILD_MAX_RSS_MB` free); when it is full, a store that wants one more takes a child idle for `SHED_IDLE_SECS` (10 s) from a store recalled less than half as often in the last `DEMAND_WINDOW_SECS` (60 s), so two stores about as busy never stop each other's warm children, and otherwise its calls run in the gateway. No call fails because of the pool: with no warm child (start-up takes 17-23 s on a 436 MB store), while spawning backs off (1..300 s after a failure), or when the wait runs out, the call runs in the gateway; the route's deadline is split once, in `answer`: the child attempt gets it less `LOCAL_RESERVE_SECS` (3 s), as a copy of the same `EmbeddingWork` that the wait for a child and the embed and decision-hook callbacks read; at that deadline the caller stops waiting and the gateway answers with the reserve left, while the attempt's thread lets the child finish (it is never stopped for the caller's time; `JOB_TIMEOUT_SECS` is only a health limit) and drops the late answer, whose decision is held apart and never committed. With under `MIN_JOB_SECS` (1 s) left no job starts. A call whose child died or answered an error runs once more in the gateway. The child runs the same `store.recall` with the same filters (they cross as ISO strings). The child has no embedder of its own, so the gateway states the two facts that depend on it: it rewrites `retrieval.operating_point` from its own embedder, and it answers a call itself when its managed embedder's space no longer matches the store's (`store_embedding_space_is_stale`), checked before and after the child reads, as `check_recall_query` does in the gateway. The `memory.recall` decision hook runs in the gateway: the child sends the episodes its budget chose as a `keep` frame and gets back the positions to keep, and every answer the store would treat as unusable is sent as `None` (keep every row). The uses the child's read noted are noted on the gateway's tier inside the handler's own `memory_usage.collect()`, and its injection receipts are replayed (`recall_pool._replay_records`). A child's index is a **follower** (`StoreIndex.follower`, set from `_index_follower`): it lives in memory, never takes the index directory, and never installs, trims or strips the change log; it catches up from the log the gateway owns before each search and every `_FOLLOW_EVERY_SECS` (5 s) while idle (like every recall child, it trims its freed heap after each answer, see the paragraph above), and scans when no log is installed
+- **A V2 member store's `memory_recall` runs in recall-pool children** (`recall_pool_v2.py`, always on, no setting). `api_memory_recall` hands every recall to `recall_pool_v2.answer`, which waits for a child on the module's own `kc-recall2` threads (32, with the caller's context copied) and runs the recall through `run_in_embed_pool` on the gateway's eight recall threads only when no child answers, so a burst that children answer never holds those threads. A store is eligible when its tier is a V2 `VectorMemoryStore` whose file `named_store_of_db` maps to the name the request resolved; anything else (the default store, a V1 store, a provider) runs `tier.recall` in the gateway as before. Each eligible store has its own `StorePool`, which holds no process until the store is wanted: the second recall of the store within `REPEAT_WINDOW_SECS` (30 s) starts `START_CHILDREN` (2) children in the background, each a `python -P -m kiro_crew.recall_pool` child that opens exactly that store (`store_for(..., follower=True)`), runs one warm-up recall that reads every row with the index off (so its per-row term caches are full), opens its index, and refuses any job naming another file or name, so a child never answers from another bot's store. A caller that finds every warm child busy waits up to `WAIT_FOR_CHILD_SECS` (10 s) and asks for one more child per waiting caller, up to `CEILING` (8) per store. A child above `START_CHILDREN` idle for `SHRINK_IDLE_SECS` (60 s) is stopped, the last ones after `IDLE_STOP_SECS` (600 s), so a quiet store holds no process, and a pool whose tier the gateway released stops whole. The machine holds at most `MAX_CHILDREN` recall children across all stores (half the cores, at most 8; each spawn also needs `CHILD_MAX_RSS_MB` free); when it is full, a store that wants one more takes a child idle for `SHED_IDLE_SECS` (10 s) from a store recalled less than half as often in the last `DEMAND_WINDOW_SECS` (60 s), so two stores about as busy never stop each other's warm children, and otherwise its calls run in the gateway. No call fails because of the pool: with no warm child (start-up takes about 1 s when the gateway has saved its index, 17-23 s on a 436 MB store when the child builds its own), while spawning backs off (1..300 s after a failure), or when the wait runs out, the call runs in the gateway; the route's deadline is split once, in `answer`: the child attempt gets it less `LOCAL_RESERVE_SECS` (3 s), as a copy of the same `EmbeddingWork` that the wait for a child and the embed and decision-hook callbacks read; at that deadline the caller stops waiting and the gateway answers with the reserve left, while the attempt's thread lets the child finish (it is never stopped for the caller's time; `JOB_TIMEOUT_SECS` is only a health limit) and drops the late answer, whose decision is held apart and never committed. With under `MIN_JOB_SECS` (1 s) left no job starts. A call whose child died or answered an error runs once more in the gateway. The child runs the same `store.recall` with the same filters (they cross as ISO strings). The child has no embedder of its own, so the gateway states the two facts that depend on it: it rewrites `retrieval.operating_point` from its own embedder, and it answers a call itself when its managed embedder's space no longer matches the store's (`store_embedding_space_is_stale`), checked before and after the child reads, as `check_recall_query` does in the gateway. The `memory.recall` decision hook runs in the gateway: the child sends the episodes its budget chose as a `keep` frame and gets back the positions to keep, and every answer the store would treat as unusable is sent as `None` (keep every row). The uses the child's read noted are noted on the gateway's tier inside the handler's own `memory_usage.collect()`, and its injection receipts are replayed (`recall_pool._replay_records`). A child's index is a **follower** (`StoreIndex.follower`, set from `_index_follower`): it never takes or writes the index directory, and never installs, trims or strips the change log. It opens the generation the gateway saved read-only (`local.open_saved`: the vector file memory-mapped and the word database through a `mode=ro` connection, so all children share those pages) and keeps the changes since that save in memory; with nothing usable saved it waits up to `OWNER_SAVE_WAIT_SECS` (60 s) for the gateway's first save, then builds its own index in memory, and a child holding its own build moves to the gateway's save once one appears (checked every `SAVED_PROBE_SECS`, 5 s). Windows children always build their own. The gateway saves its vectors before it trims the change log, so the save always reaches the log. A follower catches up from the log the gateway owns before each search and every `_FOLLOW_EVERY_SECS` (5 s) while idle (like every recall child, it trims its freed heap after each answer, see the paragraph above), and scans when no log is installed
 - `get_shared_embedder()` — process-wide singleton (~700MB RSS when loaded), shared by vector memory AND the knowledge library; `close()` unloads the model to free RSS
 - **Metadata-sized llama.cpp context and bounded scratch memory**: before constructing the native context, a custom GGUF reads `general.architecture`, `<architecture>.attention.causal` and `<architecture>.context_length` from its KV header. The file's `<architecture>.pooling_type` key is read too (`gguf_declared_pooling`), and a custom model records it in its identity when it is first recorded (see *Custom model pooling* below). Pooling is still passed explicitly from the model's id (`model_pooling_type`), and a model whose id names none — the bundled model, and a custom model recorded before the key was read — keeps last-token pooling, the pooling every earlier release produced, so this metadata never changes vectors already stored. Measured with the vendored runtime on two BERT-family f16 GGUFs (`all-MiniLM-L6-v2`, trained for mean pooling, and `bge-small-en-v1.5`, trained for cls pooling): under last-token pooling two paraphrase pairs scored cosine 0.745 and 0.791 against 0.112 for an unrelated pair (MiniLM) and 0.765 and 0.787 against 0.382 (bge), the same ordering mean pooling gave (0.638 and 0.612 against 0.005; 0.752 and 0.793 against 0.328), and over twelve sentences from six paraphrase pairs each sentence's nearest neighbour was its paraphrase 12/12 times under both poolings on both models. A model is non-causal when its GGUF declares `<architecture>.attention.causal = false` (the boolean llama.cpp reads into `hparams.causal_attn` for every architecture, `llama-embed` included; absent, the runtime defaults to causal) or when its architecture is one the vendored llama.cpp runs without a KV cache (`_ENCODER_ARCHITECTURES`, a verbatim mirror of the `res = nullptr` cases of `llama_model::create_memory` plus `t5encoder`). That mirror is checked mechanically: `test/test_encoder_architecture_mirror.py` opens every vendored `libllama` binary and requires each listed name as a NUL-terminated string, so a runtime bump that removes or renames a cache-less architecture fails the test unless the name is the suffix of another listed name (`bert` inside `modern-bert`: GNU ld tail-merges such strings, so only the terminating NUL can be required and the longer name still satisfies the check); an architecture the bump adds is invisible to it, so the bump procedure in `_vendor/README.md` re-reads the `res = nullptr` cases by hand and confirms suffix names there. The accepted context and logical batch remain 2,048 tokens for every decoder model, which under last-token pooling also retains a physical decode micro-batch (`n_ubatch`) of 128; non-causal models use one physical micro-batch the size of their whole context because llama.cpp aborts when their token count exceeds `n_ubatch` — cache-less architectures in `encode()` (`encoder requires n_ubatch >= n_tokens`) and declared-non-causal cached models in `decode()` (`non-causal attention requires n_ubatch >= n_tokens`). So does any model running mean or CLS pooling, whatever its causality: llama.cpp pools each micro-batch on its own and overwrites the sequence's embedding with each result, so a longer input would be stored as its last micro-batch's mean, or that micro-batch's first token, without any error. The token last-token pooling reads is always in the last micro-batch, so that pooling survives the split: with the vendored runtime, four compute threads and a 2,048/2,048 window, the shipped Qwen3-Embedding-0.6B Q8_0 file loaded under each pooling gave one 1,191-token input a cosine of 1.000000 between `n_ubatch` 512 and 2,048 under last-token pooling, 0.983715 under mean and 0.228116 under CLS. The bounded micro-batch (512 when these figures were taken) is kept for custom last-token decoders on measurement, and it is the only reason the cache-less architecture set exists (giving every custom file `n_ubatch = n_batch` would need no list): with the vendored runtime, four compute threads and a 2,048/2,048 window, the shipped Qwen3-Embedding-0.6B Q8_0 file standing in for a custom decoder, one 5,000-character embedding (936 tokens) took the process's peak resident memory (Linux `VmHWM`) from 1,826 MiB at `n_ubatch` 512 to 2,098 MiB at 2,048, 272 MiB more (two runs each, within 0.5 MiB), and an input filling the whole 2,048-token batch took it from 2,493 MiB to 3,502 MiB, 1,009 MiB more; constructing the context alone showed no difference (0.2 MiB) because the reserved compute arena is not resident until the first graph runs. The same comparison on the `gpt2` Q8_0 file cost 37 MiB at 2,048/2,048 (655 tokens) and 98 MiB between `n_ubatch` 512 and 1,024 at its clamped 1,024 window (935 tokens). That cost, paid by every process holding a custom last-token decoder embedder, outweighs maintaining the mirrored list, which the binary pin and the bump procedure keep honest; a custom decoder pays it only when it runs mean or CLS pooling, whose vectors are wrong without the single micro-batch. For every custom GGUF the context and logical batch are additionally clamped to the trained position count the file declares in `<architecture>.context_length` (llama.cpp's `n_ctx_train`): a model with learned absolute positions — encoder families, but causal `gpt2` and `starcoder` as well — indexes a position table of that many rows, and a token past it aborts the process in ggml's `get_rows` (`GGML_ASSERT(i01 >= 0 && i01 < ne01)`) whatever the model's causality, so `n_ctx` and `n_batch` are set to `min(2048, context_length)` (2,048 when the key is absent), the `n_ubatch` of a non-causal model, or of one running mean or CLS pooling, equals that count and a last-token decoder's stays 128 bounded by it, and a longer input is truncated to its first `n_batch` tokens by the vendored binding's `create_embedding()` → `embed(truncate=True)` path, a default `test_vendored_embed_truncates_to_the_logical_batch_by_default` pins. The truncation is stated as one WARNING when the model loads, naming the file and the count, never per embed call; a GGUF whose KV header cannot be read is loaded with the decoder sizes after one WARNING naming the file. Because the header is read before the native constructor opens the same path again, the loader stamps the file (device, inode, size, mtime, ctime) before the header read and re-checks the stamp once the constructor returns: a file replaced in between is closed unpublished after one WARNING and the load is retried after the failure cooldown, so a context sized from a previous header never serves. Measured with the vendored runtime on a 5,000-character input: `bge-small-en-v1.5` (`bert`, `context_length` 512, 895 tokens) aborted with that assertion at a 2,048/2,048/2,048 sizing and returns a 384-dimensional vector at 512/512/512; `gpt2` Q8_0 (causal, `context_length` 1,024) aborted with the same assertion at 2,048/2,048/512 and returns a 768-dimensional vector at 1,024/1,024/512; `nomic-embed-text-v1.5` Q2_K (`nomic-bert`, `context_length` 2,048) keeps 2,048/2,048/2,048 and its 768-dimensional vector. The shipped Qwen model declares 32,768 positions, so it keeps 2,048/2,048/128 and produces byte-identical vectors: a 6,000-character input gave the same 1,024-dimensional vectors at a 512 and a 2,048 micro-batch (`cosine=1.0`, max absolute difference `0.0`) while 512 reduced Linux peak/resident RSS by approximately 419 MiB for that pass. 256 against 512, with the vendored runtime on linux_x86_64 CPU and the production thread count: 23 inputs of 2 to 3,519 tokens (short queries, transcript and spec chunks, Python and TypeScript, Chinese, Japanese and Korean, mixed text, inputs past the 6,000-character clip), each embedded alone and packed eight to a call, gave byte-identical vectors in all three runs per value, and 256 ended at 667 MiB of anonymous memory against 984 MiB after the longest input, at the same latency (short-query median 67 ms against 67 ms, inputs over 512 tokens 9.7 s against 10.1 s on a loaded host). 128 against 256, on the same runtime with four compute threads, the same 23 inputs, alone and packed eight to a call over three runs, gave byte-identical vectors (one sha256 over every vector), and the process held 83 MiB less after the longest input (the compute arena and the output buffer each halve) at no more CPU time. The proof covers that runtime only; a GPU backend picks kernels by micro-batch shape and was not measured. Do not lower `n_ctx` or `n_batch` below the policy-selected window as a memory shortcut: either would reduce the semantic input the model can accept.
 - **llama.cpp's output buffer is bounded to one micro-batch (bounded decode)**: in embedding mode the vendored llama.cpp makes every token of a batch an output (`output_all = cparams.embeddings` in `llama_context::decode`) and its `output_reserve` sizes one native buffer to `n_vocab + n_embd` floats per output — `has_logits` is unconditionally true, and the Qwen3 graph builds and extracts the lm_head logits even though last-token pooling never reads them. That buffer grows to the largest batch ever decoded and is never shrunk (upstream `TODO: also consider shrinking the buffer`): 610,772 bytes per token for the shipped model (vocabulary 151,669, width 1,024), 1.19 GB after one 2,048-token input, held until the model unloads. A gateway that ran four days on a 16-core Linux host held a 1,102.6 MiB one (1,893 tokens) in a 2.4 GB anonymous footprint. After the constructor returns, `_install_bounded_decode` sets `kiro_crew_max_decode_tokens = n_ubatch` on the `Llama` (128 for the shipped model), and the vendored `Llama.embed` (a `kiro_crew DIVERGENCE FROM UPSTREAM` listed in `_vendor/README.md`) decodes a packed batch longer than that as consecutive slices of at most that many tokens, reading each sequence's vector right after the slice that holds its last token (llama.cpp clears its pooled outputs at every decode). The bound is `n_ubatch` and nothing smaller because a unified-cache decode (the vendored constructor sets `kv_unified` in embedding mode, so there is one stream) splits a batch into consecutive `n_ubatch` slices in batch order (`split_simple` in `llama_kv_cache::init_batch`): each bounded call is exactly one of the micro-batches the single call runs — the same tokens, positions and cache contents in the same order — so every backend runs the same kernels on the same inputs and the vectors are byte-identical by construction rather than by a measurement on one platform; a smaller bound would leave the 128 rows reserved at load but change the micro-batch shapes, and with them the kernels a GPU backend may pick. The buffer therefore holds at most `n_ubatch` rows (75 MiB for the shipped model) instead of the longest batch. Before any decode, the constructor reserves the buffer for `n_seq_max` outputs, and the vendored binding sets `n_seq_max = min(n_batch, 256)` for an embedding context: 149.11 MiB for the shipped model. The embedder passes `n_seq_max = _MAX_EMBED_BATCH_TEXTS` (8, the most texts one call carries, through a `kiro_crew DIVERGENCE FROM UPSTREAM` keyword), so that first reservation is 4.66 MiB and the buffer grows only when a decode needs more rows; a call of at most 8 texts packs into the same decodes as before. The bound is set only for a context that decodes causally through a KV cache — its `memory` handle exists, its runtime metadata names an architecture outside `_ENCODER_ARCHITECTURES`, and `<architecture>.attention.causal` is absent or `true` — because the cache carries every earlier slice, and `Llama.embed` itself slices only under last-token pooling. A cache-less encoder or a declared-non-causal model needs every token in one micro-batch. For a header `_model_context_policy` can read, that is already settled: such a file gets `n_ubatch == n_batch`, which no batch can exceed. The runtime check is what covers a header the policy's bounded parser refuses while llama.cpp loads it (more than `_GGUF_MAX_METADATA_ITEMS` entries, an array over `_GGUF_MAX_ARRAY_ITEMS`, a captured string over `_GGUF_MAX_DECODED_STRING_BYTES`): the policy sizes that file as a decoder whatever the model is, so a bound taken from its sizes alone would slice a non-causal model's input. Today such a file aborts on a batch over 128 tokens; slicing would turn the abort into wrong vectors. A context whose metadata cannot be read keeps the single decode. A batch within the bound, an unset bound, and MEAN, CLS or NONE pooling all run upstream's single decode. Measured on the shipped model with four threads on linux_x86_64, at the 512 micro-batch of the time: vectors are byte-identical to the single decode (0 of 62 over a fixed corpus of 3 to 1,408 tokens per text including multi-text packs, and 0 of 104 over a randomized corpus of 24 packs holding 1 to 14 texts of 4 to 1,495 tokens, 27 texts and 16 packs longer than the bound); after that corpus anonymous memory ended at 974 MiB against 1,618 MiB and peak resident memory (`VmHWM`) at 1,601 MiB against 2,245 MiB, the output buffer stopping at 298.23 MiB against 943.62 MiB. The logits are still computed per token: llama.cpp offers no switch that drops the lm_head in embedding mode. `test/test_embed_bounded_decode.py` pins which contexts get the bound (including, in `TestGateAgainstThePolicy`, that a readable non-causal header is never sliced and that an unreadable one keeps a non-causal model whole only through the runtime check), runs the shipped `Llama.embed` against a fake causal runtime (including that a bound of `n_ubatch` decodes exactly `split_simple`'s slices), and its `TestRealModel` compares vectors byte for byte and bounds the memory growth when `KIROCREW_TEST_EMBED_MODEL` names a GGUF file. CI has no model, so the real-model proof is pinned to the runtime it ran on: `test_the_byte_identity_proof_covers_the_vendored_runtime` hashes the vendor-manifest digests of every native llama.cpp library and of the three binding files the embed path runs (`llama.py`, `_internals.py`, `llama_cpp.py`) together with `_GGUF_SHA256`, and fails on any vendored bump or model change until `TestRealModel` passes again and `_PROVEN_RUNTIME_DIGEST` is updated (step 3 of the bump procedure in `_vendor/README.md`).
@@ -5117,7 +5608,9 @@ non-bulk work without an explicit budget expires after 30 seconds. This stops
 queued work and coalesced waits, but cannot interrupt an in-flight native call.
 Bulk inference and bulk coalescing have no implicit deadline, so shared duty-cycle
 cooldowns cannot expire unattended repair work. An explicit caller budget still
-applies to every priority, including recall's nine seconds. Expired work leaves
+applies to every priority, including recall's nine seconds. The budget refuses
+only inference and coalesced waits: a cached vector is returned after it expires,
+since a cache hit waits for nothing. Expired work leaves
 vectors NULL and eligible for the next repair; failures are not cached.
 Model loading remains asynchronous and is not charged to this queue-wait budget.
 An interactive caller promotes an existing queued bulk job. Promotion cannot
@@ -5439,7 +5932,7 @@ alignment requires readiness.
 - `status` dict (`step`: `idle`/`downloading`/`verifying`/`waiting_retry`/`ready`/`failed`, plus `error` and `attempt`) is readable at any time by the dashboard status endpoint
 
 **Dashboard Enable Flow** (non-blocking, retryable):
-- `POST /api/memory/enable-embeddings` — owner-only (checked first); never blocks on the download: if the model is absent it kicks (or adopts an already-in-flight) background download with `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts and returns immediately (`{"ok": true, "status": "downloading"}`); the frontend polls `embedding-status` for progress and keeps the same polling lifecycle across non-terminal `setup_step` transitions. When the model is present it installs faiss-cpu if missing, wires the embed function, and persists config. The dashboard surfaces no proactive "Start Embedding Engine" button (embeddings auto-start at boot) — this endpoint backs only the error-state **Retry** affordance
+- `POST /api/memory/enable-embeddings` — owner-only (checked first); never blocks on the download: if the model is absent it kicks (or adopts an already-in-flight) background download with `DOWNLOAD_ATTEMPTS_INTERACTIVE` (3) attempts and returns immediately (`{"ok": true, "status": "downloading"}`); the frontend polls `embedding-status` for progress and keeps the same polling lifecycle across non-terminal `setup_step` transitions. When a download it kicked lands, the task's done-callback binds `embed_fn` on the Global store and on every cached named store that has only its factory, because the page only polls from there and no second request reaches the wiring step. When the model is present it installs faiss-cpu if missing, wires the embed function on the Global store and on every cached named store whose `embed_fn` is unset and whose factory is wired (a store opened while the file was missing), and persists config. The dashboard surfaces no proactive "Start Embedding Engine" button (embeddings auto-start at boot) — this endpoint backs only the error-state **Retry** affordance
 - A failed faiss-cpu install is non-fatal: setup completes on the stdlib cosine path and the reason surfaces as `setup_warning` (`faiss install failed: <tail>`). Only a timeout resets the status to `idle` with an error, and the frontend shows the error with a Retry button
 - Prevents concurrent setup attempts (409 if already in progress)
 - The persisted `memory.embedding_dim` is the width of the **live** backend (`get_shared_embedder().dim`), never a literal — a width that cannot be read, or is not positive, is a 500 `embedding_dim_unreadable` that persists nothing, because `_load_model` refuses a model whose `n_embd` disagrees with the stored width and a wrong value leaves that model unloadable on every later restart
@@ -5509,12 +6002,13 @@ Model: `Qwen/Qwen3-Embedding-0.6B` Q8_0 GGUF (610MB). Apache-2.0 licensed. Serve
 
 `HistoryConsolidator._consolidate()` extracts structured data alongside existing fields:
 - A `"semantic"` item whose key is `lesson.*` is moved to the `"lessons"` array first (`_reroute_lesson_semantic_keys`, once on the shared result before it branches to either write path), so a misfiled lesson gets the lessons path's dedup, volatile-fact screen and extraction-enabled gate instead of a plain `set_semantic`/`_write_semantic` write that stores a duplicate under each model-chosen key. Only a create is rerouted (a `delete` of a `lesson.*` key stays in `"semantic"`, where the delete site already tier-protects standing lessons); the rule is the item's `value`, so a non-text or empty value is not a lesson and is dropped rather than written as a plain semantic row. That delete site also applies the contradiction sweep's writer rule, `lesson_events.lesson_writer_is_automatic`: an `on_topic` lesson a person saved (writer `user_explicit`) or whose writer is unknown is refused like a standing one. The V1 delete re-checks the writer in its own UPDATE with `refuse_source`, and the private-policy branch of `_write_structured_memory` (`propose_semantic_delete`) raises no owner proposal for such a row. A member store's pass goes through `apply_consolidation` instead, which still turns any delete into an owner `forget` proposal that never removes the row by itself.
-- **Kind routing** (`memory_kind_routing.py`, setting `memory.kind_routing`, `off` or `enforce`, default `enforce` since 2026-11-20; `off` is the rollback, and a stored `shadow`, a removed mode, reads as `enforce` through `kind_routing_mode_from`). The consolidation prompt asks for no `kind` under either mode, so it is the same, word for word, under both. Under `enforce` a separate label call (below) gives each routed item a kind: `fact` (still true in a month and not looked up elsewhere), `event` (something that happened, worth a dated record) or `state` (the current status of a tracked work item that the system tracking it already holds: a code change under review by any name or number, its revisions, a ticket or task, a CI or build run, a branch or SHA, or which chat or session owns it). The rules name no single tracker, so a team whose reviews are "changes" or whose work is "tickets" gets the same routing as one on GitHub. `memory.extraction_instructions` reaches the consolidation prompt only, so it steers what is extracted and not the label call. `state` also covers a next step, a pending action, what something is blocked on, a count of tests, cycles or budgets, a local worktree or scratch path, and a value marked final or latest that will change again, and a tracked work item that shipped, merged, landed or closed, with its SHA or date, which would otherwise read as an `event` (`WIDER_STATE_RULES`), and an item that mixes a lasting lesson with a status is `state` unless it still reads true with every work-item number removed (`MIXED_ITEM_RULE`), because the item is stored whole and a `fact` tag would keep the status with it. The label call asks `ENFORCE_KIND_RULES` and its answer is read by `labels_by_index`. A missing or unknown `kind` reads as `fact`, so an older answer routes as before. The class comes from the model rather than a key/value pattern because, on a 300-row hand-graded sample, a key-or-value regex that caught 79% of work state also flagged half the durable facts. `route_consolidation_by_kind` runs right after `_withhold_unseen_deletes` on BOTH write paths (`_write_structured_memory`, and the pass's member branch before `apply_consolidation`), on the first 20 items, and reads only `project.*` creates and updates under a well-formed key (`_KEY_PATTERN`, at most `_MAX_KEY_LEN` characters, so every key the log keeps is bounded; a malformed key is not routed and the writer refuses it as before): `pref.*`, `user.*`, `lesson.*`, deletes and `user_explicit` writes (which never come through consolidation) are not routed. `off` asks for no tag and ignores any tag sent. Under `enforce` the pass makes one label call on the fenced routed items before any write and before the write-boundary transcript check (`label_enforce_kinds`): each routed item by its index, with its key and its own value (cut to 200 characters once JSON-encoded, so escapes cannot widen it; no transcript, no other memory), under `ENFORCE_KIND_RULES`, answered as `{"kinds": {index: kind}}` so a key named twice is labelled per value, through the same `_call_llm` and store session as the pass, within `LABEL_INPUT_TOKENS` (3,000, estimated at three characters a token, which CJK text can exceed about threefold; twenty items at the key and value bounds fit, and a prompt over it is not sent) and `LABEL_TIMEOUT_SECS` (120). It stamps each routed item with its label; an item the answer leaves unlabelled is stamped `fact`, so a tag the model added on its own never decides. A call that is not sent, fails, times out, is throttled or answers no usable JSON raises `KindLabelUnavailable`: the pass writes nothing (not its `pref.*` facts, history entry or lessons either). A label turn that was never sent or billed (`_ConsolidationNotDispatched`) arms the environment backoff without a charge, as the main call does; any other failure is charged one attempt like an unusable reply (`_note_failed_attempt`), so it is retried and abandoned only at the attempt cap. Writing it as `off` would store every status in that pass as a fact. `enforce` then drops a `state` item and records it as a `work_state` `memory_events` row (`SemanticRejectCode.WORK_STATE`, in `_AUDITABLE_REJECT_CODES` and `get_rejection_stats`). A `fact` and an `event` are both written as facts, as before; an `event` is still counted as one. Turning an `event` into a dated episode is deferred, because each attempt to convert it hit a store-side refusal (episodic capacity, dedup, the injection screen) that could lose or double the event. No stored row is changed or deleted by either mode. The consolidation value bound (`_refuse_oversized_semantic`) runs after routing on both paths, so routing counts every item as it would without the bound, and an over-bound `state` item `enforce` drops is reported as `work_state`, not as `consolidation_value_size`.
+- **Kind routing** (`memory_kind_routing.py`, setting `memory.kind_routing`, `off` or `enforce`, default `enforce` since 2026-11-20; `off` is the rollback, and a stored `shadow`, a removed mode, reads as `enforce` through `kind_routing_mode_from`). The consolidation prompt asks for no `kind` under either mode, so it is the same, word for word, under both. Under `enforce` a separate label call (below) gives each routed item a kind: `fact` (still true in a month and not looked up elsewhere), `event` (something that happened, worth a dated record) or `state` (the current status of a tracked work item that the system tracking it already holds: a code change under review by any name or number, its revisions, a ticket or task, a CI or build run, a branch or SHA, or which chat or session owns it). The rules name no single tracker, so a team whose reviews are "changes" or whose work is "tickets" gets the same routing as one on GitHub. `memory.extraction_instructions` reaches the consolidation prompt only, so it steers what is extracted and not the label call. `state` also covers a next step, a pending action, what something is blocked on, a count of tests, cycles or budgets, a local worktree or scratch path, and a value marked final or latest that will change again, and a tracked work item that shipped, merged, landed or closed, with its SHA or date, which would otherwise read as an `event` (`WIDER_STATE_RULES`), and an item that mixes a lasting lesson with a status is `state` unless it still reads true with every work-item number removed (`MIXED_ITEM_RULE`), because the item is stored whole and a `fact` tag would keep the status with it. The label call asks `ENFORCE_KIND_RULES` and its answer is read by `labels_by_index`. A missing or unknown `kind` reads as `fact`, so an older answer routes as before. The class comes from the model rather than a key/value pattern because, on a 300-row hand-graded sample, a key-or-value regex that caught 79% of work state also flagged half the durable facts. `route_consolidation_by_kind` runs right after `_withhold_unseen_deletes` on BOTH write paths (`_write_structured_memory`, and the pass's member branch before `apply_consolidation`), on the first 20 items, and reads only `project.*` creates and updates under a well-formed key (`_KEY_PATTERN`, at most `_MAX_KEY_LEN` characters, so every key the log keeps is bounded; a malformed key is not routed and the writer refuses it as before): `pref.*`, `user.*`, `lesson.*`, deletes and `user_explicit` writes (which never come through consolidation) are not routed. `off` asks for no tag and ignores any tag sent. Under `enforce` the pass makes one label call on the fenced routed items before any write and before the write-boundary transcript check (`label_enforce_kinds`): each routed item by its index, with its key and its own value (cut to 200 characters once JSON-encoded, so escapes cannot widen it; no transcript, no other memory), under `ENFORCE_KIND_RULES`, answered as `{"kinds": {index: kind}}` so a key named twice is labelled per value, through the same `_call_llm` and store session as the pass, within `LABEL_INPUT_TOKENS` (3,000, estimated at three characters a token, which CJK text can exceed about threefold; twenty items at the key and value bounds fit, and a prompt over it is not sent) and `LABEL_TIMEOUT_SECS` (120). It stamps each routed item with its label; an item the answer leaves unlabelled is stamped `fact`, so a tag the model added on its own never decides. A call that is not sent, fails, times out, is throttled or answers no usable JSON raises `KindLabelUnavailable`: the pass writes nothing (not its `pref.*` facts, history entry or lessons either). A label turn that was never sent or billed (`_ConsolidationNotDispatched`) arms the environment backoff without a charge, as the main call does; any other failure is charged one attempt like an unusable reply (`_note_failed_attempt`), so it is retried. The attempt whose charge would reach the attempt cap (`_next_charge_abandons`) writes the span without its routed items (`without_routed`) instead of abandoning it, leaving out by identity every item past the fenced answer's first `_MAX_SEMANTIC_PER_CONSOLIDATION` so no unlabelled item moves into the writers' window, so the span's other items are kept and no routed item is written unlabelled. Writing it as `off` would store every status in that pass as a fact. `enforce` then drops a `state` item and records it as a `work_state` `memory_events` row (`SemanticRejectCode.WORK_STATE`, in `_AUDITABLE_REJECT_CODES` and `get_rejection_stats`). A `fact` and an `event` are both written as facts, as before; an `event` is still counted as one. Turning an `event` into a dated episode is deferred, because each attempt to convert it hit a store-side refusal (episodic capacity, dedup, the injection screen) that could lose or double the event. No stored row is changed or deleted by either mode. The consolidation value bound (`_refuse_oversized_semantic`) runs after routing on both paths, so routing counts every item as it would without the bound, and an over-bound `state` item `enforce` drops is reported as `work_state`, not as `consolidation_value_size`.
   - **The log is bounded by construction.** It lives in the store's own `memory_meta` table, which every lineage has, so it needs no schema change, no migration on the frozen V1 list or the no-upgrade member format, and no second file per store. One counter row per UTC day (`memory_kind_log:counts:<day>`, counts by mode and kind, plus `sibling_suffix: {mode: n}` on a day where a routed key ending in `_final`, `_latest`, `_new`, `_updated` or `_v2`..`_vN` had its unsuffixed key or another such sibling already active; that is a count only and changes no write), pruned past 400 days. The sibling check is one key-prefix read per sibling-suffix key, taken before the writes: by the V1 writer under the store lock, by the member store inside the span's transaction, both under the key the model named. A failed read counts no siblings; it never fails the pass. The V1 writer logs in its own transaction after its semantic writes, inside `_publication_hold_checked` like every other write of the pass (a switch turned off or a lease lost before the first commit refuses the log too); the member store logs inside the span's transaction under a savepoint, so a replayed span logs nothing twice. A log that cannot be written is a warning, never a failed pass. Sample rows, the reservoir row and the window keys (`memory_kind_log:samples:<day>`, `reservoir`, `shadow_started_at`, `rules_version`, `rules_changed_at`) that the removed `shadow` mode wrote are no longer written or read; rows already stored stay as they are. The sample caps (`SAMPLES_PER_DAY`, `SAMPLES_TOTAL`, `SAMPLE_BYTES_CAP`, `SHADOW_SAMPLE_WINDOW_SECS`) and the `memory_meta` helpers stay in the module because the other stages' shadow logs and the injection receipts bound themselves by them.
 - **Lesson origin gate** (`memory_origin_gate.py`, setting `memory.lesson_origin_gate`, `off` or `enforce`, default `enforce` since 2026-12-07; `off` is the rollback, and a stored `shadow`, a removed mode, reads as `enforce`). Runs once on the shared result after the stale-result check, before it branches to either write path, over the rows the model read (`_prompt_rows(chunk)`). `classify_turn` reads only gateway-written markers, and human is an allowlist (`history.HUMAN_TURN_META_KEY`): a `user` row stamped `meta.human` is `human` (a person's steer carries it; an app's steer does not); a steer the person took back (`history_schema.is_retracted_steer_row`) is no input row at all, so it counts as no person's turn; an unmarked `user` row with `meta.relay` or the `session_send` envelope prefix (`_RELAY_PREFIX`) is `agent`; every other input row (`nudge`, `inject`, `subagent`, `system`, or an unmarked `user` row) is `automatic`. A span with no human turn has its standing lessons (`always` or untagged, the first `_MAX_LESSONS_PER_CONSOLIDATION`) stored `on_topic` under `enforce`; none is dropped. A messaging-channel session (`messaging.link.is_channel_session_key`) is not gated or logged, because most channel transports write the person's row without `meta.human`. A span with a human turn keeps every tier (a mixed span is not traced to one turn); judging each standing lesson by the person's own quote is the lesson tier policy (below), under its `enforce` only. The origin gate never reads a quote and never changes the prompt. `off` reads nothing and hands back the answer object. The `/api/lessons` route applies `gate_learn_add` to an internal-auth (MCP `learn_add`) write: when the latest input row of any role in the caller's slot is not human (fail-closed, so no turn opener is walked past), `enforce` stores it `on_topic` under source `agent_learn_add`, never `user_explicit`, and without its NOT-clause; every consolidation lesson of a span with no human turn, a finding included, also loses its clause, so an exact-rule re-submit cannot enrich a standing row; a session with no live slot is left as submitted. `kirocrew learn add` (`cli_commands_learn._learn`) has no chat to read: run where `cloud.aws._in_agent_session` sees an agent session, it is gated as a `learn_add` with an automatic trigger and logged under path `cli_learn_add`; run from a person's own terminal (no agent marker) it is never gated or logged, and `off` reads no marker. That reading is best-effort on every platform, not a boundary, and `sandbox.agent_confinement_evidence` has no Windows signal, so on Windows it reads only the environment markers Kiro Crew sets on an agent's processes ([decision](../../decisions/2026-11-28-the-cli-lesson-origin-check-stays-best-effort-on-windows.md)). The log mirrors kind routing in `memory_meta`: `memory_origin_log:counts:<day>` (`{mode: {path: {passes, no_human, lessons, standing, demoted}}}`, pruned past 400 days). The `memory_origin_log:ids:<day>` and `control:<day>` rows the removed shadow mode wrote stay as they are and nothing reads them. No text or key is logged. Each log write is its own transaction under the pass's publication hold; it never fails a pass or a write.
-- **Lesson tier policy** (`memory_tier_policy.py`, setting `memory.lesson_tier_policy`, default `off`; `shadow` and `enforce` are opt-in). Runs right after the lesson origin gate, on the answer it returned, over the same rows (`_prompt_rows(chunk)`); the mode is read once per pass so the prompt and the policy agree. Under `enforce` a new consolidation lesson with no tier is stored `on_topic`, and an `always` lesson stays `always` only when its quote is backed: `quote_check` passes (after NFKC normalization, case folding and whitespace collapse the quote is a substring of one row `classify_turn` calls human that carries no relay marker, and it holds at least three tokens of the shared relevance tokenizer), and `support_score`, the cosine between the store embedder's vectors of the quote and the rule (`VectorMemoryStore._cosine_sim`, computed off the event loop), is at least `SUPPORT_COSINE` (0.6). Vectors, not shared tokens, because the person often writes in another language than the rule; 0.6 was set on 16 hand-made pairs with the bundled qwen3-embedding-0.6b (quotes that state the rule 0.61-0.98, unrelated pairs 0.26-0.53) and is re-tuned from the shadow support buckets. With no embedder or no vector the score is `None` and no quote backs its rule. Every other lesson becomes `on_topic`, and every lesson but a backed standing rule, a model-tagged finding included, is written without its NOT-clause (so an exact-rule match cannot enrich a stored standing row); none is dropped. `QUOTE_INSTRUCTION` is added to the lesson schema only when this flag is `enforce`; under `off` and `shadow` the prompt is today's byte for byte, whatever `memory.lesson_origin_gate` is. Under `shadow`, once the pass's writes are done and when the tier policy will log, one quote call (`quote_prompt`, through the pass's own `_call_llm` and store session) is shown only the `always` rules and the person's own unrelayed messages of the span, each cut to 2,000 characters, the oldest messages left out until the prompt fits 6,000 estimated input tokens (`quote_cut`), under a 120 s timeout, and answers `{"quotes": {rule id: quote}}`. Its quotes go through the same check and score, and the tier policy is re-read over the unchanged answer for its log only. No call is sent for a pass with no `always` lesson or no message from the person (every quote is then `absent`); a failed, timed-out or malformed answer leaves those lessons `unmeasured`. The shadow call shows the model only the person's messages, while enforce's model reads the whole span, so shadow's pass rate can run a little above enforce's. A messaging-channel session is not gated or logged. `learn_add`, dashboard and CLI writes are not gated, and no stored row changes. The log mirrors the origin gate's in `memory_meta`: `memory_tier_log:counts:<day>` (`{mode: {consolidation: {passes, lessons, unstated, always, quote_present, quote_pass, quote_fail, backed, unmeasured, demoted, support_<bucket>, quote_calls, quote_call_failed, quote_cut}, reteach: {checked, matched}}}`, buckets `none`, `<0.4`, `0.4` ... `0.9`; pruned past 400 days) and, in shadow only, `memory_tier_log:ids:<day>` (lesson keys tagged `consolidation` or `reteach`; a consolidation entry adds `quote` (`unstated`, `absent`, `fail` or `pass`) and a passing quote's `support` bucket; the same caps and window). `RULES_VERSION` is 2 since the quote call and the support check; the first counter write under it stamps `rules_version` and `rules_changed_at` and clears `shadow_started_at`, so the report starts a new window and the first shadow id write opens the id window, with the same `sk` and `at` fields and a `memory_tier_log:control:<day>` sample of the lessons the policy keeps in their tier. Under shadow the `/api/lessons` route, before `write_lesson`, compares the new rule's vector with the stored vectors of the logged would-be demoted keys (`record_reteach`); a cosine above 0.85 counts as a re-teach. A dashboard or CLI write is checked; an internal-auth (agent) write only when `triggering_turn` of the caller's slot is human. No text is logged; a log write never fails a pass or a write.
-- **Fact origin gate** (`memory_fact_origin_gate.py`, setting `memory.fact_origin_gate`, default `off`; `shadow` and `enforce` are opt-in). Runs right after the lesson origin gate, on the answer it returned, over the same rows (`_prompt_rows(chunk)`), and reads the same turn classes (`memory_origin_gate.has_human_turn`); there is no second detector. It reads every semantic item whose key starts `pref.` or `user.` (a write or a delete), not only the first `_MAX_SEMANTIC_PER_CONSOLIDATION`, because the writers drop unseen deletes before they take that window, and the V1 `preferences_update`. Under `enforce`, a span with no human turn has those items dropped from the answer and `preferences_update` removed, so neither write path (V1 writer, member `apply_consolidation`) nor the preferences file sees them; every other item is unchanged. `project.*` facts, `projects_update` and episodic items are not gated: most are written from agent chats and carry findings, and they make no claim about the person. A span with a human turn keeps every item; a messaging-channel session is not gated or logged, for the origin gate's reason; incognito and temporary transcripts never reach consolidation. `off` reads nothing and hands back the answer object; `shadow` hands it back too and logs. The log mirrors the origin gate's in `memory_meta`: `memory_fact_origin_log:counts:<day>` (`{mode: {pref|user|preferences_file: {passes, no_human, facts, gated}}}`, pruned past 400 days) and, in shadow only, `memory_fact_origin_log:ids:<day>` (the held-back keys, at most 150 a day, the kind-routing total and byte caps, 14-day window, restarted on a `RULES_VERSION` change) with the same `sk` and `at` fields, and a `memory_fact_origin_log:control:<day>` sample of the gated-kind keys it keeps. No value text is logged; a log write never fails a pass or a write. The external memory provider path and agent tool writes of `pref.*` are not gated.
-- **Private lesson dedup** (`memory_lesson_dedup.py`, setting `memory.member_lesson_dedup`, default `off`; `shadow` and `enforce` are opt-in). Identity is `memory_item_identity.same_item`, the one rule a render fold and maintenance are to reuse: same scope (`repo_scope`) and tier (`on_topic` is findings; `always` and untagged are the rule tier), then equal normalized rule text (NFKC, casefold, whitespace collapsed; the NOT-clause is not part of identity, as in `_lesson_row_text`), else both stored vectors of the store's width, finite and non-zero, from the recorded embedding space (`embedding_space_sig` plus the space generation), at cosine >= `SAME_ITEM_COSINE` (0.95). Anything missing is not a match. `leader_fold` compares each row only with leaders kept so far (never single-link), and a `user_explicit` row is always a leader and never folded. In `apply_consolidation` (passed `lesson_dedup_mode` by the pass), a lesson whose key has no live row is checked against the lessons the rule block would serve (`text_leader_in_transaction`; both leader pools go through `servable_lessons`, which applies exactly the renderer's `_eligible_rows` and `_renderable_lesson_text`, so a forgotten, expired, withheld, volatile or badly scoped row never leads): a textual copy is counted, and under `enforce` not written (receipt `lessons_merged`), unless it carries a NOT-clause the stored row lacks. Each newly created lesson key joins `memory_dedup_log:pending` (at most 200, oldest dropped). After the lesson backfill, `backfill_missing_embeddings` calls `resolve_pending` on a V2 store: older live lessons are leader-folded, then each pending row with a vector is compared with those leaders; a match retires the NEW row under `enforce` through `_record_mutation(..., metadata={"status": "superseded"}, operation="supersede")` with source `member_lesson_dedup`, and the leader is untouched. A row already named in an injection receipt of this store since it was queued is not retired; an unreadable receipt directory, or more than 32 MiB of shards, counts as served. Only dashboard turns write receipts, on a worker thread, so a row a CLI, task-runner or incognito session was given, or one a turn is given during the sweep, can still be retired (its leader stays served; the revision restores it). A row with no vector after two days leaves the queue unchecked. The queue is re-read inside the sweep's transaction, so entries a consolidation added during the receipt scan wait for the next sweep. `has_pending_embeddings` reports the queue row, and the retired marker only while the flag is `off`. With `memory.writes_enabled` or `memory.persistence_enabled` off the sweep changes nothing. With the flag `off` the sweep (or, while no embedding model is ready, the gateway repair visit through `rollback_if_off`) drops the queue and, when `memory_dedup_log:retired_at` is set, calls `restore_retired`, which un-deletes every row whose latest revision is still that retirement and whose value is unchanged, recording a `restore` revision: rollback is the flag off. A textual copy that shadow counted is not queued for the vector step. The log mirrors the origin gate's in `memory_meta`: `memory_dedup_log:counts:<day>` (`{mode: {lessons, text_folds, checked, vector_folds, served, kept_for_clause, expired}}`, pruned past 400 days) and, in shadow only, `memory_dedup_log:ids:<day>` (`{key, leader, step, rules}` plus `at` and, for a consolidation fold, `sk`, at most 150 a day, the kind-routing total and byte caps, 14-day window restarted on a `RULES_VERSION` change), and a `memory_dedup_log:control:<day>` sample of the new lessons a pass wrote unfolded. The consolidation log is written inside the span's transaction under a savepoint. In a V1 store, `write_lesson` counts its cosine merges (the outranking pre-pass and each landed newest-wins supersede) as `default_cosine_merges` and those below 0.95 as `default_below_same_item` when the flag is `shadow` or `enforce`, in its own transaction; no merge changes. No text is logged.
+- **Lesson tier policy** (`memory_tier_policy.py`, setting `memory.lesson_tier_policy`, default `off`; `shadow` and `enforce` are opt-in). Runs right after the lesson origin gate, on the answer it returned, over the same rows (`_prompt_rows(chunk)`); the mode is read once per pass so the prompt and the policy agree. Under `enforce` a new consolidation lesson with no tier is stored `on_topic`, and an `always` lesson stays `always` only when its quote is backed: `quote_check` passes (after NFKC normalization, case folding and whitespace collapse the quote is a substring of one row `classify_turn` calls human that carries no relay marker, and it holds at least three tokens of the shared relevance tokenizer), and `support_score`, the cosine between the store embedder's vectors of the quote and the rule (`VectorMemoryStore._cosine_sim`, computed off the event loop), is at least `SUPPORT_COSINE` (0.6). Vectors, not shared tokens, because the person often writes in another language than the rule; 0.6 was set on 16 hand-made pairs with the bundled qwen3-embedding-0.6b (quotes that state the rule 0.61-0.98, unrelated pairs 0.26-0.53) and is re-tuned from the shadow support buckets. With no embedder or no vector the score is `None` and no quote backs its rule. Every other lesson becomes `on_topic`, and every lesson but a backed standing rule, a model-tagged finding included, is written without its NOT-clause (so an exact-rule match cannot enrich a stored standing row); none is dropped. `QUOTE_INSTRUCTION` is added to the lesson schema only when this flag is `enforce`; under `off` and `shadow` the prompt is today's byte for byte, whatever `memory.lesson_origin_gate` is. Under `shadow`, once the pass's writes are done and when the tier policy will log, one quote call (`quote_prompt`, through the pass's own `_call_llm` and store session) is shown only the `always` rules and the person's own unrelayed messages of the span, each cut to 2,000 characters, the oldest messages left out until the prompt fits 6,000 estimated input tokens (`quote_cut`), under a 120 s timeout, and answers `{"quotes": {rule id: quote}}`. Its quotes go through the same check and score, and the tier policy is re-read over the unchanged answer for its log only. No call is sent for a pass with no `always` lesson or no message from the person (every quote is then `absent`); a failed, timed-out or malformed answer leaves those lessons `unmeasured`. The shadow call shows the model only the person's messages, while enforce's model reads the whole span, so shadow's pass rate can run a little above enforce's. A messaging-channel session is not gated or logged. `learn_add`, dashboard and CLI writes are not gated, and no stored row changes. The log mirrors the origin gate's in `memory_meta`: `memory_tier_log:counts:<day>` (`{mode: {consolidation: {passes, lessons, unstated, always, quote_present, quote_pass, quote_fail, backed, unmeasured, demoted, support_<bucket>, quote_calls, quote_call_failed, quote_cut}, reteach: {checked, matched}}}`, buckets `none`, `<0.4`, `0.4` ... `0.9`; pruned past 400 days) and, in shadow only, `memory_tier_log:ids:<day>` (lesson keys tagged `consolidation` or `reteach`; a consolidation entry adds `quote` (`unstated`, `absent`, `fail` or `pass`) and a passing quote's `support` bucket; the same caps and window). `RULES_VERSION` is 2 since the quote call and the support check; the first counter write under it stamps `rules_version` and `rules_changed_at` and clears `shadow_started_at`, so the report starts a new window and the first shadow id write opens the id window, with the same `sk` and `at` fields and `memory_tier_log:control:<day>` rows naming every lesson the policy keeps in their tier. Under shadow the `/api/lessons` route, before `write_lesson`, compares the new rule's vector with the stored vectors of the logged would-be demoted keys (`record_reteach`); a cosine above 0.85 counts as a re-teach. A dashboard or CLI write is checked; an internal-auth (agent) write only when `triggering_turn` of the caller's slot is human. No text is logged; a log write never fails a pass or a write.
+- **Fact origin gate** (`memory_fact_origin_gate.py`, setting `memory.fact_origin_gate`, default `off`; `shadow` and `enforce` are opt-in). Runs right after the lesson origin gate, on the answer it returned, over the same rows (`_prompt_rows(chunk)`), and reads the same turn classes (`memory_origin_gate.has_human_turn`); there is no second detector. It reads every semantic item whose key starts `pref.` or `user.` (a write or a delete), not only the first `_MAX_SEMANTIC_PER_CONSOLIDATION`, because the writers drop unseen deletes before they take that window, and the V1 `preferences_update`. Under `enforce`, a span with no human turn has those items dropped from the answer and `preferences_update` removed, so neither write path (V1 writer, member `apply_consolidation`) nor the preferences file sees them; every other item is unchanged. `project.*` facts, `projects_update` and episodic items are not gated: most are written from agent chats and carry findings, and they make no claim about the person. A span with a human turn keeps every item; a messaging-channel session is not gated or logged, for the origin gate's reason; incognito and temporary transcripts never reach consolidation. `off` reads nothing and hands back the answer object; `shadow` hands it back too and logs. The log mirrors the origin gate's in `memory_meta`: `memory_fact_origin_log:counts:<day>` (`{mode: {pref|user|preferences_file: {passes, no_human, facts, gated}}}`, pruned past 400 days) and, in shadow only, `memory_fact_origin_log:ids:<day>` (the held-back keys, at most 150 a day, the kind-routing total and byte caps, 14-day window, restarted on a `RULES_VERSION` change) with the same `sk` and `at` fields, and `memory_fact_origin_log:control:<day>` rows naming every gated-kind key it keeps (`memory_shadow_trace.add_control`: each key once a day, at most 150 a day, the kind-routing total and byte caps, each entry `{key, rules, trace, at, sk}`). No value text is logged; a log write never fails a pass or a write. The external memory provider path and agent tool writes of `pref.*` are not gated.
+- **Preference kind routing** (`memory_pref_kind_routing.py`, setting `memory.pref_kind_routing`, default `off`; `shadow` and `enforce` are opt-in). Kind routing reads `project.*` only, so a work status the model files under `pref.*` or `user.*` skips it. This stage takes the first `_MAX_SEMANTIC_PER_CONSOLIDATION` `pref.*` / `user.*` creates and updates of the delete-fenced answer and labels them with kind routing's own label call (`memory_kind_routing.label_prompt` under `PREF_KIND_RULES`: the same `state` rules, with the "pref.* and user.* items are always facts" line replaced by one that keeps a stated preference or personal detail a fact); there is no second classifier. Under `enforce` the consolidation prompt carries `PROMPT_RULE`, the label call runs beside kind routing's before the write-boundary check, a `state` item is left out of the shared result by identity before it branches to either writer and is audited as `work_state`, and a failed call takes kind routing's failure path (`without_routed` when the charge would abandon the span). Under `shadow` the prompt and writes are `off`'s and the label call runs once the writes are done. The log is `memory_pref_kind_log:` in `memory_meta`: daily counts by mode and kind (`facts`, `state`), and under shadow id rows of the `state` keys and control rows of every kept key, under the kind-routing caps; `kirocrew memory shadow report` lists it as `pref_kind_routing`. Stored rows are never changed.
+- **Private lesson dedup** (`memory_lesson_dedup.py`, setting `memory.member_lesson_dedup`, default `off`; `shadow` and `enforce` are opt-in). Identity is `memory_item_identity.same_item`, the one rule a render fold and maintenance are to reuse: same scope (`repo_scope`) and tier (`on_topic` is findings; `always` and untagged are the rule tier), then equal normalized rule text (NFKC, casefold, whitespace collapsed; the NOT-clause is not part of identity, as in `_lesson_row_text`), else both stored vectors of the store's width, finite and non-zero, from the recorded embedding space (`embedding_space_sig` plus the space generation), at cosine >= `SAME_ITEM_COSINE` (0.95). Anything missing is not a match. `leader_fold` compares each row only with leaders kept so far (never single-link), and a `user_explicit` row is always a leader and never folded. In `apply_consolidation` (passed `lesson_dedup_mode` by the pass), a lesson whose key has no live row is checked against the lessons the rule block would serve (`text_leader_in_transaction`; both leader pools go through `servable_lessons`, which applies exactly the renderer's `_eligible_rows` and `_renderable_lesson_text`, so a forgotten, expired, withheld, volatile or badly scoped row never leads): a textual copy is counted, and under `enforce` not written (receipt `lessons_merged`), unless it carries a NOT-clause the stored row lacks. Each newly created lesson key joins `memory_dedup_log:pending` (at most 200, oldest dropped). After the lesson backfill, `backfill_missing_embeddings` calls `resolve_pending` on a V2 store: older live lessons are leader-folded, then each pending row with a vector is compared with those leaders; a match retires the NEW row under `enforce` through `_record_mutation(..., metadata={"status": "superseded"}, operation="supersede")` with source `member_lesson_dedup`, and the leader is untouched. A row already named in an injection receipt of this store since it was queued is not retired; an unreadable receipt directory, or more than 32 MiB of shards, counts as served. Only dashboard turns write receipts, on a worker thread, so a row a CLI, task-runner or incognito session was given, or one a turn is given during the sweep, can still be retired (its leader stays served; the revision restores it). A row with no vector after two days leaves the queue unchecked. The queue is re-read inside the sweep's transaction, so entries a consolidation added during the receipt scan wait for the next sweep. `has_pending_embeddings` reports the queue row, and the retired marker only while the flag is `off`. With `memory.writes_enabled` or `memory.persistence_enabled` off the sweep changes nothing. With the flag `off` the sweep (or, while no embedding model is ready, the gateway repair visit through `rollback_if_off`) drops the queue and, when `memory_dedup_log:retired_at` is set, calls `restore_retired`, which un-deletes every row whose latest revision is still that retirement and whose value is unchanged, recording a `restore` revision: rollback is the flag off. A textual copy that shadow counted is not queued for the vector step. The log mirrors the origin gate's in `memory_meta`: `memory_dedup_log:counts:<day>` (`{mode: {lessons, text_folds, checked, vector_folds, served, kept_for_clause, expired}}`, pruned past 400 days) and, in shadow only, `memory_dedup_log:ids:<day>` (`{key, leader, step, rules}` plus `at` and, for a consolidation fold, `sk`, at most 150 a day, the kind-routing total and byte caps, 14-day window restarted on a `RULES_VERSION` change), and `memory_dedup_log:control:<day>` rows naming every new lesson a pass wrote unfolded. The consolidation log is written inside the span's transaction under a savepoint. In a V1 store, `write_lesson` counts its cosine merges (the outranking pre-pass and each landed newest-wins supersede) as `default_cosine_merges` and those below 0.95 as `default_below_same_item` when the flag is `shadow` or `enforce`, in its own transaction; no merge changes. No text is logged.
 - **Dreaming, propose only** (`memory_dream.py`, setting `memory.dream`, `off` default, `propose` opt-in; unknown values read as `off`). With `off` the gateway's memory repair loop (`_repair_member_memory`) calls `gateway_visit`, which reads the flag, removes `memory-dream.observing` under the data home and returns; nothing else is read or scheduled. Under `propose`, off the loop, every visit first writes the current UTC instant to `memory-dream.observing` (owner-only) when it is missing or unreadable and keeps an existing one (a stopped gateway leaves it, since no chat runs while it is down), then re-reads its gates at most every 300 s (sooner when `kirocrew memory dream run` left `memory-dream.request` under the data home), returns with `memory.writes_enabled` or `memory.persistence_enabled` off, and returns while `person_turn_running` holds: the gateway's turn census `_in_flight_work_counts` (the one a restart waits on) counts a running turn (a provider's `has_active_turn()` on any channel's session, a dashboard slot task or a `_session_tasks` entry), or a message is queued (`quiescence.queued_message_count`, which leaves out an idle chat's saved queue of restored cards nobody chose, since it waits for a person); a failed probe reads as busy, and a background turn (cron, subagent, task runner, workflow or worker chat) also counts as busy. It then takes `memory-dream.lock` under the data home without waiting (`try_acquire_lock`), consumes the request, and visits each already-open store (`open_stores`: the named-store cache plus the gateway's default store, skipped while the boot migration owns it). An automatic run of a store needs `due`: no automatic run today (UTC), at least 24 h since the last completed run, and 20 live `lesson.*` rows past the watermark or 5 distinct `conversation_id`s in `episodic_memories` since that run; a manual run skips only these. `run_store` reads up to 2,500 (`ROWS_PER_RUN`) live `lesson.*` and `project.*` rows past the `(updated_at, key)` watermark in `memory_dream:state` (a backlog walks over several daily runs through the same watermark; a caught-up store reads only the rows written since), plus the lessons `servable_lessons` admits as the comparison pool, in batches of 50, stopping at the next batch boundary when a chat turn starts or after 600 s; the watermark advances over completed batches only, and `last_completed_at` is set only when the slice finished. Row scanning spends no model tokens; the model step's 20,000-token cap is per run whatever the row budget, and after the first batch a pair that does not fit the tokens left stops the run before its batch (`stopped: budget`) so the next run asks about it. Candidates (`find_candidates`), each row in at most one, rows already in an open proposal excluded: `exact_copy` / `near_duplicate` from `leader_fold` over the pool (the leader stays, the folded rows are `changes`); `uncertain_merge` for two leaders of the same scope and tier at stored cosine 0.90 up to 0.95, sent to the consolidation provider through `HistoryConsolidator._call_llm` with `merge_prompt` (rules quoted as JSON data), within 20,000 estimated input tokens a run (`len // 3 + 1`); `work_state` for a `project.*` key naming a PR, issue, CI, branch, round, SHA, status, next step, blocker or worktree, except a key whose only such words are topic words (`_STATE_WORDS` minus `_STATUS_WORDS`) and that ends in a decision, rule, gate, contract, policy, approval or similar word (`_DURABLE_HEADS`) with no status word and no number, which is a lasting fact (an owner spot-check found such keys among the wrong `work_state` proposals); `numbered_family` for two or more `project.*` keys equal once every digit run is `#` (review only, no `changes`); `legacy_tier` for a servable rule-tier lesson that is neither L1 (`user_explicit`) nor L2 (has `user_quote`), proposed as `on_topic`; `mislabeled_l1` (`is_mislabeled_l1`) for a `user_explicit` lesson whose value is a plain string, whose key is not `learn_add`'s `lesson.<12 hex>`, created before 2026-09-10 (`MISLABEL_BEFORE`, when #9778 stopped history consolidation from storing `confidence: 1.0` semantic items as `user_explicit`), with a state marker in the key (`_STATE_KEY_RE`: `pr<N>`, `_status`, `_complete`, `_fix`, `root_cause`, `deployed`, `implemented`, an 8-digit date) or the text (`_STATE_TEXT_RE`: a PR or issue number, a SHA, a PID, a check count, OPEN/MERGED/CLOSED, `rebased`, an age, a month-day date, `fixed in`, `implemented`, `deployed`, `complete`, `root cause`), proposed as a relabel to `source: consolidation`, `applies: on_topic`; `retire_unused` (`memory_dream_retire.py`; pool-wide after `mislabeled_l1`, only when the gateway passes a `usage` reader, `read_usage` over the store's own injection receipt lines of the last 30 days, `RETIRE_IDLE_DAYS`) for an unprotected experience (`is_experience`: `applies: on_topic`, or a plain-string legacy lesson; a mapping without `applies` is a standing rule and is not one) that `retire_hold` lets through: the receipts have a shard from before the span, every shard in it reads, the stage log counts no more `recall` / `learn_add` lines on any day of it than the shards hold (`_outcomes_dropped`), no `recall` / `learn_add` line of this store in the span reaches the per-line id cap (`memory_shadow_trace.OUTCOME_IDS_CAP`, 20), and `memory-dream.observing` holds an instant at or before the span's start (`observed_since`, passed to `run_store` as `data_home`; without it, or with a missing or unreadable file, every experience is held; outcome lines are written only while a stage is on), and the receipt directory's `unreceipted/<store>` file holds no stamp of this store at or after the span's start and reads (`read_usage` through `_unreceipted_since`; a build that served lessons no receipt names stamps it: a channel, cron, heartbeat, hook or incognito chat, and an agent's own `memory_recall` answered in any mode other than `auto`, which writes no outcome line and stamps at the route's one mode dispatch point, see `injection_receipts.stamp_unreceipted`) (else `no_coverage`), the row was created and last updated before it (else `young`), no `lessons` / `findings` / `turn_lessons` block, `recall` or `learn_add` id of the store named it in the span (else `used`), and it is not a safety rule (`is_safety_rule`: `_SAFETY_RULE_RE` over the rule, `_DANGER_RE` over the rule and NOT-clause, underscores read as spaces; else `safety_rule`); at most 100 a run (`RETIRE_PER_RUN`, well under the list's 500, since its entries share the starting watermark and a list they filled alone would stop every run `list_full` before any batch kind) are proposed, in pool order, the rest held as `run_cap` for a later run; held rows are counted in the receipt's `held` and as `held_<reason>` day counters; unlike the other rules it reads the whole servable pool once a run, first, so rows the watermark passed long ago and a store whose batch fills the list still get it (its list-full mark is the starting watermark); `topic_cluster` for 3 or more (`CLUSTER_MIN_SIZE`) unclaimed servable lessons of one scope and tier that average linkage over stored cosine joins at a mean cross-pair cosine of at least 0.80 (`CLUSTER_COSINE`; single linkage chained 772 of one member store's 879 rules into one group at 0.70), read from at most 2,000 pool rows (`CLUSTER_POOL_CAP`), one entry per cluster with every row in `keys`, rows ordered from the most central, the most central rule (cut to 600 characters at a word) or the model's sentence as `text`, `size`, `cohesion` (mean pairwise cosine) and `checked` (`code` or `model`), where a cluster at a mean of 0.88 (`CLUSTER_SURE`) or above is listed by code before the batches, after rule G, and one below waits until after the batches and is sent once, quoting as JSON its 40 most central rows that are not L1 or L2 (`CLUSTER_PROMPT_ROWS`), each cut to 400 characters (`cluster_prompt`), only when at least two such rows remain, its estimated tokens fit what the pairs left of the run's 20,000 and this run's own candidates are under 500; with no model, no tokens or time left, or a failed call it is left unclaimed for a later run (`clusters_deferred` in the receipt), and one the model declines, or whose merged sentence the gate refuses, is not asked again until a row changes (its signature, a hash of each row's key and `updated_at`, kept in `memory_dream:state` as `declined_clusters`, the last 200); an L1 or L2 row may be cited, named in `owner_approval` and never in `changes`, and so may a row with a NOT-clause (`negative`, which the merged sentence of rule text would lose), named in `keeps_clause` and never in `changes` (the gate refuses a cluster that changes either); a model-checked cluster changes only the rows its prompt quoted, and only a refusal for a new word, an empty sentence or a protected row marks it declined; `skillify` for such a cluster of 5 or more rows of which at least 60% name a command and order a step (`is_procedure`), proposing a script or skill that replaces the rows, which Dreaming never writes. L1 and L2 rows are leaders that are never folded and never reach the model. `persist` re-reads the cited rows inside one `BEGIN IMMEDIATE` transaction and runs the pure `gate`: refused for an id the run did not read (`unread_id`), a row no longer live (`not_live`), a model proposal citing outside its pair (`outside_model_group`), a change to an L1 or L2 row (for `mislabeled_l1`, a row `is_mislabeled_l1` no longer gives) or an `uncertain_merge` citing one (`protected_row`), an empty merge, a merged sentence with a P4 token (`_relevance_tokens`) absent from both rules (`new_content_word`), or a row already in a passed proposal (`row_in_another_proposal`), a cluster whose `owner_approval` is not exactly its L1 and L2 rows (`protected_row`); a cluster's merged text also gets the new-content-word check against all its rows. Before that, `recheck` drops each open proposal whose cited row is gone (`gone`), was updated after the entry's `seen` stamp (stamped under the same store-lock hold as the run's batch read, so an edit made after that read counts and one the batch already holds does not; an older entry without one uses its run's receipt, and counts as changed once that receipt is gone) (`changed`), would change a row now L1 or L2 (`protected_row`), or is a `work_state`, `legacy_tier`, `numbered_family` or `mislabeled_l1` entry `is_work_state_key`, the servable rule tier, `family_of` or `is_mislabeled_l1` no longer gives, or a cluster entry with fewer than 3 rows, a row no prompt serves, a mean pairwise cosine under 0.80 or the other cluster kind (`no_longer_qualifies`), or a cluster whose `owner_approval` no longer names exactly its L1 and L2 rows (`protected_row`); the run also rechecks at its start so those rows are not held as claimed. Passing entries `{run, kind, keys, changes, gate: pass, seen, source?, applies?, text?, size?, cohesion?, checked?, owner_approval?, keeps_clause?}` join `memory_dream:proposals` (at most 500 and the kind-routing 1 MB byte cap; when a passing proposal does not fit, the oldest entries of earlier runs roll off until it does, counted per kind as `rolled_off` in the receipt and `rolled_off_<kind>` in the day's counters, beside `dropped_<reason>`; a rolled-off entry is a report entry only and no memory row changes; only when this run's own entries fill the list are it and every later candidate counted as `list_full`, the watermark goes back to the start of that candidate's batch and the run is not completed (`stopped: list_full`), so the next run reads that batch again; a full list never stops the scan; one proposal over the byte cap on its own is refused as `too_large`); the run receipt (counts, stop reason, model calls and tokens, refusals by reason with up to 50 id samples, no row text) joins `memory_dream:runs` (last 30), and `memory_dream:counts:<day>` is pruned past 400 days. The transaction writes `memory_meta` only: no `semantic_memory`, episode, event, revision or record-metadata row changes, and nothing in the list is applied. `kirocrew memory dream list` reads the list through a `mode=ro` connection. The same transaction appends one `{key, path: <kind>, at: <seen>}` entry per row each added proposal would change to `memory_dream:ids:<day>` (500 a day, oldest day trimmed first under the kind-routing sample caps), which `kirocrew memory shadow report` replays per kind after the proposal rolls off. The gate also refuses a `retire_unused` proposal of a safety rule (`safety_rule`), and `recheck` drops one whose row is no longer a servable experience, is a safety rule, or was used since (`no_longer_qualifies`).
 - `"semantic"` array → `_write_semantic()` for each (max 20 per consolidation), always under `source="consolidation:<key>"`. An LLM confidence claim never grants `user_explicit` authority, so the conflict rule protects genuine user-stated facts. Extracted lesson writes likewise retain their automatic consolidation source in both versions. A default-store lesson also records its session as the record metadata `source_ref` `consolidation:<key>` (`write_lesson(source_ref=...)`); its `source` column stays the bare `consolidation`, so no reader that compares `source` changes, and a row written without a session keeps the bare form.
 - `"episodic"` array → `write_episodic()` for each (max 10 per consolidation)
@@ -5547,10 +6041,10 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the page ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
-| GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
-| GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
-| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list, a bulk edit and a copy of it are |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the graph ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file, or `{"status": "failed"}` when the first build failed and none runs |
+| GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`). With `fields=dots` each carries only `id`, `kind`, `x`, `y` (to 1/100), `cluster` and `weight` (to 1/1000): no label, link or record, so the read that paints the whole store carries no memory text |
+| GET | `/api/memory/graph/search` | Laid-out points of the rows the Memories list lists for `q` in `mode` (`words`, the default, or `meaning`; 409 `meaning_unavailable` without a model); optional `kind`; each match carries `x`, `y`, `cluster` and `score` (1 for a word match, the meaning `match` otherwise); at most 50,000 matches plus the `total` and `meaning` |
+| POST | `/api/memory/graph/select` | How many nodes lie in the body's `boxes` (one `[disc, x0, y0, x1, y1]` per disc, in the layout's build frame, each disc once; at most 256 KB; more boxes than the layout has discs is a box drawn on another build, answered `count: 0` with the current `layout`, so the page takes its other-build path) for the optional `kinds`, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The store is named in the query as on every graph route; a malformed body is 400 `invalid_graph_query`: an optional field left out takes its default, and one sent as null or as another type is refused with the route's own text. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused. A count first waits (at most `SELECT_WAIT_SECS`, 10 s) for a catch-up pass that is running or asked for, so the layout it names is the one its hand-off reads next (the tab shows the catch-up's stage and counts in the count's place meanwhile, or "Loading graph data…", and Escape or a new box drops it; past the wait the count answers as the layout stands); one whose layout revision still moved between its two reads reads the box again, at most three times. The reply's `layout` is the revision the box was counted at, never a later one, so its hand-off takes exactly the rows counted |
 | GET/PUT | `/api/memory/settings` | Consolidation settings; see the memory settings card above |
 | GET | `/api/memory/carve` | Filter or count one crew store by carve facet. Query: the five facet names, `kind`, `count_by`, `limit`, `offset`, plus the shared `?store=`. Absent, it reads the global store; present, it is owner-gated like every other store-scoped route. 409 `facets_unsupported` on the v1 lineage, 400 `unknown_facet`, 400 `invalid_pagination`, 503 `store_unavailable`. Every answer echoes the `store` it read. See [Who reads a facet](#who-reads-a-facet) |
 | GET | `/api/memory/episodic` | Paginated episodic list |
@@ -5842,6 +6336,7 @@ Parses legacy markdown files into structured memory:
 2. **Re-embed sweep** (independent of the migrated flag): awaits the background model download if one is still in flight (safe — we are our own task), then `VectorMemoryStore.backfill_missing_embeddings()` embeds any episodic rows written with a NULL vector and rebuilds the FAISS index. Self-healing across boots and across a download that failed then later succeeded.
    - **The sweep probes before it loads.** `wait_ready()` kicks the GGUF load, so asking the model to be ready is not a free question — it costs ~1GB of RSS for the process's lifetime (measured: `VmRSS` +1069 MiB, of which `RssAnon` +455 MiB is private KV/compute buffers and `RssFile` +614 MiB is the mmap'd weights). A steady-state boot has nothing to embed, so the sweep asks two **non-loading** questions first and returns 0 when both say no: `store.has_pending_embeddings()` (three `SELECT 1 … LIMIT 1` reads over the same predicates the three sub-sweeps use) and `store_embedding_space_is_stale(store)` (a signature comparison over `model_id`/`dim`, which are set when the backend is *constructed*). Only when there IS work does it wait on readiness, reconcile, and sweep — so a stale vector space still reconciles and re-embeds, and rows deferred with `defer_embedding=True` are still picked up on a later boot. The non-mutating probe is used deliberately rather than `reconcile_store_embedding_space()`, which is destructive and refuses to clear against an unready backend. A store that does not implement the probe keeps the old always-load behaviour rather than silently losing its sweep.
    - **The model still loads lazily on the first real embedding need.** `_start_embeddings()` binds `embed_fn`/`embed_fn_factory` without loading anything: `make_sync_embed_fn()` returns a closure, and the load is kicked inside `embed_batch()` the first time it finds `_llm is None` (returning `None` so that caller degrades to keyword search).
+   - **A boot without the model file binds `embed_fn` when the download lands.** With the file present, `_start_embeddings()` binds at once. Without it, it wires only `embed_fn_factory` and, when `start_background_model_download()` returned a task, adds a done-callback to it; when the task reports the file in place, the callback binds `embed_fn` on the Global store and on every cached named store whose `embed_fn` is unset and whose factory is wired, and logs `In-process embeddings ready (model downloaded)` if it bound any. The binding is `bind_embed_fn_where_unset()` in `vector_memory_runtime/embedding.py`, which the dashboard's Enable action also calls: for the named stores when it wires the Global store, and for every open store when a download it started lands. It loads nothing. Without the callback nothing is sure to bind a fresh install. The session-start reads (`get_episodic_context`, `startup_lesson_query`) embed only through a bound `embed_fn` and never reach the lazy rebind in `try_embed`. The repair loop and the boot sweep bind a store only when it has a row with no vector or a stale vector space, and the migration step binds only when the file is already present. The lazy rebind runs only for a caller that reaches `try_embed` with `embed_fn` unset, such as a recall by meaning. Such a gateway therefore ranks session-start memory by keyword until a write leaves a row with no vector for the repair loop, a caller reaches the lazy rebind, or an operator enables embeddings from the dashboard. A download that failed, raised or was cancelled binds nothing, and a boot with no download task (an Ollama backend, a custom model, a disallowed or skipped download) adds no callback.
    - **Two producers of NULL-vector rows**, not just one: rows migrated before the model landed, and rows written by a bulk writer that passed `write_episodic(defer_embedding=True)` — the foreign-agent importer does this so its apply request is not held for minutes by per-chunk inference (see `docs/system-specs/modules/onboarding-import.md`). Import schedules its own sweep, so this boot sweep is the standing retry, not the only path.
    - The sweep needs **numpy only, not faiss**. Faiss is an optional accelerator and not a declared dependency, so requiring it made the sweep a silent no-op on a stock install. Only the index rebuild is faiss-gated; `search_episodic` falls back to `_sqlite_vector_search` (cosine over the stored blobs, numpy-accelerated when present and stdlib otherwise), so the vectors are useful either way.
 
@@ -6590,7 +7085,11 @@ where it is off is not told to pin anything.
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
   `key` the lesson landed on) and then pins that key. A pin refused after the write
   landed, or a pin request that fails after a lesson was saved, answers
-  `saved_not_pinned` with the saved id; a lesson saved to the JSONL
+  `saved_not_pinned` with the saved id; a lesson the vector store already holds under
+  the exact rule answers `unchanged` with the key of the row that holds it, which is
+  pinned and the answer says it already existed (a pin the route refuses, such as one
+  already pinned, is told as the route answered it, never as a fresh save to remove);
+  a lesson saved to the JSONL
   fallback, which has no key, is reported saved but not pinnable; a refused write is
   not a pin. An episode the store already holds is not written again: the live episode
   its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
@@ -7053,7 +7552,10 @@ health watch does not report healthy, that sends memory off the machine without 
 Bot's store (`multi_store: false` for a store other than `default`), or that is asked
 for in a Shared Crew, gives a route with `unavailable` set. Prompts then carry
 `[Memory unavailable] <name> did not answer (...)`, recall carries a notice, and
-`learn_add` answers `refused` / `provider_unavailable`. Crew's own memory never stands
+`learn_add` answers `refused` / `provider_unavailable`; `learn_list`, `learn_remove`
+and `learn_update` name the route's reason (`too_many_lessons` too, for a remove or
+update past the scan bound) instead of "no lessons", "nothing matches" or "cannot change
+a tier". Crew's own memory never stands
 in. A resolver fault for a configured provider reads the same way
 (`chokepoints.session_route`).
 
@@ -8052,9 +8554,7 @@ tell): KAS loads that tree anyway, so the scope becomes the default trees as Cre
 admits them (`~/.kiro/skills` and the replica), written as the rules below. The
 check runs once per session start, and the `exclude` form keeps only the names
 found then, so a skill added to either tree later is not offered in that session.
-Past the exclude bound on a platform that cannot walk the tree (Windows) such a
-scope keeps no rule, since only a deny of every skill could hold the tree back
-there. Those roots are glob-escaped, so a home path holding `[` keeps its skills.
+Those roots are glob-escaped, so a home path holding `[` keeps its skills.
 An empty scope (an agent that may not inherit, or a workspace that turned
 inheritance off) denies every skill. KAS compiles `exclude` unsplit, and Crew
 bounds every rule at `kas_permissions._MAX_PATTERNS_PER_RULE` (KAS's compiler
@@ -8073,17 +8573,23 @@ top-level entry that is a directory or a link, whatever its name (dot folders an
 `node_modules` included), and every front-matter `name` found is denied, since
 denying a name KAS would not load costs nothing. For a deny list a skill the census
 cannot name stays offered, so each case raises `WorkspaceSkillCensusIncomplete`
-instead of writing a partial list, and takes the failed-scope rule below: a
-platform where `skill_trust.project_skill_traversal_supported()` is false
-(Windows), unless the session `cwd` lists no `.kiro` entry (matched case-blind),
-the one absence it can prove there: a listing opens no child, while a probe under
-a real `.kiro` would resolve it by path; a session `cwd` that is not verifiably an absolute directory, taken
+instead of writing a partial list, and takes the failed-scope rule below. Where
+`skill_trust.project_skill_traversal_supported()` is false (Windows, which has no
+descriptor-relative open), the tree is walked through `platform_compat_links`
+pins instead (`_pinned_workspace_skill_files`): each folder is opened without
+following a reparse point (`FILE_FLAG_OPEN_REPARSE_POINT`) and held open without
+`FILE_SHARE_DELETE`, so nothing on the path can be renamed or swapped for a
+junction while its skills are listed and read; each entry is judged from its
+folder's listing, any reparse point raises, and names match case-blind there. The
+session `cwd` and the folders above it are still resolved by path, as KAS itself
+does. Cases that raise: a session `cwd` that is not verifiably an absolute directory, taken
 exactly as ACP sends it (never through `skill_trust.canonical_key`, which trims and
 expands and so can name another checkout); more than
 `kas_skill_scope._MAX_SKILL_FILES` top-level folders (the listing keeps only
-folders and links and stops at the first one past the bound); a link at `.kiro`,
+folders and links and stops at the first one past the bound); a link (on Windows any reparse point) at `.kiro`,
 `.kiro/skills`, a skill folder or its `SKILL.md` (KAS follows it, Crew does not); a
-directory Crew cannot open or list; a `SKILL.md` that is not a regular file, or
+directory Crew cannot open or list (on Windows also a skill folder Crew may search
+but not list); a `SKILL.md` that is not a regular file, or
 that the no-link read refuses; front matter still open at the
 `_FRONTMATTER_BYTES` read bound (KAS reads the whole file); and front matter Crew's
 reader refuses where KAS's may not (a YAML or JSON error, including an alias, a
@@ -9515,6 +10021,7 @@ security decision or the copied content.
 |--------|--------|--------------------------------|---------------------|
 | 404 | `pending_skill_not_found` | `not_found` | There is genuinely no candidate at that slug — an unsafe slug, or no `SKILL.md`. The row is gone; refetch the list. |
 | 404 | `pending_skill_unreadable` | — | The candidate IS still staged, but the pinned detail read refuses its tree as not plain: a link at ANY top-level name (including one nothing reads, since approve refuses a stray entry outright), a link swapped in while the read was running, a present `.meta.json` unreadable through the pin, a `scripts/` tree the pinned walk declines, or a tree over the read's budget (more than `_PENDING_SCRIPT_MAX_ENTRIES` entries at the root or across `scripts/`, a script under `scripts/` over `MAX_SCRIPT_BYTES`, the verdict walk's own constants so the two agree on what is readable, or `SKILL.md` / `.meta.json` over `_PENDING_DOCUMENT_MAX_BYTES`, the document cap described under Auto Skill Creation → Pending review contract). A SEPARATE code because `list_pending_skills` applies none of those refusals, so the row REMAINS: answering `not_found` here would tell the user the candidate was approved or dismissed elsewhere while it sits in front of them, and point them away from the one action that does apply. The panel renders `pages.overview.skillsTab.detail_unreadable` for it. Unparseable `.meta.json` CONTENT is not a refusal at all: metadata comes back empty and the candidate stays reviewable. The staged/absent split is decided by a by-name probe that runs only AFTER the pinned read refused, so losing its race changes the message and can never grant a read. |
+| 503 | `pending_skill_busy` | — | Detail only. The candidate directory, `SKILL.md` or `.meta.json` is held open by another program (a Windows sharing or lock violation, or `EBUSY`), so the pinned read raised `PendingCandidateBusy` (`skills_pending_busy.py`) instead of refusing. The tree is plain and the read works once the hold ends: the answer carries `Retry-After: 1`, and the panel shows the server's sentence. Every other read failure keeps `pending_skill_unreadable`. Approve, dismiss and the update-replacement pass treat a held file as they treat a refused read. |
 | 400 | `content_sha256_required` | — | The body has no non-empty string `content_sha256`. Nothing is read or promoted. |
 | 409 | `pending_skill_changed` | `content_changed` | The candidate on disk does not hash to the sent `content_sha256`, or can no longer be read as a plain tree. The panel says so and reads the candidate again; Approve waits for that read. |
 | 409 | `live_skill_exists` | `live_exists` | A live `auto/<slug>` already holds the name (new-candidate path only). |
@@ -9860,7 +10367,15 @@ row (`hook_effect`) is written by the system from the hook's event, never from a
 text: the card only offers PreToolUse, whose command may stop the step and tell the agent
 why, so the row says that before each step listed under the card's "Runs before" row the
 command checks the step and can stop it. The warning names the same row, never "the call"
-or "matches". Both are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
+or "matches". Then "The agent reads this when a step is stopped" (`hook_block_message`)
+shows the agent's required `block_message`: the first line the command prints to stderr
+when it stops a call, which is what the agent reads in the tool result.
+`change_card_hook._block_message_line` checks only that it is one line with no hidden
+characters and appears in the command word for word; it does not run the command, so a
+command that prints another line first, or expands a `$` inside it, is not caught. The
+request route refuses a request without it; a card raised before the field existed has
+no such row. The line is not part of the create body, so the hook does not store it.
+All three are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
 warning, whose last sentence links to the Hooks page; a created card's result line
 carries the same link. A press or a tick refused because the card's bot was deleted
 (named when the card knows it) or its folder now resolves elsewhere (named, as the Runs
@@ -10292,10 +10807,11 @@ takes 1 s or more, `EventFireTiming` logs
 bookkeeping between hooks, and the status write. A fire cancelled while a hook's
 script runs logs it too, as the per-hook line does; a hook cancelled before that
 (in its matcher, or in a skills-only hook's governance check) does not count as
-one that ran. One hook that is slow alone logs both its own line and this one. An
-event in which no hook ran never logs it. The per-event line changes no hook's
-behaviour, order or verdict. `test_hook_fire_timing.py` pins both lines on both
-sides of the threshold.
+one that ran. When exactly one hook ran and it logged its own line, this line adds
+only `other` to it, so it is not logged unless `other` alone is 1 s or more; a
+slow hook among several still logs both. An event in which no hook ran never
+logs it. The per-event line changes no hook's behaviour, order or verdict.
+`test_hook_fire_timing.py` pins both lines on both sides of the threshold.
 
 ### `safe_read_file(path: str, *, canonical_gate: bool = False) -> str`
 
@@ -10325,6 +10841,17 @@ spec read behind the member start and the Capabilities pane.
 `is_sensitive_canonical_path`. Its caller is the dashboard's branch-label read
 (`dashboard/file_api/project_dirs._read_git_meta_prefix`, a repository's `.git` pointer file and
 `HEAD`, read on a worker), so a resolver stall cooldown cannot drop a healthy repository's label.
+
+`stat_identity(..., canonical_gate=True)` and `safe_read_file_bytes_with_identity(...,
+canonical_gate=True)` take it too, with one limit: `is_sensitive_canonical_path`'s verdict on the
+`realpath` their `validate_file_path` computes stands only when that `realpath` is its own strict
+`realpath` and not a spelling the gate expands (`~`, `$VAR`, `%VAR%`). Any other path is judged
+again by the bounded gate: a strict resolution that did not complete leaves a result that can still
+hold a link, an expansion names another path, and these two have no opened-descriptor check.
+The identity allowlist and the `O_NOFOLLOW` open are unchanged.
+Their caller is the dashboard's chat-document save
+(`dashboard/handlers/artifacts_parts/session_documents._materialize_and_pin`, run on the artifact
+store's worker), so a resolver stall cooldown cannot refuse a healthy document from the chat.
 
 When one of the tests `safe_read_file_bytes_nolink` runs on the opened file refuses it, it logs
 which at DEBUG on `kiro_crew.hooks`: `validated read refused: reason=<word> nlink=<link count>`,
@@ -10974,7 +11501,7 @@ importable from `kiro_crew.context`:
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |
 | `member.py` | the member identity section and the V2 essentials envelope; delivery stays at the `member_turn_context` chokepoint |
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
-| `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard` |
+| `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
 | `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
@@ -11191,7 +11718,9 @@ A resume whose transcript was compacted since its last re-injection
 agent prompt, memory navigation, skills index and reply preferences included. The
 mark that says so survives a restart (`session_compaction_mark.py` owns its
 copy): `mark_needs_reinjection` copies it to the
-session map (`session_map.COMPACTED_FLAG`), `consume_needs_reinjection` reads it
+session map (`session_map.COMPACTED_FLAG`), and so do the arms that keep a session
+whose `/compact` may still finish (a dispatched Claude compact that timed out, an
+in-place compact with no status), `consume_needs_reinjection` reads it
 once per session record, a landed turn (`note_turn_landed`) clears it, and a fresh
 claim (`note_session_head`) drops it.
 The `[SESSION RESUMED` marker does not say where the session start sits: an

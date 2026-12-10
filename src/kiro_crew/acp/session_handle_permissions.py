@@ -85,7 +85,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
-from kiro_crew.deny_notice import unreadable_identity_clause
+from kiro_crew.deny_notice import host_reject_kwargs, unreadable_identity_clause
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, as_spec_denied_grant
 from kiro_crew.security.deny_waiver import child_calls_marked
@@ -640,7 +640,10 @@ async def _reject_with_host_notice(
     # circular import: llm_helpers_parts.tool_approval imports kiro_crew.acp as it loads.
     from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 
-    delivered = await _steer_host_deny(self, event, reason, cause=cause)
+    reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
+    delivered = await _steer_host_deny(
+        self, event, reason, cause=cause, reason_sent=bool(reject_kwargs)
+    )
     if not delivered and not event.sub_session_id:
         # No steer reached the turn (codex has none), and the reject reads to the
         # model as a user's. The consumer, which never saw the request, reads this
@@ -665,7 +668,7 @@ async def _reject_with_host_notice(
                 refusals.append(summary)
             else:
                 refusals[-1] = summary
-    await self.reject_tool(event.request_id)
+    await self.reject_tool(event.request_id, **reject_kwargs)
 
 
 async def _refuse_reused_call_id(self: AcpSessionHandle, event: AcpEvent) -> bool:

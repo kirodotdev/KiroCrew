@@ -73,7 +73,7 @@ Signs in and runs without kiro-cli: `kas` installs Kiro Crew's own engine bundle
 | `kirocrew restart` | Restart gateway (service-aware); names `kirocrew resume` when its stop cut chats, resumes none itself (the boot does after an update) |
 | `kirocrew resume` | Resume the chats the last stop cut (the next start resumes them itself only after an update); `SESSION...` presses each named session's own tab Resume, `--all` resumes every interrupted one |
 | `kirocrew status` | Show runtime stats (uptime, sessions, crons, lessons) |
-| `kirocrew usage` | Recent credit spend per day; `--by model\|agent\|channel\|session`, `--days N` / `--since YYYY-MM-DD`, `--json` |
+| `kirocrew usage` | Recent credit spend per day; `--by model\|agent\|channel\|session\|effort`, `--days N` / `--since YYYY-MM-DD`, `--json` |
 | `kirocrew trace show KEY` | Print one traced turn as a waterfall of its model calls, tool calls and sub-agents, read from the local span files (written while `telemetry.traces_enabled` is on); `KEY` is a turn id, session key or id, ACP session id or trace id |
 | `kirocrew gateway-pid` | Print the PID holding this home's gateway lock (JSON) |
 | `kirocrew mcp reload SERVER` | Reload one MCP server's running processes without a restart: idle ones stop now, busy ones finish first (`SERVER` is its `mcp.json` name or slash-free alias) |
@@ -121,8 +121,8 @@ url, scenarios).
 | Command | Description |
 |---------|-------------|
 | `kirocrew chat` | Interactive chat (REPL mode) |
-| `kirocrew chat -m "message"` | Single message (non-interactive); `-m -` reads it from a piped stdin (up to 1 MiB) |
-| `kirocrew chat --model MODEL_ID` | Use a specific model (default from config; `kirocrew models` lists the names) |
+| `kirocrew chat -m "message"` | Single message (non-interactive); `-m -` reads it from stdin (up to 1 MiB); `--json` prints one result object |
+| `kirocrew chat --model MODEL_ID` | Use a specific model (`kirocrew models` lists the names) |
 | `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's running gateway and exit with a result code; never reads the terminal. `--message-file PATH` reads the seed from a file, `--mode conductor`, `--approval-mode trust`, `--until-done` (with `--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 hours, 0 = no cap), `--budget CREDITS` (exit 5), `--json`. A request for a person ends the run (exit 3). Refused (exit 2) inside an agent session: run it from a normal terminal, or use `spawn_run` |
 
 When `kirocrew chat` asks to run a tool, answer `y` to allow that call once or

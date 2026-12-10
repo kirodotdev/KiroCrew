@@ -323,6 +323,32 @@ def test_git_grep_and_ls_files_read_the_tracked_test_tree(
         cts.git_grep(["x"], plain)
 
 
+def test_grep_rows_keep_a_path_that_holds_a_line_break_whole() -> None:
+    out = "test/test_a\nb.py\0import x\ntest/test_c\u2028d.py\0from y import (\f\n"
+    assert cts.grep_rows(out) == [
+        ("test/test_a\nb.py", "import x"),
+        ("test/test_c\u2028d.py", "from y import (\f"),
+    ]
+    assert cts.grep_rows("") == []
+
+
+def test_git_grep_finds_a_test_whose_name_holds_a_line_separator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U+2028 is a legal file name character on every platform, and str.splitlines
+    breaks at it, which cut the name in two and lost the file."""
+    _isolate_git(tmp_path, monkeypatch)
+    name = "test/test_a\u2028b.py"
+    (tmp_path / "test").mkdir()
+    (tmp_path / name).write_text("from kiro_crew.acp import mod\n", encoding="utf-8")
+    for argv in (["git", "init", "-q"], ["git", "add", "."]):
+        subprocess.run(
+            argv, cwd=tmp_path, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
+    assert cts.git_grep(["kiro_crew.acp.mod"], tmp_path) == {name}
+    assert cts.git_grep(["kiro_crew.acp.mod"], tmp_path, within=[name]) == {name}
+
+
 def test_checked_in_rates_make_only_g_skippable() -> None:
     assert cts.load_rates(cts.RATES) == ({"G"}, 20)
 

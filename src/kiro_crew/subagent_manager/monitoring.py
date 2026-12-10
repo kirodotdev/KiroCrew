@@ -721,7 +721,7 @@ class OrphanStallMonitor(ManagerComponent):
                 )
                 if outcome == "unverified":
                     # The pid is live but cannot be shown to be the run's (no
-                    # /proc, or a /proc entry newer than the recorded spawn).
+                    # /proc, or a process started after the recorded spawn).
                     # Nothing was signalled, and the next start would read the
                     # same answer, so the flag goes -- but the log says a
                     # process may still be running rather than that none is.
@@ -776,8 +776,8 @@ class OrphanStallMonitor(ManagerComponent):
         Returns the audited outcome -- ``killed``, ``refused`` or ``failed`` --
         ``unverified`` when the recorded pid is running but cannot be shown to be
         the run's (``_is_orphan_process`` is False: no ``/proc`` on this
-        platform, a ``/proc`` entry newer than the recorded spawn, or a recycled
-        pid), so nothing was signalled, or None when the recorded pid is not
+        platform, an unreadable start time, or a process started after the
+        recorded spawn: a recycled pid), so nothing was signalled, or None when the recorded pid is not
         running, so there was nothing to end.
         """
         # Imported HERE, not at this module's top, and structurally required
@@ -1670,11 +1670,10 @@ class OrphanStallMonitor(ManagerComponent):
         )
 
     def _idle_since_activity(self, info: SubagentInfo, now: float, mono_now: float | None) -> float:
-        """Seconds since *info*'s last activity: on the monotonic clock when the
-        run carries its monotonic start stamp and *mono_now* is given."""
-        if mono_now is not None and info._exec_started_mono is not None:
-            return mono_now - info._last_activity_mono
-        return now - info.last_activity
+        """Seconds since *info*'s last activity, as :func:`idle_since_activity`."""
+        from kiro_crew.subagent import idle_since_activity
+
+        return idle_since_activity(info, now, mono_now)
 
     def _startup_elapsed(self, info: SubagentInfo, now: float, mono_now: float) -> float:
         """Seconds since *info* began executing, on the clock its watchdogs read."""
@@ -1845,7 +1844,9 @@ class OrphanStallMonitor(ManagerComponent):
         if self._waits_on_moving_children(agent_id, info):
             info._stall_suspect_at = 0.0
             return
-        idle = now - info.last_activity
+        # Monotonic when the run carries its stamps, like every other reaper age:
+        # a host sleep moves the wall clock, not the silence of a run.
+        idle = self._idle_since_activity(info, now, time.monotonic())
         if not info.stalled and idle > self._manager._stall_idle_secs:
             verdict, evidence = await self._manager._stall_verdict(info)
             # The wait contract bounds itself at seconds + slack and cannot land

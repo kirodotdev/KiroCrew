@@ -65,7 +65,7 @@ allow/deny rules, application permissions and owner-only aggregate controls rema
 independent. Cancellation resolves a canonical task ID once and operates on that
 same task. Member scope itself is not a confidentiality permission.
 
-The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 4 focused helper modules under `src/kiro_crew/`:
+The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 6 focused helper modules under `src/kiro_crew/`:
 
 ```
 taskrunner.py        (orchestrator: the TaskRunner class)
@@ -73,6 +73,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_models.py   (data models + constants)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
+├── task_review_verdict.py (how a self-review reply's verdict is read)
 ├── task_test_program.py (how the test command's program is found)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
 ```
@@ -84,6 +85,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_models.py` | `TaskStatus`, `Task`, `WorkingMemory`, `Project`, constants | Shared data types and configuration constants |
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_review_verdict.py` | `read_review_verdict()` | Reads the verdict of a self-review reply (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()`, `windows_batch_argv()` | The test command's pre-spawn check (the work directory; on POSIX also the program) and its Windows batch-file lookup (see Test verification) |
 | `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
@@ -102,8 +104,9 @@ write and read. A bound member's `__qualname__` and `__module__` name its owner
 (nothing reads them); a class an owner defines (`WorkflowInitializing`,
 `WorkflowRunPublisher`, `_MonotonicAge`) keeps `kiro_crew.taskrunner` as its
 `__module__`, so error chains and tracebacks name the path callers import it from.
-Owners log under the `kiro_crew.taskrunner` logger, never import `taskrunner.py` at
-run time, and import only owners listed before them in `_OWNERS`. `taskrunner.py`
+Owners log under the `kiro_crew.taskrunner` logger, which they all import from
+`taskrunner_log.py` beside the facade, never import `taskrunner.py` at run time, and
+import only owners listed before them in `_OWNERS`. `taskrunner.py`
 keeps every project import it had and every name the tests patch through it (stdlib
 imports that only moved code uses live in its owners) and serves the module-level
 names it defined from their owners; a write through it reaches every owner binding the
@@ -442,7 +445,7 @@ class Task:
     result: str = ""  # updated during streaming (partial results visible)
     verification: str = ""  # VerificationStatus value; "" until a verdict exists (see Test verification)
     resume_hint: str = ""  # "resume, do not restart" after a death that may have run the prompt
-    superseded: bool = False  # a revised plan replaced it; execute_plan never resets it
+    superseded: bool = False  # a revised plan replaced it; execute_plan and retry_from_task never reset it
     requires_approval: bool = False
     force_approval: bool = False  # blocks even in YOLO mode
     status_file: str = ""  # where the step reports its own outcome (see Declared step status)
@@ -505,7 +508,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_tasks` cleaned in `finally` block (no leaks)
 - `start_background()` and `execute_plan()` enforce `_MAX_CONCURRENT_TASKS` before changing run state, so rejected admission cannot leave a partially started run. With a task admission attached (below) the guard is skipped: the lane meters the steps, so an over-limit run queues instead of being refused.
 - Replanned steps also reset sessions after execution (no leaks in `_try_replan`)
-- Installing a revised plan marks every failed step (a parallel group can fail more than the one handed to `_try_replan`) and the original plan's steps that never started `superseded` (the latter also `PENDING` → `SKIPPED`); `execute_plan` never resets a superseded step, so a later resume runs only the revised plan. The failed step keeps `FAILED` and its error; `superseded` is persisted in `runs.json`
+- Installing a revised plan marks every failed step (a parallel group can fail more than the one handed to `_try_replan`) and the original plan's steps that never started `superseded` (the latter also `PENDING` → `SKIPPED`); `execute_plan` never resets a superseded step, so a later resume runs only the revised plan. The failed step keeps `FAILED` and its error, and the review chat (`to-chat`) still lists it but reads the run's outcome only from the steps that were not superseded; `superseded` is persisted in `runs.json`
 
 ## Durable task queue (`taskq.adapters.runner`)
 
@@ -669,7 +672,12 @@ from the moment they serve) and again at the store-ready boundary, and the
 store getter is live — an attach that armed a sweep with no store would adopt
 on the loop pass after the store landed, concurrently with the sweep the second
 attach arms, and two sweeps over one set of rows can settle a row the other has
-already handed back to its run:
+already handed back to its run. The store-ready attach does not wait for workflow
+recovery, so a sweep that reaches its resumes while attachment is still deferred
+holds them until the service attaches (`await_workflow_attachment`) instead of
+having `execute_plan` refuse them as `workflow_initializing`; after a failed
+initialization, or a deferral made once the gateway is stopping, each resume is
+refused and logged, and the run stays `paused`:
 
 | Row | Verdict |
 |---|---|
@@ -712,6 +720,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 - User can resume manually from dashboard
 - Persisted via `runs.json` — status survives restart
 - With a task admission attached, a git-coordinated run is resumed automatically from its checkpoint by the adoption sweep (§ Durable task queue); one without a worktree stays paused for the user
+- A step that fails once the stop began, in a run still `running`, sends no `Error: Task N/M failed` notice and extracts no failure lesson: the restart runs it again. A step of a run the operator was pausing or cancelling, and a step that fails with no stop, still notify and learn
 
 ### Force Approval Gates
 
@@ -814,7 +823,9 @@ on the calling thread. Three rules keep this predictable:
   An embedder or test that passes an explicit `max_parallel_steps=2` or
   `workspace_dir=...` is therefore not overridden by a `config.json` that never
   mentioned them, and writing a field back to its construction-time value
-  restores the constructor's target exactly.
+  restores the constructor's target exactly. Clearing `workspace_dir` returns to the
+  per-run folders under the base `work_dir` the runner was handed, as a restart with
+  the field cleared does, even when the runner was built with a workspace.
 - **A rejected `workspace_dir` keeps the current target.** The validator's
   `ValueError` (sensitive / credential path, already SEL-audited) is logged at
   WARNING and the previous work dir stays in force.
@@ -1004,9 +1015,11 @@ error `The step reported failure in <file>: <reason>`, quoting a `reason`,
 `error` or `message` string from the file, redacted and bounded. A file that is
 missing, unreadable, outside the work directory once symlinks resolve, larger
 than `STATUS_FILE_MAX_BYTES`, not valid JSON or not a JSON object fails it the
-same way, because the step said it would write it. The gateway reads it, not the
-step, so the read goes through `hooks.safe_read_file_bytes_nolink` held to the work
-directory: a sensitive path (`~/.aws/credentials` in a work directory that is the
+same way, because the step said it would write it. The bytes go to `json.loads`
+whole, so UTF-8, UTF-16 or UTF-32, with or without a byte-order mark, is read as
+written. The gateway reads it, not the step, so the read goes through
+`hooks.safe_read_file_bytes_nolink` held to the work directory: a sensitive
+path (`~/.aws/credentials` in a work directory that is the
 home directory), a hardlinked inode, or a FIFO or other non-regular file is refused
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
@@ -1126,7 +1139,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
 | Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
-| Task completed | Task completed | Steps passed/failed, elapsed, tokens, work dir, full step list |
+| Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
@@ -1211,12 +1224,14 @@ A task rooted in an existing git repository runs on an isolated branch via
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
 - **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
+- **Branch and worktree name**: `git_coord._safe_task_name` keeps a task id that is already a valid ref and path component; any other id is rewritten to `[A-Za-z0-9._-]`, cut and given an 8-character hash of the id. The cut is 200 characters. On Windows the cut is 32, and a valid id past 41 characters is rewritten too, so every name stays within 41: Git for Windows refuses a `$GIT_DIR` past 220 characters even with `core.longpaths`, and a worktree's is `<repo>/.git/worktrees/<name>`, which leaves about 160 characters for the repo path.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry.
 - **State summary**: `git log --oneline` + `git diff --stat` is injected when git coordination is active.
 - **Review diff**: the step's diff (`git_coord.get_step_diff`, capped at 8000 characters) feeds the independent review session; only a non-git run or a step whose commit failed uses the generic review prompt.
 - **Finalize**: an owned worktree is cleaned up when the run exits, except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume.
+- **Review chat**: once the worktree is gone (`git_coord.workspace_is_valid` fails), the review `POST /api/taskrunner/{task_id}/to-chat` opens names the repository and the run's branch instead, says the branch is not checked out there, and tells the agent to work in a separate worktree of it and remove that worktree when done, so a retry can add the run's own again. A worktree still in place (a retried run keeps it) is named as before.
 - **Resume recovery**: a retry — and a restart of a run that already had a
   worktree — validates the saved worktree's path, repository,
   and branch before dispatching more steps. A lost worktree is recreated from
@@ -1302,11 +1317,15 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 2. **Git context** (git runs) — `git_coord.get_state_summary()` (log + diff stat)
 3. **Working memory** (whenever non-empty, git or not) — `run.memory.summary()`
 4. **Full Execution Plan (follow strictly)** — every task by group, passed ones
-   marked done and the current one marked, with dependencies and a short description
+   marked done and the current one marked, with dependencies and a short description;
+   a step a revised plan replaced (`superseded`) is left out
 5. **Original Context** (`run.original_input`) or else **Original Spec**
    (`run.spec_content`), first 2000 characters
 6. **Current Task (N/M)** — title and description
 7. **Previous Attempt Failed** (attempt > 1 with an error) — the previous error
+   (a process death or a dependency wait re-runs the same attempt, so the re-run
+   keeps the error that attempt started with; a death adds its own line, quoting
+   only the re-run attempt's own partial output)
 8. **Resume (do not restart)** (whenever `resume_hint` is set, at any attempt) —
    the instruction to inspect current repository and session state first
 9. **Instructions** — the closing rules, git or non-git variant
@@ -1330,10 +1349,11 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds
 - Reads the step's actual diff (`git_coord.get_step_diff`, first 8000 characters), not the LLM's self-report
+- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); a reply with neither, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
 - **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success
+- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval

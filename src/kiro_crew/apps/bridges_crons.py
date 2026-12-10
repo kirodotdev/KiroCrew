@@ -34,6 +34,7 @@ from kiro_crew.cron import (
     lookup_cron_folder_id,
 )
 from kiro_crew.cron_script import resolve_script_path
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
@@ -1109,6 +1110,7 @@ async def retire_app_crons_for_reload(app_name: str, cron_service: Any) -> int:
             error=str(exc),
         )
         raise
+    await end_removed_runs(cron_service, removed)
     sel().log_api_access(
         caller="app_bridge",
         operation="app_crons_reload_retire",
@@ -1126,6 +1128,7 @@ async def disarm_app_crons_for_execution(
     if cron_service is None:
         return 0
     removed = await cron_service.remove_jobs_by_owner(f"app:{app_name}")
+    await end_removed_runs(cron_service, removed)
     try:
         sel().log_api_access(
             caller="app_bridge",

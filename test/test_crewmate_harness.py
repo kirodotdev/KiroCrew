@@ -430,6 +430,7 @@ class TestEveryCallerPassesThePin:
         root = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         missing: list[str] = []
         unchecked: list[str] = []
+        no_required_pick: list[str] = []
         calls = 0
         for path in root.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
@@ -445,6 +446,15 @@ class TestEveryCallerPassesThePin:
                     continue
                 calls += 1
                 crew = [kw.value for kw in node.keywords if kw.arg == "crew_backend"]
+                # The second pre-gate value (H3): every caller names it, ``None`` or
+                # the provider factory's own ``required_pick`` parameter, never a
+                # pick built at the call.
+                required = [kw.value for kw in node.keywords if kw.arg == "required_pick"]
+                if not required or not (
+                    (isinstance(required[0], ast.Constant) and required[0].value is None)
+                    or (isinstance(required[0], ast.Name) and required[0].id == "required_pick")
+                ):
+                    no_required_pick.append(f"{path.relative_to(root)}:{node.lineno}")
                 if not crew:
                     missing.append(f"{path.relative_to(root)}:{node.lineno}")
                 elif not _is_pre_gate_checked(crew[0]):
@@ -475,6 +485,7 @@ class TestEveryCallerPassesThePin:
                     ), where
         assert calls >= 9, "the scan found too few callers to be looking at the source"
         assert missing == []
+        assert no_required_pick == []
         # H17: the pin reaches the gate only as the pre-gate check's own result,
         # evaluated in the call's arguments, so an unstartable pin has already
         # refused and nothing stale or unchecked can arrive.
@@ -733,6 +744,32 @@ class TestAHarnessChangeReloadsTheLiveChat:
         assert notice["meta"]["kind"] == "session_reload"
         assert "new agent harness" in notice["content"]
         assert outcome["meta"]["kind"] == "session_reload"
+
+    @pytest.mark.asyncio
+    async def test_a_reload_with_a_changed_effort_queues_no_second_restart(self, chat):
+        from kiro_crew.config.live import ConfigChange, diff_config_docs, watch_document
+        from kiro_crew.dashboard.bot_chat_follow import follow_config_change
+
+        before = KiroCrewConfig.load()
+
+        async def refresh(*_args, **_kwargs):
+            # The config watcher's follow sees the write while the reload still runs.
+            new = KiroCrewConfig.load()
+            changed = diff_config_docs(watch_document(before), watch_document(new))
+            follow_config_change(chat.state, ConfigChange(old=before, new=new, changed=changed))
+
+        chat.state.sessions.refresh_defaults.side_effect = refresh
+        status, data = await self._put(
+            chat.app, {"acp_backend": "claude", "model": "", "reasoning_effort": "low"}
+        )
+        follows = [t for t in chat.state._background_tasks if t.get_name() == "bot-chat-follow"]
+        await asyncio.wait_for(asyncio.gather(*follows), timeout=30)
+
+        assert status == 200, data
+        assert KiroCrewConfig.load().agents["atlas"].reasoning_effort == "low"
+        chat.eager.assert_called_once()
+        # The respawn already starts on the saved level: neither follow restarts it.
+        assert not chat.slot._pending_reset_history_key
 
     @pytest.mark.asyncio
     async def test_an_unchanged_harness_reloads_nothing(self, chat):

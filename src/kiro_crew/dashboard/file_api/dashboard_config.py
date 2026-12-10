@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         link_pattern_url_ok,
         logger,
         read_bounded_json,
+        ring_for_refused_save,
         validate_session_folder_root,
     )
 
@@ -689,6 +690,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # dashboard.<field> keys this request validated are written, leaving every
         # other config section on disk untouched. GET stays lock-free.
         from kiro_crew.config.loader import (  # noqa: F811
+            ConfigReadError,
             PendingEditBlocksSave,
             update_config_locked,
         )
@@ -760,11 +762,26 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 error="file_pending_review",
             )
             raise
+        except ConfigReadError:
+            # config.json does not parse: update_config_locked's fail-closed read
+            # refused it and left the bytes alone. Its own code lets the page say
+            # so and point at the bell note that names the line, instead of the
+            # generic failure below.
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_unreadable",
+            )
+            logger.warning("dashboard config write refused: config.json is unreadable")
+            await ring_for_refused_save(request.app.get("state"))
+            return web.json_response(
+                {"error": "failed to read config file", "code": "config_unreadable"},
+                status=500,
+            )
         except Exception:
-            # Any other failure to land the write -- e.g. a corrupt on-disk config
-            # makes update_config_locked's fail-closed read raise ConfigReadError
-            # (not an OSError, so nothing else catches it) -- must still leave a
-            # tamper-evident SEL entry rather than escaping as an unlogged 500.
+            # Any other failure to land the write must still leave a tamper-evident
+            # SEL entry rather than escaping as an unlogged 500.
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
             )

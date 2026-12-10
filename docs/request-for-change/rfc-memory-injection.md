@@ -74,7 +74,7 @@ six shared primitives:
 Every change in this RFC is one primitive applied at one stage. Default and
 private stores run the same functions.
 
-**Rollout.** Eight flagged stages (R0a, R0b, R1 to R6), each default off and shadow
+**Rollout.** Nine flagged stages (R0a, R0b, R0c, R1 to R6), each default off and shadow
 first, after a flagless receipt stage (R0). Only R1 is signed so far. R0a
 records which session wrote each default-store lesson and keeps lessons from
 spans no person spoke in out of the rule tier; on the measured stores 63%
@@ -466,7 +466,7 @@ signals, per row the new policy would drop:
 
 | Miss signal | Meaning |
 |---|---|
-| a later `memory_recall` in the same session returns the dropped row | the row was needed |
+| a later `memory_recall` in the same session returns the dropped row among the first 2 of its block (lessons and facts ranked apart; rank is a proxy for use) | the row was needed |
 | a rule is re-taught at cosine > 0.85 to a dropped row | the user had to repeat it |
 | an L1 rule is absent from a block it was in before | a hard regression |
 
@@ -600,6 +600,37 @@ proposal, behind its own flag, default `off`. Its rules:
   logs, no mode changes the prompt; a mixed span keeps every item; a
   messaging-channel session is not gated. An agent's own memory-tool write of a
   `pref.*` key and the external provider path are not covered.
+
+R0c closes the gap R0b's shadow found: kind routing reads `project.*` only, so a
+work status the model files under `pref.*` or `user.*` is written as a fact
+about the person. It is behind its own flag, default `off`. Its rules:
+
+| # | Stage | Flag (default `off`) | Shadow signal | Pass metric | Rollback |
+|---|---|---|---|---|---|
+| R0c | Admit: preference kind routing | `memory.pref_kind_routing` | per day and kind (`pref`, `user`): items labelled, items labelled `state`; shadow also keeps the `state` keys and a control sample of kept keys | miss rate of `state` keys (a later recall names one) <= control | flag off; nothing stored is rewritten |
+
+- **Why.** From 2026-11-24 consolidation writes work progress as `pref.*`
+  (38 to 662 rows a day, while `project.*` fell to about zero), so it skips
+  kind routing. All 12 misses of R0b's shadow were such rows, not the person's
+  preferences.
+- **Scope.** The `pref.*` / `user.*` creates and updates of the delete-fenced
+  answer, first `_MAX_SEMANTIC_PER_CONSOLIDATION` only. Deletes, user-stated
+  writes (they never pass through consolidation) and `preferences_update` are
+  not routed.
+- **Label.** Kind routing's own label call and `state` rules; only its closing
+  "pref.* and user.* items are always facts" line is replaced by one that keeps
+  a stated preference or personal detail a fact. No second classifier.
+- **Modes.** `off` reads nothing. `shadow` keeps `off`'s prompt and writes and
+  labels in one call after the writes. `enforce` adds one prompt line
+  (`pref.*` and `user.*` hold only the owner's own preferences and identity;
+  work progress goes under `project.*`), labels before the writes beside kind
+  routing's call, and drops a `state` item, audited as `work_state`.
+- **Measured.** On a copy of the default store, the label call over the
+  2,435 `pref.*` / `user.*` keys consolidation created or updated in the 14 UTC
+  days to 2026-12-09 said `state` for 1,894 (78%), `fact` for 442 and `event`
+  for 99. It said `state` for 8 or 9 of R0b's 12 missed keys; the other 3 are
+  lasting design notes filed under `pref.*`, which only the `enforce` prompt line
+  can move to `project.*`.
 
 R3 ships behind its flag, default `off`, before its sign-off: its job is to
 produce the counts that sign-off waits for. Its rules:

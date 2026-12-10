@@ -45,9 +45,14 @@ MODE_ENFORCE: Final = "enforce"
 def configured_mode() -> str:
     """``memory.relevance_rule`` from the live config; the default when unreadable."""
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        raw = getattr(KiroCrewConfig.load().memory, "relevance_rule", None)
+        raw = load_memo.memoized(
+            "memory.relevance_rule",
+            KiroCrewConfig.load,
+            lambda c: getattr(c.memory, "relevance_rule", None),
+        )
     except Exception:
         logger.debug("Could not read memory.relevance_rule; using the default", exc_info=True)
         raw = None

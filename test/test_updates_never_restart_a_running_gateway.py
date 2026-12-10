@@ -1,11 +1,12 @@
-"""No unattended path updates or restarts a running gateway.
+"""The update check never applies an update in place or restarts a running gateway.
 
-The maintainer's ruling (the decision entry "updates never restart a running gateway"):
-auto update does not update while the gateway runs. It may build the new version
-beside the running install (the managed venv), which is then "update ready,
-restart to use it"; a git checkout and a policy update command replace the
-running tree in place, so they only notify. A mandatory floor keeps its notice
-and forces nothing.
+The check (the decision entry "updates never restart a running gateway", kept in
+part) may build the new version beside the running install (the managed venv),
+which is then "update ready, restart to use it"; a git checkout and a policy
+update command replace the running tree in place, so they only notify. A
+mandatory floor forces nothing. The one unattended restart, the overnight update
+(its own decision entry), runs after a night's check, never from the check itself,
+and is pinned in ``test_update_overnight.py``.
 
 Each guard here is red against the code that restarted or applied unattended.
 """
@@ -56,7 +57,7 @@ _MANAGED_UPDATE = {
 
 
 def _cfg(*, auto_update: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(auto_update=auto_update, dashboard=SimpleNamespace(update_nudge={}))
+    return SimpleNamespace(overnight_update=auto_update, dashboard=SimpleNamespace(update_nudge={}))
 
 
 def _orchestrator():

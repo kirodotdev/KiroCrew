@@ -113,3 +113,61 @@ def test_channel_slot_transcript_name_unchanged():
     """A channel-born slot name is still returned as its own transcript stem."""
     slot_name = "slack_1785370133.085469"
     assert slot_transcript_key(slot_name) == slot_name
+
+
+def test_per_run_tab_resolves_to_its_runs_transcript(tmp_path):
+    """A "new chat per run" tab ``cron-<id>-<run>`` reads ``cron_<id>_<run>.jsonl``.
+
+    ``cron_tab_name`` mints that name for the session ``cron:<id>:<run>``; the
+    lookup is its inverse, so restore reads the file the run wrote instead of the
+    never-written ``dashboard_cron-<id>-<run>.jsonl``.
+    """
+    from kiro_crew.session_surface import cron_tab_name
+
+    conv_log = ConversationLog(base_dir=tmp_path)
+    write_key = "cron:6a1db664:0f1e2d3c"
+    slot_name = cron_tab_name(write_key)
+    assert slot_name == "cron-6a1db664-0f1e2d3c"
+    conv_log.update_metadata(write_key, {"title": "Cron: nightly digest"})
+
+    resolved = slot_transcript_key(slot_name)
+
+    assert resolved == write_key
+    assert conv_log.session_mtime(resolved) is not None
+    assert not (tmp_path / f"dashboard_{slot_name}.jsonl").exists()
+
+
+def test_a_tab_named_like_a_run_without_a_minted_job_id_keeps_its_own_file():
+    """Only a minted job id before the run diverts the name, as for a job's tab."""
+    assert slot_transcript_key("cron-foo-bar") == "dashboard:cron-foo-bar"
+    assert slot_transcript_key("cron-1A2B3C4D-run") == "dashboard:cron-1A2B3C4D-run"
+    assert slot_transcript_key("cron-1a2b3c4d-") == "dashboard:cron-1a2b3c4d-"
+
+
+def test_an_open_per_run_tab_is_open_again_after_a_restart(tmp_path, monkeypatch):
+    """The restart restore rebuilds the run's tab, linked to the run's own session."""
+    import json
+    import time
+
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.chat_persistence import restore_open_slots
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    run_key = "cron:6a1db664:0f1e2d3c"
+    slot_name = "cron-6a1db664-0f1e2d3c"
+    state = _make_state(tmp_path / "sessions")
+    log = state.conversation_log
+    log.append(run_key, "user", "check the build")
+    log.append(run_key, "assistant", "the build is green")
+    log.update_metadata(run_key, {"tab_id": "aaaabbbbcccc", "linked_session_key": run_key})
+    (tmp_path / "open_slots.json").write_text(
+        json.dumps({"keys": [slot_name], "ts": time.time()}), encoding="utf-8"
+    )
+
+    after_restart = _make_state(tmp_path / "sessions")
+
+    assert restore_open_slots(after_restart) == 1
+    slot = after_restart._slots[slot_name]
+    assert slot.linked_session_key == run_key
+    assert [m.get("content") for m in slot.messages][-1] == "the build is green"

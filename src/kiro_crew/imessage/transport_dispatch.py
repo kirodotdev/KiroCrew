@@ -25,6 +25,7 @@ Dependency direction is ``imessage -> messaging`` (allowed).
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
@@ -134,6 +135,9 @@ class IMessageDispatcher:
         self.transport: "IMessageTransport | None" = None
         self._default_agent = LiveDefaultAgent()
         self._conv = ConversationState(seed_fn=self._seed_gen, bucket_fn=self._resolve_agent)
+        # Session keys whose /compact prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
         # Held on self: the watcher holds the owner WEAKLY, so a subscription
         # dropped here would be collected and the applier would silently stop
         # firing.
@@ -332,6 +336,7 @@ class IMessageDispatcher:
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
         )
+        self._conv.record_turn_end(handle, time.time())
 
     async def _handle_busy(self, inbound: Any, session_key: str) -> None:
         """Mid-turn message: fold into the running turn via steer.
@@ -353,8 +358,13 @@ class IMessageDispatcher:
         steer = getattr(provider, "steer", None)
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A compaction (this dispatcher's /compact or hard-threshold compaction, or
+        # Crew's automatic one) runs a prompt that answers nothing, so a message
+        # steered into it is never answered: it gets the resend reply instead.
         steered = bool(
             live
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(inbound.text)
@@ -423,7 +433,10 @@ class IMessageDispatcher:
                         ack = _STOPPING
                         arm_cancelled_turn(self.sessions, session_key, outcome)
                     elif outcome == "no_turn":
-                        ack = _NOTHING_RUNNING
+                        # No provider turn. A session still held is most often a turn
+                        # still building its prompt, which the Stop recorded above
+                        # ends unprompted; a released one finished in between.
+                        ack = _STOPPING if self.sessions.is_busy(session_key) else _NOTHING_RUNNING
                     else:
                         logger.warning(
                             "imessage /stop: cancel returned %r for %s", outcome, session_key
@@ -514,6 +527,7 @@ class IMessageDispatcher:
                 return
         if pct >= hard:
             self._conv.clear_awaiting(handle)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -530,6 +544,8 @@ class IMessageDispatcher:
                     logger.warning("imessage hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("imessage hard-threshold compaction failed", exc_info=True)
+            finally:
+                self._compacting.discard(session_key)
         elif pct >= soft and not self._conv.is_awaiting(handle):
             self._conv.set_awaiting(handle)
             await self._notify(
@@ -558,6 +574,7 @@ class IMessageDispatcher:
             else:
                 await self._notify(handle, "ℹ️ There's no conversation to compact yet.")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -588,4 +605,5 @@ class IMessageDispatcher:
             logger.exception("imessage /compact failed for %s", session_key)
             await self._notify(handle, "⚠️ Compaction failed — please try again.")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)

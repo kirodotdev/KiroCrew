@@ -164,9 +164,6 @@
       "mockApi.tailnetMobileQr",
       "mockApi.tailnetMobileUnpublish"
     ],
-    "src/components/UpdateModal.cov80.test.tsx": [
-      "relaunch"
-    ],
     "src/components/WelcomeView.cov80.test.tsx": [
       "branding",
       "suggestions"
@@ -492,9 +489,6 @@
       "api.defaultMcpSetAdd",
       "api.defaultMcpSetRemove"
     ],
-    "src/pages/settings/MobileLoginCard.test.tsx": [
-      "api.mobileLoginLink"
-    ],
     "src/pages/settings/RemoteCrewPanelResources.test.tsx": [
       "mocks.kirocrewConfig",
       "mocks.patchConfig"
@@ -613,9 +607,6 @@
     "src/test/App.appsMountRead.test.tsx": [
       "api.listApps"
     ],
-    "src/test/App.changelogModalApply.test.tsx": [
-      "armUpdate"
-    ],
     "src/test/App.discoverUpdatesBadge.test.tsx": [
       "api.listRegistry"
     ],
@@ -675,9 +666,6 @@
     "src/test/AppIconLocalFallback.test.tsx": [
       "getApp",
       "listRegistry"
-    ],
-    "src/test/AppRootCoverage.test.tsx": [
-      "api.applyUpdate"
     ],
     "src/test/AppSdkBrowserView.test.tsx": [
       "writes.chat",
@@ -1505,21 +1493,6 @@
       "api.memoryEditPreview",
       "api.memoryGraphOverview"
     ],
-    "src/test/MemoryGraphTab.loading.test.tsx": [
-      "api.memoryGraphOverview"
-    ],
-    "src/test/MemoryGraphTab.revision.test.tsx": [
-      "api.memoryGraphNodes",
-      "api.memoryGraphSearch"
-    ],
-    "src/test/MemoryGraphTab.test.tsx": [
-      "api.memoryEditApply",
-      "api.memoryEditPreview",
-      "api.memoryGraphNodes",
-      "api.memoryGraphOverview",
-      "api.memoryGraphSearch",
-      "api.memoryGraphSelect"
-    ],
     "src/test/MemoryPageShell.test.tsx": [
       "api.createLesson",
       "api.vectorSemanticWrite"
@@ -1682,8 +1655,7 @@
       "api.restartGateway"
     ],
     "src/test/RemoteCrewPanel.layout.test.tsx": [
-      "api.cloudLaunchSignin",
-      "api.relayViewerCrews"
+      "api.cloudLaunchSignin"
     ],
     "src/test/RemoteCrewPanel.offline.test.tsx": [
       "api.connectInstance",
@@ -2071,9 +2043,6 @@
     "src/test/canvasNavigation.test.tsx": [
       "api.artifact",
       "api.createChatSlot",
-      "api.updateArtifact"
-    ],
-    "src/test/canvasReadonlyChange.test.tsx": [
       "api.updateArtifact"
     ],
     "src/test/chatHeaderStopDot.test.tsx": [

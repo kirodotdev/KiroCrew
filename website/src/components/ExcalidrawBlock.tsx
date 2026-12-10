@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ErrorNotice from './ErrorNotice'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Inline Excalidraw diagram.
@@ -41,6 +42,7 @@ function loadRenderer(): Promise<Renderer> {
 export function __resetRendererCache(): void {
   rendererLoad = null
 }
+registerModuleStateReset(__resetRendererCache)
 
 export const ExcalidrawBlock = memo(function ExcalidrawBlock({
   code,

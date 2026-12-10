@@ -276,7 +276,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
     async def _drain(_stream, *, label: str):
         rec.stderr_label = label
 
-    def _finish(_process, _pid, *, label: str) -> bool:
+    def _finish(_process, _pid, *, label: str, before_resume: Any = None) -> bool:
         rec.spawn_label = label
         return True
 
