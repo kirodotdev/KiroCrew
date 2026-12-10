@@ -1069,7 +1069,9 @@ def _freeze_declared(
     write to the agent-writable ``app.json`` is held back like any other widening.
     An explicit-only family takes nothing even then: no owner saw it in a prompt
     before approved sets existed, so it waits for the owner's approval.
-    Built-ins never get here: they store their shipped set at every start.
+    A built-in gets here only when its start reads a legacy set, to carry the owner's
+    unattended approval (``manager.builtin_approved_grants``); that start then stores
+    its shipped set over the result.
 
     Nothing is stored inside a sandbox, during an update's tree swap, without a
     readable manifest, or when the stored set changed since *text* was read; each
