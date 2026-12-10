@@ -7504,6 +7504,7 @@
       "step_ui_show_open": "Pulsa el botón resaltado para mostrar “{{target}}”.",
       "step_caution": "Es una acción destructiva: lo que borra o quita desaparece para siempre. La guía solo lo señala; no pasa nada a menos que lo pulses.",
       "step_ui_show_here": "“{{label}}” está resaltado. Púlsalo cuando quieras, o pulsa Listo para cerrar la guía.",
+      "step_ui_show_here_in": "“{{label}}” de {{container}} está resaltado. Púlsalo cuando quieras, o pulsa Listo para cerrar la guía.",
       "refused_unknown_action": "Tu asistente propuso un paso que esta versión de {{productName}} no puede guiar.",
       "refused_invalid_params": "A esta guía le faltan datos que necesita, así que no puede empezar.",
       "refused_unknown_setting": "Esta guía apunta a un ajuste que no existe aquí.",
