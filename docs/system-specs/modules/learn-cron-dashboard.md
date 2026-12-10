@@ -7856,7 +7856,10 @@ the shared, asynchronously
 refreshed GitLab-host snapshot before target normalization; they never read config
 files on the gateway event loop. Azure status/policy labels and Bitbucket build-status
 labels become stable opaque identities before canonicalization, so provider display
-text cannot enter a structured wake. A GitHub check label that normalizes to no display
+text cannot enter a structured wake. An Azure status is identified by its context
+(genre and name), the key its history folds on, not by the `id` of one post, so a
+re-posted status keeps one identity; a status with no context name keeps its `id`,
+else its position. A GitHub check label that normalizes to no display
 text retains its provider-derived state under one stable opaque identity instead of
 failing the entire probe. A legacy terminal observation that predates
 `checks_complete` projects as complete, while a present malformed value fails closed.

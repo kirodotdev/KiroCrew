@@ -247,9 +247,8 @@ def _facts(
     # while keeping the one it replaced.
     latest_statuses = _latest_statuses(statuses)
     for index, item in latest_statuses[:_MAX_EVIDENCE_ITEMS]:
-        context = item.get("context")
-        context_name = _object(context).get("name") if context else None
-        raw_identity = item.get("id") or context_name or index
+        # The context names the check; each post of it gets a new ``id``.
+        raw_identity = _status_context_key(item) or item.get("id") or index
         identity = opaque_provider_check_identity("status", raw_identity)
         checks.append(PullRequestCheck(identity, _status_state(item.get("state"))))
     for index, raw in enumerate(policies[:_MAX_EVIDENCE_ITEMS]):
@@ -348,6 +347,22 @@ def _comment_body_digest(threads: list[object], threads_complete: bool) -> str:
     return comment_body_digest(fingerprints)
 
 
+def _status_context_key(item: Mapping[str, Any]) -> tuple[str, str | None, str] | None:
+    """The check a status posts to: its context's genre and name, or None.
+
+    The fold and a named status's check identity both key on this tuple. It is
+    hashed as ``str()``, which quotes each part, so a ``/`` inside a part or a
+    missing genre cannot make two contexts read as one.
+    """
+    context = item.get("context")
+    context = context if isinstance(context, Mapping) else {}
+    name = context.get("name")
+    if not name:
+        return None
+    genre = context.get("genre")
+    return ("context", None if genre is None else str(genre), str(name))
+
+
 def _latest_statuses(statuses: list[object]) -> list[tuple[int, Mapping[str, Any]]]:
     """The newest status per context, in first-seen order.
 
@@ -367,12 +382,7 @@ def _latest_statuses(statuses: list[object]) -> list[tuple[int, Mapping[str, Any
     latest: dict[object, tuple[int, Mapping[str, Any]]] = {}
     for index, raw in enumerate(statuses):
         item = _object(raw)
-        context = item.get("context")
-        context = context if isinstance(context, Mapping) else {}
-        name = context.get("name")
-        key: object = (
-            ("context", str(context.get("genre")), str(name)) if name else ("index", index)
-        )
+        key: object = _status_context_key(item) or ("index", index)
         held = latest.get(key)
         if held is None:
             latest[key] = (index, item)
