@@ -710,7 +710,7 @@ def _agents_slice_available_gb() -> float:
 
     The slice carries two ceilings: ``memory.high`` (past it the kernel
     throttles-and-reclaims the whole subtree) and ``memory.max`` (past it the
-    kernel OOM-kills a scope). The lower one binds, so headroom is
+    kernel OOM-kills a process). The lower one binds, so headroom is
     ``min(high, max) - working set``, floored at zero: usage can sit ABOVE
     ``memory.high`` while the kernel reclaims, and a negative figure would
     mislead every threshold comparison downstream. The working set is

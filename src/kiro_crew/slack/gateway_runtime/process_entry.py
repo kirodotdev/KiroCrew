@@ -648,6 +648,13 @@ async def run_gateway(
                 logging.getLogger(__name__).warning(
                     "aggregate cgroup ceiling apply failed", exc_info=True
                 )
+            # Answered here so the first runtime spawn can already carry OOMPolicy=.
+            from kiro_crew.sandbox import probe_scope_oom_policy
+
+            try:
+                await asyncio.to_thread(probe_scope_oom_policy)
+            except Exception:
+                logging.getLogger(__name__).warning("scope OOMPolicy probe failed", exc_info=True)
 
         _SLICE_LIMITS_TASK = asyncio.create_task(_apply_slice_limits(), name="agents-slice-limits")
 

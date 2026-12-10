@@ -819,7 +819,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
 
     def _name_scope(argv: list[str]) -> tuple[list[str], str]:
         # Name the cgroup scope after this spawn, because the ceiling binds the
-        # whole runtime: when the kernel OOM-kills the scope, every session the
+        # whole runtime: when the kernel OOM-kills the runtime, every session the
         # runtime serves dies together, and an anonymous ``run-u<N>.scope`` in
         # that report names no runtime to resolve those sessions from. A no-op
         # where the wrap did not happen (no cgroup delegation), so it cannot turn

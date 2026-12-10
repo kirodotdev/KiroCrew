@@ -31,3 +31,25 @@ def _forget_sandbox_exec_failure():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _pin_scope_oom_policy_answer():
+    """Start and end each test with the scope ``OOMPolicy=`` probe answered "no".
+
+    The answer is process state the gateway fills once. Left unanswered (None), the
+    next ``cgroup_scope_argv`` starts a thread that runs a real ``systemd-run``; left
+    at another test's True, a later test's argv would carry a property it did not ask
+    for. A test of the probe sets the value it needs with ``monkeypatch``.
+    """
+    import kiro_crew.sandbox as sb
+
+    def pin():
+        sb._SCOPE_OOM_POLICY_OK = False
+        sb._SCOPE_OOM_POLICY_PROBED_AT = None
+
+    pin()
+    try:
+        yield
+    finally:
+        pin()
