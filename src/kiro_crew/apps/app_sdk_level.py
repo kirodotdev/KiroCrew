@@ -591,6 +591,9 @@ its own app's.
 Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
 for each turn that started, after the turn's reply is in the chat, to an app that sees
 that chat's ``chat_done``.
+Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
+the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
+is not refused with ``option_action_stale``; the backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 84
+APP_SDK_LEVEL = 85
