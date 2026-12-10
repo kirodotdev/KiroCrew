@@ -1622,8 +1622,8 @@ the idle sweep, the dashboard-card seed, the OAuth banner sweep, the session-hea
 snapshot, a close's hand-over drain and the save path read
 the tail or the window as held (`sidebar_messages`, `loaded_messages`), so none of them forces a load, and a
 pending row's save is the metadata-only merge. The tail keeps only what the summary
-reads (role, time, class, the `meta` markers the notice, inject and quiet-end
-checks read, and content bounded to
+reads (role, time, class, the `meta` markers the notice, inject, quiet-end and
+posted-note checks read, and content bounded to
 `TAIL_TEXT_BOUND` keeping its start and end), with non-user content redacted as the
 window replay redacts it, and is read with `read_messages_chained_tail`.
 Both open-tab restore drivers build tabs newest first and stop
