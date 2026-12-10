@@ -215,7 +215,7 @@ export type ParkedThinking<M> = { msg: M; anchor: ThinkingAnchor; occ?: number; 
  *  can re-seat it. With no sink it is dropped as before. Either way it
  *  leaves the rendered list, so the #5798 tail wall stays cured. */
 export function mergePreservedThinking<M extends { role: string; content: string; cls?: string; ts?: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
   coverageSource: M[] = incoming,
   windowComplete = true,
@@ -264,7 +264,7 @@ export function mergePreservedThinking<M extends { role: string; content: string
   // that is the only role a send id legitimately lives on, and honoring it
   // elsewhere would let a mislabeled row vouch for a bubble.
   const dupSendIds = new Set<string>()
-  const countDupSendIds = (list: M[]): void => {
+  const countDupSendIds = (list: readonly M[]): void => {
     const seen = new Set<string>()
     for (const m of list) {
       if (m.role !== 'user') continue
