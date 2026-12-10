@@ -20,6 +20,7 @@ Stdlib-only apart from the sibling ``link`` helper; the seeding hook is injected
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -65,8 +66,27 @@ K = TypeVar("K", bound=Hashable)
 #: whose policy admits any sender lets each new sender id add an entry, so the
 #: least recently used one is dropped past this many (about 1 MB at ~225 bytes
 #: each). A dropped peer that writes again is seeded from ``seed_fn``, as after
-#: a gateway restart.
+#: a gateway restart, and its idle/daily reset is judged from the latest
+#: activity of any dropped entry.
 CONVERSATION_STATE_MAX_ENTRIES = 4096
+
+#: Maximum retained identity text before a key uses a fixed-size digest.
+CONVERSATION_KEY_MAX_CHARS = 256
+
+
+@dataclass(frozen=True)
+class _LongKey:
+    """A digest slot cannot equal a channel's literal string or tuple key."""
+
+    digest: str
+
+
+def _slot(key: Hashable) -> Hashable:
+    parts = key if isinstance(key, tuple) else (key,)
+    size = sum(len(part) for part in parts if isinstance(part, (str, bytes)))
+    if size <= CONVERSATION_KEY_MAX_CHARS:
+        return key
+    return _LongKey(hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).hexdigest())
 
 
 @dataclass
@@ -115,35 +135,54 @@ class ConversationState(Generic[K]):
     At most :data:`CONVERSATION_STATE_MAX_ENTRIES` conversations are kept. A new
     key past that drops the least recently accessed one and its pin, passing
     over a conversation with a turn in flight or a compact answer pending while
-    any other entry can go.
+    any other entry can go. Keys with more than :data:`CONVERSATION_KEY_MAX_CHARS`
+    characters of identity text are retained as typed SHA-256 digest slots in
+    both maps; seed and bucket hooks still receive the original key.
+
+    A dropped entry's activity times go with it, so the map keeps one
+    ``_evicted_watermark``: the latest activity of any dropped entry. A new
+    entry for a key with a saved conversation takes it as its last activity, so
+    idle and daily reset still apply to a peer that was dropped. That peer's real
+    last activity is at or before the watermark (it was dropped in this process,
+    or was last active before this process dropped anything), so a reset judged
+    from the watermark fires only when one judged from the real time would; one
+    may be missed while the watermark is recent.
     """
 
     seed_fn: Optional[Callable[[K], int]] = None
     bucket_fn: Optional[Callable[[K], Hashable]] = None
-    _state: OrderedDict[K, _ConvEntry] = field(default_factory=OrderedDict)
-    _pins: dict[K, Any] = field(default_factory=dict)
+    _state: OrderedDict[Hashable, _ConvEntry] = field(default_factory=OrderedDict)
+    _pins: dict[Hashable, Any] = field(default_factory=dict)
+    _evicted_watermark: float = 0.0
 
     def pinned(self, key: K, read: Callable[[], Any]) -> Any:
         """*key*'s value for its current conversation, from *read* the first time."""
-        if key not in self._pins:
-            self._pins[key] = read()
-        return self._pins[key]
+        slot = _slot(key)
+        if slot not in self._pins:
+            self._pins[slot] = read()
+        return self._pins[slot]
 
     def repin(self, key: K, value: Any) -> None:
         """Pin *value* for *key*'s current conversation, keeping its counter."""
-        self._pins[key] = value
+        self._pins[_slot(key)] = value
 
     def _get(self, key: K) -> _ConvEntry:
         bucket = self.bucket_fn(key) if self.bucket_fn is not None else None
-        entry = self._state.get(key)
+        slot = _slot(key)
+        entry = self._state.get(slot)
         if entry is None:
             entry = _ConvEntry(bucket=bucket)
             if self.seed_fn is not None:
-                entry.gen = max(0, self.seed_fn(key))
-            self._state[key] = entry
+                raw = self.seed_fn(key)
+                entry.gen = max(0, raw)
+                # A negative seed means no saved conversation: a brand-new peer
+                # has nothing to reset, so it keeps last_active at 0.
+                if raw >= 0 and self._evicted_watermark > 0:
+                    entry.last_active = self._evicted_watermark
+            self._state[slot] = entry
             self._evict_over_cap()
             return entry
-        self._state.move_to_end(key)
+        self._state.move_to_end(slot)
         if entry.bucket != bucket:
             entry.bucket = bucket
             entry.gen = max(0, self.seed_fn(key)) if self.seed_fn is not None else 0
@@ -161,8 +200,8 @@ class ConversationState(Generic[K]):
         """
         while len(self._state) > CONVERSATION_STATE_MAX_ENTRIES:
             newest = next(reversed(self._state))
-            victim: Optional[K] = None
-            not_awaiting: Optional[K] = None
+            victim: Optional[Hashable] = None
+            not_awaiting: Optional[Hashable] = None
             for k, e in self._state.items():
                 if k == newest or e.awaiting_compact:
                     continue
@@ -173,12 +212,15 @@ class ConversationState(Generic[K]):
                     break
             if victim is None:
                 victim = not_awaiting if not_awaiting is not None else next(iter(self._state))
-            del self._state[victim]
+            dropped = self._state.pop(victim)
+            self._evicted_watermark = max(
+                self._evicted_watermark, dropped.last_active, dropped.turn_ended
+            )
             self._pins.pop(victim, None)
 
     def bump_gen(self, key: K) -> int:
         """Advance to a fresh generation (``/new``) and return the new value."""
-        self._pins.pop(key, None)
+        self._pins.pop(_slot(key), None)
         s = self._get(key)
         s.gen += 1
         s.awaiting_compact = False
@@ -196,7 +238,7 @@ class ConversationState(Generic[K]):
         s = self._get(key)
         rotate = _rotates(s, now, idle_minutes=idle_minutes, daily_reset_hour=daily_reset_hour)
         if rotate:
-            self._pins.pop(key, None)
+            self._pins.pop(_slot(key), None)
             s = self._get(key)
             s.gen += 1
             s.awaiting_compact = False
@@ -217,7 +259,7 @@ class ConversationState(Generic[K]):
         Touches an existing entry only, so it calls no seed or bucket hook and
         cannot fail a turn; a conversation ``maybe_rotate`` never saw is skipped.
         """
-        entry = self._state.get(key)
+        entry = self._state.get(_slot(key))
         if entry is not None:
             entry.turn_ended = max(entry.turn_ended, now)
 
@@ -238,7 +280,7 @@ class ConversationState(Generic[K]):
         ``bucket_fn`` the access itself already does this, and the explicit
         call re-reads the same seed.
         """
-        self._pins.pop(key, None)
+        self._pins.pop(_slot(key), None)
         s = self._get(key)
         s.gen = max(0, self.seed_fn(key)) if self.seed_fn is not None else 0
         s.awaiting_compact = False

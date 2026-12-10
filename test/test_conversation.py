@@ -7,6 +7,7 @@ disk instead of colliding with it and resuming the old session.
 
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -169,9 +170,11 @@ class TestEntryCap:
     CAP = 8
 
     @pytest.fixture(autouse=True)
-    def _small_cap(self, monkeypatch):
+    def _small_cap(self, _floor_monkeypatch):
         # raising=False so the cases fail on an assertion, not at setup, without the cap.
-        monkeypatch.setattr(conversation, "CONVERSATION_STATE_MAX_ENTRIES", self.CAP, raising=False)
+        _floor_monkeypatch.setattr(
+            conversation, "CONVERSATION_STATE_MAX_ENTRIES", self.CAP, raising=False
+        )
 
     def test_distinct_keys_past_the_cap_stay_bounded(self):
         c: ConversationState[str] = ConversationState(seed_fn=lambda k: 0)
@@ -206,6 +209,42 @@ class TestEntryCap:
         assert c.current_gen("a") == 6
         assert seeded.count("a") == 2
         assert "a" in c._state
+
+    def _evict(self, c: ConversationState[str], key: str, now: float) -> None:
+        for i in range(self.CAP):
+            c.maybe_rotate(f"u{i}", now + i)
+        assert key not in c._state
+
+    def test_evicted_peer_with_saved_session_still_idle_resets(self):
+        c: ConversationState[str] = ConversationState(seed_fn=lambda k: 3)
+        c.maybe_rotate("a", 1000.0, idle_minutes=60)
+        self._evict(c, "a", 2000.0)
+        assert c.maybe_rotate("a", 2000.0 + 3600 + self.CAP, idle_minutes=60) is True
+        assert c.current_gen("a") == 4
+
+    def test_evicted_peer_inside_the_idle_window_keeps_its_conversation(self):
+        c: ConversationState[str] = ConversationState(seed_fn=lambda k: 3)
+        c.maybe_rotate("a", 1000.0, idle_minutes=60)
+        self._evict(c, "a", 2000.0)
+        assert c.maybe_rotate("a", 2100.0, idle_minutes=60) is False
+        assert c.current_gen("a") == 3
+
+    def test_new_peer_after_evictions_does_not_rotate(self):
+        c: ConversationState[str] = ConversationState(seed_fn=lambda k: -1)
+        for i in range(self.CAP + 3):
+            c.maybe_rotate(f"u{i}", 1000.0 + i)
+        assert c._evicted_watermark > 0
+        assert c.maybe_rotate("fresh", 1_000_000.0, idle_minutes=60, daily_reset_hour=4) is False
+        assert c.current_gen("fresh") == 0
+
+    def test_evicted_peer_daily_resets_across_the_boundary(self):
+        day1 = datetime(2026, 3, 10, 10, 0).timestamp()
+        day2 = datetime(2026, 3, 11, 10, 0).timestamp()
+        c: ConversationState[str] = ConversationState(seed_fn=lambda k: 2)
+        c.maybe_rotate("a", day1 - 60, daily_reset_hour=4)
+        self._evict(c, "a", day1)
+        assert c.maybe_rotate("a", day2, daily_reset_hour=4) is True
+        assert c.current_gen("a") == 3
 
     def test_awaiting_compact_entry_is_passed_over(self):
         c: ConversationState[str] = ConversationState()
@@ -246,6 +285,100 @@ class TestEntryCap:
         assert "old" not in c._state
         assert "old" not in c._pins
         assert c._pins == {"kept": "agent-kept"}
+
+
+class TestLongKeys:
+    @pytest.mark.parametrize(
+        "key",
+        ["x" * 100_000, b"x" * 100_000, ("a" * 129, "b" * 129), "\ud800" * 100_000],
+        ids=["str", "bytes", "tuple", "surrogate"],
+    )
+    def test_retained_keys_are_bounded_and_round_trip(self, key):
+        c = ConversationState()
+        assert c.bump_gen(key) == 1
+        assert c.current_gen(key) == 1
+        assert c.pinned(key, lambda: "agent-a") == "agent-a"
+        assert c.pinned(key, lambda: "agent-b") == "agent-a"
+        slot = next(iter(c._state))
+        assert len(repr(slot)) < 256
+        assert isinstance(slot, conversation._LongKey)
+        assert len(slot.digest) == 64
+        assert list(c._pins) == [slot]
+
+    def test_distinct_long_keys_and_digest_text_are_isolated(self):
+        c = ConversationState()
+        first = "x" * 100_000
+        second = first + "y"
+        assert c.bump_gen(first) == 1
+        assert c.bump_gen(second) == 1
+        assert c.bump_gen(first) == 2
+        assert c.current_gen(second) == 1
+        c.pinned(first, lambda: "agent-a")
+        c.pinned(second, lambda: "agent-b")
+        assert len(c._state) == len(c._pins) == 2
+        slot = next(iter(c._state))
+        assert isinstance(slot, conversation._LongKey)
+        assert c.current_gen(slot.digest) == 0
+        assert c.pinned(slot.digest, lambda: "agent-c") == "agent-c"
+
+    def test_hooks_receive_original_key(self):
+        key = "x" * 100_000
+        seeds = []
+        buckets = []
+
+        def seed(original):
+            seeds.append(original)
+            return 7
+
+        def bucket(original):
+            buckets.append(original)
+            return "agent-a"
+
+        c = ConversationState(seed_fn=seed, bucket_fn=bucket)
+        assert c.bump_gen(key) == 8
+        assert seeds == [key]
+        assert buckets == [key]
+
+    @pytest.mark.parametrize("key", ["short", "x" * 256, b"x" * 256, ("a" * 128, "b" * 128), 7])
+    def test_short_keys_are_retained_unchanged(self, key):
+        c = ConversationState()
+        c.current_gen(key)
+        c.pinned(key, lambda: "agent-a")
+        assert next(iter(c._state)) is key
+        assert next(iter(c._pins)) is key
+
+    def test_long_key_lifecycle_uses_the_same_slot(self):
+        key = "x" * 100_000
+        c = ConversationState(seed_fn=lambda k: 4)
+        c.pinned(key, lambda: "agent-a")
+        assert c.bump_gen(key) == 5
+        assert not c._pins
+        c.repin(key, "agent-b")
+        assert c.pinned(key, lambda: "agent-c") == "agent-b"
+        c.set_awaiting(key)
+        assert c.is_awaiting(key)
+        c.clear_awaiting(key)
+        assert not c.is_awaiting(key)
+        c.maybe_rotate(key, 1000.0)
+        c.record_turn_end(key, 2000.0)
+        assert not c.would_rotate(key, 2001.0, idle_minutes=1)
+        assert c.maybe_rotate(key, 2061.0, idle_minutes=1)
+        assert not c._pins
+        assert c.current_gen(key) == 6
+        assert c.last_active(key) == 2061.0
+        c.repin(key, "agent-d")
+        assert c.reseed(key) == 4
+        assert not c._pins
+
+    def test_eviction_removes_the_long_key_pin(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(conversation, "CONVERSATION_STATE_MAX_ENTRIES", 1)
+        key = "x" * 100_000
+        c = ConversationState()
+        c.current_gen(key)
+        c.repin(key, "agent-a")
+        c.current_gen("other")
+        assert list(c._state) == ["other"]
+        assert not c._pins
 
 
 class _ReservationSessions:
