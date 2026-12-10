@@ -3942,6 +3942,7 @@
       "step_ui_show_open": "Press the highlighted button to show “{{target}}”.",
       "step_caution": "This is a destructive action: anything it deletes or removes is gone for good. The guide only points at it; nothing happens unless you press it.",
       "step_ui_show_here": "“{{label}}” is highlighted. Press it when you’re ready, or Done to close the guide.",
+      "step_ui_show_here_in": "“{{label}}” for {{container}} is highlighted. Press it when you’re ready, or Done to close the guide.",
       "refused_unknown_action": "Your assistant proposed a step this version of {{productName}} can’t guide.",
       "refused_invalid_params": "This guide is missing details it needs, so it can’t start.",
       "refused_unknown_setting": "This guide points to a setting that doesn’t exist here.",
