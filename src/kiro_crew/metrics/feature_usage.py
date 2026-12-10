@@ -239,6 +239,7 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "blocked-by-policy",
     "browser-auth",
     "browser-recording",
+    "code-review",
     "computer-use",
     "cron-cost-optimize",
     "crystallize",

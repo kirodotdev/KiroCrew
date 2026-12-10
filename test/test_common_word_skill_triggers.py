@@ -61,6 +61,9 @@ def _score(skill: str, text: str) -> tuple[float, bool]:
         ("best-of-n", "compare models on one task"),
         ("find-sources", "find sources on vector databases for my library"),
         ("find-sources", "find web sources about rate limiting"),
+        ("code-review", "code review the diff on this branch"),
+        ("code-review", "code review this pr for bugs"),
+        ("code-review", "review the code changes on my branch"),
     ],
 )
 def test_topic_phrases_fire(skill: str, text: str) -> None:
@@ -104,6 +107,19 @@ def test_topic_phrases_fire(skill: str, text: str) -> None:
         ("best-of-n", "Which models does the gateway offer?"),
         ("find-sources", "Find the sources of the memory leak."),
         ("find-sources", "Which library does the web server use?"),
+        ("code-review", "Review the logs and tell me what failed."),
+        ("code-review", "Wait for the pull request to merge."),
+        ("code-review", "Show me the diff of my changes."),
+        ("code-review", "Legal review of the pull request is complete."),
+        ("code-review", "The review of the diff appears in the release notes."),
+        ("code-review", "Please update the pull request review template."),
+        ("code-review", "Waiting for the pull request review to finish."),
+        ("code-review", "Archive the review and the diff from last quarter."),
+        ("code-review", "The design review covered the diff between versions."),
+        ("code-review", "Document how a pull request review is routed."),
+        ("code-review", "The weekly review cites the diff in policy."),
+        ("code-review", "A pull request review is listed on the dashboard."),
+        ("code-review", "Move the diff review checklist into docs."),
     ],
 )
 def test_ordinary_prose_does_not_fire(skill: str, text: str) -> None:
