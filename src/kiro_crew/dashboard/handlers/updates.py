@@ -198,6 +198,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import shutdown_event  # noqa: F401
     from kiro_crew import update_boot_apply  # noqa: F401
     from kiro_crew import update_next_start  # noqa: F401
+    from kiro_crew import update_overnight  # noqa: F401
     from kiro_crew import update_ownership  # noqa: F401
     from kiro_crew import update_restart_ready  # noqa: F401
     from kiro_crew.changelog import Release  # noqa: F401

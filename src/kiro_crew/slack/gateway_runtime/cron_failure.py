@@ -79,6 +79,18 @@ def _failure_alert_due(
     return streak >= job.alert_after_limit()
 
 
+def _threshold_reached_note(job: CronJob, streak: int) -> str:
+    """The bell title's note for the alert sent at ``alert_after_failures``.
+
+    The held rows before it read "failure N of M", so the one that reaches M
+    says the alert went out; on the default threshold there is nothing held.
+    """
+    limit = job.alert_after_limit()
+    if limit > 1 and streak == limit:
+        return f" (failure {streak} of {limit}, alert sent)"
+    return ""
+
+
 def _log_held_alert(job: CronJob) -> None:
     """Audit a failure that reached only the bell, like a suppressed duplicate."""
     try:
@@ -394,7 +406,7 @@ async def _alert_cron_failure(
             if self.dashboard_state:
                 self.dashboard_state.notify(
                     "cron",
-                    f"Cron: {label}",
+                    f"Cron: {label}{_threshold_reached_note(job, streak)}",
                     f"{headline}:\n{text}",
                     meta={"job_id": job.id, "failure_hash": fh},
                 )
@@ -813,7 +825,7 @@ async def _cron_single_failure(
     # exception if notification itself fails.
     try:
         if self.dashboard_state and not job.silent:
-            alert_title = f"Cron: {job.name}"
+            alert_title = f"Cron: {job.name}{_threshold_reached_note(job, streak)}"
             alert_title, _ = redact_exfiltration_urls(alert_title)
             alert_title, _ = redact_credentials(alert_title)
             # Carry the reason, as the suppressed-duplicate body above

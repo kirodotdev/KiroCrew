@@ -123,7 +123,8 @@ permission deferral).
 | `acp/client_turn_control.py` | a turn controlled from outside it: kiro, claude, goose and opencode steers, cancel, slash commands and the turn-state queries callers poll |
 | `acp/client_start.py` | the session start: the spawn (kiro-cli's own arm, and every other host's plan through the launch tail both drivers share) and the name of its systemd scope, the scope admission wait before `initialize` (`_admit_scope`, with its helpers in `acp/scope_admission.py`), the `initialize` handshake and its params, new, loaded, forked and substituted sessions, and `ensure_ready` |
 | `acp/client_turn.py` | the turn loop: sending the prompt, `_prompt_loop`, reading the prompt response, dispatching and processing frames, `send_message`, `send_message_stream`, `stream_events` and `stream_unsolicited`, the tool-interrupted marker, OpenCode's and MiMo Code's deferred shell permission and the liveness consult |
-| `acp/client_new_conversation.py` | a fresh conversation on the live process: `new_conversation` for a member of `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` (claude) closes the old session and sets a new one up as a cold start does (see claude-code-provider, *A fresh conversation on the live adapter*) |
+| `acp/client_new_conversation_base.py` | a fresh conversation on the live process for the base client: `new_conversation` for a member of `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` on `AcpClient` (kiro) opens a new session through every start step but `initialize`, then ends the old one with the harness's teardown verb (`_kiro.dev/session/terminate`) and deletes that session's kiro-cli transcript; outside the set it raises `NotImplementedError` |
+| `acp/client_new_conversation.py` | a fresh conversation on the live process: `new_conversation` for `ClaudeAcpClient` (claude) closes the old session and sets a new one up as a cold start does (see claude-code-provider, *A fresh conversation on the live adapter*) |
 | `acp/disposed_session.py` | not a member owner: the per-harness texts that mean a session's backend was disposed in a live process, and the two answers `_prompt_loop` takes from it (see *A session the harness disposed*) |
 | `acp/claude_background_calls.py` | not a member owner: on the claude backend, the `incomplete_tool_call` prompt error that names only background agents' calls, found in the session's subagent transcripts, which `_prompt_loop` ends as `end_turn` (see claude-code-provider, *A turn that ends while background agents' calls run*) |
 | `acp/plan_checklist.py` | not a member owner: on a backend in `ACP_BACKENDS_PLAN_CHECKLIST` (claude, codex), the `plan` update read as a read-only checklist (see *Claude's checklist, notices and mode changes*) |
@@ -573,9 +574,11 @@ the overlay. The append never leaves the git dir through a link: a linked
 symlink; `platform_compat.is_link_or_junction`) is refused. On POSIX, `exclude`
 is opened with `platform_compat.open_create_or_existing`, `O_NOFOLLOW`, and
 `O_APPEND`, so concurrent external appends cannot be overwritten. On Windows,
-`platform_compat.win_open_no_reparse(..., append=True)` opens `exclude` with
-append-only access and refuses a reparse point at the name, so both platforms
-append atomically. On both platforms, the lines are written only when
+`platform_compat.win_open_no_reparse(..., links_only=True, append=True)` opens
+`exclude` with append-only access and refuses a link or junction at the name (a
+reparse tag with the name-surrogate bit); a regular file that carries a non-link
+reparse tag, such as a cloud-files placeholder or a deduplicated file, is opened
+and appended to, so both platforms append atomically. On both platforms, the lines are written only when
 what was opened is a regular file with a single name, so a hardlinked `exclude`
 is left alone too. A user who links their own `exclude` on purpose therefore
 sees the overlay in `git status` instead. A repository that already tracks
@@ -4789,7 +4792,7 @@ A harness in `ACP_BACKENDS_MCP_RELAUNCH_RELOAD` reads its MCP servers once, at l
 | Apply | `providers/acp_turns._ready_confirmed_session`, after `ensure_ready` and before `confirm_member_projection` | `apply_pending_mcp_relaunch`: skipped while `_turn_lock` is held (never mid-turn) or with no live process holding a session. Otherwise the mark is consumed and `relaunch_and_reload` runs |
 | Relaunch | `relaunch_and_reload` | the disposed-session path: marks the client stalled, keeps the session id as `_resume_session_id`, and calls `ensure_ready`, which kills the process, spawns a new one with a fresh `--mcp-config` and sends `session/load`. Once the same id loads, the stub token is re-claimed for the new process (`reclaim`), as the KAS re-injection does |
 
-A replacement that opened a different session (`ensure_ready` falls back to `session/new` when a load fails) is not this conversation, so it counts as a failure. A spawn refusal that names its own remedy (an `AcpError` such as a wrong CLI version or a missing vault secret) reaches the person unchanged, and a dead process stays transient. A replacement that opened another session, or a failure that is not an `AcpError`, refuses the turn with a plain message (`RELAUNCH_FAILED_TEXT`). Either way the load stays owed (`_relaunch_owed_session`): the client is stalled with the session id as its resume id and as `_session_id` (so the shutdown sweep never saves a fallback session's id as the chat's), and every later turn is refused until a replacement serves that id, so no turn is prompted into another conversation. A chat whose saved session is gone keeps refusing, and the message tells the person to start a new chat. The relaunch keeps the chat's model (`session._model` reaches `--model` again). `relaunch_and_reload` is the shared step for any launch-time setting a live chat must take.
+A replacement that opened a different session (`ensure_ready` falls back to `session/new` when a load fails) is not this conversation, so it counts as a failure. A spawn refusal that names its own remedy (an `AcpError` such as a wrong CLI version or a missing vault secret) reaches the person unchanged, and a dead process stays transient. A replacement that opened another session, or a failure that is not an `AcpError`, refuses the turn with a plain message (`RELAUNCH_FAILED_TEXT`). Either way the load stays owed (`_relaunch_owed_session`): the client is stalled with the session id as its resume id and as `_session_id` (so the shutdown sweep never saves a fallback session's id as the chat's), and every later turn this client serves is refused until a replacement serves that id, so no turn is prompted into another conversation. The refusal is marked `session_unknown`, so the surface's lost-session recovery drops the client and starts the chat on a fresh one: it loads the saved id, or opens a new session with the chat's history when that load fails too. A chat whose saved session is gone keeps answering. The relaunch keeps the chat's model (`session._model` reaches `--model` again). `relaunch_and_reload` is the shared step for any launch-time setting a live chat must take.
 
 ### A model or effort the harness takes at launch (`acp/launch_tuning.py`)
 
@@ -7696,6 +7699,14 @@ The Codex spawn environment sets `DISABLE_MCP_CONFIG_FILTERING=true` so the
 adapter honors the session's MCP overrides even when a global configuration
 contains the same server name. This applies to both create and load; it changes
 configuration precedence, not authentication or the sandbox's credential mask.
+codex merges such an override into the `config.toml` entry key by key, so an
+element whose name the user's `config.toml` defines with the other transport
+(`command` against `url`) would fail the whole session start. Each create and
+load re-reads that file and leaves such an element out of the array with a
+warning naming it and both transports (`drop_config_transport_clashes`). A Kiro
+Crew server (`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`) is never left out, and a
+project's `.codex/config.toml` is not read, so a clash there still fails the
+start.
 
 The Codex spawn environment also sets `CODEX_SQLITE_HOME`, so concurrent
 `codex app-server` processes (Codex Desktop and each Crew runtime) do not share

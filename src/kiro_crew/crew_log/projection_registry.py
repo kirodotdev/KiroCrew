@@ -709,13 +709,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Five past the base: ``charged`` joined the state, then each item's
+        # Six past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
         # answered since the newer of the report and the ``ask``, then a full
-        # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker;
-        # an older savepoint lacks them, reads the old meaning or has refused a bound
-        # worker's charges, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 5,
+        # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker,
+        # then a full board came to let its oldest closed task go for a new one;
+        # an older savepoint lacks them, reads the old meaning, has refused a bound
+        # worker's charges or holds a full board's first tasks, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 6,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),
@@ -793,9 +794,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=WORKER_TYPES,
         copy_state=_worker_copy,
         count_rows=_worker_rows,
-        # A ``reset`` close between turns leaves the row as its turns put it, so a
-        # savepoint that stored such a row as ``closed`` is retired.
-        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        # A ``reset`` close between turns leaves the row as its turns put it, and the
+        # parts of one model call's reply join into ``last_said``, so a savepoint that
+        # stored either the old way is retired.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a part of ``workers``, read only when that fold is read: every session's "

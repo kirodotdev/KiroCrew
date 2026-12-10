@@ -194,6 +194,17 @@ class TestApplyTrustFields:
         (out,) = registry._apply_trust_fields([entry])
         assert "stargazersCount" not in out
 
+    def test_updated_at_survives_on_catalog_rows_and_is_stripped_from_external_ones(self):
+        """``updatedAt`` orders the "Recently updated" sort. An external index
+        could pin its apps to the top with a future date, so only non-external
+        rows keep it."""
+        (cat,) = registry._apply_trust_fields([{"name": "cat-app", "updatedAt": "2026-10-27T21:33:03Z"}])
+        assert cat["updatedAt"] == "2026-10-27T21:33:03Z"
+        (ext,) = registry._apply_trust_fields(
+            [{"name": "ext-app", "_registry": "labs", "updatedAt": "2026-10-27T21:33:03Z"}]
+        )
+        assert "updatedAt" not in ext
+
     def test_builtin_row_without_stargazers_count_is_unaffected(self):
         entry = {"name": "demo", "origin": "builtin"}
         (out,) = registry._apply_trust_fields([entry])
@@ -732,6 +743,37 @@ def _pinned_catalog_entry(name: str) -> dict[str, Any]:
 
 
 class TestCatalogAppsIncludesExternalRegistries:
+    @pytest.mark.asyncio
+    async def test_online_listing_carries_updated_at(self, monkeypatch):
+        """The storefront's main path is ``list_catalog_apps`` over
+        ``list_catalog_rows``, not ``inventory()``: a date missing here makes the
+        "Recently updated" sort fall back to name order for every official app."""
+        sha = "a" * 40
+        entry = {
+            "name": "dated-app",
+            "version": "1.0.0",
+            "source": {"type": "git", "url": "https://github.com/acme/dated-app", "ref": sha},
+            "updatedAt": "2026-10-27T21:33:03Z",
+        }
+        undated = {**entry, "name": "undated-app"}
+        del undated["updatedAt"]
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry, undated])
+        # Seeded, so the git-installability filter keeps both rows without a fetch.
+        monkeypatch.setattr(
+            registry,
+            "_load_registry_file",
+            lambda: [{"name": "dated-app"}, {"name": "undated-app"}],
+        )
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["dated-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["undated-app"]
+
     @pytest.mark.asyncio
     async def test_external_registry_app_appears_when_catalog_is_online(self, monkeypatch):
         """With a NON-EMPTY catalog (so the catalog path is taken), a configured
@@ -1295,6 +1337,7 @@ class TestMergeManifestProjectsRegistryKeys:
             ("managed", True),
             ("featured", 2),
             ("stargazersCount", 42),
+            ("updatedAt", "2026-10-27T21:33:03Z"),
             ("_registry", "labs"),
         ],
     )

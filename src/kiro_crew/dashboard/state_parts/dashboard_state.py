@@ -461,6 +461,10 @@ class DashboardState:
         # the caller never restarts or releases, and the release it started.
         self._restart_commit_hold: Any = None
         self._restart_commit_release_task: Any = None
+        # Set by POST /api/shutdown with ``{"restart": true}`` (the desktop app's
+        # relaunch): the graceful stop then records the chats it cuts as a planned
+        # restart, which the next start resumes on any build.
+        self._shutdown_is_restart = False
         # Read by POST /api/restart/when-idle and the restart confirm: the shared quiescence
         # census, ``(*, quiet_window_secs) -> Quiescence``. None until wired.
         self._quiescence_probe: Any = None
@@ -706,7 +710,9 @@ class DashboardState:
         # event-loop heartbeat) and pushes episode-deduped notes to
         # system.resources. State-owned like the bus/limiter/settings so its
         # lifecycle matches the gateway instance.
-        self.resource_pressure_notifier = ResourcePressureNotifier(self.notification_bus)
+        self.resource_pressure_notifier = ResourcePressureNotifier(
+            self.notification_bus, fall_watch=True
+        )
         # The opt-in weekly repeated-failures note, checked from the heartbeat.
         self.repeated_failures_notifier = RepeatedFailuresNotifier()
         # Channel turn-ceiling producer. Registered HERE, once, beside the bus it

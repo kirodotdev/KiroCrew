@@ -238,8 +238,12 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
-def _humanize_cron(expr: str, tz_name: str = "") -> str:
-    """Convert a 5-field cron expression to human-readable string with timezone."""
+def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
+    """Convert a 5-field cron expression to human-readable string with timezone.
+
+    The zone reads as its abbreviation (``KST``), or with *name_zone* as its IANA
+    name (``Asia/Seoul``), the name the Schedule page shows.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if get_description is None:
@@ -264,7 +268,8 @@ def _humanize_cron(expr: str, tz_name: str = "") -> str:
             # job read "4:00 AM PST" through the day before a fall-back.
             base = seams.datetime.now(tz).replace(tzinfo=None)
             next_local = croniter(expr, base).get_next(seams.datetime).replace(tzinfo=tz)
-            local_time = platform_compat.strftime(next_local, "%-I:%M %p %Z")
+            zone_label = tz_name if name_zone else next_local.strftime("%Z")
+            local_time = f"{platform_compat.strftime(next_local, '%-I:%M %p')} {zone_label}"
             # cron_descriptor produces UTC-based text; replace the time portion
             utc_base = seams.datetime.now(timezone.utc)
             next_as_utc = croniter(expr, utc_base).get_next(seams.datetime)
@@ -284,8 +289,8 @@ def _humanize_cron(expr: str, tz_name: str = "") -> str:
     return desc
 
 
-def format_schedule(schedule: CronSchedule, tz_name: str = "") -> str:
-    """Human-readable schedule description."""
+def format_schedule(schedule: CronSchedule, tz_name: str = "", *, name_zone: bool = False) -> str:
+    """Human-readable schedule description; *name_zone* names a cron job's zone by its IANA name."""
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     # An empty or "local" name resolves through the published config default and
@@ -293,7 +298,7 @@ def format_schedule(schedule: CronSchedule, tz_name: str = "") -> str:
     # or the host's zone is what lets a loop-side caller omit tz_name safely.
     tz_name = resolve_timezone_name(tz_name)
     if schedule.kind == "cron" and schedule.cron_expr:
-        return _humanize_cron(schedule.cron_expr, tz_name)
+        return _humanize_cron(schedule.cron_expr, tz_name, name_zone=name_zone)
     if schedule.kind == "every" and schedule.every_secs:
         secs = schedule.every_secs
         if secs % 3600 == 0:

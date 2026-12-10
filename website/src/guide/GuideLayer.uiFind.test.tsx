@@ -34,6 +34,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { resetFindStates } from './findByName'
 import { registerProbeTarget } from './probeRegistry'
 import { marks } from '../test/guideTargets'
+import SidePanelLayout from '../components/SidePanelLayout'
+
+const mobile = vi.hoisted(() => ({ value: false }))
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => mobile.value }))
 import {
   tickTracker,
   waitFor,
@@ -514,5 +518,82 @@ describe('ui.find: point at a control by its name', () => {
 
   it('refuses a trust-root page on the offer itself', () => {
     expect(resolveGuideActions([find({ route: '/settings/computer-use', label: 'Enable' })])).toEqual({ ok: false, reason: 'sensitive_page' })
+  })
+
+  // A page tab: being on the page the tab's route opens, with that tab open, is the find, at every width.
+  afterEach(() => {
+    mobile.value = false
+    window.history.pushState({}, '', '/')
+  })
+
+  function Customize() {
+    return (
+      <SidePanelLayout title="Customize" tabs={[{ key: 'crews', label: 'Bots' }, { key: 'hooks', label: 'Hooks', description: 'Shell commands' }]}>
+        {tab => (tab === 'hooks' ? <section><h3>Hooks</h3><input aria-label="Filter hooks" /></section> : <p>bots</p>)}
+      </SidePanelLayout>
+    )
+  }
+
+  function Settings() {
+    return (
+      <SidePanelLayout title="Settings" basePath="/settings" tabs={[{ key: 'general', label: 'General' }, { key: 'memory', label: 'Memory' }]}>
+        {tab => <p>{tab}</p>}
+      </SidePanelLayout>
+    )
+  }
+
+  const cases = [
+    { name: 'a Customize tab', page: <Customize />, params: { route: '/capabilities?tab=hooks', label: 'Hooks', role: 'tab', location_id: 'tab.capabilities.hooks' } },
+    { name: 'a Settings tab', page: <Settings />, params: { route: '/settings/memory', label: 'Memory', role: 'tab', location_id: 'settings.tab.memory' } },
+    { name: 'a Settings tab, from one of its sub-pages,', page: <Settings />, params: { route: '/settings/memory', label: 'Memory', role: 'tab', location_id: 'settings.tab.memory' }, at: '/settings/memory/audit' },
+  ]
+  for (const c of cases) {
+    for (const width of ['desktop', 'phone'] as const) {
+      it(`${c.name} is found on the ${width} once the person is on that tab: Done closes the guide, nothing goes missing`, async () => {
+        mobile.value = width === 'phone'
+        const g = findGuide(c.params)
+        pending = [g]
+        walk(g)
+        const at = c.at ?? c.params.route
+        window.history.pushState({}, '', at)
+        renderGuide(at, c.page)
+        fireEvent.click(await screen.findByTestId('guide-start'))
+        expect(await screen.findByText(L('step_page_here'), {}, { timeout: 5000 })).toBeTruthy()
+        expect(screen.queryByTestId('guide-find-not-found')).toBeNull()
+        expect(screen.getByTestId('guide-next')).not.toBeDisabled()
+        expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
+      })
+    }
+  }
+
+  // The URL names the tab, but the page shows another one open: the guide keeps looking for the tab.
+  const notArrived = [
+    { name: 'a tab the page does not draw', page: <Settings />, params: { route: '/settings/people', label: 'People', role: 'tab', location_id: 'settings.tab.people' }, missing: true },
+    { name: 'a drawn tab that is not the open one', page: <><button type="button">Hooks</button><div {...marks({ anchor: 'open-tab:crews' })} /></>, params: { route: '/capabilities?tab=hooks', label: 'Hooks', role: 'tab', location_id: 'tab.capabilities.hooks' }, missing: false },
+  ]
+  for (const c of notArrived) {
+    it(`${c.name} is not arrived at: no Done line, and the guide ${c.missing ? 'reports the tab missing' : 'points at the tab'}`, async () => {
+      const g = findGuide(c.params)
+      pending = [g]
+      walk(g)
+      window.history.pushState({}, '', c.params.route)
+      renderGuide(c.params.route, c.page)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      if (c.missing) {
+        await waitFor(() => expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(true), { timeout: 15000 })
+      } else expect(await screen.findByTestId('guide-target-outline', {}, { timeout: 5000 })).toBeTruthy()
+      expect(screen.queryByText(L('step_page_here'))).toBeNull()
+    })
+  }
+
+  it('a page tab find whose route is not the page that tab opens keeps looking for the tab', () => {
+    const first = (route: string, location_id: string) => { const r = resolveGuideAction({ id: 'ui.find', params: { route, label: 'X', role: 'tab', location_id } }, 'g1', 0); return r.ok ? r.action.steps[0] : null }
+    for (const [route, id] of [['/capabilities', 'tab.capabilities.hooks'], ['/capabilities?tab=crews', 'tab.capabilities.hooks'], ['/settings', 'settings.tab.memory'], ['/settings/general', 'settings.tab.memory']]) expect(first(route, id)?.target.kind).toBe('find-container')
+    expect(first('/settings/channels/discord', 'settings.sub.channels.discord')?.complete.kind).toBe('arrive')
+  })
+
+  it('a find of a control that is not a page tab keeps looking for the control', () => {
+    const r = resolveGuideAction({ id: 'ui.find', params: { route: '/capabilities?tab=crews', label: 'General', role: 'tab', location_id: 'agents.section-model' } }, 'g1', 0)
+    expect(r.ok && r.action.steps[0].target.kind).toBe('find-container')
   })
 })

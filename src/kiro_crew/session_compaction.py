@@ -672,6 +672,16 @@ class CompactionCoordinator:
             session.needs_context_reinjection = True
             session_compaction_mark.persist(self._owner._session_map, folded)
 
+    async def _persist_reinjection_mark(self, key: str) -> None:
+        """Write the session map's copy of a mark the caller armed on its own session.
+
+        For the arms that set the in-memory flag on the session they hold, so a
+        replacement registered under *key* is not looked up and armed instead.
+        """
+        session_map = self._owner._session_map
+        session_compaction_mark.persist(session_map, self._owner._fold_key(key))
+        await session_compaction_mark.aflush(session_map, key)
+
     def consume_needs_reinjection(self, key: str) -> bool:
         """Consume the one-shot post-compaction reinjection flag.
 
@@ -1071,6 +1081,7 @@ class CompactionCoordinator:
                             # and the next turn's pre-turn drain drops the late
                             # frames only after that turn's prompt was built.
                             claude_session.needs_context_reinjection = True
+                            await self._persist_reinjection_mark(key)
                     else:
                         self._deps.logger.exception("Compact failed for %s", key)
                     self.state.cooldown_until[key] = (
@@ -1498,8 +1509,10 @@ class CompactionCoordinator:
                     # No status: the harness can still finish this /compact, and the
                     # next turn's pre-turn drain drops the late frames only after
                     # that turn's prompt was built. Both arms below can keep this
-                    # session; a restart that replaces it discards the flag with it.
+                    # session; a restart that replaces it discards the flag with it,
+                    # and its fresh claim drops the persisted copy.
                     session.needs_context_reinjection = True
+                    await self._persist_reinjection_mark(key)
                 if (
                     _harness_managed_backend(session.provider) is not None
                     and self._owner._sessions.get(key) is session

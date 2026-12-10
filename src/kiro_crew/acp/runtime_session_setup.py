@@ -39,6 +39,7 @@ from kiro_crew.acp import kas_engine_features, kas_env_launch
 from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.harness.codex import drop_config_transport_clashes
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
 from kiro_crew.acp.mcp_prune import spec_dropped_servers
@@ -899,6 +900,22 @@ async def _mirrored_session_mcp(
             session_key=session_key or "",
             agent_id=active_agent or "",
         )
+    if self.acp_backend == ACP_BACKEND_CODEX:
+        # After the bridge: its shim is a stdio element under the server's own name.
+        servers, left_out = await asyncio.to_thread(
+            drop_config_transport_clashes, servers, self._extra_env
+        )
+        # A left-out shim's bridge goes now: its name is no Connection of this session.
+        gone = [
+            n
+            for n in kas_env_launch.batch_snapshot_names(
+                [{"mcpServers": {e.get("name"): e for e in left_out}}]
+            )
+            if n in crew_bridged
+        ]
+        if gone:
+            await asyncio.to_thread(kas_env_launch.discard_batch, [], gone)
+            crew_bridged = [n for n in crew_bridged if n not in gone]
     from kiro_crew.bot_chat_app_tools import (
         carries_app_tools,
         mounted_names,
