@@ -19,7 +19,8 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { TitleInstructionsSetting } from './TitleInstructionsSetting'
 
 const LABEL = 'Title Instructions'
-const LOAD_ERROR = 'Failed to load the title instructions'
+const LOAD_ERROR = 'Reload the page to load the title instructions.'
+const SAVE_ERROR = 'Press Save again. Your text is still in the box.'
 
 const TITLE_PROMPT = {
   default_instructions: 'A short title.',
@@ -83,6 +84,24 @@ describe('TitleInstructionsSetting', () => {
     await waitFor(() =>
       expect(patchConfigMock).toHaveBeenCalledWith('dashboard.title_instructions', 'Lead with the repo.')
     )
+  })
+
+  it('shows the reply limits under the box', async () => {
+    renderSetting()
+    await box()
+    expect(screen.getByText(/past 12 words.*40 in Slack and Telegram.*cut at 80 characters/)).toBeInTheDocument()
+  })
+
+  it('shows the save error and keeps the typed draft in the box when the save fails', async () => {
+    patchConfigMock.mockRejectedValue(new Error('down'))
+    renderSetting()
+    const input = await box()
+    await waitFor(() => expect(input).toBeEnabled())
+    fireEvent.change(input, { target: { value: 'Lead with the repo.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText(SAVE_ERROR)).toBeInTheDocument()
+    expect(input.value).toBe('Lead with the repo.')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
   })
 
   it('takes the stored value from the save reply when the follow-up config read fails', async () => {
