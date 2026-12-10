@@ -5287,10 +5287,13 @@ reflected remedy; refusal logs quote request paths and exceptions. The remedy na
 `kirocrew app startup <name> --revoke`, which also works without a declared startup
 entry. When this refuses the file an app's page or side-panel tab loads first,
 `AppHost`'s inline load-failure notice reads that same URL once after the import
-rejects (a rejected `import()` carries no status or body) and, on a 409 whose
+rejects, through the one probe `appStartupRefusal` (bounded at 3 s, body included), (a rejected `import()` carries no status or body) and, on a 409 whose
 `code` is `app_startup_approval_required`, says the files changed since the startup
 approval, names both commands and offers a page reload; any other answer keeps the
-import error. The app-list reader uses the same parser but treats these faults as no
+import error. When a session control's bundle fails to load, `SessionControlHost`
+likewise requests the same path once more through that probe and its popover shows that 409's `reason` and `remedy`; any other
+answer, a timeout or a network fault keeps the import's own error. The app-list
+reader uses the same parser but treats these faults as no
 approval (`needs-approval`). The eight permits bound concurrent reads, hashes and
 checked buffers; the file-count cap bounds per-entry map validation
 ([security](security.md), *App startup-module approvals*).
