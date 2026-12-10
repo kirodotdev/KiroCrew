@@ -1500,7 +1500,7 @@ registered for that key (`register_overlay_owner`, an edition seam described in
 [platform-context](platform-context.md#edition-seam-additions-v1-no-contract_version-bump))
 and reports `overlay_source` `"user"` or `"policy"`, with the policy's label and
 detail for the latter. The public core registers no owner, so every pin it reports
-is the person's own. The `auto_update` answers that carry these fields are in
+is the person's own. The `overnight_update` answers that carry these fields are in
 [cli](cli.md).
 
 ### `config_local_path() -> Path`
@@ -2346,7 +2346,7 @@ reader:
   `dashboard.default_memory_mode` builds `temporary` whatever the section holds:
   `build_config`'s fail-closed override, applied before the reader runs.
 - A malformed value that does not fall back to the field default:
-  - `auto_update` reads as off, and `skills.project_skills_enabled` and
+  - `overnight_update` reads as off, and `skills.project_skills_enabled` and
     `mcp.honour_auto_approve` honour only a real `true`.
   - An unknown `stt.provider` reads as `off`, an unrecognised
     `dashboard.default_memory_mode` as `temporary`, and an invalid
@@ -2359,7 +2359,7 @@ reader:
     `mint_timeout_secs` as the transport constants. Validation removes a value of
     the wrong type at these keys and at `mcp.honour_auto_approve`, so through
     `load()` they read their field default.
-  - The read stage reads a present non-boolean `auto_update` as off
+  - The read stage reads a present non-boolean `overnight_update` as off
     (`fields._coerce_bool`) and a present non-boolean `agent.session_control`,
     `agent.member_dispatch`, `agent.crew_panel`, `agent.kas_persist_mcp_sign_in`,
     `agent.kas_repair_kiro_cli_extract` or `skills.project_skills_enabled`
@@ -2796,7 +2796,12 @@ The snapshot is only ever rebuilt off-loop:
   project-hooks check) the directory is walked once per resolve; outside a
   scope every lookup walks. The scope is keyed on the in-process spec
   generation, so a `clear_list_agents_cache()` is seen at once; any other write
-  is seen by the next resolve. The key read after a scan is always a fresh walk
+  is seen by the next resolve. On Windows, where a walk reads every spec's bytes,
+  the key read before a scan reuses the latest walk's revision for 0.5 s
+  (`agent_discovery.recent_agents_dir_revision`) while the spec generation is the
+  same, no entry was younger than 2 s at that walk, and the listing's names,
+  mtimes and sizes still match it, so a hit opens no spec; a same-size rewrite
+  with its mtime set back is seen when the window ends. The key read after a scan is always a fresh walk
   (`fresh_agents_dir_revision`), so a write during the scan is never memoized.
   A reuse heals like a scan, outside the lock, and the agent-catalog
   fetch (`dashboard/handlers/agent_catalog.py`) calls the refresh once and then
@@ -2910,7 +2915,7 @@ untouched, and builds its response from a fresh load.
 ### Partial config updates: `read_config_for_update()` / `write_config_atomically()`
 
 Many callers do not hold a whole `KiroCrewConfig` — they flip one toggle
-(`auto_update`), persist one channel, or seed one default. That shape is a
+(`overnight_update`), persist one channel, or seed one default. That shape is a
 **read the whole file → mutate one key → write it all back** cycle, and both
 halves of it are data-loss-prone. These two helpers are the required primitives
 for it; do not hand-roll the cycle.
@@ -3684,7 +3689,7 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `auto_update`,
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `overnight_update`,
 `dashboard.update_reminders` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
@@ -4228,7 +4233,8 @@ class KiroCrewConfig:
     aws: AwsConfig
     hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on) and hooks.batch_write_guard_commands (list, default empty) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
-    auto_update: bool = True
+    auto_update: bool = True       # retired: read by nothing; an old false does not carry over
+    overnight_update: bool = True  # build beside, restart onto it after local midnight
     snapshot_dir: str = ""         # snapshot output dir (default ~/.kiro/crew/snapshots)
     slack_channels: dict[str, ChannelConfig]  # per-channel config keyed by channel ID
     slack_dm_activation: str = "always"       # activation mode for DMs (D-prefix channels)
@@ -5007,8 +5013,6 @@ Only a stored literal `false` turns reminders off. Off hides:
 
 | Surface | Where it is decided |
 |---|---|
-| the update-found popup | `components/UpdateFoundModal.tsx`: a voluntary popup needs the switch read and on; a failed read counts as on |
-| the desktop "Update ready" dialog | `components/UpdateModal.tsx`: a live `downloaded` opens it only with the switch on |
 | the top-bar update pill, its phone menu row and its labelled phone form | `components/UpdatePill.tsx`, and `updatePillShown` in `shell/appShell.tsx`, which also decides whether the top bar makes room for it |
 | the desktop app's update-found system notification | the shell's own copy, `updateReminders` in its electron-store ([release.md](../../build/release.md#client-auto-update)) |
 
@@ -5019,7 +5023,7 @@ the locked ready dialog keep their own tests, the pill reads
 update is required. Settings → About, its tab's dot, the "What's new" dialog
 after an update, an install the person started and its failure are not
 reminders and do not read the key. Neither does the update loop: what is
-installed is `auto_update`'s decision.
+installed is `overnight_update`'s decision.
 
 The readers share `hooks/useUpdateReminders.ts`, which reads the key from the
 shared `kirocrewConfig` query; the switch's optimistic save is apart, in

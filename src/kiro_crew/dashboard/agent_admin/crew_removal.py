@@ -443,12 +443,13 @@ async def _remove_member_leftovers(
     # Worktrees sit under the slug, so a slug another live crew still derives
     # keeps them, as it keeps the goal check-ins.
     from kiro_crew.crewmate_worktree import remove_for_member
-    from kiro_crew.dashboard.crewmate_worktree_scope import live_worker_keys
+    from kiro_crew.dashboard.crewmate_worktree_scope import live_worker_keys, remove_for_deleted_bot
     from kiro_crew.members import member_slug
 
     # Read on the loop just before the removal: a worker whose turn or start is
     # still working in its worktree keeps it, clean or not.
     live = None if state is None else live_worker_keys(state)
+    log = None if state is None else getattr(state, "conversation_log", None)
 
     def _trees() -> tuple[list[str], list[str]] | None:
         try:
@@ -456,7 +457,11 @@ async def _remove_member_leftovers(
         except Exception:
             logger.warning("crew delete: could not resolve the slug of %r", name, exc_info=True)
             return None
-        return ([], []) if claimed else remove_for_member(name, cfg, live)
+        if claimed:
+            return [], []
+        if live is None:
+            return remove_for_member(name, cfg, live)
+        return remove_for_deleted_bot(log, name, cfg, live)
 
     trees = await _drained_to_thread(_trees)
     if trees is None:

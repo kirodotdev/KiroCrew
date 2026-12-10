@@ -156,6 +156,19 @@ class SubagentDelivery:
     settle writes then carries the flag, so the next start ends the survivor
     (``list_leaked_processes``); without it the tombstone ends the run and the
     process is reached by nothing.
+
+    *notice_line* is the member's own line in the wave digest that holds it,
+    captured when the hold is taken. A digest the gateway gives up on names its
+    held members in the failure notice from this line, which carries the result
+    path or, for a run that keeps no result file, its kept answer (partial ones
+    labelled). The run's record may be gone by then, so the line is the copy.
+    It plays no part in identity.
+
+    *notice_only* marks a held member that owes no delivery mark: a stopped or
+    failed run already carries its own tombstone, whose post-mortem window a
+    ``delivered`` write would shorten. It travels with the digest only so a
+    give-up notice names it, and every settle skips it
+    (``_settle_owed_reports``).
     """
 
     agent_id: str
@@ -164,6 +177,8 @@ class SubagentDelivery:
     report_owed: bool = False
     leaked_process: bool = False
     tombstone: dict[str, Any] | None = field(default=None, hash=False)
+    notice_line: str = field(default="", compare=False, hash=False)
+    notice_only: bool = False
 
 
 #: What ``on_orphan_notify`` returns when it queued an orphan's notice for the

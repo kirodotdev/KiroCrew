@@ -498,8 +498,10 @@ ACTIONS: dict[str, ActionDef] = {
                     "type": "string",
                     "maxLength": _FIND_LABEL_MAX_CHARS,
                     "description": (
-                        "Optional: the name of the menu, section or tab it is in, "
-                        "never a number: the user picks among several matches in the panel."
+                        "Optional: the name of the menu, section, tab or list row it is in, "
+                        "never a number: the user picks among several matches in the panel. "
+                        "A row is named by its item, e.g. label 'Disable hook' with "
+                        "container '<hook name>' for one hook's switch."
                     ),
                 },
                 "caution": {

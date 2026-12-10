@@ -1265,6 +1265,8 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     dispatchRedux(clearTerminalSubagents({ slot }))
   }, [dispatchRedux, slot, terminalIds, subagents])
 
+  // A cron or channel tab's runs carry its linked session key (`runBelongsToSlot`).
+  const linkedSessionKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.linked_session_key || '')
   // Dynamic Workflow runs (M6) — dedup + caching + self-managed polling.
   // Through the api client, which REJECTS on a non-OK response (its doc comment
   // states the rule: "never as 'no runs'") and carries the backend body as an
@@ -1276,10 +1278,10 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     enabled: open,
     // Fast only on the Workflows view or while this chat has a running run;
     // a slow heal tick otherwise, and no tick at all on a hidden tab.
-    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot),
+    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot, linkedSessionKey),
     refetchIntervalInBackground: false,
   })
-  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot))
+  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot, linkedSessionKey))
   // The tab's badge counts this chat's live KAS runs too (like the IDE's
   // "Workflows 1"); inert unless the KAS workflows preview is on.
   const kasLive = useKasSidebarActivity(slot ?? '')

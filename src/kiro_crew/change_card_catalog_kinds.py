@@ -258,6 +258,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "browser.isolation": ("per_session", "shared"),
     # Off, password boxes show in the live picture.
     "browser.live.mask_passwords": (True, False),
+    # On, every page in Kiro's Chromium may reach private-network addresses.
+    "browser.local_network_access": (False, True),
     # On, Kiro's Chromium starts signed in to the edition's sites.
     "browser.credentials.enabled": (False, True),
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
@@ -310,6 +312,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",
+        "overnight_update",
         # A list, so no card reaches it (see ``skills.extra_paths``). Adding a
         # domain can widen where the edition's sign-in is used, so if cards ever
         # carry list values this moves to a widening class.

@@ -937,6 +937,27 @@ selecting it shows.
 Truncated rail names expose the complete name on hover; review explanations stay
 on the surrounding row.
 
+The All apps list sorts by Recommended unless the user picks Name or Category,
+and a text search always lists its matches by name. Recommended reads one
+aggregate usage score per app from `usage-scores.json`, published beside
+`official-registry.json` by the catalog and served on the registry listing as
+`usageScores` (`apps/official_usage_scores.py`, same cache, failure memory and
+refresh as the category order). The catalog's authored copy is built by
+`scripts/build_app_usage_scores.py` from the app metrics report: the share of
+people with the app turned on who open it, shrunk toward the catalog-wide rate
+for apps with little data, times one minus the uninstall share. A listing with
+no usable score keeps name order, with no explore picks. Only rows without a
+server-attached `_registry` are scored, so an added
+registry cannot borrow an official app's standing by reusing its name. Of the
+first ten rows, eight are the best scores in order and two are explore picks
+drawn without repeats from every other row, scored or not, spread through
+those ten. The picks come from a seed of the UTC day and a random id kept in
+this browser's storage, so they hold for a day and differ between people; the
+id never leaves the browser. Rows after the first ten keep score order, then
+unscored rows by name. A list of ten rows or fewer (a narrow category, say)
+has nothing beyond its first screen to explore from, so it keeps plain score
+order.
+
 List rows, featured app rows (including collections), and the detail header show
 a visible Source line. Configured labels come from the shared registries query,
 with the pinned row winning an operator-name collision. A missing source label

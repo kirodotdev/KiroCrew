@@ -320,11 +320,11 @@ def _register_config_watch(
         if change.touched("dashboard.language"):
             state.push_refresh("config")
 
-    def _push_auto_update(change: ConfigChange) -> None:
-        # Settings -> About's auto-update switch reads the saved value off the shared
+    def _push_overnight_update(change: ConfigChange) -> None:
+        # Settings -> About's overnight update switch reads the saved value off the shared
         # config query, so a switch set from the CLI or $EDITOR reaches every open
         # dashboard only through a refresh frame (the toggle route pushes its own).
-        if change.touched("auto_update"):
+        if change.touched("overnight_update"):
             state.push_refresh("config")
 
     def _push_update_reminders(change: ConfigChange) -> None:
@@ -375,16 +375,6 @@ def _register_config_watch(
         after = chat_runtime_sharing_enabled(change.new)
         if chat_runtime_sharing_enabled(change.old) != after:
             record_toggled(after)
-
-    def _stop_put_off_update(change: ConfigChange) -> None:
-        # "Remind me tomorrow" or "Skip this version" answered while an
-        # unattended build of that version runs: stop it now, not at the swap.
-        if change.old is None or not change.touched("dashboard.update_nudge"):
-            return
-        from kiro_crew.platform import wheel_apply
-
-        if wheel_apply.stop_put_off_applies(change.new):
-            logger.info("Stopped an unattended update the user put off")
 
     def _push_app_settings(change: ConfigChange) -> None:
         # The app session mute and the per-app model picker read ``apps`` off the
@@ -512,11 +502,6 @@ def _register_config_watch(
             name="dashboard.chat_runtime_sharing_toggle",
         ),
         live.subscribe(
-            "dashboard.update_nudge",
-            callback=_stop_put_off_update,
-            name="dashboard.update_nudge",
-        ),
-        live.subscribe(
             "dashboard.feature_previews",
             callback=_reconcile_bot_chat_app_tools,
             name="dashboard.bot_chat_app_tools",
@@ -559,7 +544,9 @@ def _register_config_watch(
         live.subscribe(
             "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"
         ),
-        live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            "overnight_update", callback=_push_overnight_update, name="overnight_update"
+        ),
         live.subscribe(
             "dashboard.update_reminders",
             callback=_push_update_reminders,

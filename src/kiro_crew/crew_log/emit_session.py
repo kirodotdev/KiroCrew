@@ -23,6 +23,7 @@ from kiro_crew.crew_log.emit_runtime import (
     _hand_over,
     _handle,
     _queue_tail_repair,
+    _release_landed_handle,
     _remember,
     _report,
     _submit,
@@ -411,11 +412,16 @@ def on_open_tab_unrestored(
     """
     if not session_id:
         return
+    # No session serves a tab that did not come back, so no ``session/closed`` will
+    # release the handle this write opens. Kept, it holds the unit's write lease until
+    # the handle cache evicts it or the process exits, and History's permanent delete
+    # answers ``owned`` and leaves the conversation's log on disk.
     _write(
         session_id,
         "session/unrestored",
         {"listed": int(listed), "restored": int(restored), "kept": int(kept)},
         src=_SRC_GATEWAY,
+        on_settled=functools.partial(_release_landed_handle, session_id),
     )
 
 

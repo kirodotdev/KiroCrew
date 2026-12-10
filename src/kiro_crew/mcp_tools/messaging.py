@@ -635,6 +635,21 @@ def _caption_not_sent(refusal: str) -> str:
     return f" (description not sent: {refusal}; send the note with send_message)"
 
 
+def _upload_reply_lost(leg: str, error: object) -> str:
+    """The clause for an upload leg whose reply was lost (``transport_error``).
+
+    The gateway keeps uploading after this client stops waiting, so the file may
+    still arrive. "upload failed" reads as undelivered and the agent sends the
+    file again, so the person gets it twice. Worded as ``send_message`` words its
+    own lost reply.
+    """
+    return (
+        f" ({leg} upload outcome unknown: {error}. The gateway may still deliver this "
+        "file after this call stopped waiting. Do not send it again; look at the "
+        "destination first.)"
+    )
+
+
 def file_send(name: str, args: dict[str, Any]) -> str:
     src = Path(args.get("path", ""))
     # The preamble. Redacted on the way in, exactly like the legacy description, so
@@ -746,6 +761,7 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     # the named Slack channel.
     channel_warning = ""
     channel_skip_reason = ""
+    msg = f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
     # Resolve-half of the shared strict gate only: file_send degrades (skips
     # the native channel leg) rather than refusing when identity is absent.
     strict_key, _ = mcp_core.require_strict_session_key("file_send native delivery")
@@ -767,16 +783,17 @@ def file_send(name: str, args: dict[str, Any]) -> str:
                 {"file_path": str(dest), "filename": dest.name, "description": ""},
                 session_key=strict_key,
             )
+            if channel_resp.get("transport_error"):
+                return msg + _upload_reply_lost("channel", channel_resp["error"]) + caption_note
             if not channel_resp.get("delivered"):
                 failed = channel_resp.get("error") or channel_resp.get("skipped") or "not delivered"
                 return f"Error: {failed}"
         if channel_resp.get("delivered"):
             via = channel_resp.get("channel_type") or "channel"
-            msg = (
-                f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
-            )
             return f"{msg} (delivered to {via}){caption_note}"
-        if channel_resp.get("error"):
+        if channel_resp.get("transport_error"):
+            channel_warning = _upload_reply_lost("channel", channel_resp["error"])
+        elif channel_resp.get("error"):
             channel_warning = f" (channel upload failed: {channel_resp['error']})"
         elif channel_resp.get("skipped"):
             # A SKIP is the endpoint's "no destination here" answer, and it
@@ -841,7 +858,9 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             # Same rule as the linked chat above: deliver once, without the caption.
             slack_caption_note = _caption_not_sent(str(slack_resp["error"]))
             slack_resp = mcp_core._post("/api/slack/upload-file", {**slack_body, "description": ""})
-        if slack_resp.get("error"):
+        if slack_resp.get("transport_error"):
+            slack_warning = _upload_reply_lost("Slack", slack_resp["error"]) + slack_caption_note
+        elif slack_resp.get("error"):
             slack_warning = f" (Slack upload failed: {slack_resp['error']})"
         elif slack_resp.get("skipped"):
             # Same three-state response as the channel leg above, same rule: a
@@ -852,7 +871,6 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             # every resolved identity (owner DM, session-map thread, tracked
             # channel) — not just Slack-linked threads.
             slack_warning = " (delivered to Slack)" + slack_caption_note
-    msg = f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
     return msg + channel_warning + slack_warning
 
 

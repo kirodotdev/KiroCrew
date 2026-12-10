@@ -95,6 +95,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "snapshot_dir",
         "timezone",
         "auto_update",
+        "overnight_update",
         "registries",
         "market_registries",
         "connections_ui",

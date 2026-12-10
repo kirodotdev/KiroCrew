@@ -989,7 +989,10 @@ class SessionManager:
         # Fired by the host memory guard (``session_memory_guard``) for the tree it
         # stopped, or could not stop, at critical memory. Args: (key, notice,
         # ledger summary or None when nothing was stopped).
-        self.on_memory_guard_stop: Callable[[str, str, str | None], None] | None = None
+        self.on_memory_guard_stop: Callable[..., None] | None = None
+        # The work item a session key is bound to now (blocking), wired by the dashboard
+        # so a kernel kill is reported on the item bound when the guard saw the tree.
+        self.memory_guard_binding: Callable[[str], str | None] | None = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()

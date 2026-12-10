@@ -1266,6 +1266,14 @@ async def _on_permission_prompt(
         # arms render are already the human's explanation, so the
         # display row the policy paths add would paint the same
         # event twice.
+        # A host auto-decline sends Crew's own reason (KAS only): the tool
+        # result then says "not the user" itself, and the notice says so. It
+        # never becomes _sent_reason below, so nothing treats it as someone's words.
+        _host_reason = (
+            host_reject_kwargs(event, _host_deny_reason, cause=_host_deny_cause).get("reason", "")
+            if _host_deny_cause
+            else ""
+        )
         if _host_deny_cause:
             await _steer_policy_notice(
                 client,
@@ -1273,6 +1281,7 @@ async def _on_permission_prompt(
                 _host_deny_reason,
                 [],
                 cause=_host_deny_cause,
+                reason_sent=bool(_host_reason),
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User
@@ -1296,14 +1305,6 @@ async def _on_permission_prompt(
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
             forget_turn_requester(slot)
-        # A host auto-decline sends Crew's own reason instead (KAS only): the tool
-        # result then says "not the user" itself. It never becomes _sent_reason, so
-        # nothing above or below treats it as someone's words.
-        _host_reason = (
-            host_reject_kwargs(event, _host_deny_reason, cause=_host_deny_cause).get("reason", "")
-            if _host_deny_cause
-            else ""
-        )
         await _reject_attributed(
             client,
             event.request_id,

@@ -186,6 +186,7 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
     safe_copy_file_nolink,
@@ -322,6 +323,7 @@ from kiro_crew.security import (  # noqa: F401 - the path owners read these
     audit_bash_exfiltration,
     caller_canonicalised,
     canonical_path_refusal,
+    gate_expands_spelling,
     is_sensitive_bash_command,
     is_sensitive_canonical_path,
     is_sensitive_path,

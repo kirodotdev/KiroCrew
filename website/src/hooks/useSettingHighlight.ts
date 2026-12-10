@@ -46,11 +46,11 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   // sessions") folded into "Chat on a crew": one switch now holds both halves.
   'developer.remote-instance-sessions': 'developer.chat-on-a-crew',
   'developer.remote-crew-sessions': 'developer.chat-on-a-crew',
-  // The two About update switches shared one "Auto-update on restart" label,
-  // and the gateway's row was registered under its notify wording; each is now
-  // labelled by what it does.
-  'about.auto-update-on-restart': 'about.install-app-updates-automatically',
-  'about.update-notifications': 'about.update-the-gateway-automatically',
+  // The About tab's earlier update switches, folded into "Update overnight".
+  'about.auto-update-on-restart': 'about.update-overnight',
+  'about.update-notifications': 'about.update-overnight',
+  'about.install-app-updates-automatically': 'about.update-overnight',
+  'about.update-the-gateway-automatically': 'about.update-overnight',
   // WeChat's access select took WhatsApp's "agent" wording in place of "bot".
   'channels.who-can-message-the-bot-wechat': 'channels.who-can-message-the-agent-wechat',
   // The Crew-owned sign-in preview covers every MCP server, not only GitHub.

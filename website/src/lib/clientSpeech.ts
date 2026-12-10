@@ -14,6 +14,8 @@
  * only on `voice_unavailable`. It does not touch a gateway that can synthesize,
  * and it does not join the auto-speak sentence stream. */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** Does this webview expose a usable Web Speech synthesis API? Browsers and
  * most desktop-app webviews do; a stripped embedder may not, and then there is
  * nothing to fall back to. */
@@ -26,6 +28,12 @@ export function clientSpeechAvailable(): boolean {
 }
 
 let activeUtterance: SpeechSynthesisUtterance | null = null
+
+/** Test seam: no utterance in flight, as at load. */
+export function __resetClientSpeechForTests(): void {
+  activeUtterance = null
+}
+registerModuleStateReset(__resetClientSpeechForTests)
 
 /** Stop any client-side speech this module started. Safe to call when idle. */
 export function stopClientSpeech(): void {
