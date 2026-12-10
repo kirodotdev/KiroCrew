@@ -20,18 +20,13 @@ them.
 | any user-facing string, date, number, or sort order | [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe) (what to write, and what to cut) + [i18n-catalog](docs/i18n-catalog.md) + [i18n gates](../docs/ci/i18n-gates.md) |
 | `src/extensions.ts`, edition composition, registries | [extension-seams](docs/extension-seams.md) |
 | `src/api/` — `client.ts`, `api/client/*.ts`, adding an API method | [extension-seams](docs/extension-seams.md) (the transport seam and the method ratchets) |
-| a registered find_ui location: `src/uiLocations/` area descriptors, a `{...uiLocation(id)}` spread, `conditions.ts`, or anything the generated index is cut from (a registry, marker, descriptor or catalog) | [find_ui and the UI location index](../docs/architecture/mcp.md#find_ui-and-the-ui-location-index) + [Adding a UI location](../docs/architecture/mcp.md#adding-a-ui-location) — register at both sites, then run `npm run gen:ui` and commit the regenerated index, or the freshness gate fails |
+| a registered find_ui location: `src/uiLocations/` area descriptors, a `{...uiLocation(id)}` spread, `conditions.ts`, or anything the generated index is cut from (a registry, marker, descriptor or catalog) | [find_ui and the UI location index](../docs/architecture/mcp.md#find_ui-and-the-ui-location-index) + [Adding a UI location](../docs/architecture/mcp.md#adding-a-ui-location) — register at both sites |
 | tests (vitest, MSW, Playwright, Electron), or a test that fails only in CI | [testing](docs/testing.md) |
 | the Electron desktop shell | [electron/README.md](electron/README.md) |
-| a file nearing 2,000 lines, or splitting one | [code-style § No file over 2,000 lines](../docs/system-specs/common/code-style.md#no-file-over-2000-lines): `scripts/check_file_line_cap.py` enforces it in CI's lint jobs. A change that takes a file past 1,600 lines splits it per [§ Splitting a file](../docs/system-specs/common/code-style.md#splitting-a-file): the facade re-exports with explicit `export { … } from` lists, never `export *`, and no owner imports it |
+| a file nearing 2,000 lines, or splitting one | [code-style § No file over 2,000 lines](../docs/system-specs/common/code-style.md#no-file-over-2000-lines): `scripts/check_file_line_cap.py` enforces it in CI's lint jobs. A change that takes a file past 1,600 lines splits it per [§ Splitting a file](../docs/system-specs/common/code-style.md#splitting-a-file): the facade re-exports with explicit `export { … } from` lists, and no owner imports it |
 | anything backend, or a whole-system question | [`../AGENTS.md`](../AGENTS.md) |
 
-Everything under `website/docs/` is indexed by [its README](docs/README.md).
-
-## Build and test: a gotcha that produces a silent false green
-
-- **The `localStorage` test polyfill must stay on `Storage.prototype`.** Assigning
-  it elsewhere makes the mock silently miss.
+## Build and test
 
 `npm run test` runs the website vitest suite AND the Electron node:test suite, and
 a `pretest` jscpd duplication check runs first, so `npm test` can fail on
@@ -56,11 +51,10 @@ the `internal-content-scan` check.
 ## No built-in app pages
 
 Kiro Crew accepts no new built-in app, so the frontend gets no new per-app code:
-never add a per-app directory under `src/apps/<app>/`, a per-app entry in
-`src/apps/builtinRegistry.ts`, `overlayRegistry.ts` or `builtinIcons.tsx`, a
-per-app asset directory under `public/app-assets/`, or an `app.json` outside a
-test fixture. A new app's UI, first-party included, is its own ESM bundle
-(`ui.entry`) shipped from a dedicated GitHub repository listed in the official
+never add a per-app entry in `src/apps/builtinRegistry.ts`, `overlayRegistry.ts`
+or `builtinIcons.tsx`. `../test/test_no_new_builtin_apps.py` fails a new app
+directory, asset directory or `app.json`. A new app's UI, first-party included,
+is its own ESM bundle (`ui.entry`) shipped from a dedicated GitHub repository listed in the official
 registry (`kirodotdev/KiroCrewApps`). The built-in pages
 that still ship belong to apps being moved out; fixing one in place until it
 leaves is fine. A host surface an app cannot reach is an App Kit seam gap: fix the
@@ -109,15 +103,13 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   motion, not the continuity. Loading/empty/error → content transitions are not
   this rule. Evidence for such a change is a recording, not a screenshot. Gated by
   the UX Review lane (lens 13) — a hard swap with no stated reason is a BLOCK.
-- **Styling uses design tokens** (`var(--bg)`, `var(--text)`, …), never a literal
-  color.
-- **Frontend tests are deterministic.** No promise-sleep barrier and no
-  `page.waitForTimeout` barrier; `Date` pinned with `vi.setSystemTime`; fake timers
-  restored in an `afterEach` or `onTestFinished`, which still run when the test times
-  out; wait for every value you read whose content comes from a different async source
+- **Styling uses design tokens** (`var(--bg)`, `var(--text)`, …).
+- **Frontend tests are deterministic.** `Date` pinned with `vi.setSystemTime`;
+  fake timers restored in an `afterEach` or `onTestFinished`, which still run when
+  the test times out; wait for every value you read whose content comes from a different async source
   than the one you awaited. Enforced on new and
   changed test lines by `AUTOSDE.yaml` (`frontend-tests-are-deterministic`). A
-  Playwright spec that passes only on a retry is flaky: fix it, never raise `retries`.
+  Playwright spec that passes only on a retry is flaky: fix it.
   Detail in
   [testing § Determinism](docs/testing.md#determinism-establish-the-state-you-assert-on).
 - **UI copy shows, it does not describe.** A line of copy stays on the screen
@@ -141,8 +133,7 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   focus-trap contract.
 - **Compose from `src/components/ui.tsx`.** Never hand-roll a panel section
   header; use `PanelSectionHeader`.
-- **`src/extensions.ts` is core-owned and must register nothing.** Core
-  registrations belong in the seed maps.
+- **Core registrations belong in the seed maps, not `src/extensions.ts`.**
 - **Edition composition is fail-closed:** it needs `KIROCREW_EDITION_DIR` **and**
   `KIROCREW_ALLOW_EDITION=1`. Never set the latter in a release or publish job. A
   contaminated public wheel cannot be unpublished.
