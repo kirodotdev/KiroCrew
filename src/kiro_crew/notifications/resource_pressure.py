@@ -470,6 +470,10 @@ class ResourcePressureNotifier:
         # schedules its own pass and returns at once, with that pass's task. None
         # until the gateway wires it.
         self.memory_guard: Callable[[ResourceStatus, float | None, str], object] | None = None
+        # The pre-warm trim (``dashboard.prewarm_pressure``): called on the loop with
+        # every sample, so idle pre-warmed sessions shrink with the posture between
+        # chat signals. None until the gateway wires it.
+        self.prewarm_pressure: Callable[[ResourceStatus], object] | None = None
         # Free memory (GB) and worst disk free space (%) the next step is measured
         # from: the reading at the last posture wake, never raised by a recovery.
         self._worsen_ref: tuple[float, float | None] = (0.0, None)
@@ -584,6 +588,11 @@ class ResourcePressureNotifier:
                         self._hint_inflight = False
             self.observe(status, now)
             self.observe_posture(status)
+            if self.prewarm_pressure is not None:
+                try:
+                    self.prewarm_pressure(status)
+                except Exception:
+                    logger.debug("pre-warm pressure hook failed", exc_info=True)
             # While the memory cgroup is out of view the free figure does not show the
             # limit, so the stall is sampled at the heartbeat's cadence too: at 30 s a
             # stall can reach livelock between two samples.
