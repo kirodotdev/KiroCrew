@@ -4744,7 +4744,7 @@ Silent background context for LLM — content appears in the next user-initiated
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `inject_context(slot_id, content, *, source=None, ephemeral=True, max_age=None)` | `—` (no body) | Inject context (`slot_id=None` = buffer locally) |
-| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
+| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised. An entry buffered with `max_age` is sent with the life it has left (the Gateway counts `maxAge` from the POST), and one whose life has run out is not sent |
 | `set_default_slot(slot_id)` | `None` | Auto-flush pending context on `send_message` |
 | `pending_context_count` | `int` | Number of buffered context entries |
 

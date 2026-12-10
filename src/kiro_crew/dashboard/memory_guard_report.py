@@ -25,10 +25,23 @@ logger = logging.getLogger(__name__)
 _OPERATION = "memory_guard_report"
 
 
-async def record_guard_report(state: Any, worker_slot_key: str, summary: str) -> str:
+def bound_item(worker_slot_key: str) -> str | None:
+    """The item *worker_slot_key* is bound to now, or None. BLOCKING: one file read."""
+    binding = work_ledger.read_binding(worker_slot_key)
+    return None if binding is None else binding[1]
+
+
+async def record_guard_report(
+    state: Any, worker_slot_key: str, summary: str, *, expect_item: str | None = None
+) -> str:
     """File the guard's ``question`` report on *worker_slot_key*'s bound item.
 
-    Returns the item id, or ``""`` when nothing was written: the worker is unbound,
+    With *expect_item* (a kernel kill read after the guard saw the tree), the report
+    lands only while the worker is still bound to that item: a worker rebound since
+    gets no report about the earlier item's process.
+
+    Returns the item id, or ``""`` when nothing was written: the worker is unbound or
+    bound to another item than *expect_item*,
     its item is closed or gone, the crew log is off, or the record did not land (then
     the commit is undone). Never raises: the stop already happened and is logged.
     """
@@ -37,6 +50,14 @@ async def record_guard_report(state: Any, worker_slot_key: str, summary: str) ->
         if binding is None:
             return ""
         conductor_key, item_id = binding
+        if expect_item is not None and item_id != expect_item:
+            logger.info(
+                "memory guard: %s is bound to %s now, not %s; no report",
+                worker_slot_key,
+                item_id,
+                expect_item,
+            )
+            return ""
         return await _record(state, worker_slot_key, conductor_key, item_id, summary)
     except Exception:
         logger.exception("memory guard: report on %s's item failed", worker_slot_key)

@@ -50,6 +50,8 @@ _NO_GENERATIONS: "Mapping[str, str]" = MappingProxyType({})
 FOLDER_PATH_SEP = "/"
 #: Cap on folder-tree nesting depth (mirrors the chat-folder tree guard).
 MAX_FOLDER_DEPTH = 20
+#: Longest folder name kept, in characters; a longer one is cut to it.
+_MAX_FOLDER_NAME_CHARS = 100
 
 
 def _stored_order(folder: Mapping[str, Any]) -> int:
@@ -268,7 +270,7 @@ class ArtifactFolderStore:
         # Strip again after the cut: a cut that lands on a space would keep it,
         # and resolve_path compares stored names stripped, so the next resolve
         # of the same long path would miss the folder and create another.
-        cleaned = str(name or "").strip()[:100].rstrip()
+        cleaned = str(name or "").strip()[:_MAX_FOLDER_NAME_CHARS].rstrip()
         if not cleaned:
             raise ArtifactValidationError("folder name required")
         return cleaned
@@ -515,7 +517,7 @@ class ArtifactFolderStore:
             created_any = False
             try:
                 for seg in segments:
-                    # The same truncation create applies, so a >100-char segment
+                    # The same truncation create applies, so a segment over _MAX_FOLDER_NAME_CHARS
                     # matches its stored folder instead of minting a duplicate.
                     seg_norm = self.clean_name(seg).lower()
                     match = next(

@@ -105,6 +105,32 @@ def test_a_planned_restart_resumes_a_bot_thread_it_recorded_once(tmp_path, dispa
     assert dispatched.started.await_count == 2
 
 
+def test_a_planned_restart_resumes_a_crew_mode_worker_with_its_conductor(
+    tmp_path, dispatched, monkeypatch
+):
+    """A worker chat the restart cut resumes by itself, in the recorded order.
+
+    The Resume-all button leaves a listed conductor's worker to its conductor
+    (``crew_mode``); the gateway's own restart resume owns every chat it cut.
+    """
+    _lineage_from_these_slots(monkeypatch)
+    state = _make_state(tmp_path)
+    _interrupted(state.get_or_create_slot("conductor"))
+    _interrupted(state.get_or_create_slot("worker"))
+    monkeypatch.setattr(mod, "_crew_roots", lambda _state: {"worker": "conductor"})
+    path = _record(monkeypatch, tmp_path, ["worker", "conductor"])
+
+    # The button still leaves the worker with its conductor.
+    assert [name for name, _ in mod.collect_interrupted_idle(state, crew_mode=True)] == [
+        "conductor"
+    ]
+    ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
+
+    assert outcome["resumed"] == ["worker", "conductor"]
+    assert dispatched.started.await_count == 2
+    assert not path.exists()
+
+
 def test_a_planned_restart_resumes_no_chat_as_a_turn_the_person_sent(
     tmp_path, dispatched, monkeypatch
 ):
@@ -129,11 +155,11 @@ def test_a_planned_restart_resumes_no_chat_as_a_turn_the_person_sent(
         assert entry.get("_directive_user_origin") is not True, slot.key
 
 
-def test_a_planned_restart_resumes_a_bot_threads_workers_but_not_a_listed_roots(
+def test_a_planned_restart_resumes_a_bot_threads_workers_and_a_listed_roots(
     tmp_path, dispatched, monkeypatch
 ):
-    """A session a Bot thread dispatched resumes beside the Bot thread. A Crew
-    Mode worker whose root is listed is still left to its conductor."""
+    """A session a Bot thread dispatched resumes beside the Bot thread, and a Crew
+    Mode worker whose root is listed resumes too: nothing else wakes it."""
     _lineage_from_these_slots(monkeypatch)
     state = _make_state(tmp_path)
     state.get_or_create_slot("dm").mode = "member"
@@ -148,8 +174,8 @@ def test_a_planned_restart_resumes_a_bot_threads_workers_but_not_a_listed_roots(
 
     ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
 
-    assert sorted(outcome["resumed"]) == ["bot-worker", "conductor", "dm"]
-    assert list(crew_worker._queue) == []
+    assert sorted(outcome["resumed"]) == ["bot-worker", "conductor", "crew-worker", "dm"]
+    assert [e["content"] for e in crew_worker._queue] == [_MANUAL_RESUME_MSG]
 
 
 def _approval_pending(state, slot) -> None:

@@ -267,7 +267,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_handle_identity process_matches process_image_name
         _win_process_image_name process_argv process_argv_matches_exact process_argv_fingerprint
         linux_process_name process_cgroups_match process_command_line process_owner_uid
-        effective_uid _START_TIME_PS_TIMEOUT _process_lstart process_start_time
+        effective_uid _UCRED_FORMAT unix_socket_peer_uid _START_TIME_PS_TIMEOUT
+        _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
         process_incarnation_id own_process_start_time
         """.split()),

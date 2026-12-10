@@ -2370,7 +2370,10 @@ dispatch and the work ledger on a default install. Both creation and resume use
 this projection. The Codex harness sets
 `DISABLE_MCP_CONFIG_FILTERING=true`: codex-acp otherwise drops a session entry
 when global Codex configuration declares the same name, leaving an unbound
-server in place of the verified mount. Spec-selected launchers
+server in place of the verified mount. A Kiro Crew server is never left out for
+a same-named `config.toml` entry; only another server whose name that file
+defines with the other transport is (`drop_config_transport_clashes`).
+Spec-selected launchers
 never receive that identity. Disabled, ungranted and per-tool-restricted dashboard
 and work-ledger servers remain withheld, and so does a work ledger an `excludedTools`
 entry may reach, since this array cannot apply one. A granted dashboard broker stub is also

@@ -25,13 +25,12 @@
  */
 export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // About. fuzzyMatch is literal, so the spaced and hyphenated spellings are
-  // both listed; "auto-update on restart" is the name both switches shipped under.
-  'about.install-app-updates-automatically': ['auto update', 'auto-update', 'automatic updates', 'auto update on restart', 'auto-update on restart', 'auto download', 'app updates', 'turn off auto update', 'stop automatic updates'],
+  // both listed.
   'about.release-notes': ['release notes', 'releases', 'changelog', 'change log', "what's new", 'whats new', 'what changed'],
   'about.remind-me-about-updates': ['update reminders', 'update reminder', 'update notifications', 'update popup', 'update pill', 'update available', 'stop update reminders', 'turn off update reminders', 'hide update', 'mute updates', 'stop asking me to update'],
   'about.update-apps-automatically': ['update installed apps', 'auto update apps', 'auto-update apps', 'automatic app updates', 'keep apps up to date', 'update my apps', 'app store updates', 'stop apps updating'],
   'about.update-channel': ['stable', 'insider', 'nightly', 'release channel', 'beta', 'preview builds', 'switch to nightly'],
-  'about.update-the-gateway-automatically': ['auto update', 'auto-update', 'automatic updates', 'gateway updates', 'auto update on restart', 'auto-update on restart', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
+  'about.update-overnight': ['auto update', 'auto-update', 'automatic updates', 'nightly update', 'update at night', 'update at midnight', 'auto update on restart', 'auto-update on restart', 'gateway updates', 'auto download', 'app updates', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
   'about.version': ['version', 'about', 'build', 'what version', 'licence', 'license', 'check for updates', 'which version am i on'],
 
   // Agent
@@ -431,6 +430,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
   'security.governance-policy': ['policy', 'admin policy', 'security policy', 'governance'],
   'security.how-long-auto-approve-stays-on': ['yolo', 'yolo mode', 'auto-approve', 'auto approve', 'skip permissions', 'dangerously skip permissions', 'permissions', 'ttl', 'duration', 'expiry', 'until shutdown'],
+  'security.let-the-agent-s-browser-reach-your-local-network': ['local network access', 'private network', 'private ip', 'intranet api', 'failed to fetch', 'local_network_access'],
   'security.live-security-posture': ['security status', 'posture', 'security check', 'security overview'],
   'security.redact-credentials': ['redaction', 'hide secrets', 'mask tokens', 'redacted links', 'turn off redaction', 'censor passwords'],
   'security.stop-the-agent-from-editing-its-own-permission-rules': ['kiro-cli', 'permissions.yaml', 'permission rules', 'protect_kiro_permission_rules', 'changing its own permission rules'],

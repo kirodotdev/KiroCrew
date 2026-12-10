@@ -9,6 +9,8 @@
  *  a view that shows other slots' cards (the command center) registers them
  *  here, and each newly registered slot is asked for once while connected. */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 type Sender = (slots: string[]) => void
 
 /** The most slots the gateway reads from one frame (`MAX_REQUEST_SLOTS`). */
@@ -66,3 +68,10 @@ export function subagentReplaySlots(focused: string | null, panes: readonly stri
   }
   return out
 }
+
+/** Test seam: no view registered and no sender bound, as at load. */
+export function __resetSubagentReplayScopeForTests(): void {
+  viewed.clear()
+  sender = null
+}
+registerModuleStateReset(__resetSubagentReplayScopeForTests)

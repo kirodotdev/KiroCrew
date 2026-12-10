@@ -167,7 +167,13 @@ def note_approval_expired() -> None:
 
 
 async def _steer_host_deny(
-    provider: Any, event: Any, reason: str, *, cause: str, title: str = ""
+    provider: Any,
+    event: Any,
+    reason: str,
+    *,
+    cause: str,
+    title: str = "",
+    reason_sent: bool = False,
 ) -> str:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
@@ -211,6 +217,9 @@ async def _steer_host_deny(
     every failure, so a backend without a steer channel behaves exactly as before
     and the caller's reject always runs. Returns the notice that reached the turn,
     or ``""`` when none did, so a caller can tell whether the model was told.
+    *reason_sent* is True when the caller's reject carries
+    :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+    :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
 
     Cancellation mid-steer (a timed background turn, a stalled pipe hitting the
     turn deadline) must still answer the wire: a stranded
@@ -237,7 +246,9 @@ async def _steer_host_deny(
     safe_reason, _ = redact_credentials(safe_reason)
     title = title or str(getattr(event, "title", "") or "") or "unnamed tool call"
     try:
-        return await steer_refusal_notice(provider, title, safe_reason, cause=cause)
+        return await steer_refusal_notice(
+            provider, title, safe_reason, cause=cause, reason_sent=reason_sent
+        )
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
         _orphan_rejects.add(reject)

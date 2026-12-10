@@ -124,7 +124,9 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 
-    await restart_resume.record_running_slots(self.dashboard_state, stop=True)
+    # A stop the desktop app sent before its relaunch is a planned restart.
+    restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
     if self._memory_repair_task is not None:
         self._memory_repair_task.cancel()

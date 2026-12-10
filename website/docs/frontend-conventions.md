@@ -566,8 +566,9 @@ coverage from a z-index.
 A dialog rendered inside the App root rather than portalled to the body level
 shares the shell's stacking context, so it uses the `z-[65]` band: above the chat
 chrome (at most `z-[63]`) and below the `z-[100]` shell takeover layer, which a tie
-would otherwise cover by document order. `src/components/AppRootDialogZIndex.test.tsx`
-pins it. `Modal`'s own `z-[100]` is correct because it portals.
+would otherwise cover by document order. `src/components/MobileConnectModal.test.tsx`
+pins it for the phone-connection dialog. `Modal`'s own `z-[100]` is correct
+because it portals.
 
 When you add an overlay that must appear above a dialog:
 

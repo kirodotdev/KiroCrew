@@ -1350,7 +1350,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.portability_vetting import (  # noqa: F401
         _UNREADABLE_STORE,
         _publish_staged_cron_store,
-        _read_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,
     )
