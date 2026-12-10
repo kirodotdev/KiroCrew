@@ -13,7 +13,12 @@ from datetime import datetime
 
 from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import is_incognito_transcript
-from kiro_crew.history_search import fold_clusters, snippet_needle_tiers, tiered_first_hit
+from kiro_crew.history_search import (
+    find_spelling,
+    fold_clusters,
+    snippet_needle_tiers,
+    tiered_first_hit,
+)
 from kiro_crew.platform import redact_via_context as redact
 
 # ── Chat-history search helpers (Phase 1: search_chat_history / get_chat_session) ──
@@ -110,7 +115,9 @@ def _caller_workspace(cl: "object", session_key: str) -> str:
 _HISTORY_SNIPPET_ROLES = RECALL_ROLES
 
 
-def _casefold_match_span(text: str, needle_cf: str) -> tuple[int, int] | None:
+def _casefold_match_span(
+    text: str, needle_cf: str, *, after_digit: bool = False
+) -> tuple[int, int] | None:
     """Locate *needle_cf* (already folded) inside *text* using the search fold.
 
     Returns ``(start, end)`` source indices into *text* for the first match, or
@@ -123,7 +130,9 @@ def _casefold_match_span(text: str, needle_cf: str) -> tuple[int, int] | None:
     if not needle_cf:
         return None
     cf_text, source_starts, folded_starts = fold_clusters(text)
-    cf_start = cf_text.find(needle_cf)
+    # The anchor's own rule: a digit-bounded spelling skips a match inside a longer
+    # number, one the window's cut splits included (*after_digit*).
+    cf_start = find_spelling(cf_text, needle_cf, after_digit=after_digit)
     if cf_start < 0:
         return None
     cf_end = cf_start + len(needle_cf)
@@ -190,7 +199,7 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     # Find the span with the SAME full casefold that picked the hit. A
     # case-insensitive regex maps one char at a time and misses multi-char
     # folds (ß→ss), which would leave the snippet without <<<...>>>.
-    span = _casefold_match_span(seg, needle_cf)
+    span = _casefold_match_span(seg, needle_cf, after_digit=content[start - 1 : start].isdigit())
     lead = "…" if start > 0 else ""
     if span:
         s, e = span
