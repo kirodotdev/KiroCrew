@@ -736,6 +736,16 @@ running gateway already cached its absence for the process's lifetime, so the ro
 reads `installed` with `restart_required` rather than promising something that
 then fails.
 
+The owner's **Check again** (`POST /api/acp-backends/recheck`) clears both
+caches for one harness and re-probes. On Windows it first reads the PATH saved in
+the registry for the user and the machine (`env_windows_path.persisted_path_additions`)
+and appends, through `env.extend_process_path`, only the folders the process lacks,
+behind every existing entry, so an installer's PATH edit after the gateway started
+reaches the re-probe and every later spawn without shadowing a folder already
+searched. A registry read that fails answers `None`, not an empty refresh, and
+the re-check logs a warning that a restart is the remedy. The GET never does
+this: a read has no side effects.
+
 **A provider must declare:** every runtime it needs beyond its own entry point,
 how each is discovered, and how a missing one is reported *before* a session is
 attempted rather than during it. The backend-install registry now answers the
