@@ -2,7 +2,7 @@
 
 On a dual-stack subnet the engine download host resolves to AAAA records and the
 OS prefers IPv6. With only a ``0.0.0.0/0`` egress rule the SYN is dropped and
-``kirocrew kas install`` hangs (issue 47931).
+``kirocrew kas install`` hangs.
 """
 
 from __future__ import annotations
