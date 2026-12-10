@@ -240,7 +240,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     **{
         f"agent.task_kind_models.{_kind}": {
             "type": "str",
-            "max_len": 64,
+            "max_len": _MODEL_PIN_MAX_LEN,
             "pattern": _MODEL_PIN_PATTERN,
             "validate_fn": _validate_role_model,
         }
