@@ -394,7 +394,26 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
     # credential, so it preserves every suppression above.
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     env.update(extra)
-    return _with_windows_longpaths(env)
+    env = _with_windows_longpaths(env)
+    if platform_compat.IS_WINDOWS:
+        # Git for Windows keeps `http.sslBackend=schannel` in the system gitconfig
+        # masked above. Without it a fetch checks certificate revocation strictly,
+        # and behind a TLS-inspecting CA whose revocation status cannot be checked
+        # it fails with CRYPT_E_NO_REVOCATION_CHECK. The key picks a TLS library and
+        # names no program or credential, so carrying it keeps the masking whole.
+        # With the backend set, git stops handing schannel a CA bundle, so an
+        # operator's `GIT_SSL_CAINFO` (forwarded by `_git_network_env`) also needs
+        # `http.schannelUseSSLCAInfo` to stay the trust root it was before.
+        entries = [("http.sslBackend", "schannel")]
+        if any(platform_compat.env_key_allowed(k, ("GIT_SSL_CAINFO",)) for k in os.environ):
+            entries.append(("http.schannelUseSSLCAInfo", "true"))
+        count = int(env["GIT_CONFIG_COUNT"])
+        for key, value in entries:
+            env[f"GIT_CONFIG_KEY_{count}"] = key
+            env[f"GIT_CONFIG_VALUE_{count}"] = value
+            count += 1
+        env["GIT_CONFIG_COUNT"] = str(count)
+    return env
 
 
 def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:

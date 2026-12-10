@@ -399,10 +399,25 @@ def _command_config(env: dict[str, str]) -> list[tuple[str, str]]:
 
 def test_anonymous_git_env_appends_longpaths_on_windows(monkeypatch):
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.delenv("GIT_SSL_CAINFO", raising=False)
     env = subprocess_env.anonymous_git_env(**git_maintenance_off_entries({}))
-    assert _command_config(env) == [*GIT_MAINTENANCE_OFF_CONFIG, ("core.longpaths", "true")]
+    assert _command_config(env) == [
+        *GIT_MAINTENANCE_OFF_CONFIG,
+        ("core.longpaths", "true"),
+        ("http.sslBackend", "schannel"),
+    ]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+
+
+def test_anonymous_git_env_keeps_an_operator_ca_bundle_under_schannel(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setenv("GIT_SSL_CAINFO", "/workspace/project/corp-ca.pem")
+    assert _command_config(subprocess_env.anonymous_git_env()) == [
+        ("core.longpaths", "true"),
+        ("http.sslBackend", "schannel"),
+        ("http.schannelUseSSLCAInfo", "true"),
+    ]
 
 
 def test_anonymous_git_env_carries_no_longpaths_off_windows(monkeypatch):
