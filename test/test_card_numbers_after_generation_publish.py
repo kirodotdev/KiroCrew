@@ -110,3 +110,37 @@ async def test_a_refresh_during_a_later_publish_is_not_overwritten(lifecycle, mo
     card = (await service.read(slot))["card"]
     assert card["data"]["turns"] == "4 turns finished", card["data"]["turns"]
     await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_raising_post_publish_step_leaves_the_worker_publishing(
+    lifecycle, monkeypatch, caplog
+):
+    from types import SimpleNamespace
+
+    service, slot, state, fold, calls = _wire(lifecycle, monkeypatch)
+    other = SimpleNamespace(
+        key="two",
+        _dashboard_card_identity="owner-two",
+        memory_mode="persistent",
+        messages=list(slot.messages),
+    )
+    state._slots["two"] = other
+    raised: list[str] = []
+
+    def broken(key):
+        raised.append(key)
+        raise RuntimeError("re-bind broke")
+
+    service.publisher.published = broken
+    service.notify(slot, "user")
+    service.notify(other, "user")
+    await _settle(state)
+
+    # The first publish's step raised, and the same worker still published the next card.
+    assert raised == ["one", "two"]
+    assert calls == ["dashboard:one", "dashboard:two"]
+    assert (await service.read(other))["card"]["data"]["turns"] == "2 turns finished"
+    assert service.worker.done() and service.worker.exception() is None
+    assert "post-publish step failed" in caplog.text
+    await service.shutdown()

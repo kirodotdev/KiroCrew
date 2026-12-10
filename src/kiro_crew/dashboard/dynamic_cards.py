@@ -243,5 +243,10 @@ class CardPublisher:
             self.active = None
             self.changed(entry.key)
         if stored and self.published is not None:
-            self.published(entry.key)
+            # Contained like a failed generation: a broken re-bind must not end the worker
+            # that publishes every other queued card.
+            try:
+                self.published(entry.key)
+            except Exception:
+                logger.warning("Dynamic card post-publish step failed", exc_info=True)
         return 1
