@@ -514,6 +514,7 @@ from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E40
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
     _no_background_launcher_check,
+    _undecided_opt2_launch,
 )
 from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers

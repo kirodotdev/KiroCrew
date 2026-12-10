@@ -1832,6 +1832,11 @@ def main() -> None:
     # The gateway's registered MCP dirs, for a backend that declares ``env.PATH``:
     # gatewayd composes no platform, so they arrive only from the manager.
     adopt_registered_path_dirs(os.environ.pop(REGISTERED_PATH_DIRS_ENV, None))
+    # The gateway's -OO launch decision for its chat servers, so the spawn check
+    # here expects the argv the gateway wrote into the specs.
+    from kiro_crew import opt2_pycache
+
+    opt2_pycache.adopt_launch_decision(os.environ.pop(opt2_pycache.LAUNCH_ENV, None))
     # The in-sandbox marker is the launcher's, for processes it confined. An
     # inherited copy here would make every backend wrap a no-op passthrough
     # (``sandbox_wrap``: "already inside a Kiro Crew sandbox"), so shared
