@@ -14,7 +14,7 @@ The ladder, in order:
 1. each floor may refuse;
 2. the gate may refuse; otherwise its auto-approve becomes a :class:`Hit`;
 3. the grants are walked in order (none for a call only a person may approve:
-   a held Bot limit, or an organisation's ``ask`` on a web call, ``web_ask_rule``), the gate's hit standing at
+   a held Bot limit, or a call ``person_ask`` names), the gate's hit standing at
    :data:`GATE_GRANT`'s position. A low-fidelity child request under an enforced
    :class:`ChildRule` walks the rule's own grants instead and admits a hit only on
    evidence that reads no agent-authored event data. Otherwise the gate's
@@ -468,9 +468,9 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
-    # no grant answers a call it covers; only a person can.
-    # An LTS organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the
-    # same way: KAS asks so a person answers.
+    # no grant answers a call it covers; only a person can. A call only a person
+    # may approve (``person_ask``: an LTS organisation's ``ask`` on a KAS web call,
+    # the AWS access tool, a Kiro Agent plan handoff) is held the same way.
     from kiro_crew import mate_held_rules, person_ask
 
     bot_held = (

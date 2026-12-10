@@ -701,11 +701,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _held = await asyncio.to_thread(
         mate_held_rules.held_for, event, session_key=session_key, agent=slot.agent or ""
     )
-    # A call only a person may approve (``person_ask``): an LTS organisation's ``ask``
-    # rule on a KAS web term, or the AWS access tool. It takes the same path.
+    # A call only a person may approve (``person_ask``): an organisation's web ``ask``
+    # or the AWS access tool takes the same path; a plan handoff takes its own below.
     from kiro_crew import person_ask
 
-    _web_ask = await person_ask.needs_person(event)
+    _web_term = await person_ask.needs_person(event)
+    _web_ask = "" if _web_term == person_ask.PLAN_TERM else _web_term
     turn._web_ask = _web_ask
     _card_turn = _card_turn or bool(_held) or bool(_web_ask)
     # Read by _on_permission_prompt's timeout note: no auto-approve, YOLO included,

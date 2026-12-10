@@ -65,6 +65,7 @@ nobody claimed.
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `kiro_meta` and seven `UPDATE_*` kinds). |
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
+| `src/kiro_crew/person_ask.py` | The calls only a person may approve; a plan handoff is one of its three sources (`PLAN_TERM`, `plan_handoff`), for every approval path outside this package. |
 
 ## Wire and mirror
 
@@ -1001,6 +1002,34 @@ does not: the session manager refuses to start a session once it is closing and
 refuses to register one when closing began during the start
 (`session_allocation_parts/get_or_create.py`), and a session registered before that is
 in the shutdown's teardown.
+
+## Plan handoffs on every approval path
+
+A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) waits
+for a person in every approval mode on every path that decides a permission
+request, not only in a dashboard chat's turn and a step's gate. `person_ask.py`
+names the calls only a person may approve, from three sources asked together: an
+organisation's `ask` on a web call (`web_ask_rule`, [governance.md](governance.md)),
+the AWS access tool's first use (`aws_vend.hold`), and a plan handoff
+(`person_ask.PLAN_TERM`, `person_ask.PLAN_HELD_PHRASE`). The approval paths that
+ask `person_ask.needs_person` or `person_ask.held_phrases` hold a plan the way they
+hold the other two: no auto-approve rung answers it; where the path keeps pending
+approvals, a Trust or YOLO sweep of them leaves it open (`person_only`); where it
+asks an approver, it asks inside `mate_held_rules.held_call`; and where nobody can be
+asked it is refused, with the audit code `kas_plan_handoff`. These paths are the
+channel ladder (`channel.py`), the messaging driver, the Slack gateway's background
+approver and heartbeat, the native Slack ladder, the headless ladder
+(`llm_helpers_parts/tool_approval.py`) and the tool-permission grants
+(`tool_permission.py`). Webhook turns, task decomposition and eval runs read the web
+ask through `web_ask_rule` themselves and ask `person_ask.plan_handoff` for the plan
+alone, so the AWS source does not reach them; each refuses a plan with the audit code
+`kas_plan_handoff`. Which channels can ask a person is in
+[messaging.md](messaging.md). The dashboard chat turn ("The dashboard", above) and a
+step's gate ("A step's request", step 6) hold a plan themselves; the dashboard turn
+asks `person_ask.needs_person` for the other two sources and does not read its plan
+term. `test/test_person_ask_plan_hold.py` scans `src/kiro_crew` for every module that
+reads a person-only hold and fails until it is listed with a test that drives a plan
+handoff through it.
 
 ## Rewind guard
 
