@@ -446,7 +446,7 @@ control's own sentence — to the Default Bot row, ringed on arrival through
 `useSettingHighlight`'s late-mount anchor `default-crewmate`; and the
 per-binding memory tips stay. The default itself is changed in
 Settings → Developer → Kiro Crew config (`KiroCrewCfgTab`), whose agents table
-already badges the default: a "Default mate" select, rendered whenever a
+already badges the default: a "Default bot" select (`pages.overview.kiroCrewCfgTab.default_crewmate` in `en.manual.json`), rendered whenever a
 Bot exists (the roster link deep-links here even with one), calls
 `PUT /api/config/default-agent` and reports a refusal in
 an inline `ErrorNotice` beside itself — the table below it keeps the previous
@@ -1748,10 +1748,10 @@ retains its localized error heading and structured diagnostic report. Details
 reveals the redacted reason on demand; Ask the agent receives the same report
 when navigation permits. The cached conversation and its drafts remain available.
 
-The Bots page (`/members`, titled "Mates") creates a Bot in place.
+The Bots page (`/members`, titled "Bots", `pages.membersPage.title`) creates a Bot in place.
 Landing rule: with no Bots the page
-shows a single empty-state hero (ghost avatar, "No Bots yet", one line,
-"New mate") in place of a roster call to action and a "pick a member" pane;
+shows a single empty-state hero (ghost avatar, "No bots yet", one line,
+"New bot", `pages.membersPage.add_member`) in place of a roster call to action and a "pick a member" pane;
 a roster containing only the first Bot (`mate`) is not an empty state.
 With Bots and no `?member=`, the page opens like a messages app: Bot, the
 first Bot (key `mate`), while no message has been exchanged with it
@@ -2148,9 +2148,9 @@ and its create request carries the guide headers so the gateway credits the
 guide's one commit step from the Bot it actually created. When the Bot
 runs is not asked on the card: its goal welcome settles that in conversation.
 
-That card is the ONE "New mate" dialog
+That card is the ONE "New bot" dialog
 (`website/src/pages/members/NewCrewmateDialog.tsx`): it is
-also mounted by the crew manager's "New mate" tile / header button and its
+also mounted by the crew manager's "New bot" tile / header button and its
 dashed roster card (`pages.kiroCrewAgentsPage.add_crew_member` in
 `website/src/pages/KiroCrewAgentsPageRoster.tsx`, the Bots tab of Customize), which
 has no separate create sheet. Both doors use the
@@ -2440,12 +2440,12 @@ pieces sit in different owners:
 When a Bot conversation is open, the standing roster is hidden at every
 desktop width and the thread receives that space. `CrewmateSwitcher` replaces it
 in the thread header: the closed Glass chip stacks up to three faces and ends in
-a chevron. The page's name (`pages.membersPage.title`, "Mates") is the
+a chevron. The page's name (`pages.membersPage.title`, "Bots") is the
 chip's accessible name and slides into view on hover, keyboard focus or while
 the list is open (a `grid-cols-[0fr]` to `[1fr]` column, cut under reduced
 motion); it is not drawn at rest, and neither is the roster count:
 what the page is and how big the crew is are not what a reader comes to this
-corner for. The action ("Switch mate") is the tooltip.
+corner for. The action ("Switch bot", `pages.membersPage.switch_crewmate`) is the tooltip.
 Its popover lists the roster's own population, not every Bot: the rows
 `listedByDefault` keeps (chatted-with, starred, Bot, created by the person,
 and `default` once the person messaged it) plus the

@@ -3004,11 +3004,18 @@ resolved before the stat and the write, so symlinking the config into a dotfiles
 repo keeps working.
 
 **Atomicity is not serialization.** `write_config_atomically()` guarantees a
-reader never sees a partial file; it does NOT serialize a read-modify-write
-against another process. Two writers that interleave (the CLI and the gateway,
-say) are still last-writer-wins per key, since each read its own snapshot before
-mutating. In-process dashboard handlers additionally take `_get_config_lock()`,
-which serializes them against each other but not against a separate process.
+reader never sees a partial file; it does NOT itself serialize a read-modify-write
+against another process. The lock that does is `_config_write_lock()` in
+`config/loader_document.py`: an advisory lock on the `<path>.lock` sidecar, held
+by `update_config_locked()` for the whole read-modify-write and by
+`KiroCrewConfig.save`, so two writers (the CLI and the gateway, say) cannot land
+between each other's read and write. `TestEveryConfigWriterIsLocked` in
+`test/test_config_rmw_preserves_settings.py` keeps every direct
+`write_config_atomically(config_path())` caller on that path. A `save` is still
+a whole-document publish, so a stale snapshot saved after a locked update
+overwrites it: the lock fixes interleaving, not staleness. In-process dashboard
+handlers additionally take `_get_config_lock()`, which serializes same-loop
+callers only.
 
 One deliberate exception: the interactive `kirocrew config set --local` path
 overwrites a corrupt `config.local.json` rather than failing closed — the user
@@ -5026,13 +5033,12 @@ Only a stored literal `false` turns reminders off. Off hides:
 | Surface | Where it is decided |
 |---|---|
 | the top-bar update pill, its phone menu row and its labelled phone form | `components/UpdatePill.tsx`, and `updatePillShown` in `shell/appShell.tsx`, which also decides whether the top bar makes room for it |
-| the desktop app's update-found system notification | the shell's own copy, `updateReminders` in its electron-store ([release.md](../../build/release.md#client-auto-update)) |
+| no desktop update-found system notification: the product has no update pop-up or notification ([2026-12-08 decision](../../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md)) | nothing under `website/electron` reads the key |
 
 A required update (`update_required` on the status frame: the install is below
-the minimum version) is shown whatever the switch says: the mandatory popup and
-the locked ready dialog keep their own tests, the pill reads
-`useUpdateRemindersShown`, and the dashboard sends the shell `true` while the
-update is required. Settings → About, its tab's dot, the "What's new" dialog
+the minimum version) is shown whatever the switch says: the pill reads
+`useUpdateRemindersShown`, which answers `true` while the update is required;
+no update popup or dialog exists to show it. Settings → About, its tab's dot, the "What's new" dialog
 after an update, an install the person started and its failure are not
 reminders and do not read the key. Neither does the update loop: what is
 installed is `overnight_update`'s decision.
@@ -5040,11 +5046,9 @@ installed is `overnight_update`'s decision.
 The readers share `hooks/useUpdateReminders.ts`, which reads the key from the
 shared `kirocrewConfig` query; the switch's optimistic save is apart, in
 `hooks/useUpdateRemindersSwitch.ts`, so the shell loads only the readers. A reader that has nothing to hide starts no read
-(the popup with no update to offer, the pill with no update, the ready dialog
-with nothing downloaded). `useUpdateRemindersMirror`, mounted once in the shell,
-hands the desktop shell the value each time the window has read both the config
-and the gateway status, and never a default: a config it could not read leaves
-the shell's stored copy alone. A value written outside the dashboard (the CLI,
+(the pill with no update, `components/UpdatePill.tsx`). Nothing hands the value
+to the desktop shell: no hook mirrors it and nothing under `website/electron`
+reads it. A value written outside the dashboard (the CLI,
 `$EDITOR`, a change card) or from another dashboard reaches every open one
 through the `config` refresh frame the `dashboard.update_reminders` applier
 pushes.

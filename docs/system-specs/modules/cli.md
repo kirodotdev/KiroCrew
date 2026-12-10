@@ -4240,10 +4240,13 @@ cards, a chat typed into within 15 minutes; one confirm, `force: true` only afte
 (`kiro_crew.update_restart_ready`). Spec: [slack-gateway](slack-gateway.md) →
 "Update arms, the start applies".
 
-**A git update is applied by a person, and `version_newer` still gates it.**
+**A git update is applied by a person; `version_newer` gates only the restart case.**
 The check reports `version_newer` beside `available`. `available` is what the
-dashboard shows, and on commit distance alone that would mean any upstream
-commit. The gateway's loop does not reset a checkout at all (a reset rewrites
+dashboard shows, and it is `can_fast_forward or restart_pending`
+(`dashboard/handlers/updates_check.py`): any fast-forwardable upstream commit
+lights it, with or without a version bump. `version_newer` counts only through
+`restart_pending`, which also requires `local_sha == remote_sha` (the pull has
+landed and this process still runs the code from before it). The gateway's loop does not reset a checkout at all (a reset rewrites
 the tree it serves from), so both only decide what the badge and `POST
 /api/update` offer. Commit distance without a version bump lights the dashboard
 badge, and `POST /api/update` is the non-destructive way to apply it.

@@ -2210,21 +2210,19 @@ the bare relaunch, because relaunching a missing file brings nothing back.
 `updatePrompts: "edition"` is for an edition whose own top-bar widget
 (`registerTopBarWidgets`, see
 [extension-seams](../../website/docs/extension-seams.md)) offers and arms the
-update. Without it the dashboard opens its own prompts over that widget: the
-"Update available" popup (`UpdateFoundModal`, Download or Skip this version) on
-the lane's `found`, and the "Update ready" dialog (`UpdateModal`, Later or
-Restart and install now) on every `downloaded`, which the managed lane also emits
-for the arm the widget's own click made. The two surfaces then say different
-things about the same version. With the field set, the reporter
+update. The dashboard opens no update prompt of its own over that widget, with
+or without the field: no update popup or dialog exists
+([2026-12-08 decision](../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md)),
+and `hooks/useUpdateSubscription.ts` only caches each lifecycle push and sets the
+nav badge. With the field set, the reporter
 (`runtime/update/state-reporter.js`) carries `updatePrompts: "edition"` on every
-lifecycle push and on `getInfo()`, and the dashboard opens neither prompt for
-them (`editionOwnsUpdatePrompts` in `hooks/useUpdateSubscription.ts`). Nothing
+lifecycle push and on `getInfo()`; in `website/src` the field is only typed
+(`UpdateState.updatePrompts` in `types/electron-bridge.d.ts`) and nothing reads it. Nothing
 else changes: the lane checks, arms and applies on quit exactly as below, the
 quit-time "Installing update" screen and an install failure still show, Settings
 → About keeps its update card, and a policy-governed install still stands down
-the same way. `"edition"` is the only value read; any other value, and a marker
-without the field, keeps both prompts, so an install with no such marker behaves
-as before.
+the same way. An install with no such marker behaves the same, since the field
+changes no dashboard surface.
 
 A marker without `updateCommand` turns the updater off, and About shows the
 "updates are managed by …" message naming `managedBy`. A marker with
