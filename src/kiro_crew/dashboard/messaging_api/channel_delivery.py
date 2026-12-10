@@ -526,12 +526,16 @@ async def _deliver_to_channel(
     # fence sealing, and collapsing them would silently retune one of the two.
     # A markdown send is the exception: each part is rendered on its own, so a cut
     # inside a code fence would render the rest of the code as prose. It takes the
-    # fence-aware splitter, off the loop like the sibling legs.
+    # fence-aware splitter, off the loop like the sibling legs. So does a
+    # byte-capped channel (Webex, WeCom): its char cap is only the bytes // 4
+    # floor, so a plain slice at it cuts an ASCII body into quarters, and both
+    # render a plain send as markdown anyway.
     safe = render_options_as_text(
         display_safe_for(text, transport.capabilities, redactor=redact_via_context),
         transport.capabilities,
     )
-    if markdown:
+    byte_cap = getattr(transport.capabilities, "max_message_bytes", 0)
+    if markdown or (isinstance(byte_cap, int) and byte_cap > 0):
         parts = await asyncio.to_thread(
             chunk_for_transport, safe, transport.capabilities, redactor=redact_via_context
         )

@@ -172,6 +172,7 @@ DECLARED_SITES = frozenset(
         ("cron_inflight.py", "_readable_running_dir"),
         ("dashboard/chat_tag_grants.py", "_quarantine_store"),
         ("dashboard/chat_tag_grants.py", "_store_dir"),
+        ("dashboard/crewmate_worktree_scope.py", "_save_shared_projects"),
         ("dashboard/crewmate_worktree_scope.py", "remove_for_deleted_bot"),
         ("dashboard/file_api/grep.py", "_grep_python"),
         ("dashboard/file_api/uploads.py", "api_directory_upload._write"),

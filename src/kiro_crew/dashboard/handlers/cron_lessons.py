@@ -862,9 +862,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "reason": reason,
         "superseded": superseded,
     }
-    # The row the lesson landed on, so pinned memory can pin it by the id it has.
-    if stored and saved_key:
-        response["key"] = saved_key
+    # The row the lesson landed on, or the one holding an exact repeat, for pinned memory.
+    if stored and (saved_key or matched_key):
+        response["key"] = saved_key or matched_key
     # What the auto-pin of a lesson a person taught did; absent when none was asked.
     if auto_pin:
         response["pin"] = auto_pin
