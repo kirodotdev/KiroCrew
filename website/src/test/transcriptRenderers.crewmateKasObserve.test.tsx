@@ -7,18 +7,27 @@
  * the unread divider still shows when the unseen messages start at it.
  */
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, screen, within } from '@testing-library/react'
 import type { ChatMessage } from '../types'
 import { mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import ChatMessageList from '../app-sdk/ChatMessageList'
 import { UNREAD_DIVIDER_ATTR } from '../app-sdk/NewMessagesDivider'
+import { KasTurnMarkerRow } from '../components/workflows/kas/kasChatParts'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import { fmtMessageTime } from '../pages/chat/messageTime'
 import { renderWithProviders } from './helpers'
 
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <div data-testid="words">{content}</div> }))
 vi.mock('../hooks/useSmoothStream', () => ({ useSmoothStream: (content: string) => content }))
+
+// The marker row is a lazy part: load it once, so a marker row an observe row
+// drew would be in the DOM when each test's synchronous checks run.
+beforeAll(async () => {
+  renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'reconnect' }} />)
+  expect(await screen.findByTestId('kas-turn-marker')).toBeInTheDocument()
+  cleanup()
+})
 
 afterEach(() => cleanup())
 
