@@ -626,6 +626,7 @@ describe('crew editor — save', () => {
     // model the Bot's own chat picked with /model (#47523).
     expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', {
       display_name: 'Pager',
+      description: '',
       kiro_agent: 'oncall-agent',
       workspace: 'oncall',
       memory_store: 'oncall-mem',
