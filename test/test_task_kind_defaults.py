@@ -20,6 +20,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import model_registry
 from kiro_crew.config.loader import (
     AgentConfig,
     KiroCrewAgentConfig,
@@ -372,6 +373,25 @@ class TestSettingsWriteGate:
         assert data["agent"]["task_kind_models"] == {"coding": KIND_MODEL}
         assert data["agent"]["task_kind_efforts"] == {"coding": "high"}
         assert data["agent"]["approval_mode"] == "auto"
+
+    @pytest.mark.asyncio
+    async def test_kind_model_accepts_an_advertised_bedrock_id_over_64_chars(
+        self, tmp_config, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard.handlers import core
+
+        model_id = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/" + "model" * 20
+        assert 64 < len(model_id) <= model_registry.ADVERTISED_MODEL_ID_MAX_CHARS
+        monkeypatch.setattr(core, "_active_advertised_ids", lambda req, **_kw: [model_id])
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_handlers._model_rejected_reason",
+            lambda m, provider=None, **_kw: None,
+        )
+        async with TestClient(TestServer(_make_patch_app())) as c:
+            resp = await _patch(c, "agent.task_kind_models.coding", model_id)
+            assert resp.status == 200, await resp.text()
+        data = json.loads(tmp_config.read_text(encoding="utf-8"))
+        assert data["agent"]["task_kind_models"] == {"coding": model_id}
 
     @pytest.mark.asyncio
     async def test_unknown_effort_level_is_refused(self, tmp_config) -> None:
