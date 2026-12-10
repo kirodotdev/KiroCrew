@@ -1874,6 +1874,8 @@ describe('the dots and links follow the camera in the frame it moves', () => {
     renderTab()
     const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
     const clock = cameraClock()
+    // The fit view zooms out no further: Zoom out starts two steps in.
+    if (button === 'Zoom out') { for (let i = 0; i < 2; i++) fireEvent.click(screen.getByRole('button', { name: 'Zoom in' })); await clock.frame(16) }
     const k0 = g.view.k, colours = g.colorUploads, sizes = g.sizeUploads
     fireEvent.click(screen.getByRole('button', { name: button }))
     await clock.frame(16)
