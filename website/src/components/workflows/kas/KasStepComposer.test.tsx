@@ -42,6 +42,7 @@ const renderComposer = (over: Partial<Parameters<typeof KasStepComposer>[0]> = {
       path="loop/iter-1/review"
       canReply
       stepRunning={false}
+      step="review"
       agent="reviewer"
       model="claude-sonnet"
       effort="high"
@@ -74,13 +75,21 @@ describe('KasStepComposer', () => {
     expect(typeof got.connected).toBe('boolean')
   })
 
+  it("names the step, not its agent, in the box's placeholder", () => {
+    // Given: a parked list-notes step that runs the wf-design agent
+    // When: its composer renders
+    renderComposer({ step: 'list-notes', agent: 'wf-design' })
+    // Then: the placeholder names the step
+    expect(seen.props!.placeholder).toBe('Reply to list-notes…')
+  })
+
   it('never takes the focus when the step parks after the composer opened', () => {
     // Given: a step chat opened while the step runs
     const view = renderComposer({ canReply: false, stepRunning: true })
     expect(seen.props!.autoFocusKey).toBeNull()
     // When: the step parks for a reply while the chat stays open
     view.rerender(
-      <KasStepComposer workflowId="wf-1" nodeId="review" path="loop/iter-1/review" canReply stepRunning={false} agent="reviewer" model={null} effort={null} replies={[]} />,
+      <KasStepComposer workflowId="wf-1" nodeId="review" path="loop/iter-1/review" canReply stepRunning={false} step="review" agent="reviewer" model={null} effort={null} replies={[]} />,
     )
     // Then: the box takes replies but its focus key stays unset, so it does not focus itself
     expect(seen.props!.disabled).toBe(false)

@@ -377,7 +377,7 @@ export function liveStatusLine(
   >,
 ): KasLiveLine {
   if (row.blocking) {
-    const step = stepDisplayLabel(row.nodes, row.blocking.nodeId, row.blocking.label)
+    const step = stepName(row.nodes, row.blocking.nodeId)
     return {
       kind: 'blocking',
       text:
@@ -402,7 +402,7 @@ export function liveStatusLine(
       const node = current ?? findNode(row.nodes, first.nodeId)
       return {
         kind: 'active',
-        text: node ? stepDisplayLabel(row.nodes, node.id, node.label) : stepDisplayLabel(row.nodes, first.nodeId, first.label),
+        text: stepName(row.nodes, node?.id ?? first.nodeId),
         agent: node?.agent ?? null,
       }
     }
@@ -901,6 +901,16 @@ export function stepDisplayLabel(nodes: readonly KasRunNode[], nodeId: string | 
   return includeMemberLabel(label, includeGroupOf(nodes, nodeId) ?? null)
 }
 
+/**
+ * The name the steps tree gives the step `nodeId`: its tree node's label (the
+ * recipe's label or name, else the step id), else the id when the tree has no
+ * such node. A run row's `blocking` and `activeSteps` labels fall back to the
+ * step's agent, so a line that names a step reads it from the tree instead.
+ */
+export function stepName(nodes: readonly KasRunNode[], nodeId: string): string {
+  return stepDisplayLabel(nodes, nodeId, findNode(nodes, nodeId)?.label || nodeId)
+}
+
 /** The open question-tool asks of one run. */
 export function questionsFor(questions: readonly KasQuestion[] | undefined, workflowId: string): KasQuestion[] {
   return (questions ?? []).filter(q => q.workflowId === workflowId)
@@ -974,7 +984,7 @@ export function planTreeNodes(plan: { nodes?: unknown } | null | undefined): Kas
         path: nodePath,
         type: str(node.type) ?? (children.length > 0 ? 'sequence' : 'step'),
         agent: str(node.agent),
-        label: str(node.label) ?? str(node.name) ?? str(node.agent) ?? id,
+        label: str(node.label) ?? str(node.name) ?? id,
         maxIterations: typeof node.maxIterations === 'number' ? node.maxIterations : null,
         status: str(node.status) ?? 'pending',
         sessionId: null,

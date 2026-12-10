@@ -132,7 +132,7 @@ function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
           >
             <KasStepGlyph status="pending" />
             {/* `pr-0.5`: room for the italic lean, as on a step's agent. */}
-            <span className="truncate min-w-0 pr-0.5">{node.label || node.agent || node.id}</span>
+            <span className="truncate min-w-0 pr-0.5">{node.label || node.id}</span>
             <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border not-italic">
               {i18nT('apps.workflows.kas.queued_badge')}
             </span>

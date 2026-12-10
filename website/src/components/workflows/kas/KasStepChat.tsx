@@ -460,6 +460,7 @@ export function KasStepChat({
           path={path}
           canReply={canReply}
           stepRunning={!!running}
+          step={stepLabel || nodeId}
           agent={agentName}
           model={model}
           effort={effort}

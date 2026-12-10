@@ -37,6 +37,7 @@ import {
   runStepTally,
   runTitle,
   stepDisplayLabel,
+  stepName,
   type KasRunControlId,
 } from './kasModel'
 import { KasRunStatusIcon } from './KasRunBits'
@@ -75,7 +76,7 @@ export function runCardDetail(row: KasRunRow): string | null {
     return [head, elapsed != null ? fmtElapsed(elapsed, { wholeSeconds: true }) : null].filter(Boolean).join(' · ') || null
   }
   if (row.blocking) {
-    const step = stepDisplayLabel(row.nodes, row.blocking.nodeId, row.blocking.label)
+    const step = stepName(row.nodes, row.blocking.nodeId)
     return row.blocking.kind === 'question'
       ? i18nT('apps.workflows.kas.waiting_question', { step })
       : i18nT('apps.workflows.kas.waiting_permission', { step })

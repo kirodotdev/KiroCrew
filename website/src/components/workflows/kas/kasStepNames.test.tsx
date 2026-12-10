@@ -1,0 +1,135 @@
+/**
+ * A step is named by its step, never by its agent. Kiro Agent's run tree gives
+ * a step its id and its agent and no label, and the gateway labels a waiting
+ * or running step with that agent: the reply box, the steps tree and the
+ * run's waiting lines name the step by the id the tree carries.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { screen, within } from '@testing-library/react'
+
+import { api, type KasNodeAction, type KasRunNode, type KasRunRow } from '../../../api/client'
+import { createConnectedTestStore, renderWithProviders } from '../../../test/helpers'
+import { kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
+import { liveStatusLine, planTreeNodes } from './kasModel'
+import { KasRunDetail } from './KasRunDetail'
+import { KasRunCard } from './KasRunView'
+import { KasStepsTree } from './KasStepsTree'
+import { runCardDetail } from './KasTaskRunnerRuns'
+
+/** The list-notes step as Kiro Agent's run tree gives it: its id, its agent wf-design, no label. */
+function listNotes(over: Partial<KasRunNode> = {}): KasRunNode {
+  return {
+    ...kasRow().nodes[0],
+    id: 'list-notes',
+    path: 'list-notes',
+    label: 'list-notes',
+    agent: 'wf-design',
+    status: 'paused',
+    sessionId: 's-notes',
+    children: [],
+    ...over,
+  }
+}
+
+/** A run whose list-notes step waits on the person, the wait labelled with the step's agent as the gateway labels it. */
+function waitingRow(kind: 'permission' | 'question', nodes: KasRunNode[] = [listNotes()]): KasRunRow {
+  return kasRow({
+    status: 'paused',
+    controls: kasControls({ display: 'paused', primary: 'resume', needsAttention: true }),
+    activeSteps: [],
+    attention: [{ kind, nodeId: 'list-notes', sessionId: 's-notes', nodePath: ['list-notes'], since: null, toolCallId: null }],
+    blocking: { nodeId: 'list-notes', label: 'wf-design', kind, sessionId: 's-notes', toolCallId: null },
+    nodes,
+  })
+}
+
+beforeEach(() => {
+  vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ nodeId: 'list-notes', status: 'idle' }))
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe("the step's reply box", () => {
+  it('names the step in its placeholder', async () => {
+    // Given: a run whose list-notes step, run by the wf-design agent, paused for a reply
+    const row = waitingRow('question', [listNotes({ actions: ['reply', 'complete', 'fail'] as KasNodeAction[] })])
+    const waiting = { ...row, pause: { reason: 'awaiting_input', nodeId: 'list-notes', path: 'list-notes', message: null } }
+    // When: the run view opens on that step
+    renderWithProviders(
+      <KasRunDetail row={waiting} approvals={[]} slotKey="chat-abc" selectedNodeId="list-notes" onSelectStep={() => {}} onBack={() => {}} />,
+      { store: createConnectedTestStore() },
+    )
+    // Then: the box's placeholder names the step, not its agent
+    const box = await screen.findByLabelText('Reply to this step')
+    expect(box).toHaveAttribute('placeholder', 'Reply to list-notes…')
+  })
+})
+
+describe('the steps tree', () => {
+  it('names a queued step by its id, not its agent', () => {
+    // Given: a run with a queued plan whose list-notes step names only its agent
+    const row = kasRow({ queuedSteps: [{ id: 'list-notes', type: 'step', agent: 'wf-design', label: null, maxIterations: null, children: [] }] })
+    // When: the run's steps tree draws
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // Then: the queued row reads the step's id
+    const queued = screen.getByTestId('kas-queued-step')
+    expect(queued).toHaveTextContent('list-notes')
+    expect(queued).not.toHaveTextContent('wf-design')
+  })
+
+  it("names a proposed plan's step by its id, not its agent", () => {
+    // Given: a plan whose list-notes step names only its agent
+    // When: the plan is read as a steps tree
+    const nodes = planTreeNodes({ nodes: [{ id: 'list-notes', type: 'step', agent: 'wf-design' }] })
+    // Then: the step's name is its id
+    expect(nodes[0].label).toBe('list-notes')
+  })
+})
+
+describe('the waiting line of a run', () => {
+  it.each([
+    ['permission', 'Waiting for approval: list-notes'],
+    ['question', 'Needs you: list-notes'],
+  ] as const)("names the step that waits on a %s in the run list's card", (kind, text) => {
+    // Given: a run whose list-notes step waits on the person
+    // When: the Workflows tab's card reads its detail line
+    // Then: the line names the step
+    expect(runCardDetail(waitingRow(kind))).toBe(text)
+  })
+
+  it('names the step by its id while the run list has no tree for the run', () => {
+    // Given: a run read by project, whose tree is not read yet
+    // When: its card reads its detail line
+    // Then: the line names the step by the id the wait carries
+    expect(runCardDetail(waitingRow('permission', []))).toBe('Waiting for approval: list-notes')
+  })
+
+  it("names the step in a run card's waiting line", () => {
+    // Given: a run whose list-notes step waits for approval
+    // When: its card is drawn in a project's run list
+    renderWithProviders(<KasRunCard row={waitingRow('permission')} approvals={[]} />)
+    // Then: the waiting line names the step
+    const card = screen.getByTestId('kas-run-card')
+    expect(within(card).getByText('Waiting for approval: list-notes')).toBeInTheDocument()
+    expect(within(card).queryByText('Waiting for approval: wf-design')).toBeNull()
+  })
+
+  it.each(['permission', 'question'] as const)("names the step in the run's status line on a %s", kind => {
+    // Given: a run whose list-notes step waits on the person
+    // When: the run's status line is read
+    const line = liveStatusLine(waitingRow(kind))
+    // Then: it names the step, not its agent
+    expect(line?.text).toMatch(/^list-notes\b/)
+    expect(line?.text).not.toContain('wf-design')
+  })
+
+  it('names a running step by its id while the run has no tree', () => {
+    // Given: a run read by project whose list-notes step runs, labelled with its agent
+    const row = kasRow({ nodes: [], activeSteps: [{ nodeId: 'list-notes', label: 'wf-design', sessionId: 's-notes' }] })
+    // When: the run's status line is read
+    // Then: it names the step
+    expect(liveStatusLine(row)?.text).toBe('list-notes')
+  })
+})

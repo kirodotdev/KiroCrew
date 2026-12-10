@@ -112,6 +112,7 @@
     "apps.mochi.watchPanel.clear_confirm_desc_other": "Body of the confirm before the pet's watch list deletes every completed item; {{count}} is how many will be deleted. The delete has no undo. Plural form.",
     "apps.mochi.watchPanel.priority.low": "The LOW end of a watch item's priority scale (high / normal / low) in the pet's watch list. An adjective describing importance, not height or volume.",
     "apps.workflows.kas.all_workflow_runs": "Task Runner's run rail, the last row under the runs while Kiro Workflows is on: opens the Workflows tab, which lists every run of the picked project.",
+    "apps.workflows.kas.composer_placeholder_step": "Placeholder of the reply box under one step of a workflow run. {{step}} is the step's name from the workflow's recipe, such as list-notes: keep it as written, never translate it. A 'step' is one task of the workflow, not a person.",
     "apps.workflows.kas.couldnt_copy_run_id": "Shown when copying a workflow run's id from a chip in a chat message fails (Ctrl/Cmd+click on the chip). {{id}} is the run id, such as wf_80c2030b6116f322: keep it verbatim. A 'run' is one execution of a workflow (a noun).",
     "apps.workflows.kas.create_recipe": "Button that creates the new recipe file.",
     "apps.workflows.kas.delete_recipe": "Button that deletes the recipe's file.",

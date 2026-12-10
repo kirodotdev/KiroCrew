@@ -30,6 +30,7 @@ import {
   runTitle,
   showNeedsYouPill,
   stepAwaitsReply,
+  stepName,
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine, useKasStepDecision } from './KasParityControls'
 import { KasPanelDivider } from './KasPanelDivider'
@@ -219,7 +220,7 @@ export function KasRunDetail({
           canReply={awaitsReply}
           chatTitle={chatTitle}
           agent={step?.agent ?? null}
-          stepLabel={step?.label ?? null}
+          stepLabel={step ? stepName(row.nodes, step.id) : null}
           runName={title}
           model={step?.model ?? null}
           effort={step?.effort ?? null}

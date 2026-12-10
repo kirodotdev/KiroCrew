@@ -88,6 +88,7 @@ export function KasStepComposer({
   path,
   canReply,
   stepRunning,
+  step,
   agent,
   model,
   effort,
@@ -103,6 +104,9 @@ export function KasStepComposer({
   /** The step is parked for the person's next message. */
   canReply: boolean
   stepRunning: boolean
+  /** The step's name as the steps tree shows it, which the box's placeholder names. */
+  step: string
+  /** The step's agent, for the shelf's label. */
   agent: string | null
   /** The step's model and effort from the run tree, for a step Kiro Agent has not reported on. */
   model: string | null
@@ -178,7 +182,7 @@ export function KasStepComposer({
               onSend={send}
               disabled={!canReply || reply.isPending}
               lockedPlaceholder={lockedReason}
-              placeholder={agent ? i18nT('apps.workflows.kas.composer_placeholder_agent', { agent }) : i18nT('apps.workflows.kas.composer_placeholder')}
+              placeholder={i18nT('apps.workflows.kas.composer_placeholder_step', { step })}
               inputAriaLabel={i18nT('apps.workflows.kas.reply_label')}
               autoFocusKey={focusKey}
               connected={connected}
