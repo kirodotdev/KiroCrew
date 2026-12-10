@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { describe, expect, it, vi } from 'vitest'
 
+import { AdoptPaneHost, useKeptPaneHost } from '../components/AdoptPaneHost'
 import ChatDropOverlay, { useChatFileDrop } from '../components/ChatDropOverlay'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
@@ -57,6 +58,7 @@ function UnmountingRowHarness({ onEscape = () => {}, onDrop = () => {}, cancelOn
   cancelOnEscape?: boolean
 }) {
   const [rowShown, setRowShown] = useState(true)
+  const [sidebarShown, setSidebarShown] = useState(true)
   const { active, dropTargetProps } = useChatFileDrop(onDrop, { cancelOnEscape })
   return (
     <>
@@ -72,13 +74,55 @@ function UnmountingRowHarness({ onEscape = () => {}, onDrop = () => {}, cancelOn
         />
         <ChatDropOverlay active={active} />
       </div>
-      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- test harness drop target only */}
-      <div
-        data-testid="sidebar"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => { event.preventDefault(); event.stopPropagation() }}
-      />
+      {sidebarShown && (
+        // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- test harness drop target only
+        <div
+          data-testid="sidebar"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => { event.preventDefault(); event.stopPropagation() }}
+        />
+      )}
+      <button type="button" onClick={() => setSidebarShown(false)}>remove sidebar</button>
     </>
+  )
+}
+
+/** A drop target rendered into a kept pane host, as the side panel's Files
+ *  tab is: when the surface lets go of the host, the row leaves the page
+ *  inside React's portal container. */
+function KeptHostHarness({ onDrop }: { onDrop: (dataTransfer: DataTransfer) => void }) {
+  const host = useKeptPaneHost()
+  const [surfaceShown, setSurfaceShown] = useState(true)
+  const { active, dropTargetProps } = useChatFileDrop(onDrop)
+  return (
+    <>
+      {surfaceShown && <AdoptPaneHost host={host} />}
+      <button type="button" onClick={() => setSurfaceShown(false)}>surface leaves</button>
+      {host && createPortal(
+        <div data-testid="kept-target" data-active={String(active)} {...dropTargetProps}>
+          <div data-testid="kept-row" />
+        </div>,
+        host,
+      )}
+    </>
+  )
+}
+
+/** A pane drop target inside another one, whose row can unmount mid-drag. */
+function NestedTargetsHarness({ onInnerDrop, onOuterDrop }: {
+  onInnerDrop: (dataTransfer: DataTransfer) => void
+  onOuterDrop: (dataTransfer: DataTransfer) => void
+}) {
+  const [rowShown, setRowShown] = useState(true)
+  const outer = useChatFileDrop(onOuterDrop)
+  const inner = useChatFileDrop(onInnerDrop)
+  return (
+    <div data-testid="outer-target" data-active={String(outer.active)} {...outer.dropTargetProps}>
+      <div data-testid="drop-target" data-active={String(inner.active)} {...inner.dropTargetProps}>
+        {rowShown && <div data-testid="nested-child" />}
+        <button type="button" onClick={() => setRowShown(false)}>remove row</button>
+      </div>
+    </div>
   )
 }
 
@@ -303,6 +347,147 @@ describe('ChatDropOverlay', () => {
     expect(dragActive()).toBe(true)
     fireEvent.drop(target, { dataTransfer: fileTransfer() })
     expect(onDrop).toHaveBeenCalledTimes(1)
+  })
+
+  it('attaches a file dropped with no drag update since the row under it unmounted', async () => {
+    const onDrop = vi.fn()
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onDrop={onDrop} onEscape={onEscape} />)
+    const row = dragOntoRowThenRemoveIt()
+
+    // Blink and WebKit send the drop to the row they still hold, now detached.
+    const drop = createEvent.drop(row, { dataTransfer: fileTransfer() })
+    fireEvent(row, drop)
+    await settle()
+    expect(onDrop).toHaveBeenCalledTimes(1)
+    expect(onDrop.mock.calls[0][0].files[0].name).toBe('hello.txt')
+    expect(drop.defaultPrevented).toBe(true)
+    expect(dragActive()).toBe(false)
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an Escape-cancelled file dropped on the row that unmounted under it, then accepts the next drag', async () => {
+    const onDrop = vi.fn()
+    render(<UnmountingRowHarness onDrop={onDrop} />)
+    const row = dragOntoRowThenRemoveIt()
+    pressEscape()
+
+    const drop = createEvent.drop(row, { dataTransfer: fileTransfer() })
+    fireEvent(row, drop)
+    await settle()
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(drop.defaultPrevented).toBe(true)
+
+    nextStep()
+    const target = screen.getByTestId('drop-target')
+    fireDrag('dragEnter', target)
+    fireDrag('dragOver', target)
+    expect(dragActive()).toBe(true)
+    fireEvent.drop(target, { dataTransfer: fileTransfer() })
+    expect(onDrop).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives a drop on an unmounted row only to the innermost drop target that took the drag', async () => {
+    const onInnerDrop = vi.fn()
+    const onOuterDrop = vi.fn()
+    render(<NestedTargetsHarness onInnerDrop={onInnerDrop} onOuterDrop={onOuterDrop} />)
+    const row = dragOntoRowThenRemoveIt()
+
+    fireEvent.drop(row, { dataTransfer: fileTransfer() })
+    await settle()
+    expect(onInnerDrop).toHaveBeenCalledTimes(1)
+    expect(onOuterDrop).not.toHaveBeenCalled()
+    expect(screen.getByTestId('outer-target').dataset.active).toBe('false')
+    expect(screen.getByTestId('drop-target').dataset.active).toBe('false')
+  })
+
+  it('ends the drag without attaching a file dropped on an element outside the pane that unmounted', async () => {
+    const onDrop = vi.fn()
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onDrop={onDrop} onEscape={onEscape} />)
+    nextStep()
+    const target = screen.getByTestId('drop-target')
+    fireDrag('dragEnter', target)
+    fireDrag('dragOver', target)
+
+    const sidebar = screen.getByTestId('sidebar')
+    nextStep()
+    fireDrag('dragEnter', sidebar, { relatedTarget: target })
+    fireEvent.click(screen.getByRole('button', { name: 'remove sidebar' }))
+    expect(sidebar.isConnected).toBe(false)
+    const drop = createEvent.drop(sidebar, { dataTransfer: fileTransfer() })
+    fireEvent(sidebar, drop)
+    await settle()
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(drop.defaultPrevented).toBe(false)
+    expect(dragActive()).toBe(false)
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('attaches a file once when the row under the drag left the page with its kept host', async () => {
+    const onDrop = vi.fn()
+    render(<KeptHostHarness onDrop={onDrop} />)
+    const row = screen.getByTestId('kept-row')
+    nextStep()
+    fireDrag('dragEnter', row)
+    fireDrag('dragOver', row)
+    fireEvent.click(screen.getByRole('button', { name: 'surface leaves' }))
+    expect(row.isConnected).toBe(false)
+
+    const drop = createEvent.drop(row, { dataTransfer: fileTransfer() })
+    fireEvent(row, drop)
+    await settle()
+    expect(onDrop).toHaveBeenCalledTimes(1)
+    expect(drop.defaultPrevented).toBe(true)
+  })
+
+  it('gives a file dropped on an unmounted row to the drop handler of the latest render', async () => {
+    const firstOnDrop = vi.fn()
+    const latestOnDrop = vi.fn()
+    const { rerender } = render(<UnmountingRowHarness onDrop={firstOnDrop} />)
+    const row = dragOntoRowThenRemoveIt()
+    rerender(<UnmountingRowHarness onDrop={latestOnDrop} />)
+
+    fireEvent(row, createEvent.drop(row, { dataTransfer: fileTransfer() }))
+    await settle()
+    expect(firstOnDrop).not.toHaveBeenCalled()
+    expect(latestOnDrop).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a non-file drop on an unmounted row alone', async () => {
+    const onDrop = vi.fn()
+    render(<UnmountingRowHarness onDrop={onDrop} />)
+    const row = dragOntoRowThenRemoveIt()
+
+    const drop = createEvent.drop(row, { dataTransfer: internalTransfer() })
+    fireEvent(row, drop)
+    await settle()
+    expect(onDrop).not.toHaveBeenCalled()
+    expect(drop.defaultPrevented).toBe(false)
+  })
+
+  it('ends a drag whose row unmounted under it when the window loses focus', async () => {
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} />)
+    dragOntoRowThenRemoveIt()
+
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    expect(dragActive()).toBe(false)
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends a drag whose row unmounted under it when the drag ends', async () => {
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} />)
+    dragOntoRowThenRemoveIt()
+
+    fireEvent.dragEnd(window, { dataTransfer: fileTransfer() })
+    expect(dragActive()).toBe(false)
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
   })
 
   it('hides the overlay once a drag that lost its row moves off the pane', async () => {
