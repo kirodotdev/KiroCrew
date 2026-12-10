@@ -1932,7 +1932,7 @@ either, which is how a bearer token reaches an agent-authored cron script. A tes
 the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and separately
 drives `_clean_cron_env` to prove the exact-match consumer really drops them.
 
-`apps/backend.py`, the shared ACP launch tail, and managed MCP entries put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
+`apps/backend.py`, the shared ACP launch tail, managed MCP entries, and the script-cron launcher put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
 rather than forwarding the source at all. That resolves a real tension instead of picking
 a side: forwarding the settings would hand arbitrary third-party code the fleet's control
 plane (the header is a live token, and a pre-signed URL is itself the credential), while

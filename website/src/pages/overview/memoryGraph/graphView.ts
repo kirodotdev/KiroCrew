@@ -80,8 +80,11 @@ export const panBy = (view: View, d: Point, bounds?: GraphBbox): View => {
 }
 
 /** Zoom by `factor` (above 1 zooms out) keeping the layout point under `at` still. */
-export function zoomAt(view: View, size: Size, at: Point, factor: number): View {
-  const k = clampK(view.k / factor)
+export const zoomAt = (view: View, size: Size, at: Point, factor: number): View => zoomTo(view, size, at, view.k / factor)
+
+/** Zoom to scale `to` keeping the layout point under `at` still. */
+export function zoomTo(view: View, size: Size, at: Point, to: number): View {
+  const k = clampK(to)
   const fixed = toLayout(view, size, at)
   return { k, cx: fixed.x - (at.x - size.width / 2) / k, cy: fixed.y + (at.y - size.height / 2) / k }
 }
@@ -598,6 +601,26 @@ export function inkAlpha(count: number, dotPx: number, radiusPx: number): number
   return Math.min(1, Math.max(MIN_INK_ALPHA, (INK_TARGET * Math.PI * radiusPx ** 2) / ink))
 }
 
+/** How the light a topic's disc sends grows with the ink of dots that stand
+ *  apart, on each canvas: set so a disc holds the fit view's mean brightness
+ *  as its dots spread apart. Measured on made-up stores of 200 to 30,000
+ *  memories. */
+export const APART_POWER = { dark: 0.7, light: 1 } as const
+
+/** The most ink a dot takes on the dark canvas. Full ink there drew far-apart
+ *  marks brighter than anything else in the graph; at this ink the brightest
+ *  marks send about 0.8 of that light and still stand out about 4.7 to 1 from
+ *  the canvas. */
+export const DARK_PEAK_INK = 0.88
+
+/**
+ * The share of its disc a topic's dots light at `ink`, for dots that cover
+ * `cover` of the disc (their areas summed, so above 1 where they pile up):
+ * piled layers composite, so the share is 1 - (1 - ink) ** cover; dots that
+ * stand apart light cover * ink ** (1 / power), written here in ink units.
+ */
+const discFill = (ink: number, cover: number, power: number) => cover >= 1 ? 1 - (1 - ink) ** cover : ink * cover ** power
+
 /**
  * The one dot opacity of every topic at this dot size and camera scale `k`.
  * The server draws each topic's round at a radius proportional to sqrt(count),
@@ -606,18 +629,44 @@ export function inkAlpha(count: number, dotPx: number, radiusPx: number): number
  * topics with memories, so among three or more topics no single one moves
  * it. It reads every cluster the overview lists, not the ones in view, so a
  * pan never changes it.
+ *
+ * Zoomed in past the fit view (`fitK`, the scale with the whole store in
+ * view), the dots keep the fit view's brightness: the ink is the one that
+ * lights the same share of each disc as `inkAlpha` lit there (`discFill`), so
+ * dots that spread apart do not glare, and the ink rises again to its peak
+ * once they stand far apart, so a single memory stays plain to see. `dark` picks the
+ * canvas the light is reckoned on (APART_POWER). At the fit or zoomed out
+ * from it, the ink is `inkAlpha`'s. On the dark canvas no ink goes past
+ * DARK_PEAK_INK, at the fit too, so a small store's fit and its first zoom
+ * step draw alike.
  * shortcut: between full builds a topic's count moves and its round does not,
  * so a topic that grew draws its dots a little darker than its own round would
  * give them and one that shrank a little lighter, until the next build; ink per
  * topic again if topics drift far between builds.
  */
-export function viewInk(clusters: readonly { r: number; count: number }[], dotPx: number, k: number): number {
+export function viewInk(clusters: readonly { r: number; count: number }[], dotPx: number, k: number, fitK = k, dark = true): number {
   // At most one value per topic, sorted on each zoom frame.
   const units = clusters.filter(c => c.count > 0).map(c => (c.r * c.r) / c.count).sort((a, b) => a - b)
-  if (!units.length) return 1
+  const peak = dark ? DARK_PEAK_INK : 1
+  if (!units.length) return peak
   const mid = units.length >> 1
-  const unit = units.length % 2 ? units[mid] : (units[mid - 1] + units[mid]) / 2
-  return inkAlpha(1, dotPx, Math.sqrt(unit) * k)
+  const radius = Math.sqrt(units.length % 2 ? units[mid] : (units[mid - 1] + units[mid]) / 2)
+  if (!(radius > 0)) return peak
+  if (k <= fitK) return Math.min(peak, inkAlpha(1, dotPx, radius * k))
+  // One dot's share of a disc of one dot's room: the dots' summed cover of their disc.
+  const cover = (px: number, scale: number) => (px / 2) ** 2 / (radius * scale) ** 2
+  const fitPx = dotPxAt(1), fitInk = inkAlpha(1, fitPx, radius * fitK)
+  const fitCover = cover(fitPx, fitK), now = cover(dotPx, k)
+  const clamp = (ink: number) => Math.min(peak, Math.max(MIN_INK_ALPHA, ink))
+  // Zoomed in, the cover only falls (dots grow as the square root of the zoom,
+  // discs as the zoom), so dots that still pile up piled at the fit too. Their
+  // layers composite to the fit's fill when 1 - ink = (1 - fitInk) ** (fitCover / now),
+  // written without forming the fill, which rounds to 1 for a fit piled a few
+  // hundred layers deep.
+  if (now >= 1) return clamp(1 - (1 - fitInk) ** (fitCover / now))
+  // Dots that stand apart: the ink that lights the fit's fill at this cover.
+  const power = dark ? APART_POWER.dark : APART_POWER.light
+  return clamp(discFill(fitInk, fitCover, power) / now ** power)
 }
 
 /** Labels with the whole store in view; one more each time the view zooms in

@@ -221,8 +221,9 @@ async function finish(g: FakeGraph, frame: (ms?: number) => Promise<void>, ms = 
  *  a store whose one topic holds `count` memories. The tab hands them over as pointSizeScale and, in this stand-in
  *  with no shader patch, pointOpacity; each memory's own size is its kind's factor. */
 const zoomScale = (g: FakeGraph, count: number) => {
-  const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, OVERVIEW.bounds as [number, number, number, number]))
-  return [px, viewInk([{ r: OVERVIEW.clusters[0].r, count }], px, g.view.k)]
+  const zoom = zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, OVERVIEW.bounds as [number, number, number, number])
+  const px = dotPxAt(zoom)
+  return [px, viewInk([{ r: OVERVIEW.clusters[0].r, count }], px, g.view.k, g.view.k / zoom)]
 }
 const scaleOf = (g: FakeGraph) => [g.config.pointSizeScale, g.config.pointOpacity]
 const kindSizes = (nodes: typeof NODES) => [...Float32Array.from(nodes, n => KIND_SIZE[n.kind as 'fact' | 'lesson'])]
@@ -294,7 +295,7 @@ describe('a position motion while the view still moves', () => {
     for (let i = 0; i < 40 && next.drawn.length !== 6; i++) await frame(50)
     expect(next.drawn.length).toBe(6)
     const renders = next.renders.length
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     // A zoom frame renders nothing (it sizes and inks by uniform): the settle after the flight draws.
     for (let i = 0; i < 30; i++) await frame()
     expect(next.renders.length).toBeGreaterThan(renders)
@@ -311,7 +312,7 @@ describe('a position motion while the view still moves', () => {
     expect(g.placedAt).toBeLessThanOrEqual(deadline)
     cosmos.state.dropEnd = false
     const renders = g.renders.length
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     // A zoom frame renders nothing (it sizes and inks by uniform): the settle after the flight draws.
     for (let i = 0; i < 30; i++) await frame()
     expect(g.renders.slice(renders).some(r => r.ms === 0)).toBe(true)
@@ -499,8 +500,10 @@ describe('the names through a re-read morph', () => {
     // A fact is named by its record id; cc stands below the view at this zoom, unnamed.
     expect(shown().map(el => el.textContent).sort()).toEqual(['aa', 'bb text'])
     const aa = name('aa')!, aaAt = [aa.style.left, aa.style.top, aa.style.translate], bbLeft = parseFloat(name('bb text')!.style.left)
-    // A re-read moves bb toward the middle, where its name still fits; aa keeps its place.
-    const moved = NODES.map(n => (n.id === 'bb' ? { ...n, x: n.x - 8 } : n))
+    // A re-read moves bb toward the middle, where its name still fits on the same side; aa keeps its place.
+    // The view starts at the fit view now (the 4 steps out stop there), so bb stands near the right edge:
+    // 8 units would only flip its name to its other side.
+    const moved = NODES.map(n => (n.id === 'bb' ? { ...n, x: n.x - 24 } : n))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
     await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)

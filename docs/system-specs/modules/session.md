@@ -2474,6 +2474,15 @@ against sweep completeness, and are torn down at `close_all`.
   then one window of that shorter timeout. A person's next turn clears the
   stamp. The sweep reads the value at every pass; with `session.timeout_secs`
   at 0 the sweep does not run, so it has no effect.
+  An explicit `/new` supersedes the conversation it leaves:
+  `SessionManager.reserve_generation` stamps `_Session.superseded_at` on every
+  live session of the bucket on an older generation, and
+  `session_idle_clock.idle_limit` gives such a session no idle grace while no
+  turn has used it since (`last_used` not past the stamp). The next sweep, one
+  tick (at most 300 s) later, ends its runtime like an idle expiry, through every
+  guard above and `on_session_expire`. A turn on it before then (a resume, or
+  another channel on a shared `unified` bucket) puts it back on the ordinary
+  timeout, and a key in `session.idle_exempt_keys` keeps it.
   A key listed in `session.idle_exempt_keys` never expires on the idle clock,
   for a chat that automation wakes hours apart and that would otherwise pay a
   cold start on every wake. `SessionCleanup._idle_exempt_keys()` reads the list
@@ -5263,7 +5272,9 @@ protected from automatic cancellation: a burst queues rather than restarting
 that priority answer repeatedly. The sends that waited drain together as one turn
 (`responsive_chat.dequeue_waiting_run`, independent of
 `dashboard.merge_queued_messages`), still one row and one sendId per message: the
-drain reuses each row written at send and anchors the turn on the last. A send
+drain reuses each row written at send, joins the messages in the order they were
+sent (a steer put back at the head of the queue does not jump ahead of a send that
+waited before it), and anchors the turn on the last. A send
 carrying attachments, a possibly-delivered steer or a send with no written row
 ends the run and drains alone.
 Explicit Stop retains its separate contract. A retained priority cannot drain

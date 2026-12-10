@@ -82,9 +82,14 @@ _RULE_WORDS: Final = frozenset(
 def configured_mode() -> str:
     """``memory.lesson_topic_index`` from the live config; the default when unreadable."""
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        raw = getattr(KiroCrewConfig.load().memory, "lesson_topic_index", None)
+        raw = load_memo.memoized(
+            "memory.lesson_topic_index",
+            KiroCrewConfig.load,
+            lambda c: getattr(c.memory, "lesson_topic_index", None),
+        )
     except Exception:
         logger.debug("Could not read memory.lesson_topic_index; using the default", exc_info=True)
         raw = None

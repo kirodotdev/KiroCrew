@@ -4,7 +4,8 @@ Moved verbatim from the writing-tests `SKILL.md` core (Rule 1b).
 
 `KIROCREW_HOME` is pinned per test at the rootdir, which is what makes `config_dir()`
 safe — and it needs to be, because resolving it is **not a read**: it creates the home
-and its marker, and can run the `~/.kirocrew` → `~/.kiro/crew` migration.
+and its marker, and on the default path writes the `~/.kirocrew.breadcrumb` recovery
+pointer.
 
 Six shapes escape the env var:
 

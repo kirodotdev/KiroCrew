@@ -335,6 +335,9 @@ class AcpClient:
         # their per-tool rule in force (``SessionProjection.unhonoured_servers``). No
         # member mount may re-add one, whatever the backend's PerToolDeny says.
         self._session_mcp_unhonoured: frozenset[str] = frozenset()
+        # ``(server, reason code)`` for each spec server the array leaves out, recorded
+        # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
+        self._mcp_withheld: tuple[tuple[str, str], ...] = ()
         # Tool ids the projection asks the harness itself to deny
         # (``SessionProjection.harness_deny_rules``), seeded by the opencode routing.
         self._session_harness_deny_rules: tuple[str, ...] = ()

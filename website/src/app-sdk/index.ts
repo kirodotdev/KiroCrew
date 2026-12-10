@@ -31,6 +31,7 @@ import { AppQueryClientProvider } from './appQueryClient'
 import { useCtx, AppScopedApiProvider, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 // Re-exported as TYPES: the barrel<->vendor-stub parity gate counts value
 // exports, and a type vanishes at runtime, so an app author keeps these names
 // without the stub needing an entry it could not provide.
@@ -238,6 +239,12 @@ export function checkSubscribeAllowed(event: string, allowed: string[]): Subscri
 
 /** app+event pairs already reported as own-slot-only, to keep the console useful. */
 const ownOnlyLogged = new Set<string>()
+
+/** Test seam: no own-slot-only notice logged yet, as at load. */
+function __resetOwnOnlyLogForTests(): void {
+  ownOnlyLogged.clear()
+}
+registerModuleStateReset(__resetOwnOnlyLogForTests)
 
 export function useAppEvents(event: string, callback: (data: unknown) => void): void {
   const { subscribe, info } = useCtx()

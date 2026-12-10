@@ -545,6 +545,9 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
     # install command would reinstall the same refused file. The row then shows the
     # refusal reason and, when one is known, the command that clears it.
     refusal = None if plugin else await _in_executor(ssm.session_manager_plugin_refusal)
+    # Accepted but out of reach of the children that run it by name: the row says
+    # where and why. It stays installed for Launch, which goes ahead as before.
+    left_off = await _in_executor(ssm.session_manager_plugin_left_off) if plugin else None
     # The remedy is resolved server-side: this process knows which OS the check ran
     # on, and the browser does not (a remote gateway can be Linux while the user is
     # on a Mac). Empty when the platform has no one-liner — the UI then shows only
@@ -571,6 +574,9 @@ async def api_cloud_preflight(request: web.Request) -> web.Response:
             "session_manager_plugin_refused_code": refusal.code if refusal else "",
             "session_manager_plugin_refused_owner": refusal.owner if refusal else "",
             "session_manager_plugin_refused_owner_uid": refusal.owner_uid if refusal else None,
+            "session_manager_plugin_left_off_path": left_off.path if left_off else "",
+            "session_manager_plugin_left_off_folder": left_off.directory if left_off else "",
+            "session_manager_plugin_left_off_reason": left_off.reason if left_off else "",
             "aws_cli_refused_path": cli_refusal.path if cli_refusal else "",
             "aws_cli_refused_reason": cli_refusal.reason if cli_refusal else "",
             "aws_cli_refused_code": cli_refusal.code if cli_refusal else "",

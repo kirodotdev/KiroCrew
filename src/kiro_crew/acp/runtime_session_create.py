@@ -63,6 +63,7 @@ from kiro_crew.acp.runtime_session_setup import (
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
     _with_runtime_ipc_pickups,
+    registry_record_waits,
 )
 from kiro_crew.acp.runtime_start import _START_COLLECT_TIMEOUT_DEFAULT, StartCollector, StartPermit
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue, set_parked
@@ -895,7 +896,8 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
-            withheld=getattr(kas_extras, "withheld_servers", ()),
+            withheld=getattr(kas_extras, "withheld_servers", ())
+            or (mirrored.withheld if mirrored is not None else ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -973,7 +975,8 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
-            withheld=getattr(kas_extras, "withheld_servers", ()),
+            withheld=getattr(kas_extras, "withheld_servers", ())
+            or (mirrored.withheld if mirrored is not None else ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -1285,8 +1288,12 @@ async def _finish_create_session(
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
     )
-    # What the projection decided not to hand this session, with why.
-    report.record_withheld(withheld)
+    # What the projection decided not to hand this session, with why. On a mirrored
+    # host a registry record waits only where the host can start the server itself.
+    report.record_withheld(
+        withheld,
+        wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
+    )
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (

@@ -1646,7 +1646,7 @@
       "label": "Title Instructions",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.title_instructions",
-      "hint": "How an auto title should read, for example “Start with the repo name, then a verb”. A title written as a sentence is not used. A title over 12 words is not used either (24 characters in Chinese, Japanese or Thai, and 40 in Slack or Telegram). A title you renamed never changes.",
+      "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
       "configKey": "dashboard.title_instructions",
       "guidable": true
     },
@@ -2237,6 +2237,14 @@
       "tab": "display",
       "route": "/settings/display/terminal?highlight=display.font-size",
       "hint": "Text size in the built-in terminal, measured in pixels.",
+      "guidable": true
+    },
+    {
+      "id": "display.keep-the-roster-open-on-the-bots-page",
+      "label": "Keep the roster open on the Bots page",
+      "tab": "display",
+      "route": "/settings/display/dock?highlight=display.keep-the-roster-open-on-the-bots-page",
+      "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
       "guidable": true
     },
     {

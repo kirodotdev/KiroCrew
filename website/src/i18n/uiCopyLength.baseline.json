@@ -120,7 +120,6 @@
     "pages.settings.chatPanel.paste_code_as_code_block_desc",
     "pages.settings.chatPanel.response_verbosity_hint",
     "pages.settings.chatPanel.side_panel_swipe_hint",
-    "pages.settings.chatPanel.title_instructions_hint",
     "pages.settings.chatPanel.title_refresh_enabled_desc",
     "pages.settings.chatPanel.which_model_new_sessions_start_with_pick_a_model_tip",
     "pages.settings.computerUseSetup.wayland_note",

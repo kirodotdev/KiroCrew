@@ -3667,7 +3667,17 @@ display context before it enters the broadcast digest text.
 prose line. A key is present only when its value is known: `credits` only when it
 is a finite number above zero (zero also means the provider does not report
 credits), `elapsed` only when it is a finite number of zero or more. A reader
-treats an absent key as "not reported", not as zero. Every wave-digest chunk
+treats an absent key as "not reported", not as zero. Beside them, flat, sit the
+run's summed dollar cost `costUsd` (`SubagentInfo.cost_usd`, unrounded, under the
+`credits` rule) and four token counts summed over the run's turns: `inputTokens`,
+`outputTokens`, `cachedReadTokens` and `cachedWriteTokens`, each an integer added
+only above zero. The accounting that sums credits and cost copies those sums to
+`SubagentInfo` (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_creation_tokens`) as each attempt settles; they live on the in-memory
+record only, like `cost_usd`. A harness that reports no tokens and bills in
+credits (kiro-cli) adds none of the five keys. They are on the single-completion
+meta only: the prose usage line, the wave digest and the card do not carry
+them. Every wave-digest chunk
 (`wave_chunk_meta`/`wave_final_meta`), mid-wave and final alike, carries `credits`
 under the same rule: the sum for the members that chunk delivers, so a reader adds
 up a wave's completion messages without counting a member twice. A digest chunk
@@ -4940,7 +4950,7 @@ the run side is `subagent_worktree.py`.
 | Admission | The synchronous gate (`spawn_impl`) runs no git. It refuses, as a counted rejection like a bad `cwd` (SEL `rejected_invalid_isolate`), only `isolate` with any value but `"worktree"` and `isolate` without a `cwd`; the `cwd` gate then runs as for any `cwd`. `isolate` rides `queue_params`, so a queued row drained later still gets its worktree. |
 | Run start | `run_turn._run_inner_impl` makes the worktree once, off the loop (`asyncio.to_thread`), after the run is claimed and before its session, and swaps `info.cwd` for it (the same subfolder the `cwd` named, `_mapped_cwd`). The provider, the session record's `cwd` and so every `spawn_continue` therefore run there, and it passes `validate_cwd` as any `cwd` does, at the start and on each continuation, with no allowlist exception. A recovery attempt of the same run reuses the worktree git registers at that exact place and keeps its recorded base. A refusal here fails that already admitted run with the plain reason, leaving nothing half-made (a failed `worktree add` is unwound with no folder, registration or ref left). |
 | Where | Detached at the HEAD commit of the checkout `cwd` is in, resolved to a sha; no branch. Uncommitted changes there are not carried over. At `<parent of the repository's main checkout>/<repo name>-wt-<run id>` (the dashboard follow-up worktree's `<repo>-wt-<slug>` shape), allowed only when that folder is under an allowed root of `agent.subagent_cwd_allowed_roots`: the longest root that equals or contains the repository's parent, by `validate_cwd`'s own test (`path_within` on realpaths with the Windows extended-length prefix stripped, never case-folded). The folder is made by a no-follow descriptor walk anchored at that root (`_claim_folder`). |
-| Refusals | No `cwd`; a value but `"worktree"`; a `cwd` in no git repository (or a bare one); a repository the edition works in place (`AgentRuntime.works_in_place`; unlike a Bot's `ensure`, which silently gives no worktree, an asked-for isolation is refused rather than dropped); a repository that configures a checkout filter; a repository with no parent folder; no allowed root beside it ("the folder beside <repo> is not under subagent_cwd_allowed_roots"; an empty allowlist is refused earlier by the `cwd` gate); the place taken by anything that is not this run's registered worktree; no HEAD; a folder on the way that cannot be opened ("cannot open <folder> to make the worktree": an ancestor one can enter but not list passes `validate_cwd` and is refused here, an accepted residual). At run start the run also fails, with its reason, when git cannot list the repository's worktrees, the folder cannot be made, `git worktree add` fails (unwound as above), the made folder fails `validate_cwd`, or the record cannot be written (in the last two a worktree this attempt made is removed again, while clean). The spawn `cwd` gate's own rules apply unchanged. |
+| Refusals | No `cwd`; a value but `"worktree"`; a `cwd` in no git repository (or a bare one); a repository the edition works in place (`AgentRuntime.works_in_place`; unlike a Bot's `ensure`, which silently gives no worktree, an asked-for isolation is refused rather than dropped); a repository the edition lays out per worker (`AgentRuntime.worker_worktree_subpath` answers a layout: its build needs that layout, which a folder beside the checkout lacks); a repository that configures a checkout filter; a repository with no parent folder; no allowed root beside it ("the folder beside <repo> is not under subagent_cwd_allowed_roots"; an empty allowlist is refused earlier by the `cwd` gate); the place taken by anything that is not this run's registered worktree; no HEAD; a folder on the way that cannot be opened ("cannot open <folder> to make the worktree": an ancestor one can enter but not list passes `validate_cwd` and is refused here, an accepted residual). At run start the run also fails, with its reason, when git cannot list the repository's worktrees, the folder cannot be made, `git worktree add` fails (unwound as above), the made folder fails `validate_cwd`, or the record cannot be written (in the last two a worktree this attempt made is removed again, while clean). The spawn `cwd` gate's own rules apply unchanged. |
 | Retry | `POST /api/spawn/{id}/retry` of a failed isolated run asks for `isolate` again, from the cwd the original run was admitted with (`RunWorktree.source_cwd`), never from the failed run's worktree, so the replacement gets a worktree of its own and a linked worktree source keeps its own HEAD. A recovery attempt of the same run also makes its worktree from that cwd. |
 | Record | Right after it is made, off the loop, a small owner-only `run-worktree.json` (`path`, `base`) goes in the run folder `subagents/<id>/` (`subagent_persistence_layout.write_run_worktree_record`), which the sandbox seals read-only (`subagents` is a `READONLY` leaf; `trust` is a read-write one, so the record is not kept there), and it is deleted with that folder. It is the one record of the worktree: `spawn_status` shows the live run's `worktree` and, once the run is off the registry, this record, redacted like the task text because with the sandbox off the run can write it (`run_views._worktree_field`). |
 | Completion | When the run ends, off the loop (bounded, never raising), the event's NOTE line names the worktree's path and the commits `base..HEAD` (at most 20 short shas plus the count) or says it made none (`SubagentInfo.worktree_note`, carried by a single completion and by both the ok and the fail lines of the wave digest, whatever the outcome). A report that a Stop, a parent end or a reap publishes (`_force_reap`) does not wait for the run's own `finally`, so the report reads the line first when the record has none (`delivery.read_worktree_note`). |
@@ -6437,6 +6447,17 @@ tail names. It is opened `O_NONBLOCK`: a FIFO planted at the marker's name
 passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
+
+A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
+names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
+build output (`agent_scratch_build_output`) and tool caches
+(`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
+`index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
+with the convention's signature). The tag is the only file read, without
+following a link and only the signature's bytes. Each move into the quarantine
+and each expiry delete logs a WARNING, the gateway's default level, because
+the line is the user's only notice of the delete date.
 
 A user the marker cannot name keeps the tree too. A process that left every
 named group, such as a tool that daemonized out of a runtime (fork, `setsid`,

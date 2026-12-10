@@ -843,7 +843,7 @@ _voices_cache_ts: float = 0.0
 #: different account or region has a different catalogue, so a cache from
 #: another pair is a miss.
 _voices_cache_key: tuple[str, str] | None = None
-_VOICES_CACHE_TTL = 3600  # 1 hour
+_VOICES_CACHE_TTL_SECS = 3600
 
 _system_voices_cache: list[dict[str, str]] | None = None
 _system_voices_cache_ts: float = 0.0
@@ -863,7 +863,10 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
         return web.json_response({"available": False, "voices": []})
 
     now = time.time()
-    if _system_voices_cache is not None and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL:
+    if (
+        _system_voices_cache is not None
+        and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL_SECS
+    ):
         return web.json_response({"available": True, "voices": _system_voices_cache})
     try:
         voices = await list_system_voices()
@@ -927,7 +930,7 @@ async def api_voice_voices(request: web.Request) -> web.Response:
     if (
         _voices_cache is not None
         and _voices_cache_key == cache_key
-        and (now - _voices_cache_ts) < _VOICES_CACHE_TTL
+        and (now - _voices_cache_ts) < _VOICES_CACHE_TTL_SECS
     ):
         return web.json_response({"voices": _voices_cache})
 
@@ -989,13 +992,8 @@ async def api_voice_voices(request: web.Request) -> web.Response:
         raise
     except asyncio.TimeoutError:
         assert proc is not None  # only the wait under wait_for can time out
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        # Reap via communicate(), not wait(): wait_for cancelled the pipe
-        # readers before the kill landed, so a child blocked writing to a
-        # full stderr PIPE is never drained and wait() can hang the request
-        # handler indefinitely.
-        await proc.communicate()
+        # The whole tree: a Windows ``aws.cmd`` launcher's CLI child holds the pipes.
+        await platform_compat.kill_and_reap(proc)
         return web.json_response({"error": "timeout"}, status=504)
     except FileNotFoundError:
         # Defense-in-depth behind the which() guard above: exec can still

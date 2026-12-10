@@ -72,6 +72,12 @@ export interface CloudPreflight {
   session_manager_plugin_refused_owner?: string
   /** For 'other_owner': the owning account's uid; otherwise null. */
   session_manager_plugin_refused_owner_uid?: number | null
+  /** An installed plugin the gateway's aws and ssh children still do not find by
+   *  name: where it was found, the folder the gateway leaves off their PATH, and the
+   *  check's English reason; each "" otherwise. `session_manager_plugin` stays true. */
+  session_manager_plugin_left_off_path?: string
+  session_manager_plugin_left_off_folder?: string
+  session_manager_plugin_left_off_reason?: string
   /** The same five fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string

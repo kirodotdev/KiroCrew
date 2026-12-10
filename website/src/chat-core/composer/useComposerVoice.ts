@@ -61,6 +61,7 @@ import type { StopIntent } from '../../lib/pttSession'
 import { deliveringHeld, redeliverPending } from '../../hooks/voiceTranscriptInbox'
 import { haptic } from '../../lib/haptic'
 import { clearDictated, isDictated, markDictated } from './dictationProvenance'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** How long the "dictation added" cue stays after a held transcript lands. */
 const HELD_LANDED_MS = 4000
@@ -89,6 +90,7 @@ export const readMicOwner = () => micOwner
 const readMicOwnerSession = () => micOwnerSession
 /** Test seam. */
 export function _resetMicOwner(): void { setMicOwner(null) }
+registerModuleStateReset(_resetMicOwner)
 
 export interface ComposerVoiceHost {
   /** Slot whose composer this instance drives; snapshotted by the engine at record-start. */

@@ -58,6 +58,8 @@ WHEN_CANCEL = "cancel"
 
 async def _resolve_restart_target(
     resolver: Callable[[], str] | None = None,
+    *,
+    probe: bool = False,
 ) -> tuple[str | None, str | None, tuple[str, str] | None]:
     """Return ``(launcher, exe, refusal)``: what a restart would exec, or why it cannot.
 
@@ -67,14 +69,17 @@ async def _resolve_restart_target(
     The refusals a restart makes BEFORE its drain, in one place, so
     ``POST /api/restart`` can answer them before its 200 (every restart
     control then shows them as a failure) and ``_restart_gateway`` still
-    re-checks at the moment it commits.
+    re-checks at the moment it commits. ``probe`` asks the same question
+    without acting on the answer (:func:`restart_can_run`): a missing
+    interpreter then leaves a deferred restart in place.
     """
     # Resolve off-loop. An explicit broken launcher must not fall back to the
     # running bundle's interpreter and import path.
     try:
         launcher = await asyncio.to_thread(resolve_restart_launcher)
     except (ValueError, OSError) as exc:
-        logger.warning("Gateway launcher unavailable: %s", exc)
+        # A probe runs on every refused chat start: the restart itself logs it.
+        (logger.debug if probe else logger.warning)("Gateway launcher unavailable: %s", exc)
         return (
             None,
             None,
@@ -104,13 +109,26 @@ async def _resolve_restart_target(
         # repair-then-relaunch they can actually perform. The pruned tree
         # took the bundle too, so a deferred restart into an applied update
         # does not hold the watchdog's exit.
-        update_ownership.clear_restart_deferral()
+        if not probe:
+            update_ownership.clear_restart_deferral()
         return (
             None,
             exe,
             ("restart_interpreter_missing", "Cannot restart: invalid Python executable path"),
         )
     return None, exe, None
+
+
+async def restart_can_run() -> bool:
+    """Whether ``POST /api/restart`` would find something to exec right now.
+
+    The same resolution the restart makes before its drain, asked without
+    restarting: an edition launcher, or an interpreter still on disk. The chat
+    card for a removed install offers its restart button only when this holds
+    (:mod:`kiro_crew.acp.install_removed`).
+    """
+    _launcher, _exe, refusal = await _resolve_restart_target(probe=True)
+    return refusal is None
 
 
 @update_ownership.owning(update_ownership.Step.RESTART)

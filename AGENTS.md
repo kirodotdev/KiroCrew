@@ -206,6 +206,17 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   tool can skip that gate. `click_method: "auto"` must NEVER resolve onto
   `"global"`: that is the only thing between an ordinary click and the operator's
   real cursor.
+- **YOLO and Trust stay unbound.** On an owner-sent dashboard turn, a live YOLO or an
+  owner-set "Trust all tools" answers deny-rule override cards and confirm-only MCP asks
+  with no card and no limit; only the maintainer's held set keeps a card. Never add a
+  condition, card, held rule, cap or extra approval beyond what the decision names
+  without a new decision entry that supersedes [2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md).
+  A held rule id in a category the decision already holds (a whole-disk or home wipe,
+  mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
+  check that closes a leak to a caller the decision does not name, is allowed. A grant
+  reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
+  floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
+  `AUTOSDE.yaml`.
 
 ## Never hardcode a model id
 
@@ -359,6 +370,13 @@ python3 scripts/local-gate.py
 - A multi-test `--override-ini` MUST keep `-n auto --dist loadgroup
   --max-worker-restart=2`; a bare override silently drops `--dist loadgroup` and
   scatters `@pytest.mark.xdist_group` tests into flaky races.
+
+**Two green PRs can merge into a red `main`.** A PR that adds or edits a gate,
+registry, shrink-only baseline or generated file, or adds something one covers (a
+route, tool, UI string, reset function), rebases onto the latest `main`,
+regenerates, reruns that check and pushes right before merging. Wrong: a route
+added on a base older than the gate that classifies routes. Steps:
+[testing-conventions § Merge-safe ratchets and counts](docs/system-specs/common/testing-conventions.md#merge-safe-ratchets-and-counts).
 
 **No hand-written file over 2,000 lines; put new code in a new module.** A new
 responsibility gets a new module, never a new section in a large file, and a change

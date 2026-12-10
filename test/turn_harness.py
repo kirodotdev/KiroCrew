@@ -731,7 +731,9 @@ def _link_answers(sessions: Any, helper: Any) -> None:
     """Answer the reverse lookups from the same link stores the setters write."""
     slack_keys: list[str] = []
 
-    def _set_slack_link(key: str, thread_ts: str, channel_id: str | None) -> None:
+    def _set_slack_link(
+        key: str, thread_ts: str, channel_id: str | None, *, owner_dm_mark: str = ""
+    ) -> None:
         if key not in slack_keys:
             slack_keys.append(key)
         helper.set_slack_link.side_effect(key, thread_ts, channel_id)

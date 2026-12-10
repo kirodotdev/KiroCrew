@@ -151,6 +151,9 @@ class WeComDispatcher:
         self.transport: "WeComTransport | None" = None
         self._default_agent = LiveDefaultAgent()
         self._conv = ConversationState(seed_fn=self._seed_gen, bucket_fn=self._resolve_agent)
+        # Session keys whose /compact prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
         # Held on self: the watcher holds the owner WEAKLY, so a subscription
         # dropped here would be collected and the applier would silently stop
         # firing.
@@ -462,8 +465,13 @@ class WeComDispatcher:
         # resend prompt instead.
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A compaction (this dispatcher's /compact or hard-threshold compaction, or
+        # Crew's automatic one) runs a prompt that answers nothing, so a message
+        # steered into it is never answered: it gets the resend prompt instead.
         steered = bool(
             live
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(steer_text)
@@ -628,6 +636,7 @@ class WeComDispatcher:
                 return
         if pct >= hard:
             self._conv.clear_awaiting(userid)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -641,6 +650,8 @@ class WeComDispatcher:
                     logger.warning("WeCom hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("WeCom hard-threshold compaction failed", exc_info=True)
+            finally:
+                self._compacting.discard(session_key)
         elif pct >= soft and not self._conv.is_awaiting(userid):
             self._conv.set_awaiting(userid)
             await self._notice_bubble(
@@ -878,6 +889,7 @@ class WeComDispatcher:
             else:
                 await self.client.say(inbound, "ℹ️ 当前没有可压缩的对话。")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -913,4 +925,5 @@ class WeComDispatcher:
             logger.exception("WeCom /compact failed for %s", session_key)
             await self.client.say(inbound, "⚠️ 压缩失败，请重试。")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)

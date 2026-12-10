@@ -341,6 +341,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS _WINDOWS_INERT_LIMITS_WARNED
         _warn_windows_inert_resource_limits_once apply_windows_resource_ceiling
         _SCOPE_UNIT_PREFIX _CLIENT_SCOPE_UNIT_PREFIX _SCOPE_UNIT_TOKEN_SAFE scope_unit_name
+        _SCOPE_OOM_POLICY_OK _SCOPE_OOM_POLICY_PROBED_AT _SCOPE_OOM_POLICY_RETRY_SECS
+        _SCOPE_OOM_POLICY_LOCK probe_scope_oom_policy _scope_oom_policy_props
         cgroup_scope_argv
         name_scope_unit _CGROUP_TOTAL_MEMORY_FRACTION _CGROUP_FALLBACK_MAX_TOTAL_MEMORY_MB
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb

@@ -1436,6 +1436,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Sandboxing it would also be circular: it CONFIGURES the cgroup
         # containment that agent spawns are wrapped in.
         "sandbox_slice.py::_ensure_agent_slice_memory_high",
+        # Fixed `systemd-run --user --scope -p OOMPolicy=continue <true>` from
+        # trusted system dirs; nothing agent-influenced.
+        "sandbox_slice.py::probe_scope_oom_policy",
         # The chokepoint wrapper itself. It spawns whatever argv it is handed, so
         # it cannot route on its own behalf — its CALLERS are the ones this audit
         # holds to sandboxed_spawn_argv / wrap_argv, and they still appear here

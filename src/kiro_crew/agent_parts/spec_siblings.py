@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
     from kiro_crew.agent import (
         _HEARTBEAT_AGENT_FILENAME,
+        AGENT_FILENAME,
+        OWNED_KIRO_AGENT_FILES,
         WORKER_AGENT_FILENAME,
         PlatformCompositionError,
         _atomic_json_write,
@@ -34,6 +36,8 @@ if TYPE_CHECKING:
         _main_spec_unreadable,
         _read_spec_capped,
         _rebuild_spec_install_admitted,
+        _spec_path_is_safe,
+        agent_state,
         agents_spec_lock,
         auto_approve,
         conductor_agents,
@@ -422,30 +426,90 @@ def _refilter_kept_mirrors() -> bool:
     installers derive both specs from the main spec, so they cannot run, but each
     rebuild still owes the grants already on disk the current ceiling: kiro-cli
     auto-approves ``allowedTools`` and a server's ``autoApprove`` before the
-    PreToolUse gate sees the call. Each spec is read and run through
-    ``fork_refresh._apply_governance_passes``, the one owner of the two passes the
-    installers run: ``allowedTools`` goes through the ceiling and every server loses
-    an ungoverned ``autoApprove``. A worker spec that carries a KAS
-    ``permissions`` block has it derived again from the filtered list, as its
-    installer does. Nothing is added: no server is copied from the main spec, which
-    cannot be read, and a grant the ceiling still allows stays. The spec is written
-    back only when a pass removed something. Each read-filter-write runs under the
-    locks its installer takes.
-
-    A missing spec is skipped, and so is a worker file another writer owns
-    (``worker_agent._foreign_worker_spec_reason``), which its installer would refuse
-    to overwrite too. Returns False when a spec exists but could not be read or
-    written, so the caller holds the ceiling memo and the next rebuild retries.
+    PreToolUse gate sees the call. Nothing is added: no server is copied from the
+    main spec, which cannot be read, and a grant the ceiling still allows stays.
+    See :func:`_refilter_kept_specs`.
     """
+    return _refilter_kept_specs(
+        (_HEARTBEAT_AGENT_FILENAME, WORKER_AGENT_FILENAME),
+        source="_refilter_kept_mirrors",
+        reason="the main agent spec could not be read, so it was not re-derived",
+    )
+
+
+def _refilter_kept_owned_specs() -> bool:
+    """Drop what the current ceiling forbids from every spec Kiro Crew owns, as kept.
+
+    Runs while the crew's ``config.json`` cannot be read (:class:`CrewConfigUnreadable`).
+    Every installer that derives from a fresh build fails then, so ``kirocrew.json``,
+    its mirrors and the service and conductor specs all stay as they are on disk; a
+    spec built without the file would lose the user's hooks. Their grants still owe
+    the current ceiling, so each one is re-filtered in place. See
+    :func:`_refilter_kept_specs`.
+
+    The mate specs are left out: Kiro Crew writes them in ``paths.mate_agents_dir()``,
+    so a ``kirocrew-mate-*.json`` in the agents directory is a copy from an earlier
+    build that ``service_agents._remove_user_level_copy`` kept because the operator
+    changed it. No installer writes that copy, so this pass leaves it as it is.
+    """
+    from kiro_crew.agent_files import (  # noqa: PLC0415 - boot path
+        MATE_SERVICE_AGENT_FILENAMES,
+    )
+
+    return _refilter_kept_specs(
+        tuple(name for name in OWNED_KIRO_AGENT_FILES if name not in MATE_SERVICE_AGENT_FILENAMES),
+        source="_refilter_kept_owned_specs",
+        reason="the crew config could not be read, so it was not rebuilt",
+    )
+
+
+def _refilter_kept_specs(names: "tuple[str, ...]", *, source: str, reason: str) -> bool:
+    """Re-filter each kept spec named in *names* through the current ceiling, in place.
+
+    Each spec is read and run through ``fork_refresh._apply_governance_passes``, the
+    one owner of the two passes the installers run: ``allowedTools`` goes through the
+    ceiling and every server loses an ungoverned ``autoApprove``. A spec other than
+    ``kirocrew.json`` that carries a KAS ``permissions`` block has it derived again
+    from the filtered list, as its installer does; the main spec's block is left as it
+    is, the primary spec's rule. A spec whose installer writes it with
+    ``kas_policy="inherit_narrowing"`` (the research spec) keeps
+    the ``deny`` and ``ask`` rules of the block on disk ahead of the derived allows,
+    as that installer does, so an operator's ``deny`` never turns into an allow here.
+    The spec is written back only when a pass removed something. Each
+    read-filter-write runs under the locks its installer takes.
+
+    A missing spec is skipped, and so are a path that is not a plain file in the
+    agents directory (``_spec_path_is_safe``), a worker file another writer owns
+    (``worker_agent._foreign_worker_spec_reason``) and a dashboard-author file that
+    does not confirm as the managed one
+    (``worker_agent._is_confirmed_managed_dashboard_author``), which their installers
+    would refuse to overwrite too. The managed dashboard-author file is written with
+    its installer's two-phase ownership digest (``agent_state.begin_managed_write``,
+    then ``finalize_managed_write``), so its installer still owns it afterwards.
+    Returns False when a spec exists but could not be read or written, so the caller
+    holds the ceiling memo and the next rebuild retries.
+    """
+    from kiro_crew.agent_files import (  # noqa: PLC0415 - boot path
+        DASHBOARD_AUTHOR_AGENT_FILENAME,
+        RESEARCH_AGENT_FILENAME,
+    )
+    from kiro_crew.agent_sdk.drivers.acp import (  # noqa: PLC0415 - boot path
+        narrowed_agent_permissions,
+    )
     from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
 
+    # The kept specs in the agents directory whose installer writes them with
+    # ``kas_policy="inherit_narrowing"`` (``service_agents._install_research_agent``).
+    # The mate specs, written that way too, live in ``paths.mate_agents_dir()``, which
+    # this pass does not read; ``_refilter_kept_owned_specs`` leaves their names out.
+    keeps_kas_rules = {RESEARCH_AGENT_FILENAME}
     agents_dir = kiro_agents_dir_path()
     ok = True
-    for name in (_HEARTBEAT_AGENT_FILENAME, WORKER_AGENT_FILENAME):
+    for name in names:
         path = agents_dir / name
         try:
             with agents_spec_lock(agents_dir), _mcp_lock():
-                if not path.exists():
+                if not path.exists() or not _spec_path_is_safe(path, agents_dir):
                     continue
                 config = _read_spec_capped(path)
                 if not isinstance(config, dict):
@@ -455,20 +519,49 @@ def _refilter_kept_mirrors() -> bool:
                     and worker_agent._foreign_worker_spec_reason(config) is not None
                 ):
                     continue
+                is_dashboard_author = name == DASHBOARD_AUTHOR_AGENT_FILENAME
+                if is_dashboard_author and not worker_agent._is_confirmed_managed_dashboard_author(
+                    config
+                ):
+                    continue
                 # A deep copy through JSON: the spec came from JSON, and the
                 # comparison below must see every nested change.
                 governed = json.loads(json.dumps(config))
-                fork_refresh._apply_governance_passes(governed, source="_refilter_kept_mirrors")
-                if "permissions" in governed:
+                inherited_permissions = governed.get("permissions")
+                fork_refresh._apply_governance_passes(governed, source=source)
+                if "permissions" in governed and name != AGENT_FILENAME:
                     auto_approve._write_derived_permissions(
                         governed, governed.get("allowedTools") or [], name
                     )
+                if "permissions" in governed and name in keeps_kas_rules:
+
+                    def _audit(refs: str, _outcome: str, why: str, spec: str = name) -> None:
+                        auto_approve._audit_inherited_permissions(
+                            refs, why, source=source, agent_filename=spec
+                        )
+
+                    governed["permissions"] = narrowed_agent_permissions(
+                        governed["permissions"], inherited_permissions, name, audit_decision=_audit
+                    )
                 if governed != config:
-                    _atomic_json_write(path, governed)
+                    if is_dashboard_author:
+                        # The installer's two-phase digest protocol
+                        # (``worker_agent._write_dashboard_author_spec``): at every instant
+                        # the file reproduces a recorded digest, so the installer still
+                        # confirms it as its own on the next rebuild.
+                        agent_state.begin_managed_write(
+                            worker_agent._MANAGED_OWNED_NAME,
+                            worker_agent.dashboard_author_ownership_digest(governed),
+                            current=worker_agent.dashboard_author_ownership_digest(config),
+                        )
+                        _atomic_json_write(path, governed)
+                        agent_state.finalize_managed_write(worker_agent._MANAGED_OWNED_NAME)
+                    else:
+                        _atomic_json_write(path, governed)
                     logger.info(
-                        "re-filtered %s through the current governance ceiling; the main "
-                        "agent spec could not be read, so it was not re-derived",
+                        "re-filtered %s through the current governance ceiling; %s",
                         path,
+                        reason,
                     )
         except Exception:
             ok = False

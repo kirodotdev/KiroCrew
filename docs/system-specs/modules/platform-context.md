@@ -1488,7 +1488,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `<Bot worktrees>/workers/<worker>/<names...>` on
   `<prefix><slug>/<worker>/<repo>`, removed when its session is closed
   (crew-mode.md). Any other answer is `None` with a warning; read through
-  `safe_context_call` like `works_in_place`.
+  `safe_context_call` like `works_in_place`. `spawn_run`'s `isolate: "worktree"`
+  (`make_run_worktree`) asks it too and refuses a repository it gives a layout
+  for, since the run's folder beside the checkout has none (subagent.md).
 - `AgentRuntime.prepare_worktree(repo: str, path: str) -> None`: called by
   `crewmate_worktree.ensure` once, right after a `git worktree add` it made
   succeeds, in either layout. A raise undoes the add (folder, registration, and
@@ -1955,8 +1957,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   agent `navigate`/`tabs` and which re-pulls only when `fingerprint()` or the
   resolved `browser.credentials` settings changed, or the earliest `expires` the
   provider gave for a cookie the gateway set has passed. `BrowserCredentialTarget` is
-  `{kind, headless, reason}` with `kind` always `kiro_chromium` and `reason`
-  `start|source_changed`. OPT-IN: `browser.credentials.enabled` (unset takes
+  `{kind, headless, reason, start_url}` with `kind` always `kiro_chromium`, `reason`
+  `start|source_changed` and `start_url` empty (`start_url` is a v1 addition with an
+  empty default; no `CONTRACT_VERSION` bump). OPT-IN: `browser.credentials.enabled` (unset takes
   `default_settings()`, else off) and a cookie's domain must be in BOTH `domains()`
   and `browser.credentials.domains`. Cookies are CDP `Network.CookieParam` dicts,
   always set as session cookies (`expires` is never passed to Chromium: it drops an
@@ -1985,7 +1988,8 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
   `navigate`, `renew` or `page_request` (an empty sign-in URL for a page's own
-  request: start at the origin). It assists and never blocks: a bounce it signs is
+  request: start at the origin, at `target.start_url` when it is set, the page of
+  it the request was redirected from). It assists and never blocks: a bounce it signs is
   opened again, and any other answer lets the bounce go on to the sign-in host, so
   the browser signs in with its own seeded session.
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,

@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { api } from '../api/client'
+import { settleInThisTest } from '../lib/moduleStateReset'
 import { ApiError } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
@@ -80,7 +81,8 @@ async function transcribeCapture(blob: Blob, ext: string, sessionId: string | nu
   // including one that mounts after the recording page is gone.
   const request = beginTranscription(sessionId)
   try {
-    const res = await api.sttTranscribe(blob, ext)
+    // Fenced: an answer a test reset made stale never arrives, so it logs and settles nothing.
+    const res = await settleInThisTest(api.sttTranscribe(blob, ext))
     if (res.error) {
       // eslint-disable-next-line no-console -- surface STT failures for debugging
       console.error('[voice] STT error:', res.error)

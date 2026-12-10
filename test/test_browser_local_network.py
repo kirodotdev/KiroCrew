@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.browser_harness import discover
 from kiro_crew.browser_harness import install as harness_install
@@ -207,20 +208,6 @@ def _refused_to_pages(address: str) -> bool:
 @pytest.mark.parametrize(
     "address",
     [
-        "::ffff:169.254.169.254",  # IPv4-mapped spelling of the metadata address
-        "::ffff:169.254.170.2",
-        "64:ff9b::a9fe:a9fe",  # NAT64 spelling of 169.254.169.254
-        "::ffff:100.100.100.200",
-        "64:ff9b::6464:64c8",
-    ],
-)
-def test_every_ipv6_spelling_of_an_ipv4_metadata_address_is_refused(address: str) -> None:
-    assert _refused_to_pages(address)
-
-
-@pytest.mark.parametrize(
-    "address",
-    [
         "169.254.169.254",  # AWS, Azure, GCP, Oracle metadata
         "169.254.170.2",  # AWS ECS credentials
         "169.254.170.23",  # AWS EKS Pod Identity
@@ -228,6 +215,17 @@ def test_every_ipv6_spelling_of_an_ipv4_metadata_address_is_refused(address: str
         "169.254.0.1",
         "169.254.255.254",
         "fd00:ec2::23",  # AWS EKS Pod Identity, IPv6
+        *named_cases(
+            "test_every_ipv6_spelling_of_an_ipv4_metadata_address_is_refused",
+            "address",
+            [
+                "::ffff:169.254.169.254",  # IPv4-mapped spelling of the metadata address
+                "::ffff:169.254.170.2",
+                "64:ff9b::a9fe:a9fe",  # NAT64 spelling of 169.254.169.254
+                "::ffff:100.100.100.200",
+                "64:ff9b::6464:64c8",
+            ],
+        ),
     ],
 )
 def test_every_link_local_and_metadata_address_is_refused_to_pages(address: str) -> None:

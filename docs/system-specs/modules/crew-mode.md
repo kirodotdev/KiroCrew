@@ -1900,7 +1900,8 @@ divider names the same thing the user pressed rather than a third phrasing of it
 closes the card, then calls `POST /api/members/{slug}/fresh-start` (owner-only, app
 tokens get 404, same gates as the greet route). The route resolves the slot through the
 DM binding and never makes one, so the slot key, its monitor loops, the work ledger and
-the crew log stay bound. A thread with queued messages or unconsumed steers answers 409
+the crew log stay bound. A thread with queued messages or unconsumed steers (a steer held
+for the turn's next tool boundary counts) answers 409
 `slot_queue_pending` before anything is stopped, and again if one arrives during a stop
 wait: a soft stop keeps them, and they would then run on the old conversation.
 A held entry (`is_held_queue_entry`: restored after a restart and not chosen) does not
@@ -2468,8 +2469,22 @@ column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
 full roster** (`roster_show`) pins the roster column back beside the thread —
-page state (`rosterPinned`), not persisted, since the folded roster is the
-desktop norm and a pin is a detour from it. While pinned the aside is `hidden
+kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
+in sessionStorage, so it survives leaving the page and coming back but not a
+new tab or window), since the folded roster is the desktop norm and a pin is a
+detour from it. A person who wants the pin as their norm turns on Settings →
+Display → Sidebar → **Keep the roster open on the Bots page**
+(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
+by default, kept per browser like the Discover switch beside it). Until it is
+on, the popover draws a small **Always keep it open** (`roster_keep_open`)
+under **Show the full roster**: it turns the setting on through the same
+`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
+`useMembersPageLayout`). While it is on, every mount of the page off the phone
+layout starts pinned, so the roster
+header's close control (`member-roster-hide`) folds the column only until the
+page mounts again. A phone mount ignores it: below `md` the roster is a drawer
+with no pinned column, and a pin at mount would draw the roster as the whole
+page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
@@ -6178,7 +6193,9 @@ things here and leaves every other git step to the worker's prompt
    Only the transcripts the session listing marks as a worker of this Bot are read:
    the worker agent, created by this Bot's thread or by a key that names no Bot's
    thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
-   and keeps every shared worktree a saved project names, moving none. The facts are
+   and keeps every shared worktree a saved project names, moving none. A saved
+   project holding a NUL byte names no folder: it is logged and keeps nothing, so
+   one such transcript never stops the sweep. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository
@@ -6293,7 +6310,8 @@ for authorization, started with no tools, or the reason a server Kiro Crew
 withheld from the session was recorded with (the report's `withheld` key,
 `McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
 in an MCP config, its url is not https, removed by the worker's latest
-settings, its feature is off), and the host's own registry drop and a
+settings, its feature is off, it has no command or url, one of its tools is
+switched off and this harness cannot switch off one tool), and the host's own registry drop and a
 switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
 `unusable_line`, `dispatch.worker_unusable`; a server with no record is never
 named; names
@@ -7010,9 +7028,10 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the worker spec withholds from every KAS session on it, decided from the
+that the worker spec withholds from every session on its harness, decided from the
 spec before any session starts (`mate_capability_catalog.spec_unusable`, the
-start's own rule `kas_spec_projection.spec_withheld`), or that the target
+start's own rule: `kas_spec_projection.spec_withheld` on KAS,
+`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
 worker slot's MCP report says its session cannot use, is left off the worker's
 list and named in a sentence of its own instead (`dispatch.worker_unusable`).
 The spec answers on `session_create`, on a send that starts a new session and
@@ -7133,7 +7152,8 @@ old session's report, under the id the reload keeps, until the reloaded one is
 handed over; `AcpProvider.mcp_reinject_pending`);
 the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
 link where the person fixes it, when there is one: the governance guide for a
-registry, the dashboard's MCP Servers page for a switch or a url,
+registry, the dashboard's MCP Servers page for a switch or a url, the Settings
+row that opens a closed feature gate (the managed server's `spec_gate_setting`),
 `mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
 row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official

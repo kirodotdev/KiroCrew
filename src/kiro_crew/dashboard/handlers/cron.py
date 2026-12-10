@@ -142,6 +142,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_lessons,
         api_lessons_create,
         api_lessons_delete,
+        api_lessons_trigger,
         api_lessons_update,
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401

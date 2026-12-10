@@ -1863,8 +1863,9 @@ describe('the dots and links follow the camera in the frame it moves', () => {
   const INKED = { id: 0, x: 0, y: 0, r: Math.sqrt(0.75), count: 3, label: 'topic' }
   /** The dot size and ink at camera scale `k`, on the test canvas (800 by 420) over overview()'s bounds. */
   const scaleAt = (k: number) => {
-    const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60]))
-    return { px, ink: viewInk([INKED], px, k) }
+    const zoom = zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60])
+    const px = dotPxAt(zoom)
+    return { px, ink: viewInk([INKED], px, k, k / zoom) }
   }
 
   it.each(['Zoom in', 'Zoom out'])('sizes and inks the dots for the new zoom in the frame one %s press jumps the camera, under reduced motion', async button => {
@@ -1873,6 +1874,8 @@ describe('the dots and links follow the camera in the frame it moves', () => {
     renderTab()
     const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
     const clock = cameraClock()
+    // The fit view zooms out no further: Zoom out starts two steps in.
+    if (button === 'Zoom out') { for (let i = 0; i < 2; i++) fireEvent.click(screen.getByRole('button', { name: 'Zoom in' })); await clock.frame(16) }
     const k0 = g.view.k, colours = g.colorUploads, sizes = g.sizeUploads
     fireEvent.click(screen.getByRole('button', { name: button }))
     await clock.frame(16)

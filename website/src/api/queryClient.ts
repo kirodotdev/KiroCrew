@@ -2,6 +2,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -247,6 +248,17 @@ const DEFAULT_MEMORY_MODES: ReadonlySet<DefaultMemoryMode> = new Set([
 let pendingDefaultMemoryMode: { token: symbol; value: DefaultMemoryMode } | undefined
 let defaultMemoryModeGeneration = 0
 let defaultMemoryModeWriteTail: Promise<void> = Promise.resolve()
+
+/** Test seam: no registered app client and no mode write in flight, as at load.
+ *  The generation moves on rather than back to 0, so a read an earlier test left
+ *  in flight still sees a change and retries. */
+function __resetQueryClientStateForTests(): void {
+  registeredClients.clear()
+  pendingDefaultMemoryMode = undefined
+  defaultMemoryModeGeneration += 1
+  defaultMemoryModeWriteTail = Promise.resolve()
+}
+registerModuleStateReset(__resetQueryClientStateForTests)
 
 function beginDefaultMemoryModeUpdate(value: DefaultMemoryMode): symbol {
   const token = Symbol('default-memory-mode-update')

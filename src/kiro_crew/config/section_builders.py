@@ -83,6 +83,7 @@ from kiro_crew.config.memory_sections import (
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
     lesson_topic_index_mode_from,
+    lesson_triggers_mode_from,
     member_lesson_dedup_mode_from,
     pinned_memory_mode_from,
     pref_kind_routing_mode_from,
@@ -439,6 +440,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
             section.get("inject_lessons_per_turn")
         ),
+        lesson_triggers=lesson_triggers_mode_from(section.get("lesson_triggers")),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
@@ -958,7 +960,6 @@ def _build_code_channel_defaults(raw: object) -> CodeChannelDefaultsConfig:
         model=_code_channel_default_str(data.get("model")),
         reasoning_effort=effort if is_valid_effort(effort) else None,
         approval_mode=_code_channel_approval_mode(data.get("approval_mode")),
-        # Only a real ``true`` is stored on; anything else reads as off (unset).
         conductor_mode=True if data.get("conductor_mode") is True else None,
     )
 

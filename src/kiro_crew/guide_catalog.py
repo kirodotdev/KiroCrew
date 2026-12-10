@@ -70,6 +70,8 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from urllib.parse import parse_qs
 
+from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
+
 logger = logging.getLogger(__name__)
 
 ACTION_SETTINGS_SHOW = "settings.show"
@@ -77,6 +79,7 @@ ACTION_CREWMATE_CREATE = "crewmate.create"
 ACTION_MCP_OPEN_ADD = "mcp.open_add"
 ACTION_UI_SHOW = "ui.show"
 ACTION_UI_FIND = "ui.find"
+ACTION_APP_SHOW = "app.show"
 
 #: A guide carries between one and this many ordered actions.
 MAX_ACTIONS = 8
@@ -530,6 +533,34 @@ ACTIONS: dict[str, ActionDef] = {
         },
         mutates=False,
     ),
+    ACTION_APP_SHOW: ActionDef(
+        id=ACTION_APP_SHOW,
+        title="Point at a control on an app's page",
+        description=(
+            "Only from an app's own session, for that app: point at one control "
+            "the app declares in its manifest (contributes.guideTargets), named "
+            "by its id as find_ui returns it. Nothing is clicked or saved."
+        ),
+        steps=(StepDef("show", STEP_UI),),
+        params_schema={
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "maxLength": APP_NAME_MAX_LENGTH,
+                    "description": "The app's name.",
+                },
+                "target": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "A target id the app's manifest declares.",
+                },
+            },
+            "required": ["app", "target"],
+            "additionalProperties": False,
+        },
+        mutates=False,
+    ),
 }
 
 
@@ -564,7 +595,9 @@ def commit_step_index(action_id: str) -> int | None:
 
 
 def list_actions() -> list[dict[str, Any]]:
-    """The catalog as the agent sees it."""
+    """The catalog as the agent sees it: ``app.show`` only once the dashboard walks it."""
+    from kiro_crew.guide_app_show import APP_SHOW_AVAILABLE
+
     return [
         {
             "id": a.id,
@@ -576,6 +609,7 @@ def list_actions() -> list[dict[str, Any]]:
             "step_count": None if a.steps_per_record else len(a.steps),
         }
         for a in ACTIONS.values()
+        if APP_SHOW_AVAILABLE or a.id != ACTION_APP_SHOW
     ]
 
 
@@ -1616,8 +1650,31 @@ _VALIDATORS: dict[str, Callable[[dict[str, Any]], tuple[dict[str, Any], dict[str
 }
 
 
-def validate_actions(raw: object) -> list[dict[str, Any]]:
+def _validate_app_show(
+    params: dict[str, Any], app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``app.show``, through the same label checks ``ui.find`` applies (``guide_app_show``)."""
+    from kiro_crew.guide_app_show import validate_app_show
+
+    return validate_app_show(
+        params,
+        app_targets,
+        clean_label=lambda v: clean_guide_text(v, "app.show label", _FIND_LABEL_MAX_CHARS),
+        refuses_label=lambda label: bool(CEILING_LABEL_RE.search(label)),
+        removes=lambda label: bool(REMOVAL_LABEL_RE.search(label)),
+    )
+
+
+def validate_actions(
+    raw: object,
+    *,
+    app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None = None,
+) -> list[dict[str, Any]]:
     """Validate a start request's ``actions`` list into the stored action records.
+
+    *app_targets* reads one app's declared guide targets for ``app.show``
+    (``guide_app_show.declared_targets``, already read by the caller); without
+    it every ``app.show`` is ``unknown_app``.
 
     Each record is ``{id, params, step_count}`` plus the server-derived fields an
     action carries (``route``/``label`` for ``settings.show``; ``ui.show``
@@ -1657,7 +1714,10 @@ def validate_actions(raw: object) -> list[dict[str, Any]]:
             params = {}
         if not isinstance(params, dict):
             raise GuideCatalogError("invalid_params", f"action {index}: params must be an object")
-        clean, derived = _VALIDATORS[action_id](params)
+        if action_id == ACTION_APP_SHOW:
+            clean, derived = _validate_app_show(params, app_targets)
+        else:
+            clean, derived = _VALIDATORS[action_id](params)
         record: dict[str, Any] = {
             "id": action_id,
             "params": clean,

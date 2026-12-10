@@ -924,7 +924,10 @@ def launch(
 def _ensure_session_manager_plugin(*, assume_yes: bool = False) -> bool:
     """Ensure the local Session Manager plugin needed for SSM tunnels exists."""
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        else:
+            ui.ok("session-manager-plugin found")
         return True
     if ssm.reinstall_cannot_clear_refusal():
         # Refused inside AWS's install tree: a reinstall rewrites the same file.

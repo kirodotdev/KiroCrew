@@ -7,17 +7,20 @@ too), or :data:`INSTALL_SANDBOX_MODE` (seam level 69), the tier the install's ow
 config and governance give the agent, resolved by the gateway and never looser than
 ``standard``. The private chokepoint's other parameters lift a mask, open a write window
 inside a sealed parent or reclassify the child, which is the gateway's decision
-for its own spawns and never an app's, so they are not offered. The two mask options
+for its own spawns and never an app's, so they are not offered. The three mask options
 offered only add: ``extra_hidden_dirs`` (seam level 18) hides more of the disk from the
-child, and ``hide_data_home_secrets`` (seam level 21) hides the data home's secrets,
-and neither lifts anything the tier hides.
+child, ``hide_data_home_secrets`` (seam level 21) hides the data home's secrets, and
+``hide_data_home`` (seam level 71) hides the whole data home but the four governance
+ceilings and a working directory inside the app's own ``data_dir``. None lifts anything
+the tier hides.
 
 :func:`run_sandboxed` and :func:`run_sandboxed_async` prepare, run and clean up in
 one call, with the gateway's resource limits applied after ``exec``; prefer them.
 A caller that needs the child's stdio as a stream prepares with
-:func:`sandboxed_argv` instead, runs the returned argv with the returned
-environment, and removes the returned cleanup path, when it is not ``None``, once
-the child has exited.
+:func:`sandboxed_argv_async` instead and starts the plan with ``spawn_limited``
+(seam level 75), which applies the same limits, or runs the returned argv with the
+returned environment itself, without them; either way it removes the returned cleanup
+path, when it is not ``None``, once the child has exited.
 
 :func:`minimal_env` is the base environment the gateway gives its own install and
 build children: this process's location hints and nothing else.
@@ -28,14 +31,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import stat
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from kiro_crew import platform_compat, sandbox
-from kiro_crew.apps.backend_sdk import _platform
+from kiro_crew.apps.backend_sdk import _platform, limited_spawn
 from kiro_crew.apps.registry_pipeline import subprocess_env
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.backend_sdk.limited_spawn import SandboxedPlan
+    from kiro_crew.apps.context import AppContext
 
 #: Raised when the gateway could not, or will not, sandbox the child. No child was
 #: started. The gateway's own class, so ``except SandboxUnavailableError`` catches
@@ -198,6 +207,33 @@ def _checked_mode(mode: str) -> str:
     )
 
 
+def _enclosing_holds(enclosing: str, tier: str) -> bool:
+    """Whether a child started in a Kiro Crew sandbox at *enclosing* runs at *tier* or stricter.
+
+    Such a child cannot leave that sandbox and is not wrapped again, so it runs at
+    *enclosing* (``sandbox.enclosing_sandbox_tier``'s answer). Any Kiro Crew sandbox holds
+    ``standard``; a stricter *tier* is held only by a tier the strictness order puts at or
+    above it, so ``"unknown"`` holds no tier above ``standard``. The install tier and
+    ``run_git_isolated`` refuse a spawn on ``False``.
+    """
+    if tier == "standard":
+        return True
+    return enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing
+
+
+def _looser_enclosing_refusal(
+    enclosing: str, wanted: str, detail: str
+) -> sandbox.SandboxUnavailableError:
+    """The refusal of a child that would run in the enclosing sandbox at *enclosing*, not *wanted*."""
+    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
+    return SandboxUnavailableError(
+        f"this process runs inside a sandbox at {held}, and a child started here runs in "
+        f"it rather than at {wanted}, so no child was started",
+        kind="no_backend",
+        detail=detail,
+    )
+
+
 def _install_tier() -> str:
     """The tier a spawn that asked for :data:`INSTALL_SANDBOX_MODE` runs at.
 
@@ -220,16 +256,12 @@ def _install_tier() -> str:
     configured = sandbox.configured_sandbox_mode()
     tier = stricter_sandbox_mode(str(sandbox.effective_sandbox_mode(configured)), "standard")
     enclosing = sandbox.enclosing_sandbox_tier()
-    if enclosing is None or tier == "standard":
+    if enclosing is None or _enclosing_holds(enclosing, tier):
         return tier
-    if enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing:
-        return tier
-    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
-    raise SandboxUnavailableError(
-        f"this process runs inside a sandbox at {held}, and a child started here runs in "
-        f"it rather than at the install's {tier} tier, so no child was started",
-        kind="no_backend",
-        detail=f"enclosing sandbox tier {enclosing}, install tier {tier}",
+    raise _looser_enclosing_refusal(
+        enclosing,
+        f"the install's {tier} tier",
+        f"enclosing sandbox tier {enclosing}, install tier {tier}",
     )
 
 
@@ -402,20 +434,15 @@ def _checked_secrets_flag(value: bool) -> bool:
     return value
 
 
-def _checked_hidden_dirs(
-    hidden: tuple[str, ...], mode: str, data_home_secrets: bool
-) -> tuple[str, ...]:
-    """*hidden*, plus the data home's secrets when asked, or a refusal.
+def _caller_hidden(hidden: tuple[str, ...], data_home_secrets: bool) -> tuple[str, ...]:
+    """*hidden*, plus the data home's secrets when asked, or a ``ValueError``.
 
     An entry of *hidden* that is, holds or sits in one of the data home's read-only
     leaves raises ``ValueError``: hiding a ceiling from the process that enforces it
     reads as the permissive default, so that mask would remove the ceiling rather than
     protect it. *data_home_secrets* adds :func:`_data_home_secret_dirs`, which hides
-    the read-only leaves too and leaves out only the four governance ceilings. ``sandbox.credential_mask_applies`` names the outcomes that
-    hand back a child the masks never reach (no backend, a spawn already inside a Kiro
-    Crew sandbox); those raise :data:`SandboxUnavailableError`, so the child is not
-    started with the paths readable. It resolves paths and can probe the backend, so it
-    blocks.
+    the read-only leaves too and leaves out only the four governance ceilings. It
+    resolves paths, so it blocks.
     """
     ceilings = _ceiling_spellings()
     for path in hidden:
@@ -427,6 +454,17 @@ def _checked_hidden_dirs(
             )
     if data_home_secrets:
         hidden = tuple(dict.fromkeys((*hidden, *_data_home_secret_dirs())))
+    return hidden
+
+
+def _require_mask_applies(hidden: tuple[str, ...], mode: str) -> None:
+    """Refuse a spawn whose masks would not reach the child.
+
+    ``sandbox.credential_mask_applies`` names the outcomes that hand back a child the
+    masks never reach (no backend, a spawn already inside a Kiro Crew sandbox); those
+    raise :data:`SandboxUnavailableError`, so the child is not started with the paths
+    readable. It can probe the backend, so it blocks.
+    """
     if hidden and not sandbox.credential_mask_applies(mode):
         raise SandboxUnavailableError(
             "the hidden paths cannot be applied to a child on this host, so no child was "
@@ -434,33 +472,184 @@ def _checked_hidden_dirs(
             kind="no_backend",
             detail="the sandbox would not carry the hidden paths for this spawn",
         )
-    return hidden
 
 
-def _hidden_dirs_for(
-    dirs: Iterable[str | os.PathLike[str]] | None, mode: str, data_home_secrets: bool
-) -> tuple[str, ...]:
-    hidden = _normalized_hidden_dirs(dirs)
-    secrets = _checked_secrets_flag(data_home_secrets)
-    return _checked_hidden_dirs(hidden, mode, secrets) if hidden or secrets else ()
+class SpawnOptions(TypedDict, total=False):
+    """The mask keywords one spawn hands the gateway's chokepoint."""
 
-
-async def _hidden_dirs_off_loop(
-    dirs: Iterable[str | os.PathLike[str]] | None, mode: str, data_home_secrets: bool
-) -> tuple[str, ...]:
-    hidden = _normalized_hidden_dirs(dirs)
-    secrets = _checked_secrets_flag(data_home_secrets)
-    if not (hidden or secrets):
-        return ()
-    return await asyncio.to_thread(_checked_hidden_dirs, hidden, mode, secrets)
-
-
-class _HiddenOption(TypedDict, total=False):
     extra_hidden_dirs: tuple[str, ...]
+    extra_private_dirs: tuple[str, ...]
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...]
+    extra_readonly_windows: tuple[str, ...]
+    extra_expose_files: tuple[str, ...]
 
 
-def _hidden_option(hidden: tuple[str, ...]) -> _HiddenOption:
-    return {"extra_hidden_dirs": hidden} if hidden else {}
+@dataclass(frozen=True)
+class SpawnMasks:
+    """What one spawn hides and re-opens, checked and resolved once before it is prepared.
+
+    ``hidden`` is every mask. The other fields are set only by ``hide_data_home``
+    (:mod:`~kiro_crew.apps.backend_sdk.data_home_mask`): the working directory's
+    window and its identity, the ceilings' read-only window and files, and ``cwd``,
+    the resolved directory the child starts in, which is also the window's path.
+    """
+
+    hidden: tuple[str, ...] = ()
+    private_dirs: tuple[str, ...] = ()
+    private_dir_ids: tuple[tuple[str, int, int], ...] = ()
+    readonly_windows: tuple[str, ...] = ()
+    expose_files: tuple[str, ...] = ()
+    cwd: str | None = None
+    cwd_id: tuple[str, int, int] | None = None
+
+    def options(self) -> SpawnOptions:
+        """The chokepoint keywords, each only when it carries something."""
+        options: SpawnOptions = {}
+        if self.hidden:
+            options["extra_hidden_dirs"] = self.hidden
+        if self.private_dirs:
+            options["extra_private_dirs"] = self.private_dirs
+        if self.private_dir_ids:
+            options["extra_private_dir_ids"] = self.private_dir_ids
+        if self.readonly_windows:
+            options["extra_readonly_windows"] = self.readonly_windows
+        if self.expose_files:
+            options["extra_expose_files"] = self.expose_files
+        return options
+
+    def confirm_cwd(self) -> None:
+        """Refuse when the window's path names a directory other than the one checked.
+
+        Run after the spawn is prepared and before the child starts, so a directory
+        swapped, moved or removed in between stops the start with ``ValueError``. The
+        Linux launcher checks the same identity again before it binds the window. It
+        reads the filesystem, so it blocks.
+        """
+        if self.cwd_id is None:
+            return
+        path, dev, ino = self.cwd_id
+        try:
+            moved = os.path.realpath(path) != path
+            info = os.lstat(path)
+        except (OSError, ValueError):
+            moved, info = True, None
+        if moved or info is None or not stat.S_ISDIR(info.st_mode):
+            raise ValueError("the child's working directory moved after it was checked")
+        if (info.st_dev, info.st_ino) != (dev, ino):
+            raise ValueError("the child's working directory was replaced after it was checked")
+
+    async def confirm_cwd_off_loop(self) -> None:
+        """:meth:`confirm_cwd` on a worker thread, when there is a window to confirm."""
+        if self.cwd_id is not None:
+            await asyncio.to_thread(self.confirm_cwd)
+
+
+@contextlib.contextmanager
+def _prepare_refusals(masks: SpawnMasks) -> Iterator[None]:
+    """A pinned window the chokepoint will not open refuses as :data:`SandboxUnavailableError`.
+
+    The macOS profile writer re-reads each pinned window just before it writes the
+    profile and raises ``SandboxCeilingUnsealable`` when the name reaches another one;
+    a ``hide_data_home`` spawn reports that, as every other refusal of its mask, with the
+    SDK's own class. Nothing was started.
+    """
+    try:
+        yield
+    except sandbox.SandboxCeilingUnsealable as exc:
+        if not masks.private_dir_ids:
+            raise
+        raise SandboxUnavailableError(
+            "the sandbox would not open the working directory or a ceiling for this "
+            "child, so no child was started",
+            kind="no_backend",
+            detail=str(exc),
+        ) from exc
+
+
+def _checked_data_home(value: object) -> bool | AppContext:
+    """``hide_data_home`` as given: a bool, or the calling app's own context."""
+    if isinstance(value, bool):
+        return value
+    # Imported here: only an in-process app holds a context, and it has loaded this.
+    from kiro_crew.apps.context import AppContext
+
+    if isinstance(value, AppContext):
+        return value
+    raise TypeError(
+        f"hide_data_home takes a bool or the app's context (ctx), not {type(value).__name__}"
+    )
+
+
+def _caller_of(
+    data_home: bool | AppContext, app_name: str | None
+) -> tuple[str, Path | None] | None:
+    """``(app name, the context's data_dir)`` the exemption is judged for, or ``None``.
+
+    A context names its app. ``True`` names *app_name*, which a sandboxed child's start
+    passes, or else the ``KIROCREW_APP_NAME`` the gateway set in a spawned backend; with
+    neither, no app is named and no working directory in the data home is exempt.
+    """
+    if isinstance(data_home, bool):
+        from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+
+        name = app_name if app_name is not None else os.environ.get(APP_NAME_ENV, "").strip()
+        return (name, None) if name else None
+    if app_name is not None and data_home.name != app_name:
+        raise ValueError("hide_data_home was given another app's context")
+    return data_home.name, data_home.data_dir
+
+
+def _resolved_masks(
+    hidden: tuple[str, ...],
+    mode: str,
+    data_home_secrets: bool,
+    data_home: bool | AppContext,
+    cwd: Any,
+    app_name: str | None,
+) -> SpawnMasks:
+    """The checked masks for one spawn, or the refusal. It resolves paths, so it blocks."""
+    hidden = _caller_hidden(hidden, data_home_secrets or data_home is not False)
+    if data_home is False:
+        masks = SpawnMasks(hidden=hidden)
+    else:
+        # Imported here: the whole-data-home mask is loaded only by a spawn that asks.
+        from kiro_crew.apps.backend_sdk import data_home_mask
+
+        masks = data_home_mask.whole_data_home(hidden, cwd, _caller_of(data_home, app_name))
+    _require_mask_applies(masks.hidden, mode)
+    return masks
+
+
+def _masks_for(
+    dirs: Iterable[str | os.PathLike[str]] | None,
+    mode: str,
+    data_home_secrets: bool,
+    data_home: object = False,
+    cwd: Any = None,
+    app_name: str | None = None,
+) -> SpawnMasks:
+    hidden = _normalized_hidden_dirs(dirs)
+    secrets = _checked_secrets_flag(data_home_secrets)
+    whole = _checked_data_home(data_home)
+    if not (hidden or secrets or whole is not False):
+        return SpawnMasks()
+    return _resolved_masks(hidden, mode, secrets, whole, cwd, app_name)
+
+
+async def _masks_off_loop(
+    dirs: Iterable[str | os.PathLike[str]] | None,
+    mode: str,
+    data_home_secrets: bool,
+    data_home: object = False,
+    cwd: Any = None,
+    app_name: str | None = None,
+) -> SpawnMasks:
+    hidden = _normalized_hidden_dirs(dirs)
+    secrets = _checked_secrets_flag(data_home_secrets)
+    whole = _checked_data_home(data_home)
+    if not (hidden or secrets or whole is not False):
+        return SpawnMasks()
+    return await asyncio.to_thread(_resolved_masks, hidden, mode, secrets, whole, cwd, app_name)
 
 
 def minimal_env(**extra: str) -> dict[str, str]:
@@ -487,6 +676,7 @@ def sandboxed_argv(
     strip_python_env: bool = False,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
+    hide_data_home: bool | AppContext = False,
 ) -> SpawnPlan:
     """``(wrapped argv, scrubbed environment, cleanup path)`` for running *argv*.
 
@@ -526,14 +716,24 @@ def sandboxed_argv(
     ``computer_use.json``) stay readable to the child, and never writable. It only adds
     masks, and is refused as *extra_hidden_dirs* is when the spawn would not carry
     them. Pass a bool.
+
+    *hide_data_home* (seam level 71) hides the whole data home, every root it is
+    reached at, and everything ``hide_data_home_secrets=True`` hides, which it implies.
+    Only the four governance ceilings stay readable, and never writable. The other
+    spawn names also keep the child's working directory open, read and write, when it
+    sits strictly inside the calling app's own ``data_dir``; this name takes no working
+    directory, so here nothing else is open. Pass ``True`` or the app's context
+    (``ctx``); see :mod:`~kiro_crew.apps.backend_sdk.data_home_mask` for the rules and
+    refusals.
     """
     checked = _checked_mode(mode)
     _platform.ensure_context()
     tier = _resolved_mode(checked)
-    hidden = _hidden_dirs_for(extra_hidden_dirs, tier, hide_data_home_secrets)
-    return sandbox.sandboxed_spawn_argv(
-        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
-    )
+    masks = _masks_for(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
+    with _prepare_refusals(masks):
+        return sandbox.sandboxed_spawn_argv(
+            argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
+        )
 
 
 async def sandboxed_argv_async(
@@ -544,22 +744,29 @@ async def sandboxed_argv_async(
     strip_python_env: bool = False,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
-) -> SpawnPlan:
+    hide_data_home: bool | AppContext = False,
+) -> SandboxedPlan:
     """:func:`sandboxed_argv` prepared off the event loop.
 
     ``kiro_crew.sandbox.sandboxed_spawn_argv_async``: the preparation does
     filesystem work, so it runs on a worker thread and is shielded from
     cancellation, which would otherwise leave its cleanup path behind.
-    *extra_hidden_dirs* and *hide_data_home_secrets* are checked and resolved as
-    :func:`sandboxed_argv` does it, off the loop.
+    *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* are checked and
+    resolved as :func:`sandboxed_argv` does it, off the loop.
+
+    The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 75),
+    the one value :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
+    starts, once and unchanged, under a resource-limit profile.
     """
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
-    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets)
-    return await sandbox.sandboxed_spawn_argv_async(
-        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
-    )
+    masks = await _masks_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
+    with _prepare_refusals(masks):
+        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+            argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
+        )
+    return limited_spawn.issue_sandboxed_plan(wrapped, scrubbed, cleanup)
 
 
 def _remove_cleanup(cleanup: str | None) -> None:
@@ -621,6 +828,7 @@ def run_sandboxed(
     strip_python_env: bool = False,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
+    hide_data_home: bool | AppContext = False,
     **run_kwargs: Any,
 ) -> "subprocess.CompletedProcess[Any]":
     """Run *argv* to completion inside the sandbox, under the gateway's resource limits.
@@ -635,16 +843,33 @@ def run_sandboxed(
     child that leaves work running in the background. *extra_hidden_dirs* (seam level
     18) and *hide_data_home_secrets* (seam level 21) are checked and resolved as
     :func:`sandboxed_argv` does it, before anything is prepared.
+
+    *hide_data_home* (seam level 71) hides the whole data home as
+    :func:`sandboxed_argv` does it, and keeps ``cwd`` open, read and write, when it sits
+    strictly inside the calling app's own ``data_dir``. The ``cwd`` is resolved once,
+    the child starts in that resolved directory, and a directory that changed between
+    the check and the start refuses the run. A ``cwd`` anywhere else in the data home
+    refuses it before anything is prepared.
     """
     forwarded = _checked_run_kwargs(run_kwargs)
     checked = _checked_mode(mode)
     _platform.ensure_context()
     tier = _resolved_mode(checked)
-    hidden = _hidden_dirs_for(extra_hidden_dirs, tier, hide_data_home_secrets)
-    wrapped, scrubbed, cleanup = sandbox.sandboxed_spawn_argv(
-        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
+    masks = _masks_for(
+        extra_hidden_dirs,
+        tier,
+        hide_data_home_secrets,
+        hide_data_home,
+        forwarded.get("cwd"),
     )
+    if masks.cwd is not None:
+        forwarded = {**forwarded, "cwd": masks.cwd}
+    with _prepare_refusals(masks):
+        wrapped, scrubbed, cleanup = sandbox.sandboxed_spawn_argv(
+            argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
+        )
     try:
+        masks.confirm_cwd()
         return sandbox.run_limited(wrapped, env=scrubbed, **forwarded)
     finally:
         _remove_cleanup(cleanup)
@@ -712,6 +937,7 @@ async def run_sandboxed_async(
     max_output_bytes: int | None = None,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
+    hide_data_home: bool | AppContext = False,
 ) -> "subprocess.CompletedProcess[bytes]":
     """:func:`run_sandboxed` for an event loop, with output captured.
 
@@ -736,21 +962,26 @@ async def run_sandboxed_async(
 
     *extra_hidden_dirs* (seam level 18) and *hide_data_home_secrets* (seam level 21)
     are checked and resolved as :func:`sandboxed_argv` does it, off the loop and before
-    anything is prepared.
+    anything is prepared, and *hide_data_home* (seam level 71) as :func:`run_sandboxed`
+    does it, *cwd* included.
     """
     cap = _checked_output_cap(max_output_bytes)
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
-    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets)
-    wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
-        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
+    masks = await _masks_off_loop(
+        extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home, cwd
     )
+    with _prepare_refusals(masks):
+        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+            argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
+        )
     try:
+        await masks.confirm_cwd_off_loop()
         proc = await sandbox.create_subprocess_limited(
             *wrapped,
             env=scrubbed,
-            cwd=cwd,
+            cwd=cwd if masks.cwd is None else masks.cwd,
             stdin=asyncio.subprocess.PIPE if input is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

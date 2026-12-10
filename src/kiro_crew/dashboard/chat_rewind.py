@@ -608,9 +608,22 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     # down its provider mid-reply. The refusal is atomic with
                     # the busy probe inside the lifecycle service; the swap
                     # refuses on the same probe.
+                    #
+                    # ``refuse_if``: a start still loading the saved conversation
+                    # (the tab's resume prefetch after a focus) has registered
+                    # nothing to pop, so the discard would only clear the pointer,
+                    # and the start would then register the old conversation and
+                    # map it again under the edited transcript. Read in the
+                    # discard's lock hold, where starts reserve the key.
                     nonlocal swapped
+
+                    def _restoring() -> bool:
+                        return sessions.restoring_start_in_flight(session_key)
+
                     if not keep_children:
-                        return await sessions.discard_conversation(session_key, skip_if_busy=True)
+                        return await sessions.discard_conversation(
+                            session_key, skip_if_busy=True, refuse_if=_restoring
+                        )
                     outcome = await sessions.swap_conversation(session_key)
                     if outcome == "swapped":
                         swapped = True
@@ -620,6 +633,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     return await sessions.discard_conversation(
                         session_key,
                         skip_if_busy=True,
+                        refuse_if=_restoring,
                         teardown_reason="the edit could not reuse the chat's process",
                     )
 

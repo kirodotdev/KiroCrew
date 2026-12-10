@@ -139,9 +139,10 @@ class AppContext:
     audit: AuditSDK | None = None
     # `| None` for the same reason as `audit`: it answers for one app, and a
     # default instance would have to invent which. `build_app_context` always
-    # populates it. See lifecycle_sdk.AppLifecycleSDK: the app's own switch, and
-    # admission under its own lifecycle lock, bounded so the app cannot keep its
-    # own disable waiting.
+    # populates it, as the name the gateway gave the app. See
+    # lifecycle_sdk.AppLifecycleSDK: the app's own switch, admission under its own
+    # lifecycle lock, bounded so the app cannot keep its own disable waiting, and the
+    # owner's card for its own missing host-exec grant.
     lifecycle: AppLifecycleSDK | None = None
     # The gateway's own aiohttp Application, for an app whose background work has
     # to be anchored on it -- a poller that reads the dashboard state its request
@@ -325,9 +326,10 @@ class AppContext:
         """Start *argv* as a long-lived sandboxed child of this app (seam level 29).
 
         ``backend_sdk.children.start_child`` for this context's own ``name``, with the
-        same keywords as ``backend_sdk.start_sandboxed_child``. The child runs in the
-        ``standard`` (or ``strict``, or the install's own tier for
-        ``INSTALL_SANDBOX_MODE``) sandbox under the host's fixed resource ceiling;
+        same keywords as ``backend_sdk.start_sandboxed_child`` (``hide_data_home`` may
+        also be this context). The child runs in the ``standard`` (or ``strict``, or the
+        install's own tier for ``INSTALL_SANDBOX_MODE``) sandbox under the host's fixed
+        resource ceiling;
         the handle reads its redacted output a bounded line at a time, and its
         ``stop()`` ends only the child's own process tree. It has no pid, no signal and
         no port. Granted by ``permissions.sandboxedChildren`` (shown at install), read
@@ -754,7 +756,7 @@ def build_app_context(
         # Both unconditional: see the fields' comments on AppContext.
         scrub=ScrubSDK(),
         audit=AuditSDK(app_name, named_by_gateway=True),
-        lifecycle=AppLifecycleSDK(app_name),
+        lifecycle=AppLifecycleSDK(app_name, named_by_gateway=True),
         http_app=http_app,
         turns=turns,
         chat_slots=chat_slots,

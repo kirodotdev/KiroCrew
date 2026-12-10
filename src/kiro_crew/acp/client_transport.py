@@ -1381,7 +1381,10 @@ async def _drain_notifications(
         if remaining <= 0:
             break
         if until_declared:
-            if not self._mcp_report.still_starting(until_declared):
+            # MCP turned off for the session: none of them will report.
+            if self._mcp_report.governance_off or not self._mcp_report.still_starting(
+                until_declared
+            ):
                 break
             # No idle exit: a slow server is quiet while it boots.
             idle_remaining = remaining

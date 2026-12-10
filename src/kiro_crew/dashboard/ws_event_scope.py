@@ -1135,7 +1135,6 @@ def _subagent_visible(
     if getattr(slot, "_app", "") == app:
         return not app_events_revoked(app)
 
-    # subagent:all
     if "subagent:all" in allowed_events:
         return True
 

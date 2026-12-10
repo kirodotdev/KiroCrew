@@ -20,6 +20,7 @@ import { useReloadHeldFor } from './keptAppReloadHold'
 import { Btn, PageHeader } from './ui'
 import AppLoadingFallback from './AppLoadingFallback'
 import { importAppBundle } from './appBundleImport'
+import { appStartupRefusal } from './appStartupRefusal'
 import { appBundleReplacedSinceImport, noteAppBundleImport } from './appBundleFreshness'
 import { refusedDeclaredOrigin } from './appFrameSources'
 import ErrorNotice from './ErrorNotice'
@@ -285,22 +286,6 @@ function AppNoUI({ app }: { app: AppHostProps['app'] }) {
 const startupApproveCommand = (name: string) => `kirocrew app startup ${name}`
 const startupRevokeCommand = (name: string) => `kirocrew app startup ${name} --revoke`
 
-/**
- * Whether the gateway refuses `bundlePath` because the app's files no longer match
- * its startup approval (`routes_static.handle_app_ui_file`). Read once after an
- * import fails; any other answer, or no answer, keeps the import's own error.
- */
-async function refusedByStartupApproval(bundlePath: string): Promise<boolean> {
-  try {
-    const res = await fetch(bundlePath)
-    if (res.status !== 409) return false
-    const body: unknown = await res.json()
-    return (body as { code?: unknown } | null)?.code === 'app_startup_approval_required'
-  } catch {
-    return false
-  }
-}
-
 /** Shown in place of an app whose bundle the gateway replaced after this page imported it. */
 function ReplacedBundleNotice() {
   return (
@@ -415,7 +400,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
         // A rejected import() carries no status or body, so the gateway's refusal
         // of an app whose files changed since its startup approval (a 409 with a
         // remedy) would reach the person as a bare import error.
-        const approvalRefused = await refusedByStartupApproval(bundlePath)
+        const approvalRefused = (await appStartupRefusal(bundlePath)) !== null
         // Return a module with a default export that shows the error
         return {
           default: () => (

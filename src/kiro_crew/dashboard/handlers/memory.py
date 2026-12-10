@@ -196,6 +196,7 @@ async def _memory_write_gate(
         sk,
         operation,
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal

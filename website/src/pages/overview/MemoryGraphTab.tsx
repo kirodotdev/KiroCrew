@@ -24,7 +24,7 @@ import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
   FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, drawnLabel,
-  morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
+  morphStart, toScreen, visibleBox, zoomAt, zoomTo, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, neededTiles, sameBuild, type Tile } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
@@ -32,6 +32,7 @@ import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
+import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
 import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
@@ -384,6 +385,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The canvas drew its first frame with dots: until then the card holds its
    *  wait (no age, Refresh or controls over an empty canvas). */
   const [drawn, setDrawn] = useState(false)
+  const [outOff, setOutOff] = useState(true) // At the fit view: zoom out is off.
   const firstDrawRef = useRef(false)
   useEffect(() => { performance.mark('memory-graph:mount') }, [])
   const resetMotion = useCallback(() => {
@@ -601,7 +603,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!g) return
     const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current)
     // Each topic's dots ink a fixed share of its round on screen: light where they pile up, solid once zoomed in.
-    const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k)
+    const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k, viewRef.current.k / zoomFromFit(viewRef.current, sizeRef.current, boundsRef.current), colorsRef.current?.dark ?? false)
     if (activityRef.current) activityRef.current.uniforms.ink = ink
     const opacity = patchedRef.current ? 1 : ink
     // cosmos.gl compares its whole config on each call: skip it when nothing changed.
@@ -928,7 +930,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       scaleMarks()
       paintLinks(true)
     }
-    lastK.current = viewRef.current.k
+    lastK.current = viewRef.current.k; setOutOff(atFloor(viewRef.current.k, floorK(boundsRef.current, sizeRef.current)))
     if (hoverShownRef.current) { hoverShownRef.current = false; setHover(null) }
     if (settleRef.current) clearTimeout(settleRef.current)
     // Replace the names and update links once the view stops moving.
@@ -950,23 +952,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     frameRef.current = requestAnimationFrame(() => { frameRef.current = null; syncView() })
   }, [syncView])
 
-  /** Move the camera to `to` over MOTION_MS, easing out, or at once with reduced
-   *  motion. Every frame redraws the whole view, so dots grow as the camera
-   *  moves; a new move, pan or zoom stops it where it is. */
+  /** Move the camera to `target` (the fit view if it is zoomed out past it) over MOTION_MS,
+   *  easing out and ending on it exactly, or at once with reduced motion. Every frame redraws
+   *  the whole view, so dots grow as it moves; a new move, pan or zoom stops it where it is. */
   const animRef = useRef<number | null>(null)
   /** Where the move in flight is going. */
   const flightTo = useRef<View | null>(null)
   const stopFlight = useCallback(() => {
     if (animRef.current !== null) { cancelAnimationFrame(animRef.current); animRef.current = null }
   }, [])
-  const flyTo = useCallback((to: View) => {
-    stopFlight()
+  const flyTo = useCallback((target: View) => {
+    stopFlight(); const to = floored(target, boundsRef.current, sizeRef.current)
     flightTo.current = to
     if (reducedRef.current) { viewRef.current = to; viewChanged(); return }
     const from = { ...viewRef.current }, t0 = performance.now()
     const step = (now: number) => {
       const t = Math.min(1, (now - t0) / MOTION_MS), e = easeOut(t)
-      viewRef.current = { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, k: from.k * (to.k / from.k) ** e }
+      viewRef.current = t < 1 ? { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, k: from.k * (to.k / from.k) ** e } : floored(to, boundsRef.current, sizeRef.current)
       animRef.current = t < 1 ? requestAnimationFrame(step) : null
       syncView()
     }
@@ -1245,16 +1247,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     fetchVisible()
 
     const { detach, cancel } = attachGraphGestures(el, {
-      // A pan or zoom by hand stops a camera move in flight, where it is. The camera
-      // goes to the canvas at once: the browser hands input over before the frame's
-      // callbacks, so the marks and the names drawn this frame show this move.
+      // A pan or zoom by hand stops a camera move in flight, where it is, and goes to the canvas
+      // at once (input lands before the frame's callbacks, so this frame shows it). Past the
+      // fit view a hand's zoom out is stretched (zoomFloor); its release flies back to it.
       panBy: d => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = panBy(viewRef.current, d, boundsRef.current); applyView(); liveFns.current.viewChanged() },
-      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); viewRef.current = zoomAt(viewRef.current, sizeRef.current, at, f); applyView(); liveFns.current.viewChanged() },
+      zoomAt: (at, f) => { handMovedAt.current = performance.now(); liveFns.current.stopFlight(); const v = viewRef.current, size = sizeRef.current; viewRef.current = zoomTo(v, size, at, stretchK(v.k, f, floorK(boundsRef.current, size), !reducedRef.current)); applyView(); liveFns.current.viewChanged() },
+      release: () => { const to = !handHeld.current && animRef.current === null && restingView(viewRef.current, boundsRef.current, sizeRef.current); if (to) liveFns.current.flyTo(to) },
       hold: down => {
         handHeld.current = down; handMovedAt.current = performance.now()
-        // A hand that lands stops a settle under way; lifting it starts the one
-        // settle that places the names again.
-        if (down) { if (settleRef.current) clearTimeout(settleRef.current) }
+        // A hand that lands stops a camera move and a settle under way; lifting it
+        // starts the one settle that places the names again.
+        if (down) { liveFns.current.stopFlight(); if (settleRef.current) clearTimeout(settleRef.current) }
         else liveFns.current.viewChanged()
       },
     }, {
@@ -1343,7 +1346,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return () => {
       disposed = true
       teardown?.()
-      if (animRef.current !== null) cancelAnimationFrame(animRef.current)
+      if (animRef.current !== null) { cancelAnimationFrame(animRef.current); animRef.current = null }
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
       frameRef.current = null
       if (settleRef.current) clearTimeout(settleRef.current)
@@ -1384,7 +1387,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (canvasRef.current) observer?.observe(canvasRef.current)
     return () => { window.removeEventListener('resize', fit); observer?.disconnect() }
   }, [ready])
-  useEffect(() => { if (cosmosRef.current) viewChanged() }, [tick, viewChanged])
+  // A frame or a store that changed under a view at rest past the new fit view jumps to it; a move under way ends on its own floored target.
+  useEffect(() => { const to = !handHeld.current && animRef.current === null && restingView(viewRef.current, boundsRef.current, sizeRef.current); if (to) viewRef.current = to; if (cosmosRef.current) viewChanged() }, [tick, viewChanged, overview?.bounds])
 
   // ---- search over every node, on the server -----------------------------------
 
@@ -1476,12 +1480,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   // ---- zoom controls: + and − about the centre, and fit the whole store ---------
 
-  const zoomBy = (factor: number) => {
-    const size = sizeRef.current
-    // A second press during a move zooms on from where the first one was going.
-    const from = animRef.current !== null && flightTo.current ? flightTo.current : viewRef.current
-    flyTo(zoomAt(from, size, { x: size.width / 2, y: size.height / 2 }, factor))
-  }
+  // A second press during a move zooms on from where the first one was going; flyTo stops it at the fit view.
+  const zoomBy = (factor: number) => { const size = sizeRef.current, from = animRef.current !== null && flightTo.current ? flightTo.current : viewRef.current; flyTo(zoomAt(from, size, { x: size.width / 2, y: size.height / 2 }, factor)) }
   const fitAll = () => { if (boundsRef.current) flyTo(fitBox(boundsRef.current, sizeRef.current)) }
 
   // ---- keyboard: arrows move between the nodes on screen, Enter opens one ----------
@@ -1738,7 +1738,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className={`pointer-events-none absolute m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm ${touch ? 'bottom-[58px] right-2 max-w-[calc(100%-16px)]' : 'bottom-3 left-3'}`}>{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
-      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
+      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} outOff={outOff} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
       <GraphNotices right={besidePanel ? PANEL_PX + 24 : 12} onHeight={abovePanel ? setColumnPx : undefined}

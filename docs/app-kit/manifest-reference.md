@@ -1047,6 +1047,37 @@ redacted for the app. A session renamed, regenerated or moved to another project
 then gets no call. Event shape and timing:
 [API reference, Session Title Ready](api-reference.md#session-title-ready).
 
+### `contributes.guideTargets` — Controls a Guide May Point At
+
+Names the controls on your app's own page that a Kiro Crew guide may point at.
+The guide names a control by its `id` only, never by a selector or a route, so
+your page decides how to find it. Today `find_ui` tells your app's agent where a
+declared control is (its label and page), and the agent answers in words; the
+dashboard cannot point at an app's control yet, so an `app.show` guide is refused
+as `app_show_not_available`.
+
+```json
+{
+  "contributes": {
+    "guideTargets": [
+      { "id": "export", "label": "Export", "page": "/reports" },
+      { "id": "budget.new", "label": "New budget" }
+    ]
+  }
+}
+```
+
+| Field | Type | Purpose |
+|-------|------|---------|
+| `id` | string | Stable target id: starts with a lowercase letter, then `a-z 0-9 . _ -`, at most 64 characters, unique within the app |
+| `label` | string | The control's on-screen name, 1 to 80 characters of plain text: no control characters, no `<` or `>` |
+| `page` | string | Optional path inside your app's page that shows the control, starting with `/`, at most 200 characters, with no `//`, `\` or `..` |
+
+At most **50** targets per app. A malformed entry refuses the install. Only your
+app's own session sees its targets, and only for your app; a target whose label
+names a control that widens what the agent may do (approve, grant, trust, allow) is
+refused when a guide names it. Targets of a disabled app are not offered.
+
 ## Store artwork
 
 ### App Icon

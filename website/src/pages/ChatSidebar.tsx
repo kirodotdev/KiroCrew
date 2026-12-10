@@ -94,7 +94,7 @@ import { useFolderChatCreate, useSessionCreate } from './chat-sidebar/create'
 export { FOLDER_BODY_INSET_PX, FOLDER_BODY_CLS, BOARD_FOLDER_BODY_CLS, SIDEBAR_TEXT_CONTROL_CLS, STALE_TOGGLE_CLS } from './chat-sidebar/chrome'
 export { connectedChannelLinks } from './chat-sidebar/SessionRow'
 import type { ChatSidebarProps, SidebarScope } from './chat-sidebar/scope'
-import { createLaneRows } from './chat-sidebar/laneRows'
+import { createLaneRows, RowOrderPulse } from './chat-sidebar/laneRows'
 export { SIDEBAR_DISPLACEMENT_WINDOW } from './chat-sidebar/laneRows'
 import { createFolderBlocks } from './chat-sidebar/folderBlocks'
 import { createListLanes } from './chat-sidebar/listLanes'
@@ -1258,6 +1258,8 @@ function ChatSidebarBody({
         ) : (
           board.renderBoardLane()
         )}
+        {/* After the lanes: it reads the order the rows above rendered in. */}
+        <RowOrderPulse pass={laneRows.orderPass} />
       </LayoutGroup>
       </ListDock>
 

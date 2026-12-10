@@ -102,6 +102,7 @@ from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.messaging.upload_gate import session_is_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sel import sel
+from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.start_priority import person_priority
 from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.attachments import (
@@ -255,6 +256,9 @@ class TeamsDispatcher:
         # actually offered. Read by _handle_card_action.
         self._active_renderers: dict[str, TeamsRenderer] = {}
         self._turn_conversations = TurnPlaces()  # the conversation a held turn answers in
+        # Session keys whose compaction prompt this dispatcher is running; the mid-turn
+        # steer reads it.
+        self._compacting: set[str] = set()
         # Owner-only dashboard-session picker + the durable resume binding. Constructed
         # here (not in the gateway) so `handle_message` can route every message through
         # it; the gateway only attaches `dashboard_state` afterwards.
@@ -903,8 +907,12 @@ class TeamsDispatcher:
             # user an acknowledgement with no answer.
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
+            # A compaction (this dispatcher's or Crew's automatic one) runs a prompt
+            # that answers nothing, so a message steered into it is never answered.
             steered = bool(
                 live
+                and session_key not in self._compacting
+                and not compaction_in_flight(self.sessions, session_key)
                 and self._turn_conversations.steers(session_key, inbound.conversation_id, provider)
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
@@ -1792,6 +1800,7 @@ class TeamsDispatcher:
                 return
         if pct >= hard:
             self._conv.clear_awaiting(email)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -1808,6 +1817,8 @@ class TeamsDispatcher:
                     logger.warning("Teams hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("Teams hard-threshold compaction failed", exc_info=True)
+            finally:
+                self._compacting.discard(session_key)
         elif pct >= soft and not self._conv.is_awaiting(email):
             self._conv.set_awaiting(email)
             await self._reply(
@@ -1838,6 +1849,7 @@ class TeamsDispatcher:
             else:
                 await self._reply(inbound, "ℹ️ There's no conversation to compact yet.")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -1867,4 +1879,5 @@ class TeamsDispatcher:
             logger.exception("Teams /compact failed for %s", session_key)
             await self._reply(inbound, "⚠️ Compaction failed — please try again.")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)

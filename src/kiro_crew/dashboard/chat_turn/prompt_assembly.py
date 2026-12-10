@@ -1286,6 +1286,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not turn._directive_channel_origin
             and _session_auto_approves(state, slot)
         )
+        # A Slack message the linked-thread route handed over names its sender on
+        # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
+        from kiro_crew.slack.sender_label import label_of
+
+        _slack_user = label_of(_current_replay_message)
+        _slack_user_kwargs: dict[str, Any] = (
+            {"user_display_name": _slack_user} if _slack_user else {}
+        )
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1351,6 +1359,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
                 **({"auto_approves": True} if _auto_approves else {}),
+                **_slack_user_kwargs,
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)

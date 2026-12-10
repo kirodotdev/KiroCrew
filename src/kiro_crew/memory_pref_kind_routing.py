@@ -214,20 +214,8 @@ async def label_pref_kinds(result: dict, fenced: dict, ask: LabelCall, mode: str
 
 
 def without_routed(result: dict, fenced: dict) -> dict:
-    """Leave out routed items and overflow when a pass cannot label its write window.
-
-    *fenced* is the same answer after ``_withhold_unseen_deletes``. Exclude its
-    overflow by identity so filtering cannot promote an unlabelled item into the
-    writers' window.
-    """
-    items = result.get("semantic")
-    if not isinstance(items, list):
-        return result
-    overflow = {id(item) for item in fenced["semantic"][_MAX_SEMANTIC_PER_CONSOLIDATION:]}
-    return {
-        **result,
-        "semantic": [item for item in items if id(item) not in overflow and not _routed_kind(item)],
-    }
+    """Kind routing's :func:`~kiro_crew.memory_kind_routing.without_routed` for ``pref.*``/``user.*``."""
+    return _kinds.without_routed(result, fenced, _routed_kind)
 
 
 # ── The bounded log ─────────────────────────────────────────────────────────
@@ -265,6 +253,7 @@ def _add_ids(
     if _kinds._read(db, RULES_VERSION_KEY) != str(RULES_VERSION):
         _kinds._upsert(db, RULES_VERSION_KEY, str(RULES_VERSION), stamp)
         _kinds._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
+    _trace.open_window(db, _META_PREFIX, stamp)
     started = _kinds._parse_instant(_kinds._read(db, SHADOW_STARTED_KEY))
     if started is None:
         started = now
