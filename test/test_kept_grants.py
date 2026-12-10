@@ -228,6 +228,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
+        monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
         assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == rc
         disable.assert_called_once()
@@ -254,6 +255,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(cli_server.service_controller, "disable_service", _disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
+        monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
         with pytest.raises(KeyboardInterrupt):
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
@@ -289,6 +291,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: active)
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 5476)
         monkeypatch.setattr(kept_grants, "port_in_this_home", _proof)
+        monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
         disable = MagicMock(return_value=(0, active))
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
         sel = MagicMock()
@@ -305,6 +308,24 @@ class TestTheUserStopMark:
             assert rc == 0
             disable.assert_called_once()
             assert mark.exists() == active
+
+    def test_service_disable_refuses_when_the_service_is_not_this_homes_gateway(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A foreground gateway of this home passes the home proof while the service
+        # runs on another data home: the mark would land in the wrong home.
+        from kiro_crew import cli_server
+
+        monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 5476)
+        monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)
+        monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: False)
+        disable = MagicMock(return_value=(0, True))
+        monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
+        monkeypatch.setattr(cli_server, "sel", MagicMock())
+        assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == 1
+        disable.assert_not_called()
+        assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()
 
     def test_a_gateway_without_a_dashboard_keeps_and_records_yolo_too(self) -> None:
         # The headless server boot runs the same restore, which arms the recorder.

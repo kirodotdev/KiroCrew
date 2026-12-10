@@ -413,6 +413,24 @@ def port_in_this_home(port: int) -> bool:
         return False
 
 
+def port_is_the_service(port: int) -> bool:
+    """Whether the gateway this home records for *port* is the one the service runs.
+
+    :func:`port_in_this_home` proves the mark reaches a gateway of this home; this
+    adds that the service ``disable`` stops is that same process (or its launcher),
+    so a foreground gateway of this home cannot stand in for a service on another
+    data home. Never raises; anything unproven is False.
+    """
+    try:
+        from kiro_crew.instances import run_marker
+        from kiro_crew.service import gateway_identity
+
+        pid = run_marker.read_pid(int(port))
+        return pid is not None and gateway_identity.service_runs_pid(pid)
+    except Exception:
+        return False
+
+
 def run_user_stop(stop: Callable[[], None], *, via: str) -> None:
     """Run *stop*, a stop the user asked for, with the user-stop mark written first.
 
