@@ -91,4 +91,4 @@ def audit_cap_truncation(
     # circular import: agent imports hooks, which spec_hooks imports at load time.
     from kiro_crew.agent import _sel_hook_rejected
 
-    _sel_hook_rejected(label.replace(" ", "_"), "", reason, field="caps")
+    _sel_hook_rejected(label.replace(" ", "_"), "caps", reason)

@@ -106,8 +106,8 @@ HOW = pytest.mark.parametrize("how", ["restart", "history-reopen"])
 LINES = pytest.mark.parametrize("meta", [{}, {"channel_origin": True}], ids=["clean", "marked"])
 
 
-# 0.15 backport: the Crew API chat list (`crew_api_chat_rows`, #48434) is not on this
-# line, so the list checks of main's test are left out; the channel_origin checks stay.
+# The Crew API chat list (`crew_api_chat_rows`) is not on this release line, so these
+# tests check `channel_origin` only.
 @HOW
 @LINES
 @pytest.mark.asyncio
