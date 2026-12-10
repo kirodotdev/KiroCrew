@@ -1148,7 +1148,14 @@ them:
   `search_remote_sources_bounded` — a shared worker pool plus
   `REMOTE_SEARCH_TIMEOUT_SECS` wall-clock budget over per-request boto
   connect/read timeouts. Any failure or timeout returns `[]` and local results
-  stand alone. It never runs inside `HybridRetriever.search` (sync, and the
+  stand alone. Credential resolution (a profile's `credential_process`
+  helper) runs before any boto timeout exists, so at most one worker resolves
+  a given profile at a time: another search for that profile waits for a
+  resolution younger than a 2 second grace, and once one has run past it,
+  every other search for that profile fails open at once, before its consent
+  probe (which runs the same helper), logs a warning naming credential
+  resolution and records an `error` outcome, so a stalled helper holds one
+  pool thread, not both. It never runs inside `HybridRetriever.search` (sync, and the
   scoped-search exhaustion loop would multiply remote round trips). An
   install with no `bedrock_kb` rows pays one indexed `SELECT ... LIMIT 1` and
   no thread. On the MCP tool, a `source_id` scope keeps the leg (the

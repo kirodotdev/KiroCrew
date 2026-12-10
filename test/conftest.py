@@ -582,6 +582,7 @@ from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and
     _fresh_update_ownership,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_bedrock_kb_credential_resolutions,
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
 )

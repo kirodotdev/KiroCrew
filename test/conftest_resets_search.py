@@ -37,6 +37,27 @@ def _reset_search_shown_text_memo():
 
 
 @per_test_guard
+def _reset_bedrock_kb_credential_resolutions():
+    """Start each test with no Bedrock KB credential resolution in flight.
+
+    ``bedrock_kb._resolving_profiles`` refuses a profile while an earlier
+    resolution of it runs, so a worker one test left blocked in a fake helper
+    would refuse the next test's search for the same profile.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.knowledge.connectors.bedrock_kb")
+        if module is not None:
+            module._resolving_profiles.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_chat_search_cache_stores():
     """Start each test with no chat history search cache store open.
 
