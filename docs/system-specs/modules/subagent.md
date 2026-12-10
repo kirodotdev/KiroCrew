@@ -1667,9 +1667,25 @@ made; no gate reads it back. Two consumers:
   way the frames are: each entry lands on `subagent_event_slot(parent)`, and
   entries sharing a tab sum, so a cron tab (`cron-<job>`) reports the runs that
   publish under `cron:<job>:<run>` or `cron:<job>:<agent>`, not its linked
-  `cron:<job>` key alone. On `subagent_queued` as on spawn/done, the gateway
+  `cron:<job>` key alone. Running children give the row two fields.
+  `subagents_running` is `running_agents_for` the tab's own session key, the
+  exact-key probe the server's gates ask (Resume all's
+  `collect_interrupted_idle`, Continue's attached-sub-agents refusal), so the
+  Resume all button's count stays the press's `total`.
+  `subagents_running_routed` is that OR any running child whose
+  `subagent_event_slot(root_session_key or parent)` is the tab
+  (`slots_frame._running_by_slot`, one pass over `SubagentManager.running`), as
+  the Subagents panel draws them: a cron tab whose runs' children run, and a chat
+  whose nested child (parent `subagent:<id>`) still runs. Only what the row shows
+  reads it (`showsSubagentWork` in `website/src/pages/chat/sessionLane.ts`: the
+  session lane and the delegated pill); a prediction of what the server does
+  (the close prompt, broadcast delivery, Resume all) keeps the exact-key field,
+  and an interrupted row stays in Waiting, since Resume all still offers it.
+  `_subagent_row_fields` builds the three fields for both frames. Known limit:
+  Resume all still counts and resumes an interrupted cron tab whose runs'
+  children run, as before. On `subagent_queued` as on spawn/done, the gateway
   schedules its debounced sub-agent push, `DashboardState.push_subagent_patch`:
-  each lifecycle flush re-states `subagents_running`/`subagents_queued` for every
+  each lifecycle flush re-states `subagents_running`/`subagents_running_routed`/`subagents_queued` for every
   live slot not under construction in ONE `slot_patch` frame to patch-capable
   tabs. It recomputes the counts the SAME way `serialize_slots` does, without a
   diff cache. The flush runs only on lifecycle events, not idle ticks, so an idle
