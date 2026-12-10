@@ -14,6 +14,11 @@ const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewBoard: vi.fn(), sessio
 vi.mock('../../../api/client', () => ({ api }))
 vi.mock('../../../hooks/usePanelTabs', () => ({ openPanelView: vi.fn() }))
 
+vi.mock('../../../components/crew/WorkerGuidanceChip', () => ({
+  WorkerGuidanceChip: ({ conductor }: { conductor: string }) => <button data-testid="guidance-placement">{conductor}</button>,
+  ItemGuidanceChip: () => null,
+}))
+
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 import type { WorkBoardItem } from '../../../api/crewBoard'
 
@@ -58,6 +63,18 @@ describe('Conductor mode Status on a long run', () => {
     api.sessionSummary.mockResolvedValue({ enabled: false, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null })
   })
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
+
+  it.each(['root-1', null, 'child-1'])('shows guidance in Overview only when viewing its root (%s)', async viewing => {
+    api.crewBoard.mockResolvedValue({ conductor: null, items: [], take_over_available: false })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><Provider store={createTestStore({ dashboard: { slots: [] } } as never)}><ConductorModeCrewPanel root="root-1" viewing={viewing} active /></Provider></QueryClientProvider>)
+    const overview = await screen.findByTestId('conductor-mode-overview')
+    if (!viewing || viewing === 'root-1') {
+      expect(within(overview).getByTestId('guidance-placement')).toHaveTextContent('root-1')
+    } else {
+      expect(screen.queryByTestId('guidance-placement')).toBeNull()
+    }
+  })
 
   it('shows the whole goal, the whole Done when and the latest change with its age', async () => {
     await renderPanel(GOAL)

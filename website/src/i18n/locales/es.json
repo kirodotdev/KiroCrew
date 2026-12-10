@@ -8525,6 +8525,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "No se pudo cargar la memoria fijada de este chat."
+    },
+    "workerGuidance": {
+      "missing": "Ya no hay ningún archivo con este nombre.",
+      "chip": "Guía para workers: {{n}}",
+      "chip_hint": "Elige qué guías para workers puede usar este conductor",
+      "title": "Guía para workers de este chat",
+      "intro": "El conductor puede dar a un worker las notas de un archivo marcado. Los archivos solo añaden notas; no pueden dar a un worker nuevas herramientas ni accesos.",
+      "load_failed": "No se pudieron cargar los archivos de guía.",
+      "save_failed": "No se pudo guardar tu elección. Inténtalo de nuevo.",
+      "no_files": "Aún no hay archivos de guía. Añade uno en {{global}} o {{project}} del espacio de trabajo.",
+      "layer_project": "proyecto",
+      "layer_global": "global",
+      "ignored": "Ajustes ignorados: {{keys}}",
+      "error_unreadable": "Comprueba que el archivo existe, que es un archivo real y no un enlace, que pesa menos de 32 KB y que está guardado en UTF-8.",
+      "error_no_name": "Añade al front matter del archivo una línea `name:` con el nombre del archivo ({{stem}}).",
+      "error_name_mismatch": "Pon en `name:` el nombre del archivo ({{stem}}).",
+      "error_bad_name": "Cambia el nombre del archivo y su `name:` a palabras en minúsculas unidas por guiones.",
+      "error_no_description": "Añade al front matter del archivo una línea `description:`.",
+      "default_label": "Predeterminada",
+      "default_none": "Ninguna",
+      "rules_label": "Reglas del conductor",
+      "rules_none": "Aún no hay ninguno. Añade conductor.md en {{global}} o {{project}} del espacio de trabajo.",
+      "edit_by_hand": "Edita los archivos a mano. Los cambios se aplican a la próxima tarea que asigne el conductor.",
+      "item_chip_hint": "Guía para workers de {{path}}",
+      "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre."
     }
   },
   "hooks": {
@@ -13507,7 +13532,9 @@
         "crew_reply_status": "Estado de los trabajadores bajo la respuesta",
         "crew_reply_status_desc": "Una línea bajo la última respuesta de un conductor dice qué hacen sus trabajadores. Haz clic para abrir Trabajadores.",
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
-        "chat_runtime_sharing_harness_desc": "Activado: los chats nuevos en este harness comparten un programa en segundo plano. Desactivado: cada chat ejecuta el suyo."
+        "chat_runtime_sharing_harness_desc": "Activado: los chats nuevos en este harness comparten un programa en segundo plano. Desactivado: cada chat ejecuta el suyo.",
+        "conductor_worker_guidance": "Guía para workers en chats de conductor",
+        "conductor_worker_guidance_desc": "Permite que un chat de conductor dé a un tipo de worker notas de un archivo en {{global}} o {{project}} del espacio de trabajo y añade reglas de conductor.md para el conductor. Eliges los archivos en cada chat. Los archivos solo añaden notas; no pueden dar a un worker nuevas herramientas ni accesos."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",

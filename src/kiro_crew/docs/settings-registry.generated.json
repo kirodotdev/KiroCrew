@@ -2107,6 +2107,13 @@
       "guidable": true
     },
     {
+      "id": "developer.worker-guidance-for-conductor-chats",
+      "label": "Worker guidance for conductor chats",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.worker-guidance-for-conductor-chats",
+      "guidable": true
+    },
+    {
       "id": "developer.worker-status-under-the-reply",
       "label": "Worker status under the reply",
       "tab": "developer",

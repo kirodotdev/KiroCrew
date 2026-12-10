@@ -8525,6 +8525,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Impossible de charger la mémoire épinglée de ce chat."
+    },
+    "workerGuidance": {
+      "missing": "Il n’y a plus de fichier de ce nom.",
+      "chip": "Consignes de worker : {{n}}",
+      "chip_hint": "Choisir les consignes de worker que ce conductor peut utiliser",
+      "title": "Consignes de worker pour ce chat",
+      "intro": "Le conductor peut donner à un worker les notes d’un fichier coché. Les fichiers ajoutent seulement des notes ; ils ne peuvent pas donner à un worker de nouveaux outils ni de nouveaux accès.",
+      "load_failed": "Impossible de charger les fichiers de consignes.",
+      "save_failed": "Impossible d’enregistrer ton choix. Réessaie.",
+      "no_files": "Aucun fichier de consignes pour l’instant. Ajoutes-en un dans {{global}} ou {{project}} de l’espace de travail.",
+      "layer_project": "projet",
+      "layer_global": "global",
+      "ignored": "Paramètres ignorés : {{keys}}",
+      "error_unreadable": "Vérifie que le fichier existe, que c’est un vrai fichier et non un lien, qu’il fait moins de 32 Ko et qu’il est enregistré en UTF-8.",
+      "error_no_name": "Ajoute dans le front matter du fichier une ligne `name` avec le nom du fichier ({{stem}}).",
+      "error_name_mismatch": "Donne à `name` la valeur du nom du fichier ({{stem}}).",
+      "error_bad_name": "Renomme le fichier et son `name` en mots minuscules reliés par des tirets.",
+      "error_no_description": "Ajoute dans le front matter du fichier une ligne `description`.",
+      "default_label": "Par défaut",
+      "default_none": "Aucune",
+      "rules_label": "Règles du conductor",
+      "rules_none": "Aucun pour l’instant. Ajoute conductor.md dans {{global}} ou {{project}} de l’espace de travail.",
+      "edit_by_hand": "Modifie les fichiers à la main. Les changements s’appliquent à la prochaine tâche que le conductor attribue.",
+      "item_chip_hint": "Consignes de worker de {{path}}",
+      "omitted": "{{n}} autres fichiers ne sont pas listés. Le conductor peut quand même les utiliser par leur nom."
     }
   },
   "hooks": {
@@ -13507,7 +13532,9 @@
         "crew_reply_status": "État des exécutants sous la réponse",
         "crew_reply_status_desc": "Une ligne sous la dernière réponse d’un conductor indique ce que font ses exécutants. Un clic ouvre Exécutants.",
         "kas_subagents_permissions": "Un sous-agent exécute sans approbation seulement ce que son chat exécute sans approbation. Une liste denyByDefault s’applique toujours, même si le shell est préapprouvé.",
-        "chat_runtime_sharing_harness_desc": "Activé : les nouveaux chats sur ce harness partagent un programme en arrière-plan. Désactivé : chaque chat lance le sien."
+        "chat_runtime_sharing_harness_desc": "Activé : les nouveaux chats sur ce harness partagent un programme en arrière-plan. Désactivé : chaque chat lance le sien.",
+        "conductor_worker_guidance": "Consignes pour les workers des chats conductor",
+        "conductor_worker_guidance_desc": "Permet à un chat conductor de donner à un type de worker des notes tirées d’un fichier dans {{global}} ou {{project}} de l’espace de travail, et ajoute les règles de conductor.md pour le conductor. Tu choisis les fichiers par chat. Les fichiers ajoutent seulement des notes ; ils ne peuvent pas donner à un worker de nouveaux outils ni de nouveaux accès."
       },
       "kasBundleCard": {
         "installed": "Moteur intégré {{version}}",

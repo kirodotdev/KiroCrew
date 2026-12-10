@@ -8203,6 +8203,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "无法加载此聊天的固定记忆。"
+    },
+    "workerGuidance": {
+      "missing": "现在没有这个名称的文件。",
+      "chip": "worker 指引：{{n}}",
+      "chip_hint": "选择这个 conductor 可以使用的 worker 指引",
+      "title": "这个聊天的 worker 指引",
+      "intro": "conductor 可以把勾选文件里的说明交给 worker。文件只添加说明，无法给 worker 新的工具或访问权限。",
+      "load_failed": "无法加载指引文件。",
+      "save_failed": "无法保存你的选择。请重试。",
+      "no_files": "还没有指引文件。在 {{global}} 或工作区的 {{project}} 下添加一个。",
+      "layer_project": "项目",
+      "layer_global": "全局",
+      "ignored": "已忽略的设置：{{keys}}",
+      "error_unreadable": "请确认文件存在、是真实文件而不是链接、小于 32 KB，并以 UTF-8 保存。",
+      "error_no_name": "在文件的 front matter 中添加 `name:` 行，值为文件名（{{stem}}）。",
+      "error_name_mismatch": "将 `name:` 设为文件名（{{stem}}）。",
+      "error_bad_name": "将文件名和 `name:` 改为用连字符连接的小写单词。",
+      "error_no_description": "在文件的 front matter 中添加 `description:` 行。",
+      "default_label": "默认",
+      "default_none": "无",
+      "rules_label": "conductor 规则",
+      "rules_none": "还没有。在 {{global}} 或工作区的 {{project}} 下添加 conductor.md。",
+      "edit_by_hand": "请手动编辑文件。修改从 conductor 下一次分派的任务开始生效。",
+      "item_chip_hint": "来自 {{path}} 的 worker 指引",
+      "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
     }
   },
   "hooks": {
@@ -12835,7 +12860,9 @@
         "crew_reply_status": "回复下方的执行者状态",
         "crew_reply_status_desc": "conductor 最新回复下方用一行说明其执行者在做什么。点一下即可打开执行者。",
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
-        "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。"
+        "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
+        "conductor_worker_guidance": "conductor 聊天的 worker 指引",
+        "conductor_worker_guidance_desc": "让 conductor 聊天把 {{global}} 或工作区的 {{project}} 中某个文件里的说明交给某一类 worker，并为 conductor 加上 conductor.md 规则。文件在每个聊天里单独挑选。文件只添加说明，无法给 worker 新的工具或访问权限。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",

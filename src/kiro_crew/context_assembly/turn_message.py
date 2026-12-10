@@ -1336,6 +1336,7 @@ def build_message(
         minimal_context=minimal_context,
         producer_is_user_facing=directive_user_origin,
         conductor_thread=conductor_thread,
+        project=project,
     )
 
     # A warm session (or a cold ``session/load`` resume) carries prior context

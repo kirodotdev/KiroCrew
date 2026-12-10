@@ -8203,6 +8203,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "이 채팅의 고정 메모리를 불러올 수 없습니다."
+    },
+    "workerGuidance": {
+      "missing": "현재 이 이름의 파일이 없습니다.",
+      "chip": "워커 가이드: {{n}}",
+      "chip_hint": "이 conductor 가 쓸 수 있는 워커 가이드 고르기",
+      "title": "이 채팅의 워커 가이드",
+      "intro": "conductor 는 체크한 파일의 메모를 워커에게 줄 수 있습니다. 파일은 메모만 더할 뿐, 워커에게 새 도구나 접근 권한을 줄 수 없습니다.",
+      "load_failed": "가이드 파일을 불러올 수 없습니다.",
+      "save_failed": "선택을 저장할 수 없습니다. 다시 시도하세요.",
+      "no_files": "아직 가이드 파일이 없습니다. {{global}} 또는 작업 공간의 {{project}} 에 추가하세요.",
+      "layer_project": "프로젝트",
+      "layer_global": "전역",
+      "ignored": "무시된 설정: {{keys}}",
+      "error_unreadable": "파일이 존재하는지, 링크가 아닌 실제 파일인지, 32 KB 미만인지, UTF-8로 저장되었는지 확인하세요.",
+      "error_no_name": "파일의 front matter에 파일 이름({{stem}})을 값으로 하는 `name:` 줄을 추가하세요.",
+      "error_name_mismatch": "`name:` 값을 파일 이름({{stem}})으로 설정하세요.",
+      "error_bad_name": "파일 이름과 `name:` 값을 하이픈으로 연결한 소문자 단어로 바꾸세요.",
+      "error_no_description": "파일의 front matter에 `description:` 줄을 추가하세요.",
+      "default_label": "기본값",
+      "default_none": "없음",
+      "rules_label": "conductor 규칙",
+      "rules_none": "아직 없습니다. {{global}} 또는 작업 공간의 {{project}} 에 conductor.md 를 추가하세요.",
+      "edit_by_hand": "파일은 직접 편집하세요. 변경은 conductor 가 다음에 맡기는 작업부터 적용됩니다.",
+      "item_chip_hint": "{{path}} 의 워커 가이드",
+      "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
     }
   },
   "hooks": {
@@ -12835,7 +12860,9 @@
         "crew_reply_status": "답장 아래 작업자 상태",
         "crew_reply_status_desc": "conductor의 최근 답장 아래 한 줄로 작업자들이 하는 일을 보여 줍니다. 누르면 작업자가 열립니다.",
         "kas_subagents_permissions": "하위 에이전트는 자기 채팅이 승인 없이 실행하는 것만 승인 없이 실행합니다. 셸이 미리 승인되어 있어도 denyByDefault 목록은 계속 적용됩니다.",
-        "chat_runtime_sharing_harness_desc": "켜면 이 하네스의 새 채팅이 백그라운드 프로그램 하나를 공유합니다. 끄면 채팅마다 자체 프로그램을 실행합니다."
+        "chat_runtime_sharing_harness_desc": "켜면 이 하네스의 새 채팅이 백그라운드 프로그램 하나를 공유합니다. 끄면 채팅마다 자체 프로그램을 실행합니다.",
+        "conductor_worker_guidance": "conductor 채팅의 워커 가이드",
+        "conductor_worker_guidance_desc": "conductor 채팅이 {{global}} 또는 작업 공간의 {{project}} 파일의 메모를 한 종류의 워커에게 주고, conductor.md 규칙을 conductor 에 더하게 합니다. 파일은 채팅마다 고릅니다. 파일은 메모만 더할 뿐, 워커에게 새 도구나 접근 권한을 줄 수 없습니다."
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",

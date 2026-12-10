@@ -12019,6 +12019,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.conductor_worker_guidance",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: conductor_worker_guidance",
+      "help": "Turn on the 'conductor_worker_guidance' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.connected_computers",
       "kind": "core",
       "type": "boolean",

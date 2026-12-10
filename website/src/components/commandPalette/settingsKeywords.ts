@@ -318,6 +318,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 
   // Display
   'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],

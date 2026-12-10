@@ -571,7 +571,14 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     # a refusal, so ANY presence of the key counts as one (rfc-work-dispatch.md,
     # record-route amendment).
     dispatch = DISPATCH_FIELD in body
-    body = {k: v for k, v in body.items() if k != DISPATCH_FIELD}
+    # A dispatch's worker guidance and the agent it will open, which the create
+    # judges (``worker_guidance``); like the mark, never seen by the schema.
+    dispatch_extra = {k: body.get(k) for k in _DISPATCH_GUIDANCE_FIELDS if k in body}
+    body = {
+        k: v
+        for k, v in body.items()
+        if k != DISPATCH_FIELD and not (dispatch and k in _DISPATCH_GUIDANCE_FIELDS)
+    }
     try:
         cleaned = validate_tool_args(_drop_nulls(body), WORK_LEDGER_RECORD_SCHEMA)
     except ValidationError as exc:
@@ -580,6 +587,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
+    if dispatch and cleaned.get("action") == "create":
+        grefusal = await _dispatch_guidance(request, key, dispatch_extra, cleaned)
+        if grefusal is not None:
+            return grefusal
 
     action = str(cleaned.get("action") or "")
     if action not in RECORD_ACTIONS:
@@ -779,6 +790,60 @@ async def _forward_remote_decide(
     payload["remote_decide"] = outcome
     # Reached only for a recorded decide, whose reply is a 200.
     return web.json_response(payload)
+
+
+#: The body fields ``work_dispatch`` adds to its step-1 create for worker guidance:
+#: the ``guidance`` it was called with, and the agent its step 2 opens.
+_DISPATCH_GUIDANCE_FIELDS = ("guidance", "worker_agent", "worker_agent_kind")
+
+
+async def _dispatch_guidance(
+    request: web.Request, key: str, extra: dict[str, Any], cleaned: dict[str, Any]
+) -> web.Response | None:
+    """Judge a dispatch's worker guidance before anything is created.
+
+    Adds the server's ``{name, path, hash}`` record to *cleaned* under ``guidance``
+    when the item runs with guidance, after keeping the body by its hash. A refusal
+    (``guidance_preview_off``, ``guidance_wrong_agent``, ``guidance_not_allowed``,
+    ``guidance_unresolved``) creates nothing. With the preview off and no
+    ``guidance`` in the call, nothing is read.
+    """
+    from kiro_crew import worker_guidance
+    from kiro_crew.dashboard.handlers._shared import (
+        _effective_key_slot_project,
+        requesting_slot_project,
+    )
+
+    requested = extra.get("guidance")
+    if requested is not None and not isinstance(requested, str):
+        return _refuse_400(work_ledger.CODE_INVALID_VALUE, "guidance must be a name")
+    state: DashboardState = request.app["state"]
+    caller_sk = request.headers.get("X-Session-Key", "")
+    # The caller's own slot, or the one slot whose effective key it is (a chat
+    # whose turns run under a channel's key), as the turn's project line reads it.
+    workspace = requesting_slot_project(state, caller_sk) or _effective_key_slot_project(
+        state, caller_sk
+    )
+    try:
+        chosen = await asyncio.to_thread(
+            worker_guidance.resolve_for_dispatch,
+            key,
+            workspace,
+            requested=requested or None,
+            agent=str(extra.get("worker_agent") or ""),
+            agent_kind=str(extra.get("worker_agent_kind") or ""),
+        )
+        if chosen is not None:
+            await asyncio.to_thread(worker_guidance.keep_body, chosen)
+    except worker_guidance.GuidanceRefused as exc:
+        _audit(key, "work_dispatch", "denied", error=exc.code)
+        return _refuse_409(exc.code, str(exc))
+    except OSError:
+        logger.warning("worker guidance could not be kept for %s", key, exc_info=True)
+        return _refuse_503("ledger_write_failed", "worker guidance write failed; try again")
+    if chosen is not None:
+        cleaned["guidance"] = {"name": chosen.name, "path": chosen.path, "hash": chosen.sha256}
+    return None
 
 
 #: The body field ``work_dispatch`` marks its step-1 create with.
@@ -1394,6 +1459,7 @@ def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
         concurrency_cap=cleaned.get("concurrency_cap"),
         new_goal=cleaned.get("new_goal"),
         pending_wake_at=cleaned.get("pending_wake_at"),
+        guidance=cleaned.get("guidance") if action == "create" else None,
     )
 
 

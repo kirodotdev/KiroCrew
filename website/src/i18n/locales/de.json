@@ -8364,6 +8364,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
+    },
+    "workerGuidance": {
+      "missing": "Es gibt jetzt keine Datei mit diesem Namen.",
+      "chip": "Worker-Anleitungen: {{n}}",
+      "chip_hint": "Wählen, welche Worker-Anleitungen dieser Conductor nutzen darf",
+      "title": "Worker-Anleitungen für diesen Chat",
+      "intro": "Der Conductor darf einem Worker die Notizen aus einer angehakten Datei geben. Dateien fügen nur Notizen hinzu; sie können einem Worker keine neuen Tools oder Zugriffe geben.",
+      "load_failed": "Die Anleitungsdateien konnten nicht geladen werden.",
+      "save_failed": "Deine Auswahl konnte nicht gespeichert werden. Versuch es noch einmal.",
+      "no_files": "Noch keine Anleitungsdateien. Leg eine unter {{global}} oder {{project}} im Workspace an.",
+      "layer_project": "Projekt",
+      "layer_global": "global",
+      "ignored": "Ignorierte Einstellungen: {{keys}}",
+      "error_unreadable": "Prüfe, ob die Datei existiert, eine echte Datei und kein Link ist, kleiner als 32 KB ist und als UTF-8 gespeichert ist.",
+      "error_no_name": "Füge im Frontmatter der Datei eine Zeile `name:` mit dem Dateinamen ({{stem}}) hinzu.",
+      "error_name_mismatch": "Setze `name:` auf den Dateinamen ({{stem}}).",
+      "error_bad_name": "Benenne die Datei und ihr `name:` in kleingeschriebene Wörter mit Bindestrichen um.",
+      "error_no_description": "Füge im Frontmatter der Datei eine Zeile `description:` hinzu.",
+      "default_label": "Standard",
+      "default_none": "Keine",
+      "rules_label": "Conductor-Regeln",
+      "rules_none": "Noch keine. Leg conductor.md unter {{global}} oder {{project}} im Workspace an.",
+      "edit_by_hand": "Bearbeite die Dateien von Hand. Änderungen gelten ab der nächsten Aufgabe, die der Conductor vergibt.",
+      "item_chip_hint": "Worker-Anleitung aus {{path}}",
+      "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
     }
   },
   "hooks": {
@@ -13171,7 +13196,9 @@
         "crew_reply_status": "Worker-Status unter der Antwort",
         "crew_reply_status_desc": "Eine Zeile unter der neuesten Antwort eines conductors zeigt, was seine Worker tun. Ein Klick öffnet Worker.",
         "kas_subagents_permissions": "Ein Sub-Agent führt ohne Zustimmung nur aus, was sein Chat ohne Zustimmung ausführt. Eine denyByDefault-Liste gilt weiter, auch wenn die Shell vorab erlaubt ist.",
-        "chat_runtime_sharing_harness_desc": "An: Neue Chats auf diesem Harness teilen sich ein Hintergrundprogramm. Aus: Jeder Chat startet sein eigenes."
+        "chat_runtime_sharing_harness_desc": "An: Neue Chats auf diesem Harness teilen sich ein Hintergrundprogramm. Aus: Jeder Chat startet sein eigenes.",
+        "conductor_worker_guidance": "Worker-Anleitungen für Conductor-Chats",
+        "conductor_worker_guidance_desc": "Ein Conductor-Chat kann einer Art Worker Notizen aus einer Datei in {{global}} oder {{project}} im Workspace mitgeben und fügt conductor.md-Regeln für den Conductor hinzu. Du wählst die Dateien pro Chat. Dateien fügen nur Notizen hinzu; sie können einem Worker keine neuen Tools oder Zugriffe geben."
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",

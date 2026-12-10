@@ -260,6 +260,18 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
 
 /**
+ * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
+ * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
+ * that a conductor hands one kind of worker, and `conductor.md` rules after the
+ * conductor's prompt. Has SERVER behavior: off, the gateway reads no guidance or
+ * rules file and refuses `work_dispatch(guidance=)` with `guidance_preview_off`
+ * (`kiro_crew/worker_guidance.py`). The dashboard reads it for the conductor
+ * composer's guidance chip and the Board's guidance chip. Default OFF, and OFF is
+ * `main`.
+ */
+export const PREVIEW_CONDUCTOR_WORKER_GUIDANCE = `${PREVIEW_FLAG_PREFIX}conductor-worker-guidance`
+
+/**
  * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
  * the browser tabs of its own slots, and the backend's `ctx.browser`. Has SERVER
  * behavior: off, the gateway builds no `ctx.browser` and an approved verb has no
@@ -328,6 +340,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_WORKER_GRILL,
+  PREVIEW_CONDUCTOR_WORKER_GUIDANCE,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_WIDGETS,

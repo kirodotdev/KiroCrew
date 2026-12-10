@@ -998,7 +998,7 @@ def _resolve_agent_prompt(
     # renders, so a token resolved live on each render cannot hold it. The
     # ``browser`` tool is mounted whatever this reads and re-checks at each
     # call, so a session start is the only reading the section needs.
-    return _render_contract(
+    rendered = _render_contract(
         agent,
         agent_prompt,
         session_key,
@@ -1021,6 +1021,13 @@ def _resolve_agent_prompt(
         ),
         member_dispatch_mounted=member_dispatch_mounted,
     )
+    # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
+    # preview), after a shipped conductor's whole contract. "" while it is off.
+    from kiro_crew import worker_guidance as _guidance
+
+    if not rendered:
+        return rendered
+    return rendered + _guidance.conductor_rules_section(agent, project)
 
 
 def _live_engine_subagents(provider_type: str | None, agent: str | None, key: str) -> str:
@@ -1143,4 +1150,14 @@ def _render_contract(
     # that held only the pointer empty: no block rather than a blank one.
     if not agent_prompt.strip():
         return ""
-    return substitute_bot_name(agent_prompt)
+    # A dispatched worker's guidance file (the ``conductor_worker_guidance``
+    # preview), after the stock prompt and after every placeholder above is filled,
+    # so nothing in a repo's text is ever resolved. "" while the preview is off.
+    from kiro_crew import worker_guidance as _guidance
+
+    guidance = (
+        _guidance.worker_guidance_for_session(session_key or "")
+        if agent == _guidance.WORKER_AGENT
+        else ""
+    )
+    return substitute_bot_name(agent_prompt) + guidance

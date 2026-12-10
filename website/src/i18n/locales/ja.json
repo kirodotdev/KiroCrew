@@ -8203,6 +8203,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
+    },
+    "workerGuidance": {
+      "missing": "この名前のファイルは現在ありません。",
+      "chip": "ワーカーガイダンス: {{n}}",
+      "chip_hint": "この conductor が使えるワーカーガイダンスを選ぶ",
+      "title": "このチャットのワーカーガイダンス",
+      "intro": "チェックしたファイルのメモを conductor がワーカーに渡せます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。",
+      "load_failed": "ガイダンスファイルを読み込めませんでした。",
+      "save_failed": "選択を保存できませんでした。もう一度お試しください。",
+      "no_files": "ガイダンスファイルはまだありません。{{global}} またはワークスペースの {{project}} に追加してください。",
+      "layer_project": "プロジェクト",
+      "layer_global": "グローバル",
+      "ignored": "無視された設定: {{keys}}",
+      "error_unreadable": "ファイルが存在し、リンクではない実際のファイルで、32 KB 未満、UTF-8 で保存されていることを確認してください。",
+      "error_no_name": "ファイルのフロントマターに、ファイル名（{{stem}}）を値とする `name:` 行を追加してください。",
+      "error_name_mismatch": "`name:` をファイル名（{{stem}}）に設定してください。",
+      "error_bad_name": "ファイル名と `name:` を、ハイフンでつないだ小文字の単語に変更してください。",
+      "error_no_description": "ファイルのフロントマターに `description:` 行を追加してください。",
+      "default_label": "既定",
+      "default_none": "なし",
+      "rules_label": "conductor のルール",
+      "rules_none": "まだありません。{{global}} またはワークスペースの {{project}} に conductor.md を追加してください。",
+      "edit_by_hand": "ファイルは手で編集します。変更は conductor が次に渡すタスクから使われます。",
+      "item_chip_hint": "{{path}} のワーカーガイダンス",
+      "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
     }
   },
   "hooks": {
@@ -12835,7 +12860,9 @@
         "crew_reply_status": "返信の下にワーカーの状態",
         "crew_reply_status_desc": "conductor の最新の返信の下に、ワーカーの状況を 1 行で表示します。クリックするとワーカーが開きます。",
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
-        "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。"
+        "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
+        "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
+        "conductor_worker_guidance_desc": "conductor チャットが {{global}} またはワークスペースの {{project}} のファイルにあるメモを、ある種類のワーカーに渡せるようにし、conductor.md のルールを conductor に追加します。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
