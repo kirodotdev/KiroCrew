@@ -7,7 +7,7 @@
  */
 import type { GraphNodeRow } from '../../../api/client/memory'
 import type { Rgb } from './graphColors'
-import type { DrawnLink, Point, View } from './graphView'
+import { PHI, type DrawnLink, type Point, type View } from './graphView'
 import { SELECTION_DIM_SHARE } from './SelectionDim'
 
 /** One memory the clicked one has a link to, and the link's cosine. */
@@ -37,7 +37,9 @@ export const keptIds = (id: string, connected: readonly Connected[]): ReadonlySe
  * every zoom (links do not scale with it), and their topic colour taken
  * `toward` the page's text colour, so they read brighter on dark and deeper on light.
  */
-export const CLICKED_LINK = { alpha: 1, width: 2, toward: 0.3 }
+export const CLICKED_LINK = { alpha: 1, width: 1, toward: 0.3 }
+/** Every other link's width in CSS px while a memory is clicked: the golden ratio below the clicked memory's own. */
+export const REST_LINK_WIDTH = 1 / PHI
 
 /** Write `rgb` taken `share` of the way to `to` into `out` at `at`, with no array made per call. */
 export function mixInto(out: Float32Array, at: number, rgb: Rgb, to: Rgb, share: number) {

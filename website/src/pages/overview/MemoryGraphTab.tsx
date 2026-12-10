@@ -35,7 +35,7 @@ import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
-import { CLICKED_LINK, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
+import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
 import { useClickFocus } from './memoryGraph/useClickFocus'
 import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
@@ -588,7 +588,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const drawn = withClickedLinks(links, shown.items, clickAt, click?.connected ?? [])
     linksRef.current = drawn
     const pairs = new Float32Array(drawn.length * 2), widths = new Float32Array(drawn.length)
-    drawn.forEach((l, i) => { pairs[i * 2] = l.a; pairs[i * 2 + 1] = l.b; widths[i] = isClickedLink(l, clickAt) ? CLICKED_LINK.width : 1 })
+    drawn.forEach((l, i) => { pairs[i * 2] = l.a; pairs[i * 2 + 1] = l.b; widths[i] = isClickedLink(l, clickAt) ? CLICKED_LINK.width : clickAt >= 0 ? REST_LINK_WIDTH : 1 })
     g.setLinks(pairs)
     g.setLinkWidths(widths)
     paintLinks()

@@ -3,9 +3,11 @@ import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import type { GraphNodeRow } from '../../../api/client/memory'
 import { byCluster, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
 import type { LitMatch } from './graphLight'
+import { PHI } from './graphView'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, sameMatches, type SearchPlan } from './graphSearchLight'
 export const LIT_GROWTH = 0.12
-export const LINK_BOW = 0.15
+/** How far a link bows, as a share of its length (cosmos.gl `curvedLinkControlPointDistance`): PHI to the minus fourth, 0.146. */
+export const LINK_BOW = PHI ** -4
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
 /** Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs);
  *  `ink` is the dots' opacity for the zoom, which the tab sets with the camera. */
