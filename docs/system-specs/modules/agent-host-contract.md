@@ -1044,6 +1044,8 @@ The agent spec's own `hooks` field takes the same turn-loop path. The `customAge
 
 A PreToolUse matcher written as a bare tool name (`get_creds`) also meets a KAS MCP call, which the gate names by its bare tool name too. When a cached tool of an auto-approved server answers to it, the projection asks on `*/<name>` on every server, listed or not, for the name as written and each cached spelling it meets, and on `<server>/*` for an allowed server with nothing cached (`kas_hook_mcp._bare_mcp_resources`); every other MCP tool and built-in keeps its allow. A bare name no cached tool answers to still covers everything.
 
+A person's turn on an idle scheduled-kind batch re-projects it before its claim, on the conditions `kas_project_hooks.person_turn_reprojects` reads (`dashboard/chat_turn/live_session_settle._person_projection`), and the Kiro Workflows launch route runs that step too; the re-projection under the claim (`spec_hooks_reproject.reproject_person_turn`) is for a batch another turn held at that point.
+
 If the flag is ever set, send the covenant's shape and no `v2` sub-flag: `v2` selects
 the agent's own disk loader, which spawns the command itself. Without `v2` the agent
 wires its ACP hook providers, so Kiro Crew becomes the only hook provider for that

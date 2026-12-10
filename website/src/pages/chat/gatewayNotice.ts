@@ -122,6 +122,7 @@ const NOTICE_FAMILIES = {
   harness_task_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
   first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
+  workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
   remote_crew_read_only: { role: 'error', card: 'error' },
@@ -234,6 +235,7 @@ const COPY_KEY = {
   harness_task_stopped: 'pages.chat.gatewayNotice.harness_task_stopped',
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
   first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
+  workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
   remote_crew_read_only: 'pages.chat.gatewayNotice.remote_crew_read_only',
@@ -466,6 +468,7 @@ const LEGACY: readonly Legacy[] = [
     re: /^ℹ\uFE0F? The context was compacted mid-turn and the response stopped there — continuing automatically\.$/u,
     token: 'compaction_continuing',
   },
+  { re: /^ℹ\uFE0F? Kiro Agent did not reply to the workflow in this chat\.$/u, token: 'workflow_no_reply' }, // emoji-ok: the gateway's workflow no-reply notice
   {
     re: /^⚠\uFE0F? Your account cannot use model '(?<rejected>[^']*)' — running on '(?<model>[^']*)' instead\.$/u,
     token: 'model_access_fallback',

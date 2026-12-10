@@ -157,7 +157,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # starts a turn of its own, and a card never carries a secret value. A card
     # still open now may be pressed while this turn runs, which neither this
     # block nor the model the turn starts on can show, so the block says so.
-    if _sends_prompt and not is_slash and _prompt_depth < 1:
+    # An observe turn sends no prompt either (see _turn_build_prompt), so these
+    # three blocks wait for the chat's next prompt.
+    if _sends_prompt and not is_slash and not turn._kas_observe and _prompt_depth < 1:
         try:
             from kiro_crew.context_blocks import render_change_card_results
             from kiro_crew.dashboard.change_cards import card_store_for
@@ -355,14 +357,32 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         remember = getattr(state.sessions, "remember_agent_spawn_context", None)
         if callable(remember):
             remember(session_key, spawn_injected)
-    elif _sends_prompt and turn._needs_reinjection and _crew_fires_agent_spawn(client):
+        if turn._kas_observe and not turn.resumed:
+            # An observe turn sends no prompt, so the session's next prompt sends the
+            # kept output: a fresh session's on this mark, a resumed one's on the
+            # re-injection its claim set (_turn_admit).
+            state.sessions.mark_agent_spawn_context_owed(session_key)
+    elif (
+        _sends_prompt
+        and _crew_fires_agent_spawn(client)
+        and (
+            turn._needs_reinjection
+            or (
+                not is_slash
+                and not turn._kas_observe
+                and state.sessions.agent_spawn_context_owed_pending(session_key) is True
+            )
+        )
+    ):
         # kiro-cli runs the spec's hooks itself and sends the agentSpawn output
         # with every request. Where Crew fires the hook instead, the output lives
         # only in the history, which a compaction summarized away. Send the kept
-        # output once more, on this first turn after it, unrun.
+        # output once more, on this first turn after it, unrun; and on the first
+        # prompt after a first claim that ran the hooks and sent nothing.
         read_kept = getattr(state.sessions, "agent_spawn_context", None)
         kept = read_kept(session_key) if callable(read_kept) else ()
         spawn_injected = list(kept) if isinstance(kept, tuple) else []
+        turn._agent_spawn_context_resent = True
     else:
         spawn_injected = []
 
@@ -372,7 +392,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # a requeue whose earlier attempt died before this fire (``_prompt_hooks_ran``).
     _resent = _synthetic_recovery_turn or any(e.get(PUT_BACK_KEY) for e in turn._queued_entries)
     _replays_prompt = _resent and not turn._synthetic_payload and _prompt_hooks_ran(turn)
-    if _sends_prompt:
+    # An observe turn is not a prompt the person submitted (see _turn_build_prompt).
+    if _sends_prompt and not turn._kas_observe:
         injected = await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message, replay=_replays_prompt)
         turn._prompt_hooks_fired = True
     else:
@@ -428,7 +449,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # which is how a click reaches a live agent instead of being reverted by
     # its next full snapshot. A harness that keeps its checklist itself gets
     # neither (see _checklist_resync).
-    if _sends_prompt and not is_slash:
+    if _sends_prompt and not is_slash and not turn._kas_observe:
         full_message, _todo_sync_rendered, _todo_recovery_carried = await _checklist_resync(
             slot,
             full_message,
@@ -520,6 +541,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and not _turn_provenance_restored
         and not _is_synthetic
         and not is_slash
+        and not turn._kas_observe
         and message not in _SYNTHETIC_RECOVERY_MSGS
         and not _synthetic_recovery_turn
     ):

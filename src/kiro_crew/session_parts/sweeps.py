@@ -280,12 +280,12 @@ def set_idle_hold(self: SessionManager, fn: "Callable[[], Iterable[str]] | None"
 
     The idle sweep adds what it names to ``session.idle_exempt_keys`` for that
     sweep only, and asks again just before each idle reset; nothing is written to
-    the config. It holds the idle axis alone, as the list does: a held session
-    whose slot has closed is still reaped as orphaned, and the RSS recycle never
-    asks. The dashboard installs it for chats whose Kiro Workflows run is working
-    or waiting on a person in the chat's own process. Synchronous and must not
-    raise: a raising source stops that sweep, which then expires nothing. ``None``
-    uninstalls it.
+    the config. ``remove_if_unclaimed`` (the pre-warm limit and eviction) keeps a
+    key it names too. Nothing else asks: a held session whose slot has closed is
+    still reaped as orphaned, and the RSS recycle never asks. The dashboard
+    installs it for chats whose Kiro Workflows run is working or waiting on a
+    person in the chat's own process. Synchronous and must not raise: a raising
+    source stops that sweep, which then expires nothing. ``None`` uninstalls it.
     """
     self._idle_hold = fn
 

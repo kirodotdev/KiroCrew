@@ -441,10 +441,11 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     linked_key = getattr(slot, "linked_session_key", "") or ""
     linked = is_channel_session_key(linked_key) or bool(getattr(slot, "_slack_channel", ""))
     # The opener's provenance (``_turn_channel_origin``) holds for the whole turn,
-    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing.
+    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing
+    # and the origin of a workflow run whose end the turn reads.
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
-        for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
     )
     return not (from_channel or linked)
 

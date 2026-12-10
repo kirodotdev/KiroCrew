@@ -763,6 +763,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             outcome="bypass",
             metadata={"command": first_word, "slot": slot.key},
         )
+    elif turn._kas_observe:
+        # Nothing is sent on an observe turn, so nothing is built for it: a
+        # context build here would spend this turn's re-injection and
+        # replay debts on a prompt that never goes out.
+        full_message = message
+        turn.full_message = full_message
     elif state.context_builder:
 
         # Length of the message as the user's text stands NOW (after any
@@ -1423,7 +1429,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
     """Settle the turn's prompt debts.
 
-    The replay, re-injection, skill bodies, first-turn history and drained sub-agent notices.
+    The replay, re-injection, skill bodies, first-turn history, owed agentSpawn
+    output and drained sub-agent notices.
     """
     _replay_accepted_this_turn = turn._replay_accepted_this_turn
     _responsive_recovery = turn._responsive_recovery
@@ -1525,9 +1532,11 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         landed=turn._turn_landed and not (turn._slim_resume_pending and turn.is_slash),
     )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
+    # An observe turn sent no prompt, so the interrupted work stays for the next one.
     if (
         turn._turn_landed
         and not _stop_pressed(turn)
+        and not turn._kas_observe
         and _responsive_turn.recovery is _responsive_recovery
     ):
         _responsive_turn.recovery = []
@@ -1601,6 +1610,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     # never streamed, so the history did NOT reach the provider and the debt
     # correctly stays armed for the re-queue to rebuild.
     _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn)
+    # By the same rule, the kept agentSpawn output a first observe turn owed.
+    if turn._agent_spawn_context_resent and _first_turn_history_delivered:
+        state.sessions.consume_agent_spawn_context_owed(session_key)
     if turn._first_turn_history_assembled and _first_turn_history_delivered:
         try:
             state.sessions.consume_first_turn_history_owed(session_key)

@@ -374,6 +374,7 @@ class _ChatSlot:
         "_steer_segment_cut",
         "_compact_command_turn",
         "_owed_segment_cut",
+        "_kas_observing",
         "_native_subagent_tracker",
         "_native_subagent_output",
         "_steer_confirmed",
@@ -385,6 +386,7 @@ class _ChatSlot:
         "_steer_owner_origin",
         "_turn_channel_narrowed",
         "_turn_channel_origin",
+        "_turn_run_from_channel",
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
@@ -784,6 +786,7 @@ class _ChatSlot:
     _steer_segment_cut: Callable[[], None] | None
     _compact_command_turn: bool
     _owed_segment_cut: Callable[[], None] | None
+    _kas_observing: bool
     _native_subagent_tracker: dict[str, dict[str, Any]]
     _native_subagent_output: dict[str, list[str]]
     _steer_confirmed: set[str]
@@ -795,6 +798,7 @@ class _ChatSlot:
     _steer_owner_origin: dict[str, bool]
     _turn_channel_narrowed: bool
     _turn_channel_origin: bool
+    _turn_run_from_channel: bool
     _turn_user_sent: bool
     # True until a turn or steer not positively established as automation runs.
     # The final ``chat_done`` reports and resets it as ``automation_started``.

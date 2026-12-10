@@ -401,6 +401,13 @@ _OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset(
         # failed in the background (``chat_api.crew_steer.CREW_STEER_UNRECORDED_FRAME``,
         # ``broadcast_ws_owners``). Only the owner's own sends are steers.
         "crew_steer_unrecorded",
+        # The Kiro Workflows router's revision (``kas_workflow_triggers.KAS_REVISION_FRAME``),
+        # sent through ``broadcast_ws_owners``. It carries only an integer, but it
+        # signals runs on the owner-only ``/api/workflows/kas/*`` surface, so it is
+        # classified for the same reason as ``dashboard_fields``: an app token's
+        # denial is audited as ``owner_only``, and a later literal broadcast of the
+        # name cannot silently start reaching an app token.
+        "kas_workflow_revision",
     }
 )
 

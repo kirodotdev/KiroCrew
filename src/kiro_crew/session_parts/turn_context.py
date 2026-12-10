@@ -220,6 +220,34 @@ def agent_spawn_context(self: SessionManager, key: str) -> tuple[str, ...]:
     return session.agent_spawn_context if session is not None else ()
 
 
+def mark_agent_spawn_context_owed(self: SessionManager, key: str) -> None:
+    """Owe a live session's kept ``agentSpawn`` output to its next prompt.
+
+    For a first turn that ran the hooks and sent no prompt. The mark lives on the
+    session, so a later session under *key* starts without it.
+    """
+    session = self._sessions.get(self._fold_key(key))
+    if session is not None:
+        session.agent_spawn_context_owed = True
+
+
+def agent_spawn_context_owed_pending(self: SessionManager, key: str) -> bool:
+    """Whether a live session still owes its kept ``agentSpawn`` output to a prompt.
+
+    Read without clearing, like :func:`first_turn_history_owed_pending`: the turn
+    that sends the output settles it once the provider keeps that prompt.
+    """
+    session = self._sessions.get(self._fold_key(key))
+    return bool(session is not None and session.agent_spawn_context_owed)
+
+
+def consume_agent_spawn_context_owed(self: SessionManager, key: str) -> None:
+    """Settle the owed ``agentSpawn`` output once a prompt that sent it was kept."""
+    session = self._sessions.get(self._fold_key(key))
+    if session is not None:
+        session.agent_spawn_context_owed = False
+
+
 def provider_switch_replay_pending(self: SessionManager, key: str) -> bool:
     """Return whether a live session still owes conversation replay.
 

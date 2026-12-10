@@ -10351,6 +10351,7 @@
         "member_rebind_kept_agent": "{{bot}} は現在 {{agent}} に設定されていますが、このチャットは開始時のエージェントである {{recorded}} で動作し続けます。{{agent}} を使うには、{{bot}} との新しいチャットを開始してください。",
         "member_harness_elsewhere": "{{bot}} は自分のチャットでは {{bot_harness}} で動きますが、このチャットは {{chat_harness}} のままです。{{bot_harness}} を使うには、{{bot}} 自身のチャットを開いてください。",
         "agent_no_tools": "{{agent}} にはツールが指定されていないため、このチャットではコマンドの実行、ファイルの操作、MCP サーバーの利用ができません。",
+        "workflow_no_reply": "このチャットでは、Kiro Agent がワークフローに応答しませんでした。",
         "agent_no_tools_open": "ツールを選ぶ",
         "mcp_client_secret_needed_single": "{{names}}（追加した MCP サーバー）は接続されていません。この OAuth クライアントにはクライアントシークレットが必要ですが、{{productName}} には送信できるシークレットがありません。MCP 設定のこのサーバーのエントリーにシークレットを oauth.clientSecret として追加してから、新しいチャットを開始してください。",
         "mcp_client_secret_needed_several": "追加した次の MCP サーバーは接続されていません: {{names}}。これらの OAuth クライアントにはクライアントシークレットが必要ですが、{{productName}} には送信できるシークレットがありません。MCP 設定の各サーバーのエントリーにそれぞれのシークレットを oauth.clientSecret として追加してから、新しいチャットを開始してください。",
