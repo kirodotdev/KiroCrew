@@ -142,6 +142,71 @@ def _scoring_row_tokens(scoring: _SemanticScoringSet):
     return row_tokens
 
 
+#: The character after a backslash in a JSON string escape, and what the pair stands for.
+_JSON_ESCAPED = {'"': '"', "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX_DIGITS = "0123456789abcdefABCDEF"
+
+
+def _decode_json_escapes(text: str) -> str:
+    """*text* with each JSON string escape decoded in place; any other backslash stays.
+
+    The text is cut at every backslash and read left to right: an empty piece is an
+    escaped backslash, whose following piece is plain text; any other piece opens
+    with the character its backslash escapes.
+    """
+    parts = text.split("\\")
+    out = [parts[0]]
+    at, count = 1, len(parts)
+    while at < count:
+        part = parts[at]
+        at += 1
+        if not part:
+            out.append("\\")
+            if at < count:
+                out.append(parts[at])
+                at += 1
+            continue
+        char = _JSON_ESCAPED.get(part[0])
+        if char is not None:
+            out.append(char)
+            out.append(part[1:])
+        elif part[0] == "u" and len(part) >= 5 and not part[1:5].strip(_HEX_DIGITS):
+            out.append(chr(int(part[1:5], 16)))
+            out.append(part[5:])
+        else:
+            out.append("\\")
+            out.append(part)
+    return "".join(out)
+
+
+def _scoring_value_text(value_json: object) -> str:
+    """The lowercased text of a stored ``value_json`` the V1 scorer reads words from.
+
+    ``json.dumps`` writes a line break, a tab or a control character as an escape,
+    so the stored text holds ``alpha\\nbravo`` and its words read ``alpha`` and
+    ``nbravo``. Each escape is decoded in place; every other character of the JSON
+    text (quotes, brackets, object keys, numbers) stays where it is, so a value's
+    words are its own words and nothing else changes. The scoring loop, the term
+    index build and the patched term index all read a value through here.
+    """
+    text = str(value_json)
+    if "\\" in text:
+        text = _decode_json_escapes(text)
+    return text.lower()
+
+
+def _visible_text(value_json: str) -> str:
+    """The text of a stored value the member algorithm and the fact gate read words from.
+
+    ``memory_v2.visible_json`` writes the value with ``json.dumps`` again, so a line
+    break, a tab or a control character is an escape in it and ``alpha\\nbravo`` reads
+    as the words ``alpha`` and ``nbravo``. Each escape is decoded in place; case is
+    left to the reader's own term rules.
+    """
+    text = memory_v2.visible_json(value_json)
+    return _decode_json_escapes(text) if "\\" in text else text
+
+
 def _scoring_term_index(store: VectorMemoryStore, scoring: _SemanticScoringSet, identities):
     """``(index, key texts)`` for the set, built on first use; ``None`` without one.
 
@@ -175,7 +240,7 @@ def _scoring_term_index(store: VectorMemoryStore, scoring: _SemanticScoringSet, 
                 )
                 key_texts.append(label.replace("_", " ").replace(".", " "))
                 texts.append(key_texts[-1])
-                texts.append(str(raw["value_json"]).lower())
+                texts.append(_scoring_value_text(raw["value_json"]))
             seed = derived.pop("term_index_seed", None)  # set by _install_scoring_set
             index = _term_index.RowTermIndex.build(texts, vm.np, previous=seed)
             derived["term_index"] = None if index is None else (index, tuple(key_texts))
@@ -964,7 +1029,7 @@ def semantic_candidates_v1(
             val_words = hits.matched(2 * i + 1)
         else:
             key_words = row_tokens(key_text)
-            val_words = row_tokens(raw["value_json"].lower())
+            val_words = row_tokens(_scoring_value_text(raw["value_json"]))
         key_overlap = len(query_words & key_words)
         val_overlap = len(query_words & val_words)
         kw_raw = key_overlap * 3 + val_overlap
@@ -1224,7 +1289,9 @@ def _install_scoring_set(
         derived={"used_bytes": used, "max_bytes": max_bytes},
     )
     # The first term-index build here reuses the replaced set's ids for unchanged texts.
-    built.derived["term_index_seed"] = _term_index.seed_from(store._semantic_scoring)
+    built.derived["term_index_seed"] = _term_index.seed_from(
+        store._semantic_scoring, _scoring_value_text
+    )
     store._semantic_scoring_refused = None
     store._semantic_scoring = built
     return built
@@ -1375,7 +1442,7 @@ def semantic_candidates_v2(
         blob = row.get("embedding")
         comparable = query_embedding is not None and blob and len(blob) == len(query_embedding) * 4
         cosine = round(similarity(row), 4) if comparable else None
-        visible_value = memory_v2.visible_json(row["value_json"])
+        visible_value = _visible_text(row["value_json"])
         if row["key"] in identities:
             row["identity"] = identities[row["key"]]
         text = f"{store._fact_label(row).replace('.', ' ').replace('_', ' ')} {visible_value}"
