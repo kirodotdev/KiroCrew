@@ -70,7 +70,7 @@ import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/l
 import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
-import { KasComposerApprovals } from './chat-input/KasComposerApprovals'
+import { KasComposerApprovals } from './workflows/kas/kasChatParts'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'

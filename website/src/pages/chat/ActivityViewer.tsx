@@ -67,7 +67,7 @@ import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import { KasChatRuns } from '../../components/workflows/kas/KasChatRuns'
+import { KasChatRuns } from '../../components/workflows/kas/kasChatParts'
 import { useKasSidebarActivity, useKasWorkflowsEnabled } from '../../components/workflows/kas/useKasWorkflows'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 

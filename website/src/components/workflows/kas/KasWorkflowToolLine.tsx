@@ -23,37 +23,9 @@ import { openActivityToTab } from '../../../store/chatSlice'
 import { useSlotId } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
 import { setKasSelection } from './kasSelection'
-import { servedByMcp } from './kasModel'
-
-export type KasWorkflowToolKind = 'validate' | 'inspect' | 'update' | 'save' | 'report'
-
-/** Title/name tokens KAS uses for each workflow tool, matched case-insensitively
- *  with either spaces or underscores. Ordered: the first hit wins. */
-const KIND_TOKENS: { kind: KasWorkflowToolKind; tokens: RegExp }[] = [
-  { kind: 'validate', tokens: /validate[ _]workflow/i },
-  { kind: 'save', tokens: /save[ _]workflow(_definition| definition)?/i },
-  { kind: 'update', tokens: /(update|revise)[ _]workflow( plan)?/i },
-  { kind: 'inspect', tokens: /(inspect|check)[ _]workflow/i },
-  { kind: 'report', tokens: /report[ _]to[ _]workflow|workflow[ _]send[ _-]?message/i },
-]
+import type { KasWorkflowToolKind } from './kasChatParts'
 
 const WF_ID_RE = /"workflowId"\s*:\s*"(wf_[A-Za-z0-9_]+)"/
-
-/** Which KAS workflow tool this tool row is, or null (not one, or run_workflow).
- *
- *  A row the gateway stamped with a trusted `meta.mcp_server` was served by an
- *  MCP server (e.g. a GitHub connection's `run_workflow` / "Check workflow
- *  status"), never by Kiro Agent's own workflow engine, so its title is not
- *  read at all: that is what keeps a lookalike name from drawing this line. */
-export function kasWorkflowToolKind(message: ChatMessage): KasWorkflowToolKind | null {
-  if (message.role !== 'tool') return null
-  if (servedByMcp(message)) return null
-  const title = typeof message.content === 'string' ? message.content : ''
-  for (const { kind, tokens } of KIND_TOKENS) {
-    if (tokens.test(title)) return kind
-  }
-  return null
-}
 
 /** The run a workflow tool acted on, from its persisted input/output JSON. */
 function workflowIdOf(message: ChatMessage): string | null {

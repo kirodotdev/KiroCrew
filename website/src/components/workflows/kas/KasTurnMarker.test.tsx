@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
 
 import { renderWithProviders } from '../../../test/helpers'
-import { KasTurnMarkerRow, parseKasTurnMarker } from './KasTurnMarker'
+import { KasTurnMarkerRow } from './KasTurnMarker'
+import { parseKasTurnMarker } from './kasChatParts'
 
 const TOKEN = 'a'.repeat(32)
 const user = (content: string) => ({ role: 'user' as const, content })

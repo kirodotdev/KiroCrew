@@ -8,7 +8,8 @@ import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasAwaitingRow, kasControls, kasIncludeRow, kasRow, mapKasNodes } from '../../../test/kasFixtures'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
-import { KasInlineRunCard, KasRunCardCompact, extractKasWorkflowId, isKasRunWorkflowTool, planMetaLine, runFooterLine } from './KasInlineRunCard'
+import { KasInlineRunCard, KasRunCardCompact, planMetaLine, runFooterLine } from './KasInlineRunCard'
+import { extractKasWorkflowId, isKasRunWorkflowTool } from './kasChatParts'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 
 // The exact message the dev gateway persisted for a chat's run_workflow call.

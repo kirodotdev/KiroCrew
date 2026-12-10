@@ -18,8 +18,7 @@ import { kasControls, kasRow } from '../../../test/kasFixtures'
 import { useKasRunControls, type KasRunControlsOptions } from './KasRunControls'
 import { KasChatDockView } from './KasChatDock'
 import { KasRunCard, KasRunList } from './KasRunView'
-import { kasWorkflowToolKind } from './KasWorkflowToolLine'
-import { extractKasWorkflowId } from './KasInlineRunCard'
+import { extractKasWorkflowId, kasWorkflowToolKind } from './kasChatParts'
 import type { ChatMessage } from '../../../types'
 
 let control: ReturnType<typeof vi.spyOn>

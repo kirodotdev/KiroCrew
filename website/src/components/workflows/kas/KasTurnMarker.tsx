@@ -13,7 +13,6 @@
  */
 import { Workflow, XCircle } from 'lucide-react'
 
-import type { ChatMessage } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -24,26 +23,7 @@ import { noteFirstLine, noteStepStatus } from './kasModel'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { setKasSelection } from './kasSelection'
 import { useKasStepStatus } from './useKasWorkflows'
-
-const LAUNCH_RE = /^Start workflow `([^`\n]*)` in `[^`\n]*` \(launch [0-9a-f]{32}\)\s*$/
-const RECONNECT_RE = /^Reconnect workflow runs \(reconnect [0-9a-f]{32}\)\s*$/
-const OBSERVE_RE = /^\[Workflow `([^`\n]*)` ([a-z]+)\] .* \(observe [0-9a-f]{32}\)\s*$/
-
-export type KasTurnMarker =
-  | { kind: 'launch'; name: string }
-  | { kind: 'reconnect' }
-  | { kind: 'observe'; name: string; status: string }
-
-export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content'>): KasTurnMarker | null {
-  if (message.role !== 'user' || typeof message.content !== 'string') return null
-  const text = message.content
-  let m = OBSERVE_RE.exec(text)
-  if (m) return { kind: 'observe', name: m[1] || 'workflow', status: m[2] }
-  m = LAUNCH_RE.exec(text)
-  if (m) return { kind: 'launch', name: m[1] || 'workflow' }
-  if (RECONNECT_RE.test(text)) return { kind: 'reconnect' }
-  return null
-}
+import type { KasEventMarker, KasEventNote, KasEventOutcome, KasTurnMarker } from './kasChatParts'
 
 function markerText(marker: KasTurnMarker): string {
   switch (marker.kind) {
@@ -74,67 +54,6 @@ export function KasTurnMarkerRow({ marker }: { marker: KasTurnMarker }) {
       <span className="truncate min-w-0">{markerText(marker)}</span>
     </div>
   )
-}
-
-// ── Event marker rows (gap 10): the gateway appends ONE transcript row for a
-//    run end or a step note, as role 'notice' carrying meta.kas_event, and
-//    this renders it localized from the structured fields. ──
-
-type KasEventSeverity = 'info' | 'success' | 'warning' | 'error'
-
-export interface KasEventOutcome {
-  type: 'outcome'
-  name: string
-  status: 'completed' | 'failed' | 'aborted' | string
-  durationSecs: number | null
-}
-
-export interface KasEventNote {
-  type: 'note'
-  name: string
-  severity: KasEventSeverity
-  message: string
-  step: string | null
-  agent: string | null
-  /** The run and step the note came from, so its title can open that step. */
-  workflowId?: string | null
-  nodeId?: string | null
-}
-
-export type KasEventMarker = KasEventOutcome | KasEventNote
-
-function readStr(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value : null
-}
-
-/** Parse a `meta.kas_event` run-end / step-note marker, or null (gap 10). */
-export function parseKasEventMarker(message: Pick<ChatMessage, 'meta'>): KasEventMarker | null {
-  const event = message.meta?.kas_event
-  if (!event || typeof event !== 'object') return null
-  const e = event as Record<string, unknown>
-  const name = readStr(e.name) ?? readStr(e.workflowId) ?? 'workflow'
-  if (e.type === 'outcome') {
-    return {
-      type: 'outcome',
-      name,
-      status: readStr(e.status) ?? 'completed',
-      durationSecs: typeof e.durationSecs === 'number' && Number.isFinite(e.durationSecs) ? e.durationSecs : null,
-    }
-  }
-  if (e.type === 'note') {
-    const sev = e.severity
-    return {
-      type: 'note',
-      name,
-      severity: sev === 'success' || sev === 'warning' || sev === 'error' ? sev : 'info',
-      message: readStr(e.message) ?? '',
-      step: readStr(e.step),
-      agent: readStr(e.agent),
-      workflowId: readStr(e.workflowId),
-      nodeId: readStr(e.nodeId),
-    }
-  }
-  return null
 }
 
 function outcomeText(marker: KasEventOutcome): string {

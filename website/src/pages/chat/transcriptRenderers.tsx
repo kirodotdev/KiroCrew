@@ -52,9 +52,10 @@ import CrewPausedNoticeCard from './CrewPausedNoticeCard'
 import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
-import { KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool } from '../../components/workflows/kas/KasInlineRunCard'
-import { KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker } from '../../components/workflows/kas/KasTurnMarker'
-import { KasWorkflowToolLine, kasWorkflowToolKind } from '../../components/workflows/kas/KasWorkflowToolLine'
+import {
+  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker,
+  KasWorkflowToolLine, kasWorkflowToolKind,
+} from '../../components/workflows/kas/kasChatParts'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'

@@ -6,8 +6,9 @@ import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
 import type { ChatMessage } from '../../../types'
 import type { KasRunNode as ClientNode } from '../../../api/client'
-import { KasEventMarkerRow, parseKasEventMarker } from './KasTurnMarker'
-import { KasWorkflowToolLine, kasWorkflowToolKind } from './KasWorkflowToolLine'
+import { KasEventMarkerRow } from './KasTurnMarker'
+import { KasWorkflowToolLine } from './KasWorkflowToolLine'
+import { kasWorkflowToolKind, parseKasEventMarker } from './kasChatParts'
 import { KasStepsTree } from './KasStepsTree'
 import { KasRunCardCompact } from './KasInlineRunCard'
 import { isTerminalRun } from './kasModel'
@@ -161,7 +162,7 @@ describe('gap 26 — workflow tool line', () => {
     expect(screen.getByTestId('kas-tool-errors')).toHaveTextContent(output)
   })
 
-  it("an invalid result's open line stays open when the transcript draws the row again", () => {
+  it("an invalid result's open line stays open when the transcript draws the row again", async () => {
     // Given: a transcript host that keeps each tool row's open or closed choice, as the chat page does
     const choices: Record<string, boolean> = {}
     const draw = () => {
@@ -178,7 +179,7 @@ describe('gap 26 — workflow tool line', () => {
     }
     const first = renderWithProviders(<>{draw()}</>)
     // When: the person opens the line, and the transcript unmounts the row and draws it again
-    fireEvent.click(screen.getByRole('button', { name: /invalid/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /invalid/i }))
     first.unmount()
     renderWithProviders(<>{draw()}</>)
     // Then: the line is still open on its errors

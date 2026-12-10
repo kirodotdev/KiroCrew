@@ -23,13 +23,11 @@ import { useNavigate } from 'react-router-dom'
 import { ChevronDown, ChevronRight, MessageSquareReply, Workflow } from 'lucide-react'
 
 import type { KasApproval, KasQuestion, KasRunNode, KasRunRow } from '../../../api/client'
-import type { ChatMessage } from '../../../types'
 import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { useSlotId } from '../../../providers/SlotContext'
-import { isToolCallRow, stripToolCallLead } from '../../../lib/toolRowContract'
 import { fmtElapsed } from '../../../i18n/format'
 import { fmtDateTime } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -48,7 +46,6 @@ import {
   runStartedAt,
   runStepTally,
   runTitle,
-  servedByMcp,
   showNeedsYouPill,
 } from './kasModel'
 import { AgentTag, KasRunStatusIcon, useNow } from './KasRunBits'
@@ -59,45 +56,6 @@ import { KasQuestionCard } from './KasQuestionCard'
 import { KasStepsTree } from './KasStepsTree'
 import { setKasSelection } from './kasSelection'
 import { useKasChatRuns, useKasRunActions, useKasState, useKasStepTranscript, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
-
-const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
-/** The opening of Kiro Agent's `run_workflow` result (`startedSummary` in kiro-agent
- *  `tools/run-workflow.ts`), which names the run it started. */
-const KAS_STARTED_RE = /^Workflow '(wf_[0-9a-f]{8,64})' started successfully\./
-/** The title Kiro Agent gives its `run_workflow` tool (`RunWorkflowTool.title` in
- *  kiro-agent `tools/run-workflow.ts`), which the row reads after its lead. Held as
- *  a regex: a wire value matched exactly, not copy, so it stays out of the i18n
- *  catalog (as `toolRowContract` keeps its leads). */
-const KAS_RUN_WORKFLOW_TITLE_RE = /^Run Workflow$/
-
-/** The run id a KAS `run_workflow` tool message started, or null for any other message. */
-export function extractKasWorkflowId(message: ChatMessage): string | null {
-  // Either tool row lead (`Tool:` or the old saved glyph; toolRowContract), then
-  // Kiro Agent's own title: another tool printing the same text is not a launch.
-  if (message.role !== 'tool' || !isToolCallRow(message.content)) return null
-  if (!KAS_RUN_WORKFLOW_TITLE_RE.test(stripToolCallLead(message.content).trim())) return null
-  // An MCP-served call (trusted `meta.mcp_server`) is never KAS's own launch,
-  // whatever its output looks like.
-  if (servedByMcp(message)) return null
-  const output = message.meta?.output
-  if (typeof output !== 'string') return null
-  const text = output.trimStart()
-  const started = KAS_STARTED_RE.exec(text)
-  if (started) return started[1]
-  if (!text.startsWith('{')) return null
-  try {
-    const body = JSON.parse(output) as { workflowId?: unknown; status?: unknown }
-    if (typeof body.workflowId !== 'string' || typeof body.status !== 'string') return null
-    return KAS_WORKFLOW_ID_RE.test(body.workflowId) ? body.workflowId : null
-  } catch {
-    return null
-  }
-}
-
-/** True for a KAS run_workflow launch, which renders as its card and is never folded away. */
-export function isKasRunWorkflowTool(message: ChatMessage): boolean {
-  return extractKasWorkflowId(message) !== null
-}
 
 /** The `A → B → C` step chain, or null with no plan. The leaf-step COUNT lives
  *  in {@link runFooterLine} ("{done}/{total} steps") now, so the card no longer
