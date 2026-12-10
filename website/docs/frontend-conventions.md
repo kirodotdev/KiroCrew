@@ -225,6 +225,8 @@ paragraph becomes one short `description` sentence with the full paragraph as th
 `SettingsSection` takes one for its introduction, drawn beside the heading instead
 of as a paragraph above the first card. An error is neither: it renders through
 `ErrorNotice` (`AUTOSDE.yaml`, `errors-use-error-notice`), never behind a tip.
+Most prose needs neither prop: run the questions in
+[UI copy: show, don't describe](#ui-copy-show-dont-describe) first.
 
 `InfoTip` is accessible by construction — keyboard focusable, named by a short
 generic phrase, described by the tip text (the open tooltip, or `title` while it
@@ -248,6 +250,91 @@ mouseleave and closes on blur, Escape, an anchor-moving scroll or a
 capture-phase pointerdown outside its anchor; a held outcome keeps its hold.
 Only the read-only Conductor mode bolt (`CrewModeMarks`) uses it, and it changes
 nothing for `openOnTap` consumers.
+
+### UI copy: show, don't describe
+
+An agent that writes a screen tends to explain it. It adds a subtitle under each
+heading, a paragraph under each toggle and a status line that repeats what the
+control shows. A reader has to read past that prose before they can act.
+
+**The rule: a line of copy stays on the screen only if a user would make a real
+mistake without it.** The label and the control carry the meaning, with their
+state, the heading and the placement. An explanation that a reader wants once
+goes into the row's `hint` (an `InfoTip`). Delete everything else.
+
+These questions apply to helper text: a `description`, a `hint`, a subtitle, a
+caption, an empty-state line and a status line. A label stays, and question 2
+only makes it say more.
+
+**First, find what must stay visible.** Never move these into a tip, never mute
+them and never delete them to meet a cap:
+
+- an error and the step that fixes it (it renders through `ErrorNotice`)
+- each consequence the reader must know before acting: a cost, data that
+  leaves the machine, a required restart, an action that cannot be undone
+- a lock the reader cannot change, with who controls it when the control
+  does not already show that
+- copy that a recorded decision in `docs/decisions/` pins
+
+Show each consequence that applies. Use one short sentence when it can carry
+all of them.
+
+**Then ask these questions, in order, for the rest:**
+
+1. **Does the heading, tab, page title or placement already say it?** Delete it.
+   A subtitle that restates its heading or lists the controls below it goes.
+   A warning that applies to a whole section stays, once, beside its heading.
+2. **Does it describe what the feature is or does?** Make the label say it, as a
+   verb and an object, or move it to `hint`. A paragraph that sells or
+   introduces the feature is deleted, not moved.
+3. **Does it repeat the control's state?** Delete it when the toggle, badge or
+   icon already shows the same fact to every reader, screen readers included.
+4. **Does it describe internals?** Delete it. Where a value is stored, what
+   syncs, what runs in the background, a config key and a process name are not
+   the reader's concern. Data that leaves the machine is a consequence and
+   stays.
+5. **Does it reassure, or explain how to undo with the same control?** Delete it.
+   A toggle that turns a thing off also turns it back on. See
+   [No reassurance lines](i18n-catalog.md#no-reassurance-lines).
+6. **Does it tell the reader how to turn something on elsewhere?** Put the
+   button or link that does it there instead. When the control lives outside
+   this product, keep the shortest directions that work.
+7. **Does it say a thing is empty, missing or unavailable?** Delete it when the
+   screen already shows that. Keep it only when the reader would otherwise try
+   and fail, in one short line.
+8. **Is it more than one sentence of optional detail?** A row shows at most one
+   visible sentence beyond what must stay visible. The rest goes into `hint`,
+   which holds one or two sentences.
+
+If nothing is left, leave the slot empty. An empty `description` is better than
+a filler sentence.
+
+The layout follows the same rule:
+
+- **One job, one control.** A surface does not offer two controls for one job.
+  A second surface can duplicate one that is still reachable. Delete the
+  second one, but first check that no function goes with it.
+- **One concept, one tip.** When the same explanation appears in two places,
+  for example a settings row and a dialog, both use one catalog key.
+- **A button label fits on one line** at the narrowest supported width. Shorten
+  the label, but keep its object ("Delete local copy", not "Delete"). If the
+  short label still does not fit, change the layout.
+- **A status line must be true where it shows.** Show when a check ran
+  ("Last checked 5 min ago") only on a surface whose result it describes.
+
+`src/i18n/uiCopyLength.test.ts` fails when an English catalog value is longer
+than 40 words and is not in `src/i18n/uiCopyLength.baseline.json`. The baseline
+lists the values that were already longer, and it only shrinks. Delete a key
+from the baseline when its value is gone or is 40 words or fewer. Never add a
+key. When an edit renames a baselined key, bring that value under the cap. Move
+optional background to a doc, and keep what must stay visible on the screen.
+Text that goes to an agent instead of a reader is exempt: a schedule preset's
+message, a key that ends in `_prompt` and a `uiLocations` description. The test
+exempts every key under `utils.schedulePresets.` and `uiLocations.`. The rest
+of this list is checked in review. `ui-copy-shows-not-describes` in
+`website/AUTOSDE.yaml` is a blocking rule for the code-review lanes, and the UX
+Review lane (`.github/workflows/ux-review.yml`, lens 2) checks it on every UI
+pull request.
 
 ### The markdown renderer
 

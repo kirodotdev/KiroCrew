@@ -264,10 +264,13 @@ Every run has a visible parent, the chat it belongs to:
   is spent), and for a run channel content started, or one with no kept origin,
   the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
   calls nor the steps of a run its model starts take the `gateway --approval yolo`
-  grant. Only the grant's reach (`yolo_reaches`) and the origin reader of a run the
-  turn's model starts read that mark; nothing else about the turn changes (a quiet
-  end, a directive's producer, the guide routes and the deny-rules override read
-  the channel marks of a channel message or steer only). The turn's start and end
+  grant. Only the grant's reach (`yolo_reaches`), the origin reader of a run the
+  turn's model starts and `grant_answers.grant_answering` read that mark: on that
+  turn neither a live YOLO nor the owner's "Trust all tools" answers a deny-rules
+  override or a confirm-only MCP ask, which wait for the owner's click. Nothing
+  else about the turn changes (a quiet end, a directive's producer, the guide
+  routes, the offer of the deny-rules override and approve-for-me's owner check
+  read the channel marks of a channel message or steer only). The turn's start and end
   clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
   Agent folds the end into that turn, so the observe turn starter
   (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the

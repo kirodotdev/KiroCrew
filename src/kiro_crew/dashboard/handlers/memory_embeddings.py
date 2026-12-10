@@ -1002,6 +1002,16 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
     _embedding_setup_status = {"step": "downloading", "error": ""}
     mgr = model_download_manager()
 
+    def bind_stores_opened_without_the_model(*also: Any) -> None:
+        """Bind *also* and the cached named stores that wired only their factory."""
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.vector_memory_runtime.embedding import bind_embed_fn_where_unset
+
+        named = [named_store for _name, named_store in cached_vector_store_entries()]
+        bound = bind_embed_fn_where_unset([*also, *named], make_sync_embed_fn())
+        if bound:
+            logger.info("Embeddings bound on %d memory store(s) opened before the model", bound)
+
     try:
         # If the model isn't present, kick/adopt the background download and
         # return immediately — the frontend polls embedding-status for
@@ -1041,6 +1051,13 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                     }
                 else:
                     _embedding_setup_status = {"step": "idle", "error": ""}
+                    # The page only polls from here; no second request reaches the
+                    # wiring below. Bind as the boot download's callback does.
+                    memory = getattr(getattr(state, "context_builder", None), "memory", None)
+                    global_store = getattr(memory, "vector_store", None)
+                    bind_stores_opened_without_the_model(
+                        *([global_store] if global_store is not None else [])
+                    )
 
             task.add_done_callback(_on_download_done)
             task.add_done_callback(retained.discard)
@@ -1159,6 +1176,8 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
     # Wire embed_fn now that the model file is confirmed present.
     store = await _get_vector_store_async(request.app["state"])
     store.embed_fn = make_sync_embed_fn()
+    # A named store opened while the file was missing wired only its factory.
+    bind_stores_opened_without_the_model()
 
     # Build FAISS index for any existing episodic memories with embeddings.
     # Blocking disk read (can be large) — offload off the event loop.

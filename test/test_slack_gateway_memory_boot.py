@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from threading import get_ident
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -60,12 +61,124 @@ class TestStartEmbeddings:
             ) as mock_start,
         ):
             await orch._start_embeddings()
-        # embed_fn stays unbound (lazy rebind picks it up once the model lands)
-        # but the factory is wired and the background download task is stored.
+        # embed_fn stays unbound until the download lands, but the factory is
+        # wired and the background download task is stored.
         assert orch.vector_memory.embed_fn is None
         assert orch.vector_memory.embed_fn_factory is not None
         mock_start.assert_called_once_with()
         assert orch._model_download_task is fake_task
+
+    @pytest.mark.asyncio
+    async def test_a_landed_download_binds_embed_fn_on_every_open_store(self):
+        """A store opened while the model file was missing is bound when the download lands."""
+        orch = _make_orchestrator()
+        global_store = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        member_store = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        orch.vector_memory = global_store
+        download = asyncio.get_running_loop().create_future()
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=download),
+            patch(
+                "kiro_crew.context.cached_vector_store_entries",
+                return_value=(("mate", member_store),),
+            ),
+        ):
+            await orch._start_embeddings()
+            assert global_store.embed_fn is None
+            assert member_store.embed_fn is None
+            download.set_result(True)
+            await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+        assert global_store.embed_fn is fake_embed_fn
+        assert member_store.embed_fn is fake_embed_fn
+
+    @pytest.mark.parametrize("outcome", ["not installed", "raised", "cancelled"])
+    @pytest.mark.asyncio
+    async def test_a_download_that_did_not_land_binds_nothing(self, outcome):
+        orch = _make_orchestrator()
+        orch.vector_memory = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        download = asyncio.get_running_loop().create_future()
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=download),
+            patch("kiro_crew.context.cached_vector_store_entries", return_value=()),
+        ):
+            await orch._start_embeddings()
+            if outcome == "not installed":
+                download.set_result(False)
+            elif outcome == "raised":
+                download.set_exception(OSError("disk full"))
+            else:
+                download.cancel()
+            await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+        assert orch.vector_memory.embed_fn is None
+        assert orch.vector_memory.embed_fn_factory is not None
+
+    @pytest.mark.asyncio
+    async def test_a_landed_download_leaves_bound_and_factoryless_stores_alone(self):
+        """A store something else bound keeps its function; a store with no factory stays off."""
+        orch = _make_orchestrator()
+        already_bound = lambda text: [0.2]  # noqa: E731
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        bound_store = SimpleNamespace(embed_fn=already_bound, embed_fn_factory=object())
+        degraded_store = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        orch.vector_memory = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        download = asyncio.get_running_loop().create_future()
+        with (
+            patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+            patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.slack.gateway.start_background_model_download", return_value=download),
+            patch(
+                "kiro_crew.context.cached_vector_store_entries",
+                return_value=(("bound", bound_store), ("degraded", degraded_store)),
+            ),
+        ):
+            await orch._start_embeddings()
+            download.set_result(True)
+            await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+        # The Global store was bound, so the callback ran over these two as well.
+        assert orch.vector_memory.embed_fn is fake_embed_fn
+        assert bound_store.embed_fn is already_bound
+        assert degraded_store.embed_fn is None
+
+    @pytest.mark.asyncio
+    async def test_session_start_recall_embeds_once_the_download_lands(self, tmp_path):
+        """The session-start read embeds only through a bound embed_fn, so it ranks by
+        keyword before the download lands and embeds the query after it."""
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        orch = _make_orchestrator()
+        store = VectorMemoryStore(db_path=tmp_path / "mem.db")
+        store.init()
+        orch.vector_memory = store
+        embedded: list[str] = []
+
+        def fake_embed_fn(text, **_kwargs):
+            embedded.append(text)
+            return [1.0] + [0.0] * (store.embedding_dim - 1)
+
+        download = asyncio.get_running_loop().create_future()
+        try:
+            with (
+                patch("kiro_crew.slack.gateway.model_file_present", return_value=False),
+                patch("kiro_crew.slack.gateway.make_sync_embed_fn", return_value=fake_embed_fn),
+                patch(
+                    "kiro_crew.slack.gateway.start_background_model_download",
+                    return_value=download,
+                ),
+                patch("kiro_crew.context.cached_vector_store_entries", return_value=()),
+            ):
+                await orch._start_embeddings()
+                store.get_episodic_context(query_text="what did we decide about the release")
+                assert embedded == []
+                download.set_result(True)
+                await asyncio.sleep(0)  # one loop turn runs the future's done-callback
+                store.get_episodic_context(query_text="what did we decide about the release")
+            assert embedded == ["what did we decide about the release"]
+        finally:
+            store.close()
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import re
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -102,6 +103,12 @@ def fact_counts(facts: int, gated: int) -> dict:
             {"shadow": {"pref": {"facts": 3, "gated": 2}, "user": {"facts": 1, "gated": 1}}},
             4,
             3,
+        ),
+        (
+            "pref_kind_routing",
+            {"shadow": {"pref": {"facts": 5, "state": 3}, "user": {"facts": 2, "state": 1}}},
+            7,
+            4,
         ),
         (
             "member_lesson_dedup",
@@ -370,6 +377,7 @@ def test_meta_prefixes_match_the_owning_modules() -> None:
     owners = {
         "lesson_tier_policy": "memory_tier_policy",
         "fact_origin_gate": "memory_fact_origin_gate",
+        "pref_kind_routing": "memory_pref_kind_routing",
         "member_lesson_dedup": "memory_lesson_dedup",
         "dream": "memory_dream",
     }
@@ -405,7 +413,8 @@ def test_missing_sources_print_no_data(home: Path, capsys) -> None:
 def test_a_stage_without_a_shadow_mode_is_not_listed(home: Path, capsys, gone) -> None:
     _config(home, **{gone: "shadow"})
     assert gone not in msr.STAGE_NAMES
-    assert gone not in _run(capsys)
+    # As a whole name: pref_kind_routing is listed and contains kind_routing.
+    assert re.search(rf"(?<![a-z_]){gone}\b", _run(capsys)) is None
 
 
 def test_unreadable_sources_are_no_data(home: Path, capsys) -> None:
