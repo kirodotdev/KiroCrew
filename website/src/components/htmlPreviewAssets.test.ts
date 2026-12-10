@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
+  INLINED_DOCUMENT_CSP,
   hasRelativeImages,
   inlineRelativeImages,
   isRelativeImageSrc,
@@ -30,8 +31,9 @@ function fakeFetch(served: Record<string, Served>) {
       if (hit?.hang) {
         await new Promise<void>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))))
       }
-      // Yield once so concurrent lanes overlap in the peak count.
-      await new Promise(r => setTimeout(r, 1))
+      // Yield once so concurrent lanes overlap in the peak count: every lane
+      // starts synchronously, so a microtask is enough.
+      await Promise.resolve()
       if (!hit) return new Response(null, { status: 404 })
       const headers: Record<string, string> = { 'Content-Type': hit.type }
       if (hit.declaredLength != null) headers['Content-Length'] = String(hit.declaredLength)
@@ -135,7 +137,8 @@ describe('inlineRelativeImages', () => {
     const { f, calls } = fakeFetch(served)
     const ctl = new AbortController()
     const pending = inlineRelativeImages(html, '/w/page.html', { fetchImpl: f, parallelism: 2, signal: ctl.signal })
-    await new Promise(r => setTimeout(r, 5))
+    // Abort while the first batch's hanging request is in flight.
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
     ctl.abort()
     const { failed } = await pending
     // Only the first batch (two lanes) was ever requested.
@@ -149,6 +152,19 @@ describe('inlineRelativeImages', () => {
     const html = '<p>plain</p><img src="https://e.com/r.png">'
     expect(await inlineRelativeImages(html, '/w/page.html', { fetchImpl: f })).toEqual({ html, failed: [] })
     expect(calls).toEqual([])
+  })
+
+  it('blocks every outside request once host bytes are inlined, and adds no policy otherwise', async () => {
+    const { f } = fakeFetch({ '/w/a.png': { type: 'image/png' } })
+    const html = '<head><link rel="stylesheet" href="https://e.com/s.css"></head><img id="a" src="a.png">'
+    const { html: out } = await inlineRelativeImages(html, '/w/page.html', { fetchImpl: f })
+    const doc = new DOMParser().parseFromString(out, 'text/html')
+    const first = doc.head.firstElementChild
+    // First in <head>, so it governs every element after it.
+    expect(first?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
+    expect(first?.getAttribute('content')).toBe(INLINED_DOCUMENT_CSP)
+    const { html: none } = await inlineRelativeImages('<img src="missing.png">', '/w/page.html', { fetchImpl: f })
+    expect(none).not.toContain('Content-Security-Policy')
   })
 
   it('keeps a legacy doctype as written and adds none where there was none', async () => {
