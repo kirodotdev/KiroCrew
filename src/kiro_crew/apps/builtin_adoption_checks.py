@@ -307,7 +307,7 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     # ``permissions.unattended`` likewise: compared above, its approval read before every
     # unattended task (``flag_grant.FlagGrant.refusal``). It is the owner's even on a
     # built-in, whose copy never approves it, so the swap carries it held until the
-    # owner approves it.
+    # owner approves it: ``manager_install.update_app``'s own held check pops it too.
     held.pop(UNATTENDED_GRANT_FAMILY, None)
     # ``permissions.slack`` likewise: compared above, its approval read on every call,
     # and on a built-in the copy's own, as for members.

@@ -9774,10 +9774,11 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   a deleted copy's baseline (`builtin_adoption_baseline.deleted_copy_baseline`), so after
   that adoption the owner approves it again. An approval leaves the set when a copy stops
   declaring the flag, and a later copy that declares it again waits for the owner. E9
-  passes a pinned tree that declares it where the copy does, and the swap carries the
-  entry as held (`_approved_grants_after_manifest_change` keeps only approved entries), so
-  the adopted app's unattended tasks are refused (`not_approved`) until the owner approves
-  them. Only this family is held: a built-in still approves its other explicit-only
+  passes a pinned tree that declares it where the copy does, and so does the swap's own
+  held check, which skips this family as E9 does (`manager_install.update_app`). The swap
+  carries the entry as held (`_approved_grants_after_manifest_change` keeps only approved
+  entries) and succeeds with it staged, so the adopted app's unattended tasks are refused
+  (`not_approved`) until the owner approves them. Only this family is held: a built-in still approves its other explicit-only
   families by shipping, `members` and `slack` included, so on a built-in their approval is
   the copy's, not the owner's. The one-time import of an older build's set from the app's
   own tree (`manager_records._import_app_tree_grants_locked`) never carries this family,

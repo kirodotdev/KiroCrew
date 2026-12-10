@@ -16,6 +16,9 @@ copy with ``unattended`` declared:
   and the import leaves an approval the protected store already holds;
 - E9 passes a tree that declares it where the copy does, and the adoption swap's set
   carries it held, from the record or from a deleted copy's baseline;
+- the real swap (``adopt_builtin_record``, on the adoption tests' fixture built-in) of a
+  tree that declares it succeeds with it held, and keeps the owner's approval while the
+  wheel copy ships;
 - a call that passes no stored set, or an unreadable one, approves none of it;
 - and the shipped copy, which declares it, starts with it held.
 
@@ -28,14 +31,36 @@ import json
 from pathlib import Path
 from typing import Any
 
+import git_repo_templates
 import pytest
+from builtin_adoption_helpers import NAME as FIXTURE
+from builtin_adoption_helpers import (
+    REPOSITORY,
+    build_world,
+    drop_wheel_copy,
+    requires_git,
+    shipped_manifest,
+    write_builtin_record,
+)
 
 from kiro_crew import member_records
 from kiro_crew.apps import builtin_adoption_checks as checks
-from kiro_crew.apps import flag_grant, manager, protected_app_state, unattended_grant
-from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline, freeze_grant_inputs
+from kiro_crew.apps import builtin_adoption_pins as pins_mod
+from kiro_crew.apps import (
+    flag_grant,
+    host_exec_grants,
+    manager,
+    protected_app_state,
+    unattended_grant,
+)
+from kiro_crew.apps.builtin_adoption_baseline import (
+    deleted_copy_baseline,
+    freeze_grant_inputs,
+    no_copy_baseline,
+)
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
+from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.config.resolution import reset_degraded_observations
 
 NAME = "auto-improvement"
@@ -46,6 +71,10 @@ ENTRY = unattended_grant.GRANT_ENTRY
 UNATTENDED = unattended_grant.UNATTENDED
 #: What the app's page sends when the owner approves the held unattended grant.
 CONSENT = {FAMILY: [ENTRY]}
+#: The adoption fixture built-in's permissions, on its wheel copy and its pinned tree alike.
+FIXTURE_PERMISSIONS = {**shipped_manifest()["permissions"], FAMILY: True}
+
+repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
 
 @pytest.fixture(autouse=True)
@@ -203,6 +232,84 @@ def test_a_deleted_copys_baseline_holds_it_through_e9_and_the_swap():
         new_permissions=grant_source(tree),
     )
     assert ENTRY not in carried[FAMILY]
+
+
+@pytest.fixture
+def adoption(tmp_path, monkeypatch, repo_templates):
+    """A factory: the fixture built-in, whose copy and pinned tree both declare the flag.
+
+    Its record and stored set are what a start with that copy writes
+    (``builtin_approved_grants``), holding the owner's approval when *approved*, and the
+    owner's enable marker stands. Returns the world the real swap adopts from.
+    """
+
+    def make(*, approved: bool):
+        copy = shipped_manifest(permissions=FIXTURE_PERMISSIONS)
+        world = build_world(
+            tmp_path,
+            monkeypatch,
+            templates=repo_templates,
+            wheel_manifest=copy,
+            permissions=FIXTURE_PERMISSIONS,
+        )
+        monkeypatch.setattr(manager, "discover_builtin_apps", lambda: [])
+        write_builtin_record(manifest=copy)
+        stored = CONSENT if approved else None
+        manager._write_approved_grants(
+            FIXTURE, manager.builtin_approved_grants(grant_source(copy), stored)
+        )
+        assert host_exec_grants.grant_host_exec(FIXTURE)
+        _invalidate_config_cache()
+        return world
+
+    yield make
+    manager.invalidate_orphan_cache()
+
+
+def _adopted(world, baseline=None) -> None:
+    """The real swap, then what it must leave: a registry record, enabled, at the pin."""
+    result = manager.adopt_builtin_record(
+        FIXTURE, world.tree, repository=REPOSITORY, commit=world.commit, baseline=baseline
+    )
+    assert result.ok, (result.error_code, result.error)
+    record = manager._read_installed(FIXTURE)
+    assert record is not None
+    assert (record.origin, record.sourceCommit, record.enabled) == ("registry", world.commit, True)
+
+
+def _fixture_row() -> dict[str, Any]:
+    return unattended_grant.unattended_grant_row(FIXTURE, manager.get_app_manifest(FIXTURE))
+
+
+@requires_git
+def test_the_real_swap_adopts_a_tree_that_declares_it_and_keeps_it_held(adoption):
+    """``update_app``'s own held check skips the family as E9 does, so the swap succeeds."""
+    _adopted(adoption(approved=False))
+    assert manager._read_approved_grants(FIXTURE)[FAMILY] == []
+    assert UNATTENDED.refusal(FIXTURE) == flag_grant.NOT_APPROVED
+    assert _fixture_row() == {"unattendedGrant": {"approved": False, "staged": True}}
+
+
+@requires_git
+def test_the_real_swap_keeps_the_owners_approval_while_the_copy_ships(adoption):
+    _adopted(adoption(approved=True))
+    assert manager._read_approved_grants(FIXTURE)[FAMILY] == [ENTRY]
+    assert UNATTENDED.refusal(FIXTURE) == ""
+
+
+@requires_git
+@pytest.mark.parametrize("approved", [False, True], ids=["unapproved", "approved"])
+def test_the_real_swap_from_a_deleted_copys_baseline_adopts_it_held(adoption, approved):
+    """The frozen copy's baseline approves none, so even an approved host is asked again."""
+    world = adoption(approved=approved)
+    drop_wheel_copy(world)
+    pin = pins_mod.adoption_pin(FIXTURE)
+    assert pin is not None
+    baseline = no_copy_baseline(pin)
+    assert baseline is not None and baseline.approved[FAMILY] == []
+    _adopted(world, baseline)
+    assert manager._read_approved_grants(FIXTURE)[FAMILY] == []
+    assert UNATTENDED.refusal(FIXTURE) == flag_grant.NOT_APPROVED
 
 
 def test_only_a_stored_approval_the_copy_still_declares_is_carried():
