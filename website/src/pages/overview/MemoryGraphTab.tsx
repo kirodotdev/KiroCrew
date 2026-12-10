@@ -1656,7 +1656,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="w-full" messagePlacement="below" onDismiss={closeLoad}
-    {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), loadShown)}
+    // Over a drawn picture the title says how to bring it up to date; over an empty store, that nothing loaded.
+    {...noticeText(i18nT(ready ? 'pages.overview.memoryGraphTab.refresh_failed' : 'pages.overview.memoryGraphTab.load_failed'), loadShown)}
     actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself. On a phone the age and Refresh always
   // have their own line under it, so a read's longer words in the age's slot

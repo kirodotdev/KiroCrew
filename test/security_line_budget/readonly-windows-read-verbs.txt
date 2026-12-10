@@ -1,0 +1,5 @@
++19
+The read-only shell check recognises a short set of Windows read verbs on
+Windows only: the tuple and its comment, one more line on the Windows-arm
+comment, three lines picking the prefixes in _classify_bash, and the reworded
+looks_read_only_off_windows docstring.

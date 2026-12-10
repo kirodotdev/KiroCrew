@@ -161,10 +161,9 @@ const store = new Store({
     lastNudgedVersion: "",
     themeAccent: "",
     updateChannel: "",
-    autoDownloadUpdates: true,
-    // The shell's copy of the dashboard's "Remind me about updates" switch. Only
-    // false keeps the update-found notification quiet. See runtime/update/found-notice.js.
-    updateReminders: true,
+    // No autoDownloadUpdates default: the app's auto-download follows the
+    // gateway's overnight_update switch (runtime/update/overnight.js), and an
+    // old stored false is never read.
     runLocalGateway: true,
     // "background" or "quit". See close-action.js.
     closeAction: "background",
@@ -854,7 +853,6 @@ app.whenReady().then(async () => {
       probeLockHolder: () => gateway.probePrimaryLockHolder(),
       stopCommand: `kirocrew stop --port ${PORT}`,
     }),
-    Notification: electron.Notification,
     showApplying: (version) => installSplash.show(version),
   });
   if (startupApply.outcome === "relaunching") return;
@@ -1064,7 +1062,12 @@ app.on("before-quit", () => {
   } catch {
     // Best effort during quit.
   }
-  gateway.stopOnQuit({ userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching() });
+  // A relaunch tells the gateway too, so the chats its stop cuts resume at the
+  // next start even when the app comes back on the same build.
+  gateway.stopOnQuit({
+    userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
+    restart: isRelaunching(),
+  });
 });
 
 // Release only the shell summon accelerator. Mochi owns and removes its own

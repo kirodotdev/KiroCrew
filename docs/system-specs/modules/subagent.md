@@ -3458,7 +3458,7 @@ An unmarked `CancelledError` (see intentional-cancel rule) triggers `_schedule_c
 - One-shot: gated by `info._cancel_retry_used`; the recovered run's own cancel is terminal.
 - **Ending claim**: a whole answer — a successful complete event, post-processed into `result` with no await since — takes `info._ending_claimed` synchronously unless a stop got there first (`done`, `_reap_started`, `user_stopped`, a stamped `error`), and records the success stats there. From the claim on, the run ends completed whatever lands: `cancel()`, `cancel_for_teardown` and `_force_reap` (the reaper's too) treat the claim as `done` and stamp nothing, and a cancel, the shutdown or the deadline only cut the tail short — the result write is drained, `done` is set in its `finally`, and every arm of `_run_impl` treats an already-set `done` as first-arrival-wins, its log line saying the run completed. A respawn would re-run finished work, and a failure would discard a whole answer. Because nothing else can end it, the claimed result write is bounded by `_STATE_DRAIN_TIMEOUT` even uncancelled: past it the worker finishes detached under the `_abandoned_state_writers` hold, `done` is set and the flag lands late or not at all, so a wedged filesystem holds the run, its lane slot and its parent for seconds, not until the run deadline. While a claimed run is not yet `done`, `settle_before_delete` answers `pending` (the DELETE route's 409 `completion_delivery_pending`), since its report does not exist yet. A whole answer a stop got to first claims nothing and counts no success, so the stop owns its ending: under a reap in flight the tail records nothing and `_run` writes the reap's ending with the reap-echo arm's own record (`_record_reap_ending`: neutral for a user Stop or a parent end, a failure naming the deadline otherwise) and leaves the report to the reap, its record naming how far the answer got (`SubagentInfo._answer_finished`, set by the tail: "the run was stopped as it finished its answer" after a complete event, "the runtime was torn down before the run finished" for a stream that just stopped, which also classifies as a normal end of turn; `test_a_reap_in_flight_names_whether_the_answer_had_finished`). The reap-owned report still hands the parent a finished answer: when `_answer_finished` is set the completion (`_compose_subagent_completion`) keeps the stop's outcome and error but carries the answer, named as finished rather than as a partial, so a run that completed under its reap never reaches the parent as only a stop (`test_a_finished_answer_a_reap_got_to_first_reaches_the_parent`); a user stop no reap has reached yet records the neutral stop, since `cancel()` stamps `user_stopped` synchronously before it awaits its reap (`test_a_user_stop_no_reap_has_reached_yet_records_the_neutral_stop`); a run another path already ended keeps that record and counts no success (`test_a_run_another_path_already_ended_counts_no_success`). None records `result_complete` (see Gateway Restart Reconciliation). Recording a bare `done` there let the reap's record guard skip, so a deadline-stopped run was reported completed and cleared its session's failure count (`test_a_deadline_reap_that_got_there_first_owns_the_ending`). The per-turn usage row is read synchronously and appended on a task held in `_report_tasks`, so no ending waits for it and `cancel_all()` drains it within its report bound.
 - Explicit handshake: `_resume` awaits the ORIGINAL task's full teardown (session release/reset, slot decrement, registry pop) before respawning — never a timed sleep.
-- No second process: when that teardown's kill reported a failure, or stopped at `_TEARDOWN_KILL_TIMEOUT` and runs on (`SubagentInfo._kill_unconfirmed`, `_late_kill`), `_resume` waits for the running kill up to the same bound, and when the process is still not confirmed gone (`process_stop_unconfirmed`) it respawns nothing: the run finalizes failed (`kill failed: the first attempt's process was not confirmed stopped, so the run was not started again beside it`) and its tombstone carries `leaked_process` with the first attempt's pid, which the next start ends. A recovery that would have succeeded fails when the first process will not die; two processes on one conversation is the worse failure. A continuation of a finished run in that state answers `conversation_busy` (`_conversation_busy`), after `continue_conversation_async` waits for a running kill up to the same bound (`test_subagent_no_rerun_beside_live_process.py`). A reap (a Stop, a deadline, a parent end, or one a shutdown cancels) whose kill was refused or never decided sets `_kill_unconfirmed` the same way, so its continuation is refused too (`TestAReapWhoseKillFailsHoldsTheConversation`).
+- No second process: when that teardown's kill reported a failure, or stopped at `_TEARDOWN_KILL_TIMEOUT` and runs on (`SubagentInfo._kill_unconfirmed`, `_late_kill`), `_resume` waits for the running kill up to the same bound, and when the process is still not confirmed gone (`process_stop_unconfirmed`) it respawns nothing: the run finalizes failed (`kill failed: the first attempt's process was not confirmed stopped, so the run was not started again beside it`) and its tombstone carries `leaked_process` with the first attempt's pid, which the next start ends. A recovery that would have succeeded fails when the first process will not die; two processes on one conversation is the worse failure. A continuation of a finished run in that state answers `conversation_busy` (`_conversation_busy`), after `continue_conversation_async` waits for a running kill up to the same bound (`test_subagent_no_rerun_beside_live_process.py`). A reap (a Stop, a deadline, a parent end, or one a shutdown cancels) whose kill was refused or never decided sets `_kill_unconfirmed` the same way, so its continuation is refused too (`TestAReapWhoseKillFailsHoldsTheConversation`). That hold lives in memory, so after a gateway restart `continue_conversation_async` reads the `leaked_process` mark off disk instead (`_leaked_process_holding`): a run on the conversation whose recorded pid is alive and passes the startup sweep's start-time check (`_is_orphan_process`) answers the same `conversation_busy`; a dead pid, a pid reused by a later process, or a mark with no pid frees it, and without `/proc` a live pid holds until the startup sweep drops the mark (`test_subagent_continue_beside_leaked_process.py`).
 - The original task ends CANCELLED: after scheduling the recovery, `_run`'s CancelledError arm re-raises (its finally still runs and reports nothing while `_recovering`). A waiter holding the original task handle therefore sees the cancel (`await task` raises `CancelledError`, a `wait_for`/`timeout` that fired raises `TimeoutError`) instead of a clean completion while the run has moved to `"{id}:recovery"` and has not yet acquired its session. `_resume` waits with `asyncio.wait`, which is indifferent to how the task ended. The terminal arms (user stop, shutdown, spent one-shot, tool-activity suppression) still return normally.
 - Slot re-acquisition: waits (bounded, `_RECOVERY_SLOT_WAIT_SECS`) for free capacity; the slot claim and `create_task` are ATOMIC (no await between) so a concurrent `_drain_queue` cannot overshoot `max_concurrent`. The dispatcher honours the same invariant from its side with reserve-then-commit: when `spawn_impl` stops at the store claim (`ClaimPoint`) it has ALREADY taken the slot (`_running_count += 1`, stagger token) synchronously, the claim is awaited on the writer thread, and the re-entry (`_claimed=`) consumes that reservation instead of counting again; a claim the store refused or could not take, or a refusal at re-entry, releases it (`release_reservation`). So nothing admitted during the await -- a `spawn`, a `resume_grant`, a recovery re-acquisition -- can take a slot the dispatcher is about to use.
 - Shutdown-reachable: the pending `_resume` task is registered in `_tasks` under `"{id}:recovery"` so `cancel_all()` cancels it; a cancelled recovery finalizes the record terminally and never respawns. This arm is report-free (no finalize claim is taken), and a record it terminalizes never carries a done-but-unreported hold — holds are armed only at a report's done-flip, which this arm's `not info.done` guard proves never ran — so `batch_reports_in_flight` cannot strand on it.
@@ -5332,7 +5332,10 @@ words: `killed` says ended, `refused` says the lease table left it to other tena
 Once the parent acknowledges a leaked completion, the `delivered` tombstone write also
 unlinks the parent's workspace copy (`agent-<id>.md`), as a clean delivery does. A later
 tombstone write that carries no outcome (a delivery acknowledgement) keeps the flag, as it keeps
-`outcome`. A completed run whose leaked completion was queued, digest-held or left as an
+`outcome`. Off the event loop on Windows, `_read_tombstone_at` reads the prior file through
+`read_bytes_with_retry`, so a sharing violation from a brief hold is retried within the
+replace budget rather than taken for an unreadable record; a hold that outlasts it, or a
+corrupt file, still drops the carried fields with the one WARNING. A completed run whose leaked completion was queued, digest-held or left as an
 undelivered notice on a dashboard parent keeps its `completed` outcome, so the gateway's ledger
 owes it a `delivered` mark: the owed `SubagentDelivery` carries `leaked_process` (read from
 `SubagentInfo._leaked_process` where the debt is taken, in `_defer_queued_delivery`, the wave
@@ -6271,15 +6274,24 @@ The mechanism is one extra window plus one env value, applied at three seams:
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
   fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits
   `agent_scratch_trees.record_tree` off-loop and attempts best-effort persistence
-  before publishing the session's SID. A failed write, or an index that cannot be
-  opened, logs a warning and the session starts: the in-process binding to the
-  tree this session uses is kept, so a resume in the same process rejoins it, and
+  before publishing the session's SID. For a directory only this key owns, a failed
+  write, or an index that cannot be opened, logs a warning and the session starts:
+  the in-process binding to the tree this session uses is kept, so a resume in the same process rejoins it, and
   only a disk row naming another tree for the key is dropped
   (`drop_other_row`). After a gateway restart the session may get a
-  fresh tree, as it did before scratch bindings were persisted. A binding
-  that was not admitted (a stale ticket or a cap), or one whose earlier row
-  for another tree was read and could not be dropped, is retired with
-  `abandon_tree`, under the warn-and-start rule below. A provider
+  fresh tree, as it did before scratch bindings were persisted. A binding the
+  in-process cache refused (a stale ticket or the cap) is recorded by an owner row
+  in the owner file (`agent_scratch_trees.OWNERS_FILENAME`) and then retired with
+  `abandon_tree`; when that owner
+  row cannot be written either, nothing records the directory, so the allocation is
+  refused (`_record_scratch_tree` returns `"unrecorded"` and the start raises
+  `RuntimeError`) rather than warning and starting. A binding whose earlier row for
+  another tree was read and could not be dropped is retired with `abandon_tree`
+  under the warn-and-start rule below: that row still names a tree on disk, so a
+  restart resumes it. A start into a directory other keys own is refused the same
+  way (`"unrecorded"`, `RuntimeError`) when a co-owner bound only in this process
+  cannot be recorded first (`record_live_co_owners`), or when the index write fails
+  and the key's owner row cannot be written either. A provider
   exposing no work tree retires the key's prior binding with
   `abandon_tree` before publishing its SID.
   Fresh no-tree starts, including pooled claims and reset successors, skip the
@@ -6305,10 +6317,48 @@ The mechanism is one extra window plus one env value, applied at three seams:
   Shutdown and end-of-session fences are
   checked again after the write attempt. If retirement cannot be persisted, allocation
   logs a warning naming the resolved index path and the session starts, as a resume
-  did before the index existed; after a gateway restart the key may rejoin its own earlier
+  did before the index existed (except the cache-refused case above, whose owner row
+  must land); after a gateway restart the key may rejoin its own earlier
   tree, never another key's. A resume
-  (`resume_sid` set, persistent memory only) reads the binding with `agent_scratch_trees.recorded_tree` as
-  `shared_scratch`; the in-process cache is optional for restart durability.
+  (`resume_sid` set, persistent memory only) reads the binding with `agent_scratch_trees.recorded_tree` and
+  passes it as `shared_scratch` only after an ownership check
+  (`session_allocation_parts.scratch_ownership._recorded_tree_of_own_session_tree`); the
+  in-process cache is optional for restart durability. The check places every key bound to
+  the directory, plus any key in its quarantine mark, in a session tree: a dashboard chat by
+  its live slot, a subagent by the `parent_session` of its run record. A chat with no live slot
+  counts as its own tree. The gateway reader also says whether each placement is verified
+  (`crew_mode.share_tree_placement`): not when a hop came from a metadata line's own unchecked
+  claim or when the root is not a live slot, which covers the unverified-creator sentinel and a
+  `cron:` creator. An unverified chat counts as its own tree. A key that cannot be placed (a cron job, a channel thread, a subagent
+  whose run record was pruned) also counts as its own, unverified tree: a co-owner is never
+  dropped from the comparison. A dedicated subagent's binding also records the
+  parent session the gateway spawned it for (in the owner file's `parents` section when
+  the index could not take the binding); once its run record is pruned, that parent counts
+  only when it resolves, verified, to the same root as another current owner. A subagent with
+  neither a run record nor a parent row (bound before parent rows were written) is placed the
+  same way by the session its durable task row was accepted under
+  (`taskq.recorded_sessions.recorded_session_key`, a `subagent` row only); the tombstone prune copies a
+  record's `parent_session` into the parent row before it deletes the run folder. When that copy fails for a key a persisted binding names, the prune keeps
+  the folder and warns once, for at most `_UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS` (90 days) after the
+  run died; past that it removes the folder and logs the run at warning. A subagent
+  none of the three places still counts as its own identity, and the quarantine's warning names
+  the directory, the keys, and whether the task store was open or had no row. A subagent whose
+  parent chain (run records, or parent rows where a record is pruned) runs through owners of
+  the same directory to a channel or cron owner takes that owner's identity and flag. Owners that
+  resolve to one tree rejoin. When they disagree, the check loads the persisted lineage (crew
+  log on and its session-tree projection seeded and settled) and places them again. Two or more
+  trees under a settled lineage, with every owner verified, retire every binding to the directory and mark it, in one index write, with every owner known when the index lock is taken (held refusals included)
+  (`agent_scratch_trees.abandon_tree_all`; too large to write, nothing is retired on disk, so
+  every owner stays bound and the next check refuses it again), and the resume starts in a fresh directory. `parent_work_scratch_dir`
+  never hands a marked directory to a new spawn, and a respawn never remounts one (`acp/launch.py`).
+  Each of those mounts also runs the ownership check for a directory with two or more binding
+  owners, row or no row (`agent_scratch_trees.resolve_open_ownership`), and mounts it only when
+  they resolve to one tree. An
+  unavailable lineage quarantines the directory instead: nothing is retired, and the
+  resume starts in a fresh directory. While a directory carries a mark, any marked owner whose
+  tree cannot be resolved also refuses it, and the mark clears only when every marked owner
+  resolves to the one tree. Retirement and the mark it may need run as one shielded unit, so
+  a cancelled resume cannot leave one without the other.
   A fresh conversation on a reused key, including a provider switch, starts its own tree. The
   index is `.trees.json` in the managed root, not `session_map.json`: the root is
   masked from every sandboxed process, while the session map is agent-writable,

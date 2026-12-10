@@ -464,7 +464,7 @@ Four modes (constants, mirroring the native Slack + dashboard ladder):
 Two injected predicates take precedence over the ladder (both checked per permission request, and both auto-approve immediately — no buttons, no decider wait):
 
 - `auto_approve_tool: (permission_event) -> bool` — hook-driven auto-approve (e.g. `spawn_run` via the context builder's `auto_approve_subagent_spawn` hook). The predicate receives the whole PERMISSION EVENT — never just the title, which is model-authored — and keys on canonical identity only (`hooks.event_is_spawn_run`: `tool_name` == `spawn_run` with the `mcp_identity_trusted` provenance flag, served by `CORE_MCP_SERVER`; no title fallback — an event without canonical identity falls to the ladder below). Reason logged as `hook_auto_approve`.
-- `auto_approve_session: () -> bool` — honors the auto-approve grant without the driver importing any channel module. Reason logged as `session_trust`. **Every shipped channel passes it**, and for a decider-less one it is the ONLY rung. Webex, WeCom, iLink (weixin), iMessage, Discord, Teams and Feishu pass the same `() -> safety_override().is_active()`, the ONE process-global grant the dashboard toggle drives. Telegram passes `safety_override().is_active() or is_session_trusted(session_key)`, because it offers a Trust button and so needs the per-session grant as well; the grant it reads is the SHARED `messaging/session_trust` one, which is the distinction that matters here. Slack is the outlier, passing a narrower channel-local `is_slack_session_trusted`. WhatsApp passes its decider's `trusted`, which reads only the session's own approval policy (`auto`) and not the process-global grant. **A new channel should follow the seven, not Slack or WhatsApp.** A channel-local trusted set is a SECOND grant: its own lifetime, its own audit trail, and its own way to disagree with the dashboard about whether auto-approve is on — and "is YOLO on?" has to have one answer. Omitting the keyword entirely is not a neutral default either: it makes arming YOLO from the dashboard INERT on that channel, so an unattended run still stops on every tool prompt with nobody there to answer, which is how Discord shipped until it was enrolled.
+- `auto_approve_session: () -> bool` — honors the auto-approve grant without the driver importing any channel module. Reason logged as `session_trust`. **Every shipped channel passes it**, and for a decider-less one it is the ONLY rung. Webex, WeCom, iLink (weixin), iMessage, Discord, Teams and Feishu pass the same `() -> safety_override().is_active()`, the ONE process-global grant the dashboard toggle drives. Telegram passes `safety_override().is_active() or is_session_trusted(session_key)`, because it offers a Trust button and so needs the per-session grant as well; the grant it reads is the SHARED `messaging/session_trust` one, which is the distinction that matters here. Slack is the outlier, passing a narrower channel-local `is_slack_session_trusted`. WhatsApp passes its decider's `trusted`, which reads only the session's own approval policy (`auto`) and not the process-global grant. On Telegram, Teams and Webex the predicate, and the `spawn_run` hook predicate, are passed only for a turn whose sender is the channel's owner (`messaging.commands.is_channel_owner`; on the shared pipeline through `ChannelTurn.honor_auto_approve`), so a non-owner's turn has neither rung. That removes only the grants: under `auto` or `trust` the approval mode still approves the non-owner's tools, and under `interactive` the ladder alone decides, which for a non-owner ends in a deny. **A new channel should follow the seven, not Slack or WhatsApp.** A channel-local trusted set is a SECOND grant: its own lifetime, its own audit trail, and its own way to disagree with the dashboard about whether auto-approve is on — and "is YOLO on?" has to have one answer. Omitting the keyword entirely is not a neutral default either: it makes arming YOLO from the dashboard INERT on that channel, so an unattended run still stops on every tool prompt with nobody there to answer, which is how Discord shipped until it was enrolled.
 
 **A held call skips every auto-approve rung.** Before the gate's `"auto_approve"` verdict or either predicate above is honoured, the driver collects the call's held reasons: a held Bot limit (`mate_held_rules.held_for`) and a call only a person may approve (`person_ask.held_phrases`: an organisation's `ask` on a KAS call, which is a web call under the policy record or KAS's consent mark and any other KAS call under KAS's consent mark, or a call of the AWS access tool). A held call is never auto-approved and never approved by the `auto` mode; the approval prompt renders whatever the mode, and `_approve` asks the `decider` under `mate_held_rules.held_call`, so a decider that would answer on its own (YOLO, an `auto_approve_sources` entry, slot trust) asks a person instead. With no decider a held call is denied.
 
@@ -869,7 +869,7 @@ Its contract:
 - **Real fence grammar.** An opener is ≤3 spaces of indent plus a run of ≥3 backticks or tildes (a backtick fence's info string may not contain a backtick); a closer is a run of the SAME character at least as long with nothing else on the line. Fence content is **opaque**, so a ``` line inside a ````diff block is content — the backtick-parity counters in the per-channel splitters get exactly this wrong and invert their open/closed state for the rest of the message.
 - **Language-tag carry.** A cut inside a fence seals the chunk with a synthetic closer (same char, matching length) and reopens the next chunk with the original opener line, info string and indent included. The closer's cost is budgeted while inside a fence, so sealing can never push a chunk over — except after a whole-line placement, which deliberately does not reserve it (see Budget above).
 - **Prefix stability (the streaming contract).** Without a `redactor`, or with one and `stable=True`, splitting is greedy left-to-right and every cut depends only on the text BEFORE it, so re-splitting a longer prefix of the same stream reproduces every chunk except the last one byte-for-byte. A streaming caller sends sealed chunks as they appear and keeps only the final chunk as a live buffer. This outranks cut-quality heuristics: a nicer cut point that has to peek at the line after the cut is not allowed. With a `redactor` and the default `stable=False`, the budget search reads the whole body and so is NOT prefix-stable (text arriving later can move a boundary); streaming callers therefore pass `stable=True`.
-- **Cut preference.** Outside a fence: paragraph break if one sits at least halfway into the budget, else the last line break if it sits at least a quarter in, else a hard cut filling the budget (Discord's `limit//2` / `limit//4` ladder). Inside a fence: line boundaries only, hard-cutting a line only when it cannot fit a chunk at all. A hard cut splits one line across a chunk boundary, so **both** halves start a rendered line and the cut is pulled back until neither invents a fence: the prefix must leave the fence state untouched, and the remainder must not begin with indent or a fence character (judged by its first character alone — parsing a remainder that is still arriving would move an already-sealed cut). A clean cut also keeps every visible character whole: it never lands before a mark of any kind (combining, spacing or enclosing, so a Thai or Devanagari vowel sign, a variation selector and a keycap included), a zero-width joiner, a skin tone or a tag character, after a joiner, or after an odd run of regional indicators, so a flag, a ZWJ emoji or an accented letter never shows broken on both sides of the seam (`messaging.graphemes.joins_previous`, the rule the iMessage, notification, title and computer-use cutters already use). Outside a fence, a cut that would end inside a Markdown link (`[label`, between `]` and `(`, or `[label](url`) moves back to the link's `[` when the chunk keeps at least a quarter of the budget and the cut there is clean in the same sense, so neither half of a link posted as its own message is dead text; it reads only the text before the cut and the one character after it, so prefix stability holds, and an escaped `\[`, an image `![`, a bracket inside a code span, a line that may open a fence and a link that starts near the chunk's start or is longer than a chunk keep the cut at the budget. A fragment where every candidate lands inside a run admits no such cut, and the residue policy has two tiers: the line is placed **whole**, in a chunk holding it and nothing else, whenever the **line itself** is no longer than the caller's full `limit` — measured on the line alone, so the chunk carries its fence scaffolding on top of `limit` rather than cutting the line to make room (see Budget above); only a logical line longer than `limit`, undeliverable whole at any budget the caller allows, falls back to the widest prefix-clean cut, where the deferred remainder can still read as a delimiter. That last case is documented degradation in the same regime as an under-sized budget, and it now requires a single unbreakable line longer than the whole limit — not merely a no-clean-cut fragment that outgrew the current chunk, and not one whose fence scaffolding pushed the scaffolded sum over. The whole-line placement is reached by sealing the buffered chunk first, and that seal is keyed on cut cleanliness alone, never on the line's length: a seal driven by a line still arriving would move once the rest of it landed, rewriting a chunk already sent.
+- **Cut preference.** Outside a fence: paragraph break if one sits at least halfway into the budget, else the last line break if it sits at least a quarter in, else a hard cut filling the budget (Discord's `limit//2` / `limit//4` ladder). Inside a fence: line boundaries only, hard-cutting a line only when it cannot fit a chunk at all. A hard cut splits one line across a chunk boundary, so **both** halves start a rendered line and the cut is pulled back until neither invents a fence: the prefix must leave the fence state untouched, and the remainder must not begin with indent or a fence character (judged by its first character alone — parsing a remainder that is still arriving would move an already-sealed cut). A clean cut also keeps every visible character whole: it never lands before a mark of any kind (combining, spacing or enclosing, so a Thai or Devanagari vowel sign, a variation selector and a keycap included), a zero-width joiner, a skin tone or a tag character, after a joiner, or after an odd run of regional indicators, so a flag, a ZWJ emoji or an accented letter never shows broken on both sides of the seam (`messaging.graphemes.joins_previous`, the rule the iMessage, notification, title and computer-use cutters already use). Outside a fence, a cut that would end inside a Markdown link (`[label`, between `]` and `(`, or `[label](url`) moves back to the link's `[` when the chunk keeps at least a quarter of the budget and the cut there is clean in the same sense, so neither half of a link posted as its own message is dead text; it reads only the text before the cut and the one character after it, so prefix stability holds, and an escaped `\[`, an image `![`, a bracket inside a code span, a line that may open a fence and a link that starts near the chunk's start or is longer than a chunk keep the cut at the budget. A cut inside a bare url, which every platform links by itself (`https://`, `http://` or `www.` not continuing a word), moves back the same way to the url's first character (to the `<` of an angle autolink, and also for a cut inside the scheme itself, judged by the one character after the cut; a scheme after a url character such as `/`, `=` or `.` belongs to the url already open, and a url ends at its first non-ASCII character), under the same quarter floor, code-span and cleanliness guards, because the head left behind would be a working link to the wrong page; the url of a Markdown link is left to the link rule. A fragment where every candidate lands inside a run admits no such cut, and the residue policy has two tiers: the line is placed **whole**, in a chunk holding it and nothing else, whenever the **line itself** is no longer than the caller's full `limit` — measured on the line alone, so the chunk carries its fence scaffolding on top of `limit` rather than cutting the line to make room (see Budget above); only a logical line longer than `limit`, undeliverable whole at any budget the caller allows, falls back to the widest prefix-clean cut, where the deferred remainder can still read as a delimiter. That last case is documented degradation in the same regime as an under-sized budget, and it now requires a single unbreakable line longer than the whole limit — not merely a no-clean-cut fragment that outgrew the current chunk, and not one whose fence scaffolding pushed the scaffolded sum over. The whole-line placement is reached by sealing the buffered chunk first, and that seal is keyed on cut cleanliness alone, never on the line's length: a seal driven by a line still arriving would move once the rest of it landed, rewriting a chunk already sent.
 - **Whitespace.** Leading whitespace is never stripped (stripping it silently re-indents split code). Trailing whitespace is trimmed only when sealing outside a fence, where it cannot be content.
 - **Tables.** A trailing pipe-bearing line is pushed to the next chunk when an earlier cut is nearby, which keeps a header row with its separator row; otherwise table lines are plain lines. Full table conversion stays with the per-channel renderers.
 - **Termination.** Pathological input — a single unbreakable 10k-char line, a 5000-backtick run, a budget too small to hold a line's own fence scaffolding — terminates, at worst emitting over-budget chunks rather than spinning. Whole-line placement seals progress by consuming the line; the dirty-cut fallback keeps a width of at least one character. The **final** chunk of an unclosed fence is left open on purpose: callers own final presentation, and a streaming caller still holds it as a live buffer.
@@ -2308,6 +2308,12 @@ Two preconditions gate the steer, and both matter:
   notice, SEL audit, all await points), so it alone cannot distinguish a live
   turn from one that just ended. Steering an already-ended prompt is silently
   swallowed, which would leave the user with an acknowledgement and no answer.
+
+Telegram, Teams and Webex steer only the channel owner's mid-turn message
+(`is_channel_owner`). The running turn can hold the owner's grants, so a message
+folded into it would ride them; any other sender's message takes the queue path
+and runs as that sender's own turn, where the grants do not apply. With no owner
+resolvable (several allow-listed identities and no owner field), nobody steers.
 
 Telegram also steers only into a turn that answers in the message's own chat.
 Under `dm_scope = "unified"` several people's DMs share one key, so the running
@@ -4497,8 +4503,9 @@ control.
   answer bubble, which is edited in place for the whole turn and would overwrite it.
   Reasoning that arrives mid-turn first seals the answer already streamed into the
   live bubble, so the note reads below a finished answer segment and the next text
-  starts a fresh message below it; reasoning with no answer text yet posts at the
-  end of the turn without sealing. Off, reasoning is never even accumulated. Either way the
+  starts a fresh message below it (a live bubble that shows only the `🔧 {tool}…`
+  line has nothing to seal, so the note replaces that line in place); reasoning with
+  no answer text yet posts at the end of the turn without sealing. Off, reasoning is never even accumulated. Either way the
   ladder still moves on reasoning, because the reaction reports what the agent is
   doing regardless of whether the words are shown.
 
@@ -5371,8 +5378,21 @@ channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
 (`messaging.commands.is_channel_owner`). Anyone else's `/yolo on|off|renew` is
 refused and audited, the status stays readable, and their Approve, Trust or typed
 approve is read as a Deny. One person with two addresses sets the owner field to
-the address they use, to keep `/yolo` and approvals from chat; with two addresses
-and no owner field, the dashboard toggle still drives the grant. Webex still runs
+the address they use, to keep `/yolo` and approvals from chat. The grants follow
+the same owner: the `/yolo` grant, a trusted session and the `spawn_run` hook
+approve only an owner's tool calls (`ChannelTurn.honor_auto_approve`, and the
+Telegram turn engine's own owner check), so with two addresses and no owner field
+nobody is the owner and those grants approve nothing on that channel. The owner
+check removes only those grants, never the configured approval mode: under
+`auto` or `trust` (`agent.approval_mode` defaults to `auto`) the driver's ladder
+still approves every allow-listed sender's tool calls, owner or not. Under
+`interactive` a non-owner's call meets the ladder alone: Teams and Webex post the
+approval prompt, which only the owner may answer, and deny it when it times out;
+Telegram builds no decider for a non-owner, so it shows no prompt and denies at
+once. With no owner named that is every sender, which is deliberate: each is one
+of several allow-listed people, and a grant that reached them all is the hole
+this rule closes. Set the owner field to use `/yolo` or Trust on such a channel.
+Webex still runs
 its own `/yolo` ladder with this owner check rather than the shared
 `run_yolo_command`. `/kirocrew dashboard` stays open to every authorized sender: the
 link carries the owner's own session only for the owner, and the command refuses
@@ -5501,7 +5521,8 @@ QR sign-in run it in
 channel clients' own requests and WebSockets check their
 destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
 (environment only, so it is cheap on the event loop) and go direct to a host listed
-there. WeCom's media download (`wecom.media.download_media`, handed
+there; for any other host, a proxy whose scheme is not HTTP or HTTPS raises the
+credential-redacted `ProxyUnavailable` instead of connecting around it. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and
 fetches a `NO_PROXY` host on its address-pinned session. The dashboard's Discord and
 Webex credential checks and the Discord intent probe check their one URL the same
@@ -5920,6 +5941,14 @@ channel side, since the `ChannelTurn` looked correct. The field is optional and
 defaults to `None`, so every channel that offers no in-channel toggle is unchanged
 and the grant is simply not consulted. It is forwarded as the CALLABLE: a grant
 that lapses mid-turn stops auto-approving the rest of that turn.
+`ChannelTurn.honor_auto_approve` (default `True`) gates it per sender: a channel
+that sets it `False` for a sender it admits but does not treat as its owner (Teams
+and Webex, from `_is_owner`) gets neither `auto_approve_session` nor the
+`spawn_run` hook predicate forwarded, so only the approval ladder decides. The
+flag does not touch the approval mode: under `auto` or `trust` the ladder still
+approves the tool, and under `interactive` the tool waits on the decider (a Teams
+or Webex prompt only the owner may answer) and a turn with no decider denies it.
+`tool_gate` still runs either way.
 
 **Table rendering converts a SLICE, never the whole answer.** `_carried` /
 `_sent_abs` are offsets into `text()`, and a table conversion changes the string's
@@ -5989,7 +6018,13 @@ frame can be resolved by another's ACK), while `aibot_send_msg` mints its own
 unique `req_id` and its verdict is exact. A refused tail chunk is therefore
 reported with its position rather than assumed delivered. This matters because
 `drive_turn` persists the full text, so a silent truncation would leave history and
-delivery disagreeing about what the user was told.
+delivery disagreeing about what the user was told. A rotation (below) that freezes a bubble inside a fenced code block opens the
+continuation with that fence's own opener line, read by `rebalance_fenced_cuts` from the
+answer up to the cut (a cut inside a line judged with that line whole once it ends, so a
+cut through the opener line still reopens and one through the closer line does not), on every live frame and on the `on_done` split alike, so the code
+after the cut stays code and the block's own closer does not open a block that swallows
+the rest of the answer. The opener is display only: it is added after the seam grade, the
+live frame's budget pays for it, and the bubble offsets never count it.
 
 **A credential may not straddle a bubble ROTATION seam either.** An answer that
 outruns a bubble's ~10-minute lifetime is rotated: the current bubble is SEALED
@@ -6496,9 +6531,12 @@ so an over-budget activity delivers its head instead of dying as a Connector 413
 
 **Proxy.** The token request, the Connector send and the dashboard's credential
 check (`_validate_teams_app_credentials` in `dashboard/messaging_api/teams_settings.py`)
-each pass `proxy=kiro_crew.http_proxy.resolve_proxy(url)`, so all three take one
-route: the HTTPS (else HTTP) proxy that `urllib.request.getproxies()` reports, unless
-the host is bypassed, and direct when none is set. The sessions keep
+each pass `proxy=kiro_crew.http_proxy.resolve_proxy(url)`, so all
+three use the environment's HTTPS, HTTP or ALL route, else, when no proxy
+variable is set, the Windows/macOS system route, unless the destination is
+bypassed; a lone `NO_PROXY` keeps them direct. No configured route is direct;
+a configured unsupported scheme fails through the caller's existing transport
+contract instead of routing around it. The sessions keep
 aiohttp's default `trust_env=False`, so `~/.netrc` is never read. Attachment downloads are excluded on purpose. They dial the address
 `_VettedResolver` pinned after the SSRF vet, and a proxy would resolve the host
 itself, so that pin would never be consulted.

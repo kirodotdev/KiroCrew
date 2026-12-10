@@ -5927,14 +5927,19 @@ things here and leaves every other git step to the worker's prompt
    add and that worktree is refused, and once the undo has removed the folder the
    edition's `release_worktree(repo, path)` runs, as after any removal, so what
    the failed prepare set up outside the folder goes too. From the add itself
-   (`worktree add --lock --reason`; on git older than 2.33, which has no
-   `--reason` there, from just after it) until `prepare_worktree` has returned
-   and the gateway unlocks it, the registration is locked with its own reason
-   (`crewmate_worktree._UNPREPARED_LOCK_REASON`). The Default's
+   (`worktree add --lock --reason`) until `prepare_worktree` has returned and the
+   gateway unlocks it, the registration is locked with its own reason
+   (`crewmate_worktree._UNPREPARED_LOCK_REASON`). Git older than 2.33 takes no
+   `--reason` there, so its add runs with a bare `--lock` and the registration
+   carries git's own `added with --lock` (written under the C locale), which
+   counts as the same mark (`_UNPREPARED_LOCK_REASONS`): no stop between the add
+   and the prepare leaves the tree unmarked. The mark is read from
+   `worktree list --porcelain`, which shows locks from git 2.31, so on an older
+   git a tree a stop left marked still reads as prepared. The Default's
    `prepare_worktree` does nothing and is not run, so a worktree the public build
-   adds gets no lock and no git step beyond the add. A lock git refuses to write, and an unlock that fails, undo the
-   add and refuse that lookup like a failed prepare, so no worker is handed a tree
-   that was unmarked while it was prepared or is still marked after. A
+   adds gets no lock and no git step beyond the add. An unlock that fails undoes the
+   add and refuses that lookup like a failed prepare, so no worker is handed a tree
+   that is still marked after its prepare. A
    registration still locked so (the gateway stopped in between) was handed to no
    worker by a lookup, but a project a person picked can still lead a turn into
    it, so it is removed only once `is_provably_disposable` (below), with that lock
@@ -6162,7 +6167,17 @@ things here and leaves every other git step to the worker's prompt
    first: its saved project, found in the transcript its folder names, is
    rewritten to the checkout under the same guard before anything is removed, a
    worker whose project cannot be moved (a pick, a folder only its branch has) or
-   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back. The facts are
+   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back.
+   A closed session whose saved project is in the Bot's shared worktree is moved the
+   same way; a pick, an open session or an unmovable project there keeps that shared
+   worktree, and a transcript that cannot be listed or read yet keeps every one of
+   them; a closed one whose first line is damaged for good holds no project, since
+   a resume reads the project from that line alone, and keeps nothing, while an open
+   one keeps them all.
+   Only the transcripts the session listing marks as a worker of this Bot are read:
+   the worker agent, created by this Bot's thread or by a key that names no Bot's
+   thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
+   and keeps every shared worktree a saved project names, moving none. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository

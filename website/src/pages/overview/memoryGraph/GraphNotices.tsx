@@ -57,7 +57,7 @@ export function GraphNotices({ meaning, live, canvas, right, onHeight, below, ch
       title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaning.error)}
       actions={<button type="button" onClick={meaning.onWords}>{i18nT('memoryPage.search_words_instead')}</button>} /></Over>}
     {live && <Over><ErrorNotice askAgent testId="memory-graph-read-error" className="w-full" messagePlacement="below" onDismiss={live.onClose}
-      {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), live.error)}
+      {...noticeText(i18nT('pages.overview.memoryGraphTab.read_failed'), live.error)}
       actions={<button type="button" onClick={live.onRetry}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} /></Over>}
   </div>
 }

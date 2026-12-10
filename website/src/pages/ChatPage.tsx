@@ -114,6 +114,7 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { i18nT } from '../i18n/t'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
+import { FilePopoutHost } from '../components/FilePopoutHost'
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -1240,6 +1241,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const showSessionInPane = useCallback((leafId: string, slot: string) => paneDropRef.current?.(leafId, slot), [])
   return (
     <PinnedMemoryRevealContext.Provider value={revealPinnedMemory}>
+    {/* A file link's menu pops the file out for the chat this page's side panel opens it for. */}
+    <FilePopoutHost slot={activeSlot ?? null}>
     <ChatPageFrame
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
@@ -1435,6 +1438,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
         pinSummary={sidePanelPinSummary} trackpad={panelTrackpad}
       />
     </ChatPageFrame>
+    </FilePopoutHost>
     </PinnedMemoryRevealContext.Provider>
   )
 }

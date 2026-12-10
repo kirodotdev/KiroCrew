@@ -226,6 +226,14 @@ describe('nothing a person wrote reaches the browser store', () => {
   })
 })
 
+describe('a read whose first build fails', () => {
+  it('stops waiting and says the build failed, instead of building forever', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce({ status: 'building' } as never).mockResolvedValue({ status: 'failed' } as never)
+    await expect(readPicture('s', { wait: () => Promise.resolve() })).rejects.toThrow('The graph could not be built.')
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('a read whose layout is placed anew while it runs', () => {
   const totals = { fact: PAGE_ROWS * 3 }
   const at = (layout: string) => ({ status: 'ready', layout, revision: 'R1', bounds: [0, 0, 100, 100], totals, clusters: [] })

@@ -8,6 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.validation_parts.artifact_schemas import (
+    ARTIFACT_COMMENT_TEXT_MAX,
+    ARTIFACT_DESCRIPTION_MAX,
+)
+
 
 def schemas() -> list[dict[str, Any]]:
     """Descriptors for the artifacts tools."""
@@ -93,7 +98,11 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "description": {
                         "type": "string",
-                        "description": "Short description of what the artifact shows or does.",
+                        "maxLength": ARTIFACT_DESCRIPTION_MAX,
+                        "description": (
+                            "Short description of what the artifact shows or does. "
+                            f"HARD LIMIT: {ARTIFACT_DESCRIPTION_MAX} characters."
+                        ),
                     },
                     "tags": {
                         "type": "array",
@@ -176,7 +185,11 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "description": {
                         "type": "string",
-                        "description": "New description (optional).",
+                        "maxLength": ARTIFACT_DESCRIPTION_MAX,
+                        "description": (
+                            "New description (optional). "
+                            f"HARD LIMIT: {ARTIFACT_DESCRIPTION_MAX} characters."
+                        ),
                     },
                     "tags": {
                         "type": "array",
@@ -350,7 +363,10 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
-                        "description": "Comment body text.",
+                        "maxLength": ARTIFACT_COMMENT_TEXT_MAX,
+                        "description": (
+                            f"Comment body text. HARD LIMIT: {ARTIFACT_COMMENT_TEXT_MAX} characters."
+                        ),
                     },
                     "scope": {
                         "type": "string",
@@ -379,7 +395,10 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
-                        "description": "Reply body text.",
+                        "maxLength": ARTIFACT_COMMENT_TEXT_MAX,
+                        "description": (
+                            f"Reply body text. HARD LIMIT: {ARTIFACT_COMMENT_TEXT_MAX} characters."
+                        ),
                     },
                 },
                 "required": ["slug", "parent_id", "text"],

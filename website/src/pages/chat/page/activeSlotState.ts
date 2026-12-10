@@ -52,7 +52,7 @@ export const selectTipYieldsToComposerSurface = (s: RootState): boolean =>
   // runs belonging to THIS slot show a bar here, so filter by ownership or
   // a terminal run parked in another slot would suppress tips everywhere
   // forever.
-  Object.values(s.chat.workflowRuns ?? {}).some(r => runBelongsToSlot(r.sessionKey, s.chat.activeSlot) && (r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled'))
+  Object.values(s.chat.workflowRuns ?? {}).some(r => runBelongsToSlot(r.sessionKey, s.chat.activeSlot, slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.linked_session_key) && (r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled'))
 
 interface ActiveSlotStateOptions {
   embedded?: boolean

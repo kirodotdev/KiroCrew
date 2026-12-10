@@ -412,6 +412,8 @@ declare global {
      *  the local bundled gateway's policy provider was accepted via the
      *  three-gate assertLocalDashboard check. */
     policyGoverned?: boolean
+    /** The version an overnight restart did not bring in; "" when none. */
+    overnightFailed?: string
   }
 
   interface UpdateResult {
@@ -438,10 +440,6 @@ declare global {
     getInfo?: () => Promise<(UpdateInfo & { lastState?: UpdateState | null }) | undefined>
     setChannel?: (channel: string) => Promise<UpdateResult>
     setAutoDownload?: (enabled: boolean) => Promise<UpdateResult>
-    /** Store the shell's copy of "Remind me about updates": `false` keeps the
-     *  shell from raising its update-found system notification. Absent on an
-     *  older shell, which always raises it. */
-    setUpdateReminders?: (enabled: boolean) => Promise<UpdateResult>
     /** Notify the main process that a security policy provider now governs (or
      *  no longer governs) this install's updates. Fire-and-forget; no return.
      *  Absent on shells that predate the feature. */

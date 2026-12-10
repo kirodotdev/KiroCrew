@@ -2,14 +2,6 @@
   "$comment": "AUTO-GENERATED from the dashboard settings panels by website/scripts/gen-settings-registry.mjs — DO NOT EDIT. How to use a route: settings-deeplink.md (same directory).",
   "settings": [
     {
-      "id": "about.install-app-updates-automatically",
-      "label": "Install app updates automatically",
-      "tab": "about",
-      "route": "/settings/about?highlight=about.install-app-updates-automatically",
-      "description": "Downloads in the background and installs when you quit the app.",
-      "guidable": true
-    },
-    {
       "id": "about.release-notes",
       "label": "Release notes",
       "tab": "about",
@@ -42,12 +34,12 @@
       "guidable": true
     },
     {
-      "id": "about.update-the-gateway-automatically",
-      "label": "Update the gateway automatically",
+      "id": "about.update-overnight",
+      "label": "Update overnight",
       "tab": "about",
-      "route": "/settings/about?highlight=key%3Aauto_update",
-      "hint": "Downloads updates. They take effect when you restart Kiro Crew.",
-      "configKey": "auto_update",
+      "route": "/settings/about?highlight=key%3Aovernight_update",
+      "hint": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
+      "configKey": "overnight_update",
       "guidable": true
     },
     {

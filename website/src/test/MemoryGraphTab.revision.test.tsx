@@ -1413,3 +1413,53 @@ describe('the notices over a drawn graph stand in one column over its top edge',
     expect(keptFree()).toBe(12)
   })
 })
+
+describe('a failure notice says what to do, by what is on screen', () => {
+  const title = (notice: HTMLElement) => notice.textContent ?? ''
+  const t = (key: string) => i18nT(`pages.overview.memoryGraphTab.${key}`)
+
+  it('over a drawn picture, a failed Refresh says to press Retry to bring the graph up to date', async () => {
+    renderTab()
+    await drawn()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    const notice = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    expect(title(notice)).toContain(t('refresh_failed'))
+    expect(title(notice)).not.toContain(t('load_failed'))
+  })
+
+  it('over the drawn graph, a failed box count says to press Retry to load what is missing', async () => {
+    vi.mocked(api.memoryGraphSelect).mockRejectedValue(new Error('select down'))
+    renderTab()
+    await drawn()
+    armBox()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+      Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
+      act(() => { target.dispatchEvent(event) })
+    }
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    expect(title(notice)).toContain(t('read_failed'))
+    expect(title(notice)).not.toContain(t('load_failed'))
+  })
+
+  it('with nothing drawn, a failed first read still says the graph did not load', async () => {
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('down'))
+    renderTab()
+    expect(title(await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT))).toContain(t('load_failed'))
+  })
+
+  it('over an empty store, a failed Refresh still says the graph did not load', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(0), totals: {} } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
+    renderTab()
+    const refresh = await screen.findByTestId('memory-graph-refresh', {}, LAZY_INIT)
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(refresh)
+    expect(title(await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT))).toContain(t('load_failed'))
+  })
+})

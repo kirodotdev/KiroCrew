@@ -778,3 +778,4 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         SUGGEST_FOLLOWUP_SCHEMA,
         validate_judge_spec,
     )
+    from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING  # noqa: F401

@@ -2574,7 +2574,10 @@ the layout instead of one per fifth of the store. A build writes `.graph_layout.
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
 failure cannot fail a write. Until the first build finishes every route answers
-`{"status": "building"}`. The build child keeps its progress in a status file
+`{"status": "building"}`; when it failed and no new one runs, `{"status": "failed"}`
+(`StoreGraph._unbuilt_status`), and the tab shows "The graph could not be built."
+with Retry. The next build starts at the first graph read after `BUILD_RETRY_SECS`,
+or at once on a forced read (Retry). The build child keeps its progress in a status file
 named after that attempt's work file (`.graph_layout.sqlite.<pid>.<random>.building-progress`,
 `memory_graph_progress`), staged under `<status file>.tmp` (created new, never through
 a link) and renamed over it at each phase change, at most every 0.25 s inside a phase,
@@ -2995,7 +2998,10 @@ what it holds, keeps clear of an open detail panel on the right; on a canvas und
 `PANEL_PX` 360 + 24) it takes the full width and at most half the height, and the panel starts under it
 (`MemoryGraphDetail`'s `top`), so no notice covers the panel's title, close, Edit or Forget. It ends above the zoom controls (and the
 select line while it shows); taller than that, it scrolls inside itself. With no graph drawn (the first
-read, an empty store) a notice stays in the card's flow. The tiles of the drawn picture are read from it in
+read, an empty store) a notice stays in the card's flow. A failure's title says what to do by what is
+on screen: over a drawn picture a failed read says to press Retry to bring the graph up to date
+(`refresh_failed`), any other failed read over the drawn graph says to press Retry to load what is missing
+(`read_failed`), and with nothing drawn the title says the graph did not load (`load_failed`). The tiles of the drawn picture are read from it in
 memory, so no tile read of its own fails. A swap keeps the titles and
 links read for views only when its revision is unchanged and nobody asked for
 it; it never moves the camera (a search read again updates what is lit), and a
@@ -6008,7 +6014,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the graph ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the graph ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file, or `{"status": "failed"}` when the first build failed and none runs |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`). With `fields=dots` each carries only `id`, `kind`, `x`, `y` (to 1/100), `cluster` and `weight` (to 1/1000): no label, link or record, so the read that paints the whole store carries no memory text |
 | GET | `/api/memory/graph/search` | Laid-out points of the rows the Memories list lists for `q` in `mode` (`words`, the default, or `meaning`; 409 `meaning_unavailable` without a model); optional `kind`; each match carries `x`, `y`, `cluster` and `score` (1 for a word match, the meaning `match` otherwise); at most 50,000 matches plus the `total` and `meaning` |
 | POST | `/api/memory/graph/select` | How many nodes lie in the body's `boxes` (one `[disc, x0, y0, x1, y1]` per disc, in the layout's build frame, each disc once; at most 256 KB; more boxes than the layout has discs is a box drawn on another build, answered `count: 0` with the current `layout`, so the page takes its other-build path) for the optional `kinds`, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The store is named in the query as on every graph route; a malformed body is 400 `invalid_graph_query`: an optional field left out takes its default, and one sent as null or as another type is refused with the route's own text. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused. A count first waits (at most `SELECT_WAIT_SECS`, 10 s) for a catch-up pass that is running or asked for, so the layout it names is the one its hand-off reads next (the tab shows the catch-up's stage and counts in the count's place meanwhile, or "Loading graph data…", and Escape or a new box drops it; past the wait the count answers as the layout stands); one whose layout revision still moved between its two reads reads the box again, at most three times. The reply's `layout` is the revision the box was counted at, never a later one, so its hand-off takes exactly the rows counted |
@@ -9980,6 +9986,7 @@ security decision or the copied content.
 |--------|--------|--------------------------------|---------------------|
 | 404 | `pending_skill_not_found` | `not_found` | There is genuinely no candidate at that slug — an unsafe slug, or no `SKILL.md`. The row is gone; refetch the list. |
 | 404 | `pending_skill_unreadable` | — | The candidate IS still staged, but the pinned detail read refuses its tree as not plain: a link at ANY top-level name (including one nothing reads, since approve refuses a stray entry outright), a link swapped in while the read was running, a present `.meta.json` unreadable through the pin, a `scripts/` tree the pinned walk declines, or a tree over the read's budget (more than `_PENDING_SCRIPT_MAX_ENTRIES` entries at the root or across `scripts/`, a script under `scripts/` over `MAX_SCRIPT_BYTES`, the verdict walk's own constants so the two agree on what is readable, or `SKILL.md` / `.meta.json` over `_PENDING_DOCUMENT_MAX_BYTES`, the document cap described under Auto Skill Creation → Pending review contract). A SEPARATE code because `list_pending_skills` applies none of those refusals, so the row REMAINS: answering `not_found` here would tell the user the candidate was approved or dismissed elsewhere while it sits in front of them, and point them away from the one action that does apply. The panel renders `pages.overview.skillsTab.detail_unreadable` for it. Unparseable `.meta.json` CONTENT is not a refusal at all: metadata comes back empty and the candidate stays reviewable. The staged/absent split is decided by a by-name probe that runs only AFTER the pinned read refused, so losing its race changes the message and can never grant a read. |
+| 503 | `pending_skill_busy` | — | Detail only. The candidate directory, `SKILL.md` or `.meta.json` is held open by another program (a Windows sharing or lock violation, or `EBUSY`), so the pinned read raised `PendingCandidateBusy` (`skills_pending_busy.py`) instead of refusing. The tree is plain and the read works once the hold ends: the answer carries `Retry-After: 1`, and the panel shows the server's sentence. Every other read failure keeps `pending_skill_unreadable`. Approve, dismiss and the update-replacement pass treat a held file as they treat a refused read. |
 | 400 | `content_sha256_required` | — | The body has no non-empty string `content_sha256`. Nothing is read or promoted. |
 | 409 | `pending_skill_changed` | `content_changed` | The candidate on disk does not hash to the sent `content_sha256`, or can no longer be read as a plain tree. The panel says so and reads the candidate again; Approve waits for that read. |
 | 409 | `live_skill_exists` | `live_exists` | A live `auto/<slug>` already holds the name (new-candidate path only). |
@@ -10325,7 +10332,15 @@ row (`hook_effect`) is written by the system from the hook's event, never from a
 text: the card only offers PreToolUse, whose command may stop the step and tell the agent
 why, so the row says that before each step listed under the card's "Runs before" row the
 command checks the step and can stop it. The warning names the same row, never "the call"
-or "matches". Both are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
+or "matches". Then "The agent reads this when a step is stopped" (`hook_block_message`)
+shows the agent's required `block_message`: the first line the command prints to stderr
+when it stops a call, which is what the agent reads in the tool result.
+`change_card_hook._block_message_line` checks only that it is one line with no hidden
+characters and appears in the command word for word; it does not run the command, so a
+command that prints another line first, or expands a `$` inside it, is not caught. The
+request route refuses a request without it; a card raised before the field existed has
+no such row. The line is not part of the create body, so the hook does not store it.
+All three are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
 warning, whose last sentence links to the Hooks page; a created card's result line
 carries the same link. A press or a tick refused because the card's bot was deleted
 (named when the card knows it) or its folder now resolves elsewhere (named, as the Runs
@@ -11667,7 +11682,9 @@ A resume whose transcript was compacted since its last re-injection
 agent prompt, memory navigation, skills index and reply preferences included. The
 mark that says so survives a restart (`session_compaction_mark.py` owns its
 copy): `mark_needs_reinjection` copies it to the
-session map (`session_map.COMPACTED_FLAG`), `consume_needs_reinjection` reads it
+session map (`session_map.COMPACTED_FLAG`), and so do the arms that keep a session
+whose `/compact` may still finish (a dispatched Claude compact that timed out, an
+in-place compact with no status), `consume_needs_reinjection` reads it
 once per session record, a landed turn (`note_turn_landed`) clears it, and a fresh
 claim (`note_session_head`) drops it.
 The `[SESSION RESUMED` marker does not say where the session start sits: an
