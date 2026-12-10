@@ -495,7 +495,7 @@ no is kept until the gateway restarts, and every decision is a Security Event Lo
 attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
 the owner's enable of the app grants and nothing else.
 
-Level 74 adds the backend SDK's ``spawn_limited`` and ``tree=`` on its ``kill_and_reap``,
+Level 75 adds the backend SDK's ``spawn_limited`` and ``tree=`` on its ``kill_and_reap``,
 for a backend that streams a long sandboxed run itself. ``sandboxed_argv_async`` now
 returns its ``(argv, env, cleanup)`` as a plan only that call issues, and
 ``spawn_limited(plan, *, profile, stdin, stdout, stderr, cwd, start_new_session)``
@@ -510,4 +510,4 @@ runs in the plan's own sandbox, under a ceiling never above the caller's own; it
 reach the plan did not give it.
 """
 
-APP_SDK_LEVEL = 74
+APP_SDK_LEVEL = 75

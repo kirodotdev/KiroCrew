@@ -28,7 +28,7 @@ async def kill_and_reap(proc: Process, *, timeout: float | None = None, tree: bo
     reused), so a descendant that outlived it keeps running. Windows ends the
     child's whole tree.
 
-    ``tree=True`` (seam level 74) also reaches a descendant that left the child's
+    ``tree=True`` (seam level 75) also reaches a descendant that left the child's
     group. On POSIX, while the child is unreaped, its descendants are read first, each
     bound to its start, and only while the child's pid still names the process that
     started, then each is killed only while its pid still names it, then the child and

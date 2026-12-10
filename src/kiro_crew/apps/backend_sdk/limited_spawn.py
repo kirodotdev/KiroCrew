@@ -1,4 +1,4 @@
-"""Start a prepared sandboxed child under a resource ceiling, and stop its tree (level 74).
+"""Start a prepared sandboxed child under a resource ceiling, and stop its tree (level 75).
 
 :func:`spawn_limited` starts the plan :func:`~kiro_crew.apps.backend_sdk.spawn.\
 sandboxed_argv_async` returned, through ``kiro_crew.sandbox.create_subprocess_limited``,

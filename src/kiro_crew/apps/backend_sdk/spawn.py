@@ -18,7 +18,7 @@ the tier hides.
 one call, with the gateway's resource limits applied after ``exec``; prefer them.
 A caller that needs the child's stdio as a stream prepares with
 :func:`sandboxed_argv_async` instead and starts the plan with ``spawn_limited``
-(seam level 74), which applies the same limits, or runs the returned argv with the
+(seam level 75), which applies the same limits, or runs the returned argv with the
 returned environment itself, without them; either way it removes the returned cleanup
 path, when it is not ``None``, once the child has exited.
 
@@ -731,7 +731,7 @@ async def sandboxed_argv_async(
     *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* are checked and
     resolved as :func:`sandboxed_argv` does it, off the loop.
 
-    The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 74),
+    The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 75),
     the one value :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
     starts, once and unchanged, under a resource-limit profile.
     """

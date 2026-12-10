@@ -58,7 +58,7 @@ attributed to the app the gateway named.
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
 added after the package carries its own level in ``_EXPORT_LEVELS``, and a keyword
 added to a name after the name in ``_KEYWORD_LEVELS``, but for ``git`` (level 70) on the
-git hook names, ``refresh`` (level 72) on ``node_bin_dirs`` and ``tree`` (level 74) on
+git hook names, ``refresh`` (level 72) on ``node_bin_dirs`` and ``tree`` (level 75) on
 ``kill_and_reap``: the adoption pin tool counts a whole word, and every tree that runs git
 names the first and nearly every app tree the others, so an app that passes one checks
 ``SDK_LEVEL`` itself. An app reads the package
@@ -481,7 +481,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "INSTALL_SANDBOX_MODE": 69,
     "frontend_build_argv": 72,
     "running_package_dir": 72,
-    "spawn_limited": 74,
+    "spawn_limited": 75,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
@@ -498,10 +498,10 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: ``refresh`` on ``node_bin_dirs`` (level 72) is not listed for the same reason: nearly
 #: every app tree names the word (a page or a list it refreshes), so it would pin them all
 #: at 72. An app that passes ``refresh=`` checks ``SDK_LEVEL >= 72`` itself; an older
-#: gateway refuses the keyword with ``TypeError``. ``tree`` on ``kill_and_reap`` (level 74)
+#: gateway refuses the keyword with ``TypeError``. ``tree`` on ``kill_and_reap`` (level 75)
 #: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
 #: every app tree. An app passes ``tree=True`` only for a ``Process`` from
-#: ``spawn_limited``, a level-74 name the tool does count, so the pin is 74 either way.
+#: ``spawn_limited``, a level-75 name the tool does count, so the pin is 75 either way.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,

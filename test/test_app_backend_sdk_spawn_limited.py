@@ -1,7 +1,7 @@
-"""``spawn_limited`` and ``kill_and_reap(tree=True)`` (App Kit seam level 74).
+"""``spawn_limited`` and ``kill_and_reap(tree=True)`` (App Kit seam level 75).
 
 What is pinned is the gate's F4 note and what an app cannot check for itself: the
-names are published at level 74 with no keyword that adds reach; ``spawn_limited``
+names are published at level 75 with no keyword that adds reach; ``spawn_limited``
 starts only the plan ``sandboxed_argv_async`` issued, once and unchanged, from the
 chokepoint's own answer, under the ``tool`` or ``build`` profile, and every forgery of
 that plan (a list, a tuple, another call path's answer, a hand-built plan, a copy, a
@@ -86,12 +86,12 @@ def _plan() -> limited_spawn.SandboxedPlan:
 # ── the names and their level ───────────────────────────────────────────────
 
 
-def test_the_names_are_published_at_level_seventy_four() -> None:
+def test_the_names_are_published_at_level_seventy_five() -> None:
     assert sdk._LAZY_EXPORTS["spawn_limited"] == "limited_spawn"
-    assert sdk._EXPORT_LEVELS["spawn_limited"] == 74
+    assert sdk._EXPORT_LEVELS["spawn_limited"] == 75
     assert "spawn_limited" in sdk.__all__ and "spawn_limited" in dir(sdk)
     assert sdk.spawn_limited is limited_spawn.spawn_limited
-    assert sdk.SDK_LEVEL >= 74
+    assert sdk.SDK_LEVEL >= 75
     # The pin tool counts a whole word, and "tree" is in nearly every app tree.
     assert "tree" not in sdk._KEYWORD_LEVELS
 
