@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { CONNECTED_LIST_PX, ConnectedMemories } from '../pages/overview/memoryPage/ConnectedMemories'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { installInitialResizeObserver } from './initialResizeObserver'
-import { connectedOf, isClickedLink, keptIds, mixInto, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
+import { connectedOf, connectedView, isClickedLink, keptIds, mixInto, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
 import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
 import { GraphLabels } from '../pages/overview/memoryGraph/GraphLabels'
 
@@ -25,6 +25,18 @@ describe('a clicked memory\'s connected memories', () => {
     expect(drawn.filter(l => isClickedLink(l, 0)).map(l => `${l.a}-${l.b}`).sort()).toEqual(['0-1', '0-2'])
     expect(isClickedLink(view[3], 0)).toBe(false)
     expect(withClickedLinks(view, items, -1, [])).toBe(view)
+  })
+
+  it('send the view to a picked memory the view does not draw, where the picture places it', () => {
+    const view = { cx: 0, cy: 0, k: 4 }
+    // Not drawn: only its place is known. On a phone (no side card) it lands mid-view, at the same zoom.
+    expect(connectedView(undefined, { x: 900, y: -300 }, view, 1400, 0)).toEqual({ cx: 900, cy: -300, k: 4 })
+    // Beside a 384 px card on a 1400 px canvas: 192 screen px further right, so the memory sits mid free area.
+    expect(connectedView(undefined, { x: 900, y: -300 }, view, 1400, 384)).toEqual({ cx: 900 + 192 / 4, cy: -300, k: 4 })
+    // Drawn: its drawn place wins over the picture's.
+    expect(connectedView({ x: 10, y: 20 }, { x: 900, y: -300 }, view, 1400, 0)).toEqual({ cx: 10, cy: 20, k: 4 })
+    // Placed nowhere: the view stays.
+    expect(connectedView(undefined, null, view, 1400, 0)).toBeNull()
   })
 
   it('dim by the box selection\'s share: a colour drawn under its veil', () => {

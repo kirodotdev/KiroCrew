@@ -7,7 +7,7 @@
  */
 import type { GraphNodeRow } from '../../../api/client/memory'
 import type { Rgb } from './graphColors'
-import type { DrawnLink } from './graphView'
+import type { DrawnLink, Point, View } from './graphView'
 import { SELECTION_DIM_SHARE } from './SelectionDim'
 
 /** One memory the clicked one has a link to, and the link's cosine. */
@@ -65,6 +65,20 @@ export function withClickedLinks(links: DrawnLink[], items: readonly { id: strin
     if (j >= 0 && j !== at) own.push({ a: Math.min(at, j), b: Math.max(at, j), sim: c.sim, cluster: items[at].cluster })
   }
   return [...links.filter(l => l.hub || (l.a !== at && l.b !== at)), ...own]
+}
+
+/**
+ * Where the view goes for a memory picked from the card's list, at the zoom it
+ * has: onto the memory as it is drawn, or, when the view does not draw it
+ * (another topic, far off), where the picture places it. A card `panel` px wide
+ * over the canvas's right edge (0 on a phone, whose card is a sheet) moves the
+ * memory to the middle of what is left. Null when the picture places it nowhere.
+ */
+export function connectedView(drawn: Point | undefined, placed: Point | null | undefined, view: View, width: number, panel: number): View | null {
+  const at = drawn ?? placed
+  if (!at) return null
+  const shift = Math.min(panel, width / 2) / 2 / view.k
+  return { ...view, cx: at.x + shift, cy: at.y }
 }
 
 /** A press on empty canvas that travelled less than this (CSS px) is a click, not the end of a pan or a box drag. */

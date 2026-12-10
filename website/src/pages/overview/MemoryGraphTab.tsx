@@ -35,7 +35,7 @@ import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
-import { CLICKED_LINK, STILL_PRESS_PX, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
+import { CLICKED_LINK, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
 import { useClickFocus } from './memoryGraph/useClickFocus'
 import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
@@ -1660,13 +1660,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!row?.ref) return
     pickedFromList.current = id
     openRef.current(row)
-    // A memory the view does not draw (another topic, far off) is flown to where the picture places it.
-    const at = drawn ?? placeOf(picRef.current.picture, id)
-    if (!at) return
-    // On a wide screen the card covers the canvas's right edge: the memory goes to the middle of what is left.
-    const view = viewRef.current, width = sizeRef.current.width
-    const shift = phone ? 0 : Math.min(PANEL_PX + 24, width / 2) / 2 / view.k
-    flyTo({ ...view, cx: at.x + shift, cy: at.y })
+    const to = connectedView(drawn, placeOf(picRef.current.picture, id), viewRef.current, sizeRef.current.width, phone ? 0 : PANEL_PX + 24)
+    if (to) flyTo(to)
   }, [flyTo, phone])
   /** A tap whose dot had moved: tried once more when the read it started ends. */
   const movedTap = useRef<{ seq: number; id: string } | null>(null)
