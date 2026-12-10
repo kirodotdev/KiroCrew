@@ -1315,24 +1315,33 @@ Claude and Antigravity launches need additional detail here:
   `agy_acp_server` runtime, launched with its sibling `localharness_external`
   helper. `ANTIGRAVITY_ACP_BIN` may name the main executable and
   `ANTIGRAVITY_HARNESS_PATH` the helper; otherwise Crew resolves them through
-  mise, PATH and the sibling directory, treating the pair as one install. The
-  server is pinned to the verified `1.4.4` release: the handshake refuses any other
-  version. The refusal text carries `ANTIGRAVITY_INSTALL_HINT`, which says that
-  Kiro Crew verifies `1.4.4` only and refuses other versions. The backend card
+  mise, PATH and the sibling directory, treating the pair as one install. On
+  Linux the argv adds `--uid=` (`ANTIGRAVITY_LAUNCH_ARGS`), the binary's own "do
+  not switch user" value, which the ACP Registry passes too: without it a server
+  started as root drops itself to `nobody`. The server is pinned to the verified
+  releases `ANTIGRAVITY_VERIFIED_VERSIONS` (`1.4.4` and `1.5.2`), an explicit list
+  rather than a range: the handshake refuses any other version. The refusal text
+  carries `ANTIGRAVITY_INSTALL_HINT`, which says that Kiro Crew verifies `1.4.4`
+  and `1.5.2` only, refuses other versions, and names the `1.5.2` archive
+  (`ANTIGRAVITY_VERIFIED_VERSION`, the release `kas-node-watch.yml` compares with
+  the ACP Registry). The backend card
   carries `antigravity_install_hint()` instead: this host's archive URL plus the
   same version rule (the generic hint on a host no archive matches), sent as
   `install_instructions` text, never as a copyable `install_command`, since a
   download and an unpack is no one-line command. The card's sign-in caveat (`sign_in_remedy` in
   `agent_sdk/host_auth.py`) says it too, so an installed card shows it. The child always receives the resolved helper in
   `ANTIGRAVITY_HARNESS_PATH`. Crew writes
-  `mode=default` before the first prompt and refuses `auto_edit` or `yolo`. The
+  `mode=default` before the first prompt and stops a session whose
+  `current_mode_update` names any other mode, so a mode a later release adds or
+  renames is refused too; a `config_option_update` moving `mode` off `default`
+  stops it the same way. The
   spawn arms the completed-unasked tripwire (`_unasked_shell_tripwire`,
   `AcpClient._tripwire_pi_gate`): a call that completes with no permission request
   stops the harness unless it is one of the read-only built-ins in Antigravity's
   `HARNESS_UNASKED_TOOL_IDS` row, named from the `Running <name>` title 1.4.4 gives
   an unasked read. It is fail-closed, so any other unasked call, a read whose name
   was not recorded included, ends the session after that call ran. One allowed
-  ask vouches for one call under another id: 1.4.4 asks about a new file as
+  ask vouches for one call under another id: 1.4.4 and 1.5.2 ask about a new file as
   `Run create_file?` and writes it as a new `Running edit_file` step under its own
   id, so that step passes when it opened after Crew allowed a non-MCP ask for the
   same single path and the ask is still allowed when it completes
