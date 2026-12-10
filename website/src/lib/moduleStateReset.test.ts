@@ -10,13 +10,14 @@
  * defined. Each seam must be named in a `registerModuleStateReset(...)` call in the
  * same file, once per definition, unless `NOT_RUN_BEFORE_EACH_TEST` lists it.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readdirSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
 
 import { readSource } from '../test/readSource'
 import { autoConnectDue, noteAutoConnectFailed } from './connectBackoff'
+import { runModuleStateResets, settleInThisTest } from './moduleStateReset'
 
 const SRC = resolve(__dirname, '..')
 const SEAM = /^__reset\w*ForTests$/
@@ -92,6 +93,19 @@ describe('module state a test leaves behind', () => {
 
   it('the next test in the file starts with no record', () => {
     expect(autoConnectDue('crew-a', 1)).toBe(true)
+  })
+})
+
+describe('work started before a reset', () => {
+  it('settles for the test that started it, and never for a later one', async () => {
+    const chained = vi.fn()
+    let finish!: (v: string) => void
+    void settleInThisTest(new Promise<string>((resolve) => { finish = resolve })).then(chained)
+    runModuleStateResets()
+    finish('late')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(chained).not.toHaveBeenCalled()
+    await expect(settleInThisTest(Promise.resolve('now'))).resolves.toBe('now')
   })
 })
 
