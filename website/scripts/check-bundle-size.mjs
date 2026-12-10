@@ -210,7 +210,11 @@ export const CHUNK_BUDGETS = {
   // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
   // Re-measured over main @ 4216053674 with 2% headroom: ChatEmbed's per-chat drafts grew the
   // first load 6,539 B, and the size cut put 2,056 B here, 1,520 B over its 1273 KB ceiling.
-  'first-load-1': 1189 * KB, // measured 1,192,747 B
+  // `first-load-1` re-measured with 2% headroom: it was 1,130 B over its 1189 KB ceiling once
+  // the composer's "Use workflows" row and the transcript's run-id names joined the chat page.
+  // Both stay eager: the row draws the moment the "+" menu opens, so loading it then would
+  // add it under the pointer, and the names come from a provider around the whole transcript.
+  'first-load-1': 1214 * KB, // measured 1,218,666 B
   'first-load-2': 1300 * KB, // measured 1,305,072 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
