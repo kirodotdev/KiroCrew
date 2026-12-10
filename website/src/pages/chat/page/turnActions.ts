@@ -18,31 +18,10 @@ import { revealComposer } from '../composerFocus'
 import type { ChatMessage } from '../../../types'
 import type { ErrorReport } from '../../../utils/errorReport'
 import { i18nT } from '../../../i18n/t'
+import type { RefusedPressAction } from '../refusedPressTitles'
 import { clearSendRaceNotice, isSendRaceConflict, sendIdempotencyKey, setSendRaceNotice } from '../../../api/sendRace'
 import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import { baseRevisionForPress } from '../../../hooks/sharedCrew/sendRevisionSeed'
-
-// Per-action titles for the refused-press notice above the composer. A press
-// added later gets its refusal surfaced by adding one entry here and calling
-// `showRefusedPress` from its catch — the `as const` map keeps every key
-// statically resolvable for the catalog-key gate.
-export const REFUSED_PRESS_TITLE_KEYS = {
-  continue: 'pages.chatPage.could_not_continue',
-  regenerate: 'pages.chatPage.could_not_regenerate',
-  switch_variant: 'pages.chatPage.could_not_switch_variant',
-  // Two keys because the two /side failures leave different visible states: a
-  // refused open leaves no panel, a refused turn leaves the panel open beside
-  // the notice — "couldn't open" over an open panel contradicts what the user sees.
-  side_open: 'pages.chatPage.could_not_open_side_chat',
-  side_turn: 'pages.chatPage.could_not_send_to_side_chat',
-  agent_switch: 'pages.chatPage.could_not_switch_agent',
-  fork: 'pages.chatPage.could_not_fork_session',
-  fresh_session: 'pages.chatPage.could_not_start_fresh_session',
-  repair_images: 'pages.chatPage.could_not_repair_images',
-  edit_resend: 'pages.chatPage.could_not_edit_and_resend',
-} as const
-
-export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
 
 /** The turn-opening inject kinds whose row is the gateway's own fixed text (a
  *  workflow follow-up, a heartbeat prompt, the sub-agent synthesis kick-off), so
@@ -51,22 +30,6 @@ export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
  *  notification, an app message, an automation notice). Mirrors
  *  `_RERUN_INJECT_KINDS` and `_turn_opening_inject_kind` in chat_regenerate.py. */
 const RERUN_INJECT_KINDS: ReadonlySet<unknown> = new Set(['workflow', 'heartbeat', 'synthesis'])
-
-/** The refused-press notice for an intercepted slash command that failed. The
- *  title names the command that was refused; the message is the gateway's
- *  reason, or a fallback saying the draft is still in the composer. */
-export function slashRefusal(res: { stage?: 'open' | 'turn' | 'agent' | 'fork'; error?: string }): { action: RefusedPressAction; message: string } {
-  if (res.stage === 'agent') {
-    return { action: 'agent_switch', message: res.error || i18nT('pages.chatPage.agent_command_not_run') }
-  }
-  if (res.stage === 'fork') {
-    return { action: 'fork', message: res.error ?? '' }
-  }
-  return {
-    action: res.stage === 'turn' ? 'side_turn' : 'side_open',
-    message: res.error || i18nT('pages.chatPage.side_command_not_run'),
-  }
-}
 
 /** One steer press. `baseAtPress` is the send revision this tab had seen when
  *  the person pressed (`baseRevisionFor` read synchronously at the press). */

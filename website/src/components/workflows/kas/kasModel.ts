@@ -120,6 +120,72 @@ export function showReconnect(row: Pick<KasRunRow, 'status' | 'driven' | 'slotKe
   return !isTerminalRun(row) && row.driven === false && !!row.slotKey
 }
 
+/** A run control a surface can draw (`runControlIds`). `pausing` is the inert
+ *  placeholder of a Pause just pressed; it takes the primary's place. */
+export type KasRunControlId =
+  | 'pause'
+  | 'resume'
+  | 'pausing'
+  | 'respond'
+  | 'reconnect'
+  | 'stop'
+  | 'retry'
+  | 'restart'
+  | 'open-chat'
+  | 'delete'
+
+/** The controls a surface offers beside the run's own pause, resume, reconnect and stop. */
+export interface KasRunControlOffer {
+  /** Respond in chat and Open chat: the surface is not the run's own chat. */
+  chatLinks: boolean
+  /** Retry failed steps and Run again. */
+  recovery: boolean
+  /** Delete, on a finished run. */
+  remove: boolean
+  /** Stop only: the switch is off and the router still holds the run. */
+  stopOnly: boolean
+}
+
+/** How many controls a row holds, its menu's trigger counted as one
+ *  (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). */
+export const ROW_BUTTONS = 2
+
+/**
+ * A row's controls split into its buttons and the rest, which go under the
+ * row's one menu: every control when they all fit the row's places, else only
+ * `primary` (the first control when not given), so the row holds that button
+ * and the menu's trigger. Each list keeps the given order.
+ */
+export function splitRow<T>(items: readonly T[], primary: T | undefined = items[0]): { shown: T[]; more: T[] } {
+  if (items.length <= ROW_BUTTONS) return { shown: [...items], more: [] }
+  const lead = primary !== undefined && items.includes(primary) ? primary : items[0]
+  return { shown: [lead], more: items.filter(item => item !== lead) }
+}
+
+/**
+ * The controls `row` offers on a surface, in the order they take the row's
+ * button places: the primary (Pause, Resume, the inert Pausing, or Respond in
+ * chat), Reconnect, Stop, Retry failed steps, Run again, Open chat, Delete.
+ * Each follows the same rule its button always did (`primaryControl`,
+ * `canStop`, `canDelete`, `showReconnect`, `run.actions`).
+ */
+export function runControlIds(row: KasRunRow, offer: KasRunControlOffer): KasRunControlId[] {
+  if (offer.stopOnly) return canStop(row) ? ['stop'] : []
+  const primary = primaryControl(row)
+  const ids: KasRunControlId[] = []
+  if (primary?.kind === 'pause') ids.push('pause')
+  else if (primary?.kind === 'resume') ids.push('resume')
+  else if (primary?.kind === 'pausing') ids.push('pausing')
+  else if (primary?.kind === 'open' && offer.chatLinks) ids.push('respond')
+  if (showReconnect(row)) ids.push('reconnect')
+  if (canStop(row)) ids.push('stop')
+  if (offer.recovery && runCan(row, 'retry')) ids.push('retry')
+  if (offer.recovery && runCan(row, 'restart')) ids.push('restart')
+  if (offer.chatLinks && row.slotKey && primary?.kind !== 'open') ids.push('open-chat')
+  if (offer.remove && canDelete(row)) ids.push('delete')
+  return ids
+}
+
 /** Kiro Agent's OWN step counts (G1) when it reports them — "known" is
  *  `stepsTotal !== null` — else today's own `completedSteps` / `totalSteps`.
  *  The two counts differ: ours includes loop passes, KAS's is its own tally. */
@@ -147,6 +213,15 @@ export function approvalsFor(approvals: readonly KasApproval[], workflowId: stri
 /** Reject options render destructive; the first allow option is the primary. */
 export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean {
   return option.kind === 'reject_once' || option.kind === 'reject_always'
+}
+
+/**
+ * An approval's options split into its buttons and the rest, which go under a
+ * "More answers" menu (`splitRow`): both of two options, else the first allow
+ * (the option drawn primary) alone, each list in the offered order.
+ */
+export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
+  return splitRow(options, options.find(o => !isRejectOption(o)))
 }
 
 /** One line of a plan approval's step list. */
@@ -574,9 +649,29 @@ export function stepAwaitsReply(
   if (node.actions) return node.actions.includes('reply')
   if (FINISHED_STEP.has(node.status) || node.status === 'running') return false
   if (node.status === 'paused') return true
-  const sessionId = node.sessionId
+  return sessionAwaitsMessage(row, node.sessionId)
+}
+
+/** KAS lists a `question` with no `toolCallId` from this session: it waits for
+ *  the person's next message there. */
+function sessionAwaitsMessage(row: Pick<KasRunRow, 'attention'>, sessionId: string | null | undefined): boolean {
   if (!sessionId) return false
   return row.attention.some(a => a.kind === 'question' && a.toolCallId == null && a.sessionId === sessionId)
+}
+
+/**
+ * Whether the step instance waits on the person, so its row and its chat read
+ * "Needs you": KAS lists a question for it, by its node path (`waitingFor:
+ * 'input'`) or by its session. A step that is only paused (the person paused
+ * the run, or KAS parked it for another reason) does not, though it still
+ * takes a reply ({@link stepAwaitsReply}). Never for a terminal run.
+ */
+export function stepNeedsYou(
+  row: Pick<KasRunRow, 'attention' | 'status'>,
+  node: Pick<KasRunNode, 'waitingFor' | 'sessionId'> | null | undefined,
+): boolean {
+  if (!node || isTerminalRun(row)) return false
+  return node.waitingFor === 'input' || sessionAwaitsMessage(row, node.sessionId)
 }
 
 // ── Parity controls: run / node capabilities, pause reasons, includes, dock ──
@@ -709,7 +804,7 @@ export function pauseLine(row: Pick<KasRunRow, 'pause' | 'nodes' | 'status'>): K
     case 'awaiting_input':
       return {
         reason: pause.reason,
-        text: step ? i18nT('apps.workflows.kas.pause_awaiting_step', { step }) : i18nT('apps.workflows.kas.waiting_reply'),
+        text: step ? i18nT('apps.workflows.kas.pause_awaiting_step', { step }) : i18nT('apps.workflows.kas.state_needs_you'),
         detail,
       }
     case 'plan_approval':
@@ -934,7 +1029,7 @@ export function planUpdateLine(row: Pick<KasRunRow, 'lastPlanUpdate'>): string |
   }
 }
 
-/** A plan-update outcome worth a warning accent (a rejection the user should see). */
+/** A rejected plan change, which the run's views draw as the error notice. */
 export function planUpdateIsWarning(row: Pick<KasRunRow, 'lastPlanUpdate'>): boolean {
   return row.lastPlanUpdate?.outcome === 'rejected'
 }
@@ -946,14 +1041,6 @@ export function stepDurationMs(
   now: number,
 ): number | null {
   return spanMs(node.startedAt, node.endedAt, now)
-}
-
-/** KAS's retry-wait backoff line for a step, or null (gap 1). */
-export function retryWaitLine(node: Pick<KasRunNode, 'retryWait'>): string | null {
-  const wait = node.retryWait
-  if (!wait) return null
-  const reason = wait.reason && wait.reason.trim() ? wait.reason.trim() : null
-  return reason ? i18nT('apps.workflows.kas.retry_wait', { reason }) : i18nT('apps.workflows.kas.retry_wait_plain')
 }
 
 /** A watch node's last-poll outcome as a localized line, or null (gap 23). */
@@ -970,10 +1057,10 @@ export function watchOutcomeLabel(node: Pick<KasRunNode, 'type' | 'watchOutcome'
   }
 }
 
-/** A step row's "Needs approval" / "Waiting for you" tag from `waitingFor` (gap 23). */
+/** A step row's "Needs approval" / "Needs you" tag from `waitingFor` (gap 23). */
 export function nodeWaitLabel(node: Pick<KasRunNode, 'waitingFor'>): string | null {
   if (node.waitingFor === 'approval') return i18nT('apps.workflows.kas.needs_approval')
-  if (node.waitingFor === 'input') return i18nT('apps.workflows.kas.waiting_for_you')
+  if (node.waitingFor === 'input') return i18nT('apps.workflows.kas.state_needs_you')
   return null
 }
 

@@ -40,12 +40,14 @@ import { useNoteChips } from '../../../components/chat/noteChips'
 import { useShownFollowUps } from '../../../app-sdk/chatPanelHideContext'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
+import { KasChatDock } from '../../../components/workflows/kas/kasChatParts'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { useFileMentionActions } from './composerFileMentions'
 import type { usePageFlags } from './pageEnvironment'
 import type { useActiveSlotState } from './activeSlotState'
 import type { useModelPickerModels } from './sessionPicks'
-import { REFUSED_PRESS_TITLE_KEYS, type useRefusedPress } from './turnActions'
+import type { useRefusedPress } from './turnActions'
+import { REFUSED_PRESS_TITLE_KEYS } from '../refusedPressTitles'
 import type { useComposerSend } from './composerSend'
 import { sessionControlContext, type useSessionControlChips } from './sessionControls'
 import { enclosingRepoRootOf, type useComposerChips } from './composerChips'
@@ -613,6 +615,12 @@ export default function ComposerDockView({
                   onSkip={() => knowledgeFetch.clearResults()}
                 />
               ) : null}
+              {/* Several live KAS workflows in this chat gather here, collapsed,
+                  and a single one shows here when the transcript has no card
+                  for it (KasChatDock draws nothing otherwise, or off KAS). */}
+              <div className="px-4 pb-2 mx-auto w-full empty:hidden" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+                <KasChatDock slotKey={activeSlot} />
+              </div>
               {(pendingQuestion || restoredQuestionNotice) && (
                 <div className="px-4 pb-2 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="composer-question-card" data-question-slot={activeSlot ?? undefined}>
                   <PendingQuestionCard

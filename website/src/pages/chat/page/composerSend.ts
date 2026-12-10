@@ -25,6 +25,7 @@ import { storeSentPastes } from '../../../chat-core/composer/composerPastes'
 import { clearDictated, markDictated, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { addNotification } from '../../../store/notificationsSlice'
 import { isInterceptedSlashCommand, interceptSlashCommand } from '../ChatInput'
+import { isKasWorkflowCommand } from '../../../components/chat-input/kasSlashCommands'
 import { loadChatConfig } from '../ChatSettings'
 import { api } from '../../../api/client'
 import type { LaunchOrigin } from '../../../api/client/chat'
@@ -42,7 +43,7 @@ import { sessionRefDraftsSaveFailed, setSessionRefDraft } from '../../../utils/c
 import { splitKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
 import { i18nT } from '../../../i18n/t'
 import type { useActiveSlotState } from './activeSlotState'
-import { slashRefusal, type RefusedPressAction } from './turnActions'
+import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
 
 /** Delay (ms) before scrolling to bottom after a state update, giving React time to commit. */
 const SCROLL_AFTER_RENDER_MS = 100
@@ -497,6 +498,9 @@ export function useComposerSend({
         // report is the side panel's own standing notice (set by the
         // interceptor), never this error surface.
         if (slashResult.failed && !slashResult.unconfirmed) setRefusedPress(slashRefusal(slashResult))
+        // A /workflow-* command that went through takes down a refusal still
+        // on screen, which would otherwise stand over the command that worked.
+        else if (!slashResult.failed && isKasWorkflowCommand(slashTxt) && composerSlotRef.current === uiSlot) setRefusedPress(null)
         return false
       }
     }
