@@ -132,6 +132,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _substitution_depth_delta,
     _substitution_program,
 )
+from .shell_normalizer_wrappers import wrapper_payloads
 from .vocabulary import (
     _KILL_BY_NAME_PROGRAMS,
     _SELF_PROGRAM_RE,
@@ -1220,14 +1221,19 @@ def _nested_shell_payloads(
             emitted.add(position)
             payloads.append(tokens[position])
 
-    def _run_end(i: int) -> int:
-        # a shell word that is only a printer's argument opens no run: its words are
-        # data, so the plain first-word spelling keeps main's reading
+    def _is_data_word(i: int) -> bool:
         if not inert_cache:
             disqualified = _data_consumer_command_disqualified(tokens)
             inert_cache.append((_argv_programs(tokens), disqualified))
         programs, disqualified = inert_cache[0]
-        if _data_consumer_exempt(i, tokens[i], programs, tokens, command_disqualified=disqualified):
+        return _data_consumer_exempt(
+            i, tokens[i], programs, tokens, command_disqualified=disqualified
+        )
+
+    def _run_end(i: int) -> int:
+        # a shell word that is only a printer's argument opens no run: its words are
+        # data, so the plain first-word spelling keeps main's reading
+        if _is_data_word(i):
             return i
         return max(
             _shell_option_run(tokens, i + 1, limit, memo=m, bash_mode=b, emit=None)
@@ -1437,6 +1443,11 @@ def _nested_shell_payloads(
         reconstructed = _xargs_reconstructed_command(tokens)
         if reconstructed:
             payloads.append(reconstructed)
+    # ``cmd /c``, PowerShell's ``-Command`` and ``Start-Process``, and ``script -c`` run a
+    # command line too.
+    payloads += wrapper_payloads(
+        tokens, _program_basename, _is_data_word, allow_join=allow_join, joined_out=joined_out
+    )
     return [p for p in payloads if p.strip()]
 
 
