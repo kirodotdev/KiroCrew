@@ -705,10 +705,15 @@ class ArtifactStore:
         landing between the decision and the delete cannot overtake them.
         """
         slug = _validate_slug(slug)
+        surface_ids: list[str] = []
         with self._lock:
             adir = self._artifact_dir(slug)
             if not adir.exists():
                 raise ArtifactNotFoundError(f"artifact not found: {slug}")
+            try:
+                surface_ids = list(self._load_meta(slug).surfaces)
+            except Exception:  # noqa: BLE001 - an unreadable meta has no surfaces to drop
+                surface_ids = []
             if isinstance(expect_created_at, _ExpectAbsent):
                 raise ArtifactReplacedError(
                     f"artifact {slug} exists, and the caller read this slug as empty: it "
@@ -735,6 +740,12 @@ class ArtifactStore:
                     )
             self._rmtree(adir)
             logger.info("artifact deleted: slug=%s", slug)
+        if surface_ids:
+            # The surfaces go with the artifact: its slug is minted again for the
+            # next artifact of the same name, which must not inherit them.
+            from kiro_crew.surfaces.store import remove_for_artifact
+
+            remove_for_artifact(surface_ids)
         self._fire_change("delete", slug)
 
     def record_impression(

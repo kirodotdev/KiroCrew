@@ -138,9 +138,28 @@ def _adoptable(request: web.Request, adopt: Any, slug: str) -> "tuple[Any, web.R
         return None, _deny(400, "adopt_refused", "an app's conversation cannot conduct a surface")
     if getattr(slot, "_artifact", "") != slug:
         return None, _deny(400, "adopt_refused", "that conversation is not this artifact's chat")
-    if getattr(slot, "_surface_tag", None):
+    if _conducts_a_listed_surface(adopt, slot, slug):
         return None, _deny(409, "already_on_surface", "that conversation is already on a surface")
     return slot, None
+
+
+def _conducts_a_listed_surface(slot_key: str, slot: Any, slug: str) -> bool:
+    """Whether a surface this artifact still lists names *slot* as its conductor.
+
+    A tag alone is not enough to refuse: a chat outlives a deleted artifact, and the
+    next artifact minted with the same slug takes it as its companion. That chat's
+    tag then names a surface nobody lists any more, which grants nothing, so the
+    chat may be tagged again.
+    """
+    from kiro_crew.surfaces.ownership import surface_owning
+
+    owning = surface_owning(slot_key, slot)
+    if owning is None:
+        return False
+    try:
+        return owning in _store().get(slug).surfaces
+    except Exception:  # noqa: BLE001 - no artifact to list it: refused further on
+        return False
 
 
 async def _adopt_into(

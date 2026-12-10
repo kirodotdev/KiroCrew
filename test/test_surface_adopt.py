@@ -11,6 +11,8 @@ import pytest
 from guide_route_helpers import FakeState, run_guide_app
 
 from kiro_crew.artifacts import ArtifactStore
+from kiro_crew.crew_log.schema import KIND_SURFACE
+from kiro_crew.crew_log.store import CrewLog
 from kiro_crew.dashboard.handlers import surfaces as person_routes
 from kiro_crew.surfaces import ownership
 from kiro_crew.surfaces import store as surfaces
@@ -64,10 +66,6 @@ def test_create_adopts_the_artifacts_companion_chat(store) -> None:
     [
         (lambda slot: setattr(slot, "_artifact", "someone-else"), "adopt_refused"),
         (lambda slot: setattr(slot, "_app", "an-app"), "adopt_refused"),
-        (
-            lambda slot: setattr(slot, "_surface_tag", {"id": "srf_0123456789abcdef"}),
-            "already_on_surface",
-        ),
     ],
 )
 def test_adopt_refuses_a_chat_that_is_not_this_artifacts_own(store, setup, code) -> None:
@@ -142,3 +140,72 @@ def test_an_existing_surface_adopts_the_companion_chat_through_an_entry(store) -
     assert again == 200
     assert slot._surface_tag == {"id": sid}
     assert body["surface"]["conductor"]["conversation"] == "companion-1"
+
+
+def test_a_chat_already_conducting_this_board_is_not_adopted_twice(store) -> None:
+    state = FakeState()
+    slug = store.create(name="Board", content="{}", kind="canvas").slug
+    _companion(state, slug)
+    status, _ = _call(state, "POST", "/api/surfaces", {"artifact": slug, "adopt": "companion-1"})
+    assert status == 201
+    status, body = _call(state, "POST", "/api/surfaces", {"artifact": slug, "adopt": "companion-1"})
+    assert (status, body["code"]) == (409, "already_on_surface")
+    assert len(store.get(slug).surfaces) == 1
+
+
+def test_a_reused_slug_adopts_the_chat_its_deleted_namesake_left(store) -> None:
+    # A chat outlives its artifact, and the next artifact of the same name gets the
+    # same slug and takes the chat as its companion. Its old tag names a surface
+    # this artifact does not list, so adopting it again tags it for the new one.
+    state = FakeState()
+    slug = store.create(name="Board", content="{}", kind="canvas").slug
+    slot = _companion(state, slug)
+    _, body = _call(state, "POST", "/api/surfaces", {"artifact": slug, "adopt": "companion-1"})
+    old = body["surface"]["id"]
+    store.delete(slug)
+    assert not CrewLog.exists(KIND_SURFACE, old)
+    assert store.create(name="Board", content="{}", kind="canvas").slug == slug
+    status, body = _call(state, "POST", "/api/surfaces", {"artifact": slug, "adopt": "companion-1"})
+    assert status == 201, body
+    assert slot._surface_tag == {"id": body["surface"]["id"]}
+    assert body["surface"]["id"] != old
+
+
+def test_a_stale_tag_from_an_unlisted_surface_does_not_block_adopt(store) -> None:
+    state = FakeState()
+    slug = store.create(name="Board", content="{}", kind="canvas").slug
+    slot = _companion(state, slug)
+    _, body = _call(state, "POST", "/api/surfaces", {"artifact": slug, "adopt": "companion-1"})
+    old = body["surface"]["id"]
+    store.set_surfaces(slug, [])
+    status, body = _call(state, "POST", "/api/surfaces", {"artifact": slug, "adopt": "companion-1"})
+    assert status == 201, body
+    assert slot._surface_tag == {"id": body["surface"]["id"]}
+    assert body["surface"]["id"] != old
+
+
+def test_repair_drops_a_unit_older_than_its_target(store, monkeypatch) -> None:
+    # A unit left by a deleted artifact must not attach itself to the newcomer that
+    # reused the slug: the unit is older than the artifact it now points at.
+    state = FakeState()
+    slug = store.create(name="Board", content="{}", kind="canvas").slug
+    _, body = _call(state, "POST", "/api/surfaces", {"artifact": slug})
+    sid = body["surface"]["id"]
+    store.set_surfaces(slug, [])
+    surfaces.read(sid)
+    monkeypatch.setattr(surfaces._cache[sid], "created_at", 0)
+    monkeypatch.setattr(surfaces, "read", lambda _id: surfaces._cache[_id].record)
+    counts = surfaces.repair(store)
+    assert counts["removed"] == 1 and counts["relinked"] == 0
+    assert not CrewLog.exists(KIND_SURFACE, sid)
+
+
+def test_repair_still_relinks_a_unit_newer_than_its_target(store) -> None:
+    state = FakeState()
+    slug = store.create(name="Board", content="{}", kind="canvas").slug
+    _, body = _call(state, "POST", "/api/surfaces", {"artifact": slug})
+    sid = body["surface"]["id"]
+    store.set_surfaces(slug, [])
+    counts = surfaces.repair(store)
+    assert counts["relinked"] == 1
+    assert store.get(slug).surfaces == [sid]

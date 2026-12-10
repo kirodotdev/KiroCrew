@@ -380,6 +380,33 @@ def delete(store: Any, surface_id: str) -> None:
         raise SurfaceError(409, "surface_busy", f"the surface could not be removed ({outcome})")
 
 
+def _predates(surface_id: str, art: Any) -> bool:
+    """Whether *surface_id*'s unit was created before the artifact *art* itself."""
+    from datetime import datetime
+
+    held = _cache.get(surface_id)
+    try:
+        born = datetime.fromisoformat(str(art.created_at)).timestamp() * 1000
+    except ValueError:
+        return False
+    return held is not None and held.created_at < born
+
+
+def remove_for_artifact(surface_ids: list[str]) -> None:
+    """Remove the units of a deleted artifact's surfaces. Best effort, never raises.
+
+    The artifact store calls this after it deleted the artifact, so the units do not
+    outlive it: a slug is minted again for the next artifact of the same name.
+    """
+    for surface_id in surface_ids:
+        try:
+            with _lock(surface_id):
+                _cache.pop(surface_id, None)
+                remove_unit(KIND_SURFACE, surface_id, guard=lambda _dir: True)
+        except Exception:  # noqa: BLE001 - the hourly repair removes what is left
+            logger.warning("surface %s: not removed with its artifact", surface_id, exc_info=True)
+
+
 def live_surfaces(store: Any, artifact_slug: str) -> list[SurfaceRecord]:
     """The surfaces *artifact_slug* names whose units exist; dead ids are dropped."""
     try:
@@ -406,7 +433,10 @@ def repair(store: Any) -> dict[str, int]:
     """Re-link or remove every surface unit its target's ``surfaces`` does not name.
 
     A unit whose target artifact exists is added back to that artifact's list; one
-    whose target is gone is removed. Returns the counts.
+    whose target is gone is removed. So is one older than its target: a deleted
+    artifact's slug is minted again for the next one of the same name, and a unit
+    left from the deleted one must not attach itself to the newcomer. Returns the
+    counts.
     """
     counts = {"relinked": 0, "removed": 0, "failed": 0}
     for surface_id in unit_ids(KIND_SURFACE):
@@ -419,6 +449,8 @@ def repair(store: Any) -> dict[str, int]:
                     art = store.get(target)
                 except ArtifactNotFoundError:
                     art = None
+            if art is not None and surface_id not in art.surfaces and _predates(surface_id, art):
+                art = None
             if art is None:
                 with _lock(surface_id):
                     _cache.pop(surface_id, None)
