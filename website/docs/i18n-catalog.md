@@ -254,6 +254,10 @@ If a value's part of speech is not obvious from the key, **put it in the key**.
 
 ## No reassurance lines
 
+This is one case of the wider rule in
+[frontend-conventions § UI copy](frontend-conventions.md#ui-copy-show-dont-describe),
+which also caps an English value at 40 words.
+
 **Every line must tell the reader something the control, title or state does
 not.** A sentence like "Nothing is sent until you press send", "Nothing changes
 until you install" or "Nothing is created until you confirm" fails that test: the
