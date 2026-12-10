@@ -819,7 +819,7 @@ class TestDoctor:
         ("code", "next_step"),
         [
             ("other_owner", "Install a copy with AWS's own installer, then rerun."),
-            ("world_writable", "Fix the file's ownership or permissions"),
+            ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
             ("strict_policy", "Install it where only root can change the file"),
         ],
@@ -866,6 +866,7 @@ class TestDoctor:
         ("code", "next_step"),
         [
             ("other_owner", "Install a copy with AWS's own installer, then rerun."),
+            ("world_writable", "and rerun. Do not make it pass by changing its permissions"),
             ("root_gateway", "Start the gateway from a regular account instead of root"),
             ("", "Fix the file's ownership or permissions"),
         ],

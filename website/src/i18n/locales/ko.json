@@ -18854,6 +18854,7 @@
         "plugin_refused_next_other_owner": "AWS 자체 설치 프로그램으로 사본을 설치한 뒤 다시 확인하세요. {{productName}}은(는) 그 사본과 상위의 모든 폴더가 root 또는 {{productName}}을(를) 실행하는 계정의 소유일 때만 실행합니다. /usr/local/bin 같은 폴더가 다른 계정의 소유라면 먼저 관리자가 소유자를 root로 바꿔야 합니다. 방법은 가이드를 참고하세요.",
         "plugin_refused_next_root_gateway": "{{productName}}을(를) root가 아닌 일반 계정으로 시작한 뒤 다시 확인하세요.",
         "plugin_refused_next_strict_policy": "파일과 그 폴더를 root만 변경할 수 있는 위치에, 심볼릭 링크가 없는 경로로 설치한 뒤 다시 확인하세요. 방법을 모르면 '에이전트에게 질문'을 사용하세요.",
+        "plugin_refused_next_world_writable": "먼저 제거하고, 관리자가 상위 폴더를 확인한 뒤 다른 계정의 쓰기 권한을 없애게 한 다음, AWS 자체 설치 프로그램으로 다시 설치하고 다시 확인하세요. 권한을 바꿔서 검사를 통과시키지 마세요. 바뀌었을 수 있습니다.",
         "plugin_refused_other_owner": "{{path}}에서 찾았지만 {{productName}}은(는) 이 파일을 실행하지 않습니다. 파일 또는 상위 폴더의 소유자가 다른 사용자 계정({{owner}}, 사용자 ID {{uid}})입니다. {{productName}}은(는) 자신의 계정이나 시스템 관리자 계정(root)이 소유한 프로그램만 실행합니다.",
         "plugin_refused_other_owner_uid": "{{path}}에서 찾았지만 {{productName}}은(는) 이 파일을 실행하지 않습니다. 파일 또는 상위 폴더의 소유자가 다른 사용자 계정(사용자 ID {{uid}}, {{productName}}이(가) 실행되는 컴퓨터에 이름 없음)입니다. {{productName}}은(는) 자신의 계정이나 시스템 관리자 계정(root)이 소유한 프로그램만 실행합니다.",
         "plugin_refused_root_gateway": "{{path}}에서 찾았지만 {{productName}}은(는) 이 파일을 실행하지 않습니다. {{productName}}이(가) root로 실행 중이며, 보조 프로그램은 root로 실행하지 않습니다.",

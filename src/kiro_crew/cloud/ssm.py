@@ -502,13 +502,26 @@ def session_manager_plugin_install_hint(retry: str = _CLI_CONNECT_RETRY) -> str:
 #: The next step for a refused ``aws`` CLI or plugin with no fix command, by
 #: refusal code. A root gateway and the strict policy are not cleared by an
 #: ownership change, and another account's file must not be made trusted: the
-#: step for it is a copy from AWS, in folders only root or this account own.
+#: step for it is a copy from AWS, in folders only root or this account own. A
+#: file any account can change may have been changed, so it must not be made to
+#: pass either: it is uninstalled before its folders are secured, and installed
+#: again after.
 REFUSAL_NEXT_STEP = {
     "other_owner": (
         "Install a copy with AWS's own installer, then rerun. That copy runs only if "
         "it and every folder above it belong to root or to the account the gateway "
         "runs as. If a folder such as /usr/local/bin belongs to the other account, an "
         "administrator must make root its owner first (see the Remote Crew on EC2 guide)."
+    ),
+    "world_writable": (
+        "Uninstall it, have an administrator remove other accounts' write access from "
+        "the folders above it after looking at what they hold (see the Remote Crew on "
+        "EC2 guide), then install it again with AWS's own installer and rerun. Do not "
+        "make it pass by changing its permissions: any account on this computer can "
+        "change it or a folder above it, and it may have been changed since it was "
+        "installed. A copy runs only if it and every folder above it belong to root or "
+        "to the account the gateway runs as, and neither it nor a folder above it is "
+        "writable by every account, except a folder with the sticky bit."
     ),
     "root_gateway": "Start the gateway from a regular account instead of root, then rerun.",
     "strict_policy": (
@@ -554,15 +567,30 @@ def refusal_next_step(reason: str) -> str:
 
 
 def reinstall_cannot_clear_refusal() -> bool:
-    """True when the refused plugin sits in AWS's own install tree with a known fix.
+    """True when a plugin refused inside AWS's install tree gets no install over it.
 
-    That is the one refusal reinstalling cannot clear: the installer rewrites the
-    same file and leaves its ownership as it was. A refused copy elsewhere (a
+    Two refusals there: one with a known fix, which reinstalling cannot clear
+    (the installer rewrites the same file and leaves its ownership as it was),
+    and one because any account can change the file or a folder above it. For
+    that one the step is to uninstall it first, and whether a reinstall of the
+    same version rewrites the file and its mode is not known (``dnf install`` of
+    an installed version does nothing). A refused copy whose file is elsewhere (a
     second account's Homebrew) can still be shadowed by a fresh AWS install, so
     the install offer stays for it.
     """
     refusal = session_manager_plugin_refusal()
-    return refusal is not None and bool(refusal.remedy_command)
+    if refusal is None:
+        return False
+    if refusal.remedy_command:
+        return True
+    if refusal.code != "world_writable":
+        return False
+    try:
+        prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+        real = Path(os.path.realpath(refusal.path))
+    except OSError:
+        return False
+    return prefix in real.parents
 
 
 def session_manager_plugin_install_command() -> str:
@@ -645,8 +673,8 @@ def install_session_manager_plugin() -> PluginInstallResult:
     if session_manager_plugin_installed():
         return PluginInstallResult(ok=True, message="session-manager-plugin already installed")
     if reinstall_cannot_clear_refusal():
-        # Refused inside AWS's own install tree: the installer rewrites that same
-        # file without fixing its ownership.
+        # Refused inside AWS's own install tree in a way an install over it does not
+        # clear, or may not: the message names the step that does.
         return PluginInstallResult(ok=False, message=session_manager_plugin_unavailable_message())
 
     import tempfile
