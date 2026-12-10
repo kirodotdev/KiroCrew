@@ -69,6 +69,13 @@ def _name_port_in_config(home: Path, port: int) -> None:
     )
 
 
+def _record_gateway_in_home(home: Path, port: int, suffix: str = ".bin") -> None:
+    """Leave the run-dir file a gateway serving this home on *port* writes at boot."""
+    run = home / "run"
+    run.mkdir(exist_ok=True)
+    (run / f"gateway-{port}{suffix}").write_text("4242\n" if suffix == ".pid" else "")
+
+
 def _record_probes(monkeypatch: pytest.MonkeyPatch, *, connect: bool) -> list[tuple[str, int]]:
     """Record every address the guard connects to; refuse the connect unless *connect*."""
     probed: list[tuple[str, int]] = []
@@ -129,6 +136,7 @@ class TestWhichPortTheGuardProbes:
         _name_port_in_config(home, port)
         default = _free_port()
         monkeypatch.setattr(snap, "_DASHBOARD_PORT", default)
+        _record_gateway_in_home(home, default)
         probed = _record_probes(monkeypatch, connect=False)
 
         assert snap._is_gateway_running() is False
@@ -151,6 +159,7 @@ class TestTheDefaultPortStaysAFloor:
         _name_port_in_config(home, configured)
         default = _port(listener)
         monkeypatch.setattr(snap, "_DASHBOARD_PORT", default)
+        _record_gateway_in_home(home, default)
         probed = _record_probes(monkeypatch, connect=True)
 
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.snapshot"):
@@ -176,6 +185,87 @@ class TestTheDefaultPortStaysAFloor:
         assert snap._gateway_probe_ports() == [(default, "config")]
         assert snap._is_gateway_running() is False
         assert probed == [("127.0.0.1", default)]
+
+
+class TestAnotherHomesGatewayOnTheDefaultPort:
+    """The default port is every unconfigured home's, so a listener there refuses a
+    restore only when the target home could be the one it serves."""
+
+    @pytest.fixture
+    def default_port_listener(
+        self, listener: socket.socket, monkeypatch: pytest.MonkeyPatch
+    ) -> int:
+        """Point both the chain's fall-through and the import-time floor at *listener*."""
+        port = _port(listener)
+        monkeypatch.setattr(port_resolution, "_DEFAULT_PORT", port)
+        monkeypatch.setattr(snap, "_DASHBOARD_PORT", port)
+        return port
+
+    def test_an_empty_home_is_not_refused_for_another_homes_gateway(
+        self, home: Path, default_port_listener: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        probed = _record_probes(monkeypatch, connect=True)
+
+        assert snap._gateway_probe_ports() == []
+        assert snap._is_gateway_running() is False
+        assert probed == []
+
+    def test_the_floor_is_skipped_when_the_home_names_another_port(
+        self, home: Path, default_port_listener: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        configured = _free_port()
+        _name_port_in_config(home, configured)
+        probed = _record_probes(monkeypatch, connect=False)
+
+        assert snap._is_gateway_running() is False
+        assert probed == [("127.0.0.1", configured)]
+
+    @pytest.mark.parametrize("suffix", [".bin", ".pid"])
+    def test_a_gateway_this_home_recorded_on_the_default_port_is_seen(
+        self,
+        home: Path,
+        default_port_listener: int,
+        monkeypatch: pytest.MonkeyPatch,
+        suffix: str,
+    ) -> None:
+        _record_gateway_in_home(home, default_port_listener, suffix)
+        probed = _record_probes(monkeypatch, connect=True)
+
+        assert snap._is_gateway_running() is True
+        assert probed == [("127.0.0.1", default_port_listener)]
+
+    def test_the_default_home_still_probes_the_default_port(
+        self, home: Path, default_port_listener: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import snapshot_gateway_home
+
+        monkeypatch.setattr(snapshot_gateway_home, "_target_is_default_home", lambda: True)
+        probed = _record_probes(monkeypatch, connect=True)
+
+        assert snap._is_gateway_running() is True
+        assert probed == [("127.0.0.1", default_port_listener)]
+
+    def test_the_target_home_is_compared_with_the_default_home(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import snapshot_gateway_home
+
+        assert snapshot_gateway_home._target_is_default_home() is False
+        monkeypatch.setattr(snapshot_gateway_home.Path, "home", lambda: home.parent)
+        monkeypatch.setattr(snapshot_gateway_home, "KIRO_BASE_DIR_NAME", ".")
+        monkeypatch.setattr(snapshot_gateway_home, "CONFIG_DIR_LEAF", home.name)
+        assert snapshot_gateway_home._target_is_default_home() is True
+
+    def test_an_unresolvable_home_reads_as_the_default_home(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew import snapshot_gateway_home
+
+        def _raise() -> Path:
+            raise RuntimeError("no passwd entry")
+
+        monkeypatch.setattr(snapshot_gateway_home.Path, "home", _raise)
+        assert snapshot_gateway_home._target_is_default_home() is True
 
 
 class TestTheOverrideStillDecides:

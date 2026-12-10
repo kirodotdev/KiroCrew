@@ -81,6 +81,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.snapshot_restore",
         }
     ),
+    "kiro_crew.snapshot_gateway_home": frozenset(),
 }
 
 _OWNER_MODULES = tuple(m for m in _MODULES if m != "kiro_crew.snapshot")
