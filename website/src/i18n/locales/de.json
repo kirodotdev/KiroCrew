@@ -20985,7 +20985,9 @@
       "model_deferred": "{{model}} übernimmt ab deiner nächsten Nachricht. Diese Antwort wird mit dem Modell beendet, mit dem sie begonnen hat.",
       "member_needs_new_chat": "{{name}} hat ein eigenes Gedächtnis und kann nur einen neuen Chat beginnen. Dieser Chat behält seinen aktuellen Agenten.",
       "open_session": "Sitzung öffnen",
-      "new_chat_with": "Neuer Chat mit {{name}}"
+      "new_chat_with": "Neuer Chat mit {{name}}",
+      "session_closed": "Sitzung geschlossen.",
+      "undo_close": "Rückgängig"
     },
     "channelOrigin": {
       "direct_message": "Direktnachricht"
