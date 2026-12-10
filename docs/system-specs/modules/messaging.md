@@ -2263,7 +2263,10 @@ The remaining channels (WeCom, Weixin, Feishu) implement `_handle_busy` as
 one-shot notice, or ask the user to resend when steer is unavailable. They have
 no receipt and no drain because their reply is bound to the inbound request, so a
 hold-then-deliver follow-up turn could not be acknowledged and delivered reliably
-later.
+later. Feishu never steers into a compaction, whose prompt answers nothing a steer
+could join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep
+the key in `_compacting` until they end, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, a message gets the resend reply.
 
 WeCom keeps that posture even though it CAN now push proactively: a held message
 would still have to be answered against a request that was already answered, so a

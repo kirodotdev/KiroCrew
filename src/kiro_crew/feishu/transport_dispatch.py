@@ -162,6 +162,9 @@ class FeishuDispatcher:
         # because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[tuple[str, str]] = ChannelAgentPicks()
         self._turn_chats = TurnPlaces()  # the chat a held turn answers in
+        # Session keys whose /compact prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
         # Held on self: the watcher holds the owner WEAKLY.
         self._config_sub = live.watch_section(
             self, "feishu", "messaging", target="transport", name="FeishuDispatcher"
@@ -482,6 +485,11 @@ class FeishuDispatcher:
         steer = getattr(provider, "steer", None)
         steered = bool(
             live
+            # A compaction (this dispatcher's /compact or hard-threshold compaction, or
+            # Crew's automatic one) runs a prompt that answers nothing, so a message
+            # steered into it is never answered: it gets the resend reply instead.
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             # Under ``dm_scope = "unified"`` the running turn can be another person's
             # chat: a message from another route gets the resend reply instead.
             and self._turn_chats.steers(session_key, self._route(inbound)[1], provider)
@@ -588,6 +596,7 @@ class FeishuDispatcher:
             else:
                 await self.client.send_reply(inbound.message_id, "ℹ️ 当前没有可压缩的对话。")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -623,6 +632,7 @@ class FeishuDispatcher:
             logger.exception("Feishu /compact failed for %s", session_key)
             await self.client.send_reply(inbound.message_id, "⚠️ 压缩失败，请重试。")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)
 
     def _configured_agent(self, route: tuple[str, str] | None = None) -> str:
@@ -750,6 +760,7 @@ class FeishuDispatcher:
                 return
         if pct >= hard:
             self._conv.clear_awaiting(route)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -765,6 +776,8 @@ class FeishuDispatcher:
                     logger.warning("Feishu hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("Feishu hard-threshold compaction failed", exc_info=True)
+            finally:
+                self._compacting.discard(session_key)
         elif pct >= soft and not self._conv.is_awaiting(route):
             # Latch before awaiting the send so a turn arriving while this
             # reply is in flight does not emit a duplicate notice.
