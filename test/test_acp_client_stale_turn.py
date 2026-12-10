@@ -1452,6 +1452,81 @@ class TestPlatformLimitedStaleTurnWindow:
         resolve_window.assert_awaited_once_with()
 
     @pytest.mark.asyncio
+    async def test_provider_line_with_platform_limited_evidence_still_cancels(
+        self, tmp_path, caplog, monkeypatch
+    ):
+        client, clock = self._client(
+            tmp_path,
+            monkeypatch,
+            backend="",
+            evidence=(VERDICT_UNKNOWN, "platform_limited: backend subtree flat"),
+        )
+        client._retryable_stderr_line = (
+            clock.monotonic() + 1.0,
+            "System step error (HTTP 503): Encountered retryable error from model provider: "
+            'Agent execution terminated due to error. ("Error 503, Message: No capacity '
+            'available for model m-test on the server, Status: UNAVAILABLE")',
+        )
+        client.cancel_session = AsyncMock()
+        reads = 0
+
+        async def _silent_until_cutoff(*_args, **_kwargs):
+            nonlocal reads
+            reads += 1
+            clock.advance(60.0)
+            return None
+
+        client._read_message = _silent_until_cutoff  # type: ignore[assignment]
+        resolve_window = AsyncMock(return_value=1800.0)
+        with patch("kiro_crew.acp.client_turn._STALE_TURN_TIMEOUT", 90.0):
+            with patch("kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window):
+                with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                    with pytest.raises(acp_client.AcpError) as raised:
+                        async for _action, _msg in client._prompt_loop(req_id=4, timeout=3600.0):
+                            pass
+
+        assert reads == 2
+        assert raised.value.transient is True
+        assert "No capacity available" in raised.value.raw_detail
+        client.cancel_session.assert_awaited_once_with()
+        resolve_window.assert_not_awaited()
+        assert "retryable provider error" in caplog.text
+        assert "Treating as complete" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_open_tool_with_platform_limited_evidence_still_reaches_tool_stall(
+        self, tmp_path, monkeypatch
+    ):
+        client, clock = self._client(
+            tmp_path,
+            monkeypatch,
+            backend="",
+            evidence=(VERDICT_UNKNOWN, "platform_limited: backend subtree flat"),
+        )
+        client._tool_dispatched = True
+        client._kill_process = AsyncMock()
+
+        async def _silent_open_tool(*_args, **_kwargs):
+            clock.advance(100.0)
+            return None
+
+        client._read_message = _silent_open_tool  # type: ignore[assignment]
+        resolve_window = AsyncMock(return_value=1800.0)
+        started = clock.monotonic()
+        with patch("kiro_crew.acp.client_turn._STALE_TURN_TIMEOUT", 90.0):
+            with patch("kiro_crew.acp.client_turn._TOOL_STALL_TIMEOUT", 50.0):
+                with patch(
+                    "kiro_crew.acp.client_turn._model_silent_probe_secs_async", resolve_window
+                ):
+                    with pytest.raises(AcpProcessDied, match="tool stalled"):
+                        async for _action, _msg in client._prompt_loop(req_id=5, timeout=3600.0):
+                            pass
+
+        assert clock.monotonic() - started == pytest.approx(100.0)
+        client._kill_process.assert_awaited_once()
+        resolve_window.assert_not_awaited()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("backend", ["kiro", "claude"])
     async def test_non_antigravity_backend_gets_same_evidence_window(
         self, tmp_path, caplog, monkeypatch, backend
