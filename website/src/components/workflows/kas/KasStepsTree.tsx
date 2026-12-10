@@ -436,7 +436,7 @@ function TreeRow({
               message={secondary.text}
               variant="inline"
               impact="minor"
-              className="max-w-full [&>strong]:shrink-0 [&>strong]:whitespace-nowrap"
+              className="max-w-full [&>strong]:shrink-0"
               messageClassName="truncate"
               messageTooltip={secondary.text}
             />

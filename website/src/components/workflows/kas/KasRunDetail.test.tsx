@@ -845,9 +845,9 @@ describe("KasStepsTree: a step's failure reason", () => {
     const row = kasRow({ nodes: mapKasNodes(kasRow().nodes, n => (n.id === 'review' ? { ...n, status: 'failed', reason: 'Tests still failing' } : n)) })
     // When: its steps tree draws
     renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
-    // Then: the notice keeps its title whole (no wrap, no shrink) and only the reason is cut
+    // Then: the title never shrinks, so it keeps the width of its one line, and only the reason is cut
     const notice = within(screen.getByTestId('kas-step-reason')).getByRole('status')
-    expect(notice).toHaveClass('[&>strong]:whitespace-nowrap', '[&>strong]:shrink-0')
+    expect(notice).toHaveClass('[&>strong]:shrink-0')
     expect(within(notice).getByText('Tests still failing')).toHaveClass('truncate')
   })
 
