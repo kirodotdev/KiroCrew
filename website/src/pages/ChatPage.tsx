@@ -574,6 +574,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     filteredSlots,
     filteredSlotsRef,
     history,
+    createdChatOpensTab: chatConfig.sidebarClickOpensTab,
     inputNonBlank,
     isMobile,
     locationKey: location.key,

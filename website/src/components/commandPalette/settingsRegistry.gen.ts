@@ -1812,7 +1812,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.open-sidebar-sessions-in-a-session-tab",
     "label": "Open Sidebar Sessions in a Session Tab",
     "labelKey": "pages.settings.chatPanel.sidebar_click_opens_tab",
-    "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+    "hint": "A click on a sidebar session, or a new chat, opens it in its own session tab instead of replacing the active tab's session.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,

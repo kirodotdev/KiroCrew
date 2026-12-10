@@ -102,7 +102,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 import ChatPage from '../pages/ChatPage'
 // `switchSlot.pending` moves `activeSlot` synchronously; `setActiveSlot` is that
 // one move, without the fetch bookkeeping this file's hand-built state lacks.
-import { setActiveSlot } from '../store/chatSlice'
+import { captureForkOrigin, createSlot, setActiveSlot } from '../store/chatSlice'
 
 const SLOTS = [
   { key: 'chat-1', title: 'First', messages: 1, running: false, mode: '', created: '', last_ts: '' },
@@ -353,5 +353,43 @@ describe('ChatPage – "Open Sidebar Sessions in a Session Tab"', () => {
     const menu = await screen.findByRole('menu')
     fireEvent.click(menu.querySelector('[data-slot-key="chat-3"]')!)
     expect(tabOrder()).toEqual(['chat-1', 'chat-3'])
+  })
+
+  // ⌘N, + New and the palette all settle through this one action, so the
+  // tests drive it directly.
+  function newChat(store: ReturnType<typeof createTestStore>, key: string, requestId: string, activate = true) {
+    act(() => {
+      const arg = activate ? undefined : { activate: false }
+      store.dispatch(createSlot.pending(requestId, arg as never))
+      const o = captureForkOrigin(store.getState() as never)
+      store.dispatch(createSlot.fulfilled({ key, title: 'New', messages: 0, running: false } as never, requestId, arg as never, {
+        originActiveSlot: o.activeSlot, originActiveSlotMoves: o.moves, originActiveSlotAutoMoves: o.autoMoves, originActiveSlotRequestMoves: o.requestMoves, originRequestSeq: o.seq, activate,
+      } as never))
+    })
+  }
+
+  it('on, a new chat opens in its own tab beside the active one', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    newChat(store, 'chat-new', 'create-1')
+    expect(store.getState().chat.activeSlot).toBe('chat-new')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-new', 'chat-2'])
+  })
+
+  it('off (the default), a new chat still replaces the active tab\'s session', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    newChat(store, 'chat-new', 'create-1')
+    expect(tabOrder()).toEqual(['chat-new', 'chat-2'])
+  })
+
+  it('on, a background create opens no tab and leaves the user where they are', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    newChat(store, 'chat-new', 'create-1', false)
+    expect(store.getState().chat.activeSlot).toBe('chat-1')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-2'])
   })
 })

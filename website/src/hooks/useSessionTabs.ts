@@ -87,6 +87,14 @@ export function useSessionTabs(
   liveSlots: readonly { key: string }[],
   /** Whether this surface owns the working set. False on every embedded host. */
   enabled: boolean,
+  /** The store's last create that took the view (`chat.lastCreatedActivation`). */
+  lastCreated: { slot: string; requestId: string } | null = null,
+  /**
+   * "Open Sidebar Sessions in a Session Tab": that create's session opens in
+   * its own tab instead of taking over the active one. Off, a create replaces
+   * like any other activation.
+   */
+  createdOpensTab = false,
 ): SessionTabsApi {
   const [tabs, setTabs] = useState<string[]>(() => (enabled ? loadSessionTabs(mode, activeSlot) : []))
   const [pinned, setPinned] = useState<string[]>(() => (enabled ? loadPinnedSessionTabs(mode) : []))
@@ -103,6 +111,15 @@ export function useSessionTabs(
   // plain sidebar click replaces. Seeded from the mount value so the first
   // switch of a visit replaces rather than appends.
   const prevActiveRef = useRef<string | null>(activeSlot)
+  const lastCreatedRef = useRef(lastCreated)
+  lastCreatedRef.current = lastCreated
+  const createdOpensTabRef = useRef(createdOpensTab)
+  createdOpensTabRef.current = createdOpensTab
+  // A create is spent on the activation it caused, whether or not the setting
+  // was on then, so turning the setting on later never opens a tab for it.
+  // Seeded from the mount value: Redux outlives this page, so the last create
+  // of an earlier visit is not this visit's.
+  const handledCreateRef = useRef(lastCreated?.requestId ?? null)
 
   useEffect(() => { if (enabled) saveSessionTabs(mode, tabs, safeSetItem) }, [enabled, mode, tabs])
   useEffect(() => { if (enabled) savePinnedSessionTabs(mode, pinned, safeSetItem) }, [enabled, mode, pinned])
@@ -171,7 +188,8 @@ export function useSessionTabs(
   // Keep the invariant. An activation that is already a tab is just a
   // selection (the strip derives "active" from activeSlot, so there is nothing
   // to store); one that is not takes over the tab the user was looking at,
-  // unless that tab is pinned, when it opens in a new tab beside it instead.
+  // unless that tab is pinned, or `lastCreated` names this session's create and
+  // `createdOpensTab` is on, when it opens in a new tab beside it.
   // A memory-mode switch is the exception: its new session SUCCEEDS the old
   // one (slotSuccession), so it takes over the tab and its pin, provisionally.
   //
@@ -191,10 +209,14 @@ export function useSessionTabs(
       handoffRef.current = { from: prev, to: activeSlot }
       setPinned(p => p.map(k => (k === prev ? activeSlot : k)))
     }
+    const created = lastCreatedRef.current
+    const createdHere = !!created && created.slot === activeSlot && created.requestId !== handledCreateRef.current
+    if (createdHere) handledCreateRef.current = created.requestId
+    const ownTab = createdHere && createdOpensTabRef.current
     setTabs(latest => {
       if (latest.includes(activeSlot)) return latest
       if (latest.length === 0) return [activeSlot]
-      if (prevPinned && !succeeds) return pinnedFirst(openSessionTab(latest, activeSlot, prev), pinnedRef.current)
+      if ((prevPinned && !succeeds) || ownTab) return pinnedFirst(openSessionTab(latest, activeSlot, prev), pinnedRef.current)
       return replaceSessionTab(latest, prev, activeSlot)
     })
   }, [enabled, activeSlot, giveBack])

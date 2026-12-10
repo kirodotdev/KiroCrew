@@ -1201,7 +1201,7 @@
       "label": "Open Sidebar Sessions in a Session Tab",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=chat.open-sidebar-sessions-in-a-session-tab",
-      "hint": "A click opens the session in its own session tab instead of replacing the active tab's session.",
+      "hint": "A click on a sidebar session, or a new chat, opens it in its own session tab instead of replacing the active tab's session.",
       "guidable": true
     },
     {

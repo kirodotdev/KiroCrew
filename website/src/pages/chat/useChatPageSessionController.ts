@@ -77,6 +77,8 @@ interface UseChatPageSessionControllerArgs {
   filteredSlots: ChatSlot[]
   filteredSlotsRef: MutableRefObject<ChatSlot[]>
   history: SessionInfo[]
+  /** "Open Sidebar Sessions in a Session Tab": a new chat opens its own tab too. */
+  createdChatOpensTab: boolean
   /** Whether the composer holds any non-whitespace text. A boolean, not the
    *  text: the page must not re-render per keystroke to feed this hook. */
   inputNonBlank: boolean
@@ -122,6 +124,7 @@ export function useChatPageSessionController({
   filteredSlots,
   filteredSlotsRef,
   history,
+  createdChatOpensTab,
   inputNonBlank,
   isMobile,
   locationKey,
@@ -204,7 +207,8 @@ export function useChatPageSessionController({
   // gateway can drop between renders.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs)
+  const lastCreatedActivation = useAppSelector(s => s.chat.lastCreatedActivation)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline
