@@ -292,7 +292,10 @@ Resources:
       SecurityGroupEgress:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
-          Description: Allow all outbound
+          Description: Allow all outbound (IPv4)
+        - IpProtocol: "-1"
+          CidrIpv6: "::/0"
+          Description: Allow all outbound (IPv6)
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }
         - { Key: "kirocrew:instance", Value: !Ref StackTag }
