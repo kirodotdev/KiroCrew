@@ -967,6 +967,10 @@ def _disabled_before_upgrade(name: str, meta_path: Path) -> bool:
 
 
 def _import_app_tree_grants_locked() -> None:
+    # Deferred, as ``approved_manifest_permissions`` defers it: the MCP servers' listing
+    # path imports this module.
+    from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED  # noqa: PLC0415
+
     root = apps_dir()
     entries = sorted(root.iterdir()) if root.is_dir() else []
     for entry in entries:
@@ -1014,8 +1018,11 @@ def _import_app_tree_grants_locked() -> None:
                 continue
             grants = nothing
         # The owner approves these families only on the app's page, so a file in the
-        # app's tree never carries one over.
-        grants = {**grants, **{family: [] for family in _OWNER_APPROVED_FAMILIES}}
+        # app's tree never carries one over. Nor an unattended grant, for any app: no
+        # build wrote this family to an app tree, so a file there that names it is not
+        # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
+        never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
+        grants = {**grants, **{family: [] for family in never_carried}}
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 

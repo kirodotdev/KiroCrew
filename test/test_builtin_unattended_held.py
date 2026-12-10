@@ -12,6 +12,8 @@ copy with ``unattended`` declared:
   and a restart keeps it;
 - a copy that stops declaring it drops the approval, and one that declares it again waits
   for the owner;
+- an entry planted in the app's own tree before the one-time import approves nothing,
+  and the import leaves an approval the protected store already holds;
 - E9 passes a tree that declares it where the copy does, and the adoption swap's set
   carries it held, from the record or from a deleted copy's baseline;
 - a call that passes no stored set, or an unreadable one, approves none of it;
@@ -28,8 +30,9 @@ from typing import Any
 
 import pytest
 
+from kiro_crew import member_records
 from kiro_crew.apps import builtin_adoption_checks as checks
-from kiro_crew.apps import flag_grant, manager, unattended_grant
+from kiro_crew.apps import flag_grant, manager, protected_app_state, unattended_grant
 from kiro_crew.apps.builtin_adoption_baseline import deleted_copy_baseline, freeze_grant_inputs
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
@@ -125,6 +128,47 @@ def test_the_owners_approval_survives_a_restart_until_the_copy_drops_the_flag(st
     start(data)
     assert manager._read_approved_grants(NAME)[FAMILY] == []
     assert UNATTENDED.refusal(NAME) == flag_grant.NOT_APPROVED
+
+
+def _unimported(planted: dict[str, list[str]], *, keep_set: bool = False) -> None:
+    """The one-time import not yet run: no marker, and *planted* in the app's own tree
+    (``manager_records._import_app_tree_grants``). The protected set is removed, as on a
+    host whose builds stored none, unless *keep_set*."""
+    if not keep_set:
+        protected_app_state.grants_path(NAME).unlink()
+    records = member_records.records_dir(protected_app_state.APP_GRANTS_KIND)
+    (records / protected_app_state.GRANTS_IMPORT_MARKER).unlink()
+    legacy = manager.app_dir(NAME) / manager.APPROVED_GRANTS_FILENAME
+    legacy.write_text(json.dumps(planted), encoding="utf-8")
+
+
+def test_a_file_planted_in_the_apps_tree_before_the_import_approves_nothing(start):
+    """No build wrote the family to an app's tree, so the import carries none from there,
+    and the start has no approval to carry."""
+    data = _copy(declare=True)
+    start(data)
+    assert manager.enable_app(NAME).ok
+    _unimported({**_ships(data), FAMILY: [ENTRY]})
+
+    start(data)
+    assert protected_app_state.grants_imported()
+    assert manager._read_approved_grants(NAME) == {**_ships(data), FAMILY: []}
+    assert UNATTENDED.refusal(NAME) == flag_grant.NOT_APPROVED
+    assert _row() == {"unattendedGrant": {"approved": False, "staged": True}}
+
+
+def test_the_import_leaves_an_owner_approval_the_store_holds(start):
+    """The import skips an app whose protected set exists, so a file in its tree cannot
+    take the owner's approval back."""
+    data = _copy(declare=True)
+    start(data)
+    assert manager.enable_app(NAME, grants_consent=CONSENT).ok
+    _unimported({**_ships(data), FAMILY: []}, keep_set=True)
+
+    start(data)
+    assert protected_app_state.grants_imported()
+    assert manager._read_approved_grants(NAME)[FAMILY] == [ENTRY]
+    assert UNATTENDED.refusal(NAME) == ""
 
 
 def test_adoption_passes_e9_and_the_swap_carries_it_held(start):
