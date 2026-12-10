@@ -1564,7 +1564,11 @@ Five properties are load-bearing:
   even on an install with no Slack client, where the body may already be
   Markdown — accepted, because the converter passes Markdown constructs
   through and only single-delimiter emphasis (`*x*`, mrkdwn bold) changes
-  weight. Every delivery leg still sends the caller's own bytes.
+  weight. Every delivery leg still sends the caller's own bytes. The bell draws
+  no widget, so a parsed `[OPTIONS:]` trailer's choices are numbered into its
+  copy through `format_overflow`, as on the channel legs, after the body and
+  ahead of a cron's session-closed sentence: on a bare send the note is the
+  question's only copy (`test_proactive_send_bell_keeps_option_choices.py`).
 - **A named channel is not a Slack fallback.** `channel_type` suppresses the
   Slack leg outright, including the cron-to-owner-DM default. A failed channel
   delivery falling through to Slack would post the message to an audience the
