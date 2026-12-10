@@ -159,6 +159,7 @@ from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _send_owed_agent_cancel,
     is_agent_started_row,
 )
+from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies  # noqa: F401
 from kiro_crew.dashboard.chat_turn.app_agent_binding import (
     _on_app_agent_not_loaded,
     _recover_app_agent_binding,
@@ -172,7 +173,13 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
-from kiro_crew.dashboard.chat_turn.eager_spawn import (
+from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
+    _keep_claimed_session,
+    _resolve_slot_bindings,
+    _runs_on_a_session_environment,
+    _slot_binding,
+    _slot_claim,
+    _slot_session_start,
     prewarms_beyond,
     schedule_eager_spawn,
     stop_eager_spawns,
@@ -188,6 +195,13 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
+from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
+    _kas_step_identity_reader,
+    _kas_step_mode_reader,
+    _kas_turn_channel_reader,
+)
+from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
+from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,
     _on_mcp_server_init_failure,
@@ -276,6 +290,8 @@ from kiro_crew.dashboard.chat_turn.session_events import (
     _on_todo_update,
     _restore_refused_text,
 )
+from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset  # noqa: F401
+from kiro_crew.dashboard.chat_turn.session_reset import _owed_teardown_stops_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.session_reset import (
     _arm_pending_reset_retry,
     _turn_release_session,
@@ -327,6 +343,7 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_admission import (
     _channels_judging_turn,
     _refuse_channel_turn,
@@ -475,6 +492,7 @@ from kiro_crew.hooks import (  # noqa: F401
     validate_file_path,
 )
 from kiro_crew.image_artifacts import register_images_off_loop
+from kiro_crew.kas_workflows.engine import kas_workflows_enabled  # noqa: F401
 from kiro_crew.llm_helpers import (  # noqa: F401
     TRANSIENT_RETRIES,
     PromptBusyExhaustedError,
@@ -1246,6 +1264,7 @@ async def _run_chat(
         full_message = turn.full_message
         if (
             not is_slash
+            and not turn._kas_observe
             and _message_is_typed
             and not turn._text_injected
             and turn._directive_user_origin
@@ -1277,6 +1296,9 @@ async def _run_chat(
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
             event_stream = turn._agent_turn_stream = client.stream_unsolicited()
+        elif turn._kas_observe:
+            # Reads the turn KAS started on this session itself; sends nothing.
+            event_stream = client.stream_observe()
         elif is_slash:
             if turn.first_word == "/compact":
                 _begin_compact_command(turn)

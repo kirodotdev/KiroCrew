@@ -285,6 +285,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Settings > Developer > Feature Previews > Session control. Read on every
     # session-control call, so no restart.
     "agent.session_control": {"type": "bool"},
+    # KAS's own workflows, the single gateway opt-in (kiro_crew.kas_workflows).
+    "agent.kas_workflows": {"type": "bool"},
     "agent.completion_keep": {"type": "enum", "values": ["head", "tail", "both"]},
     "agent.completion_keep_chars": {
         "type": "int",

@@ -646,6 +646,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value passes through the credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Workflows API responses",
+        "dashboard/handlers/kas_workflows.py",
+        "Run rows, recipe details, step transcripts and error text the Kiro Workflows "
+        "routes serve to the dashboard. Each JSON body and error passes through the "
+        "credential + exfiltration-URL chain (_redact_obj) on its way out.",
+    ),
+    (
+        "Kiro Workflows rewind refusal",
+        "kas_workflows/chat.py",
+        "The run names a refused rewind, edit-resend or regenerate answers in its 409 "
+        "body. They are read from the router's rows, which Kiro Agent and the recipe "
+        "author supply, and pass through redact_via_context where the refusal is built.",
+    ),
+    (
         "Kiro Workflows run messages",
         "kas_workflows/router.py",
         "Run and step names, step notes, held approval titles, commands and plan text, "

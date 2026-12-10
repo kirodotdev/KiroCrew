@@ -160,15 +160,18 @@ def _screen_event(event: Any, params: Mapping[str, Any] | None) -> Any | None:
 def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> str | None:
     """Why a step's tool call is refused on its inputs, or None when nothing refuses it.
 
-    The chat turn's own screen (:func:`~kiro_crew.llm_helpers_parts.tool_approval.
+    The chat turn's tool-name check (``dashboard.chat_utils._validate_tool_name``),
+    then its own screen (:func:`~kiro_crew.llm_helpers_parts.tool_approval.
     tool_input_screen`: the title tier, then the tool-input tier with its path,
     shell and deny-rule checks and its size ceiling) over *event*, the step's
     identity event (:mod:`kiro_crew.kas_workflows.step_identity`), with the
-    request's own inputs added (:func:`_screen_event`).
+    request's own inputs added (:func:`_screen_event`). The router runs it at
+    admission and again before the mode sweep's or a person's allow.
 
     Fails closed: inputs that cannot be rendered, or a screen that raises, refuse.
     Blocking: call it off the loop.
     """
+    from kiro_crew.dashboard.chat_utils import _validate_tool_name
     from kiro_crew.hooks import effective_denied_regexes_from_config
     from kiro_crew.llm_helpers_parts.tool_approval import tool_input_screen
 
@@ -176,6 +179,17 @@ def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> st
     title = event.title if isinstance(event.title, str) else ""
     if not title:
         return "the tool call carried no title"  # as the chat turn refuses it
+    try:
+        # The chat turn's tool-name check, which its gate runs before a person is
+        # asked and every approving rung runs again: a title that cleans to nothing,
+        # or an unnamed non-shell call's title over the cap, is refused.
+        _validate_tool_name(
+            title,
+            is_shell=bool(getattr(event, "is_shell", False)),
+            canonical_name=str(getattr(event, "tool_name", "") or ""),
+        )
+    except ValueError as e:
+        return str(e)
     # The event as the chat turn screens it, then the request's own inputs too.
     hit = tool_input_screen(event, None, title, title, regexes)
     if hit is not None:
@@ -247,6 +261,15 @@ def _gate_refusal(
         )
 
 
+def _chat_hooks_agent(provider: Any, chat_agent: str) -> str:
+    """The agent whose spec hooks the chat's own turn fires: the one its Kiro Agent
+    session runs (``kas_projected_agent``, the agent's own id, never the id it was
+    registered under), else the chat's *chat_agent*."""
+    from kiro_crew.agent_sdk.spec_hooks import session_agent
+
+    return session_agent(provider, "") or chat_agent
+
+
 def _held(event: Any, session_key: str, chat_agent: str, step_agent: str) -> bool:
     """Whether a moved Bot's held rule covers *event* under the chat's agent, or under
     *step_agent* when a profile is bound to it (:func:`_has_own_profile`)."""
@@ -273,14 +296,18 @@ async def step_gate(
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
     The same checks, in the chat turn's order, on the identity event under the
-    owning chat's *session_key*: ``HookManager.on_tool_call`` (governance ceiling,
+    owning chat's *session_key*, the key its turns run on (``dashboard:<slot>``, or
+    a linked channel's own key): ``HookManager.on_tool_call`` (governance ceiling,
     the operator's ``auto_deny_tools`` and deny rules, every deny tier) through
     :func:`kiro_crew.permission_floor.refusal_for`, any ``TOOL_DENY`` refusing;
     then, with *fire_hooks*, the PreToolUse hooks a Kiro Agent turn of the step's
     *agent* in its ACP session *step_session* fires on the chat's session
     *provider* (:func:`kiro_crew.agent_sdk.turn_pre_tool_block.turn_pre_tool_block`),
-    a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``),
-    which hold the call for a person. The gate and the held rules judge the call
+    with the chat agent's own spec hooks in the same fire when the step runs
+    another agent (:func:`_chat_hooks_agent`), a block refusing; then a moved Bot's
+    held rules (``mate_held_rules.held_for``)
+    and the calls only a person may approve (``person_ask``), which hold the call
+    for a person. The gate and the held rules judge the call
     as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
     as the step's *agent* with no app when it is another agent with a profile bound
     to it: either refusal refuses, either hold holds.
@@ -301,16 +328,26 @@ async def step_gate(
         return StepGate(refusal=reason)
     if fire_hooks:
         blocked = await turn_pre_tool_block(
-            provider, agent, event, session_key=session_key, acp_session_id=step_session
+            provider,
+            agent,
+            event,
+            session_key=session_key,
+            acp_session_id=step_session,
+            also_agent_id=_chat_hooks_agent(provider, chat[0]),
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
     held = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
-    # An organization's ``ask`` on a KAS web call: only a person answers it, as on
-    # a chat turn (``web_ask_rule.needs_person``).
-    from kiro_crew.web_ask_rule import held_phrases
+    # A call only a person may approve (an organization's ``ask`` on a KAS web
+    # call, a first use of the AWS access tool), as on a chat turn
+    # (``person_ask.needs_person``). Asked on a copy: the AWS source rewrites the
+    # event's input into the text its own approval shows, and a held step's
+    # re-checks judge the call's input.
+    import copy
 
-    return StepGate(held=held or bool(held_phrases(event)))
+    from kiro_crew import person_ask
+
+    return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
 
 
 def deny_reason(command: str) -> str | None:

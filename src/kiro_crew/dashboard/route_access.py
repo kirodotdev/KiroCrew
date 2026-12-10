@@ -267,6 +267,88 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): RouteAccess(
         "workflows.step_transcript.read", UNSTABLE
     ),
+    # No check of its own (handlers/workflows.py): any caller the gateway auth
+    # middleware admits, the internal secret included. Reads config.json, writes nothing.
+    ("GET", "/api/workflows/engine"): RouteAccess("workflows.engine.read", UNSTABLE),
+    # Kiro Workflows on Kiro Agent (handlers/kas_workflows.py ``_refusal``). The owner gate,
+    # which a Shared Crew teammate passes too; 403 for an app token and an internal
+    # caller. 409 ``engine_not_kas`` unless Kiro Agent is the backend and
+    # ``agent.kas_workflows`` is on; with the switch off and a run still held, the state,
+    # run, runs, chat runs and step transcript reads and a run's cancel stay open.
+    #
+    # Each asks Kiro Agent for the project's recipes on a live process, starting the
+    # gateway's query process when none is up; the detail also reads the listed
+    # ``.workflow.json`` file. Neither writes anything.
+    ("GET", "/api/workflows/kas/recipes"): RouteAccess("workflows.kas.recipes.list", UNSTABLE),
+    ("GET", "/api/workflows/kas/recipes/detail"): RouteAccess(
+        "workflows.kas.recipe_detail.fetch", UNSTABLE
+    ),
+    # Writes a new recipe file under the project's or the user's workflows folder,
+    # never over an existing one.
+    ("POST", "/api/workflows/kas/recipes"): RouteAccess("workflows.kas.recipes.create", UNSTABLE),
+    # Removes one recipe file Kiro Agent lists for the project and does not mark read-only.
+    ("DELETE", "/api/workflows/kas/recipes"): RouteAccess("workflows.kas.recipes.delete", UNSTABLE),
+    # The router's memory only: starts no process, sends nothing, writes nothing.
+    ("GET", "/api/workflows/kas/state"): RouteAccess("workflows.kas.state.read", UNSTABLE),
+    ("GET", "/api/workflows/kas/runs/{workflow_id}"): RouteAccess(
+        "workflows.kas.run.read", UNSTABLE
+    ),
+    # Each asks Kiro Agent for runs (starting the query process when none is up) and
+    # updates the gateway's copy of them; the project list also drops a run deleted
+    # elsewhere together with its held requests, and the chat list inspects the runs it
+    # has no step tree for.
+    ("GET", "/api/workflows/kas/runs"): RouteAccess("workflows.kas.runs.list", UNSTABLE),
+    ("GET", "/api/workflows/kas/slots/{slot}/runs"): RouteAccess(
+        "workflows.kas.chat_runs.list", UNSTABLE
+    ),
+    # Starts the run at once on the parent chat's live Kiro Agent session.
+    ("POST", "/api/workflows/kas/runs"): RouteAccess("workflows.kas.runs.start", UNSTABLE),
+    # ``.resolve``: a step this gateway has not seen is inspected and its history
+    # replayed once with ``session/load``, which brings back the step's open permission
+    # requests for the router to hold or decide.
+    ("GET", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript"): RouteAccess(
+        "workflows.kas.step_transcript.resolve", UNSTABLE
+    ),
+    # Run and step controls, each sent to the Kiro Agent process that drives the run:
+    # pause, resume, cancel or delete a run; retry its failed steps or run it again;
+    # reply to a parked step, change its model, give an exhausted loop more passes, end
+    # a paused step as done or failed, or stop one running step.
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/{action}"): RouteAccess(
+        "workflows.kas.run.control", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/retry"): RouteAccess(
+        "workflows.kas.run.retry", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/restart"): RouteAccess(
+        "workflows.kas.run.restart", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/reply"): RouteAccess(
+        "workflows.kas.step.reply", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model"): RouteAccess(
+        "workflows.kas.step_model.change", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/grant"): RouteAccess(
+        "workflows.kas.step.grant", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/complete"): RouteAccess(
+        "workflows.kas.step.complete", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/cancel"): RouteAccess(
+        "workflows.kas.step.cancel", UNSTABLE
+    ),
+    # Answer a held approval (a step's permission request or a plan) with one of its
+    # options, or a step's question (or dismiss the question).
+    ("POST", "/api/workflows/kas/approvals/{key}"): RouteAccess(
+        "workflows.kas.approval.answer", UNSTABLE
+    ),
+    ("POST", "/api/workflows/kas/questions/{key}"): RouteAccess(
+        "workflows.kas.question.answer", UNSTABLE
+    ),
+    # Sends the chat its reconnect turn now and resets its automatic reconnect tries.
+    ("POST", "/api/workflows/kas/slots/{slot}/reconnect"): RouteAccess(
+        "workflows.kas.chat.reconnect", UNSTABLE
+    ),
     # Owner dashboard or internal caller (artifacts_parts/canvas_assets.py); a restricted
     # session is refused. Writes one picture into a store-owned canvas's assets folder.
     ("POST", "/api/artifacts/{slug}/assets"): RouteAccess(

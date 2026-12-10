@@ -300,6 +300,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_run_from_channel = False
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
         # A retry or continuation the runner queued carries user origin but is
@@ -520,6 +521,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # object must hold it before the cut is published on the slot. Nothing touches it
     # between here and the flag block.
     turn._produced_visible_output = False
+    # Set after the session claim when this turn reads a turn KAS started on its
+    # own (kiro_crew.kas_workflows.router.observe_from_turn); read after the stream.
+    turn._kas_observe = False
     # Continues the slot's counter rather than starting at 0: seqs are ordered
     # across turns so a client floor from an earlier turn sits below every
     # chunk of this one (see _ChatSlot._chunk_seq).
@@ -1166,6 +1170,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # flush into a finished turn's (already-flushed) locals.
     slot._steer_segment_cut = None
     slot._compact_command_turn = False
+    slot._kas_observing = False
     # Same lifecycle for the child-fidelity opt-in latched at turn start:
     # it is THIS consumer's promise to render the low-fidelity downgrade
     # card. Leaving it set would let a later, fidelity-UNAWARE consumer of

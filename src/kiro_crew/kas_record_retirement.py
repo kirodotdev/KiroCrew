@@ -27,8 +27,9 @@ Three paths call in here:
   message (eager spawn), so many sessions end without one. Every session-manager
   teardown verb ends its provider through :func:`shutdown_retiring_unused`, and
   ``close_all`` marks before its flush and retires after its shutdowns: when the
-  handle never sent a prompt or a KAS command and was not loaded with turns
-  (``AcpSessionHandle.holds_engine_state``), the session map is told not to resume
+  handle never sent a prompt or a KAS command, was not loaded with turns and had
+  no workflow run launched under it (``AcpSessionHandle.holds_engine_state``,
+  :func:`mark_holds_engine_state`), the session map is told not to resume
   the id (durably, first), and after a confirmed shutdown the record is deleted.
 
 Every delete goes through ``released_sessions``, whose sweep sends
@@ -201,6 +202,20 @@ def never_prompted_session(provider: Any) -> str:
         return ""
     sid = getattr(handle, "session_id", "")
     return sid if isinstance(sid, str) else ""
+
+
+def mark_holds_engine_state(provider: Any) -> None:
+    """Mark *provider*'s live session as holding engine state that no prompt sent.
+
+    For a workflow run a launch starts under the session, which is the run's parent:
+    its record must outlive a teardown of a chat where nobody typed. Call it before
+    the run's first request goes out, as a prompt sets the flag before its write.
+    The handle is reached as :func:`never_prompted_session` reads it; a provider
+    without one has no record this module deletes.
+    """
+    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    if handle is not None:
+        handle.holds_engine_state = True
 
 
 async def mark_never_prompted(session_map: Any, key: str, sid: str) -> None:

@@ -10358,6 +10358,7 @@
         "member_rebind_kept_agent": "{{bot}} 现已设为使用 {{agent}}，但此聊天仍在运行它开始时使用的智能体 {{recorded}}。要使用 {{agent}}，请与 {{bot}} 开始一个新聊天。",
         "member_harness_elsewhere": "{{bot}} 在自己的聊天中运行在 {{bot_harness}} 上，而此聊天仍运行在 {{chat_harness}} 上。要使用 {{bot_harness}}，请打开 {{bot}} 自己的聊天。",
         "agent_no_tools": "{{agent}} 没有列出任何工具，所以在此聊天中无法运行命令、处理文件或使用 MCP 服务器。",
+        "workflow_no_reply": "Kiro Agent 没有在此聊天中回复该工作流。",
         "agent_no_tools_open": "选择它的工具",
         "mcp_client_secret_needed_single": "{{names}}（你添加的 MCP 服务器）未连接。它的 OAuth 客户端需要客户端密钥，而 {{productName}} 没有可发送的密钥。请在 MCP 配置中该服务器的条目里把密钥添加为 oauth.clientSecret，然后开始一个新聊天。",
         "mcp_client_secret_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们的 OAuth 客户端需要客户端密钥，而 {{productName}} 没有可发送的密钥。请在 MCP 配置中各服务器的条目里把各自的密钥添加为 oauth.clientSecret，然后开始一个新聊天。",

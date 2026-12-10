@@ -6099,7 +6099,8 @@ things here and leaves every other git step to the worker's prompt
    from its wait through the worktree lookup to taking the project
    (`scope_worker_turn`); and each start that reads the slot's project ahead of
    a turn holds it while it reads it (`settle_worker_project`: the eager spawn
-   and resume prefetch, a thread reply, a side chat). Such a start keeps
+   and resume prefetch, a thread reply, a side chat, a Kiro Workflows launch).
+   Such a start keeps
    running after it reads, and a close cancels only the slot's own turn, so the
    cleanup, once it holds the key, first asks off the loop whether the worker
    has a folder of its own worktrees (`_worker_has_own_folder`): one that is

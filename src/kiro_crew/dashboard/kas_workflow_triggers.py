@@ -1,0 +1,379 @@
+"""What the dashboard does for Kiro Workflows without a request.
+
+- The router (:mod:`kiro_crew.kas_workflows.router`) moves its ``revision`` on
+  every change a surface would render. The dashboard pushes that number to
+  owner sockets over ``/api/ws`` as one coalesced ``kas_workflow_revision``
+  frame, and a client re-reads ``GET /api/workflows/kas/state`` when it
+  arrives. The frame carries only the integer: the routes stay the one place
+  run data is served from, redacted.
+- A chat's approval mode changing judges the step approvals held under its
+  previous mode again (:func:`recheck_step_approvals`), from the mode route and
+  the Trust, Trust-reads and YOLO presses on a chat's permission request; only a
+  mode set to Trust or YOLO, which approves the chat's own held calls, approves one.
+- A Kiro Agent process crashing sends the chats of runs left with no process
+  their reconnect turn (:func:`reconnect_after_process_exit`) once KAS's claim on
+  those runs has lapsed, through a :func:`kiro_crew.runtime_death.subscribe`
+  listener. Together with the boot pass
+  (``handlers/kas_workflows.start_kas_boot_recovery``) and each chat's own
+  ordinary turn (``schedule_reattach``), that is every way an interrupted run
+  reconnects; none of them repeats on a clock.
+- A chat whose run is working or waiting on a person is held off the idle clock
+  (:func:`idle_held_sessions`, installed as the session manager's idle hold), so
+  neither the idle sweep nor the pre-warm teardown stops the process the run
+  lives in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+from typing import Any, Callable, Collection
+
+from kiro_crew import runtime_death
+from kiro_crew.kas_workflows import chat as kas_chat
+
+logger = logging.getLogger(__name__)
+
+#: The ``/api/ws`` frame type (owner sockets only, ``ws_event_scope._OWNER_ONLY_EVENTS``).
+KAS_REVISION_FRAME = "kas_workflow_revision"
+
+#: The coalescing window: the first move after a quiet window is sent at once,
+#: later moves inside it are folded into one trailing frame with the latest value.
+REVISION_PUSH_WINDOW_SECS = 0.25
+
+#: How long after a crash the reconnect pass waits: KAS's claim window (a dead
+#: process's ``run.claim`` holds for one beat interval, ``BEAT_INTERVAL_MS`` 30 s
+#: in kiro-agent ``workflow/run-liveness.ts``, and a load inside it is refused as
+#: "just claimed by another process") plus the 15 s slack the boot pass adds to
+#: KAS's owner window.
+EXIT_RECONNECT_WAIT_SECS = 45.0
+
+Scheduler = Callable[[float, Callable[[], None]], Any]
+
+
+def revision_publisher(
+    state: Any,
+    *,
+    window_secs: float = REVISION_PUSH_WINDOW_SECS,
+    schedule: Scheduler | None = None,
+) -> Callable[[int], None]:
+    """The router's ``changed`` hook for *state*: push each revision, coalesced.
+
+    Leading plus trailing edge, the shape ``push_slots_update`` uses: a move
+    after a quiet window is broadcast at once and arms one window; moves inside
+    the window only record the latest value, and the window's end sends it once
+    and re-arms while moves keep coming. *schedule* is ``loop.call_later`` of the
+    running loop unless a caller supplies one; with no running loop and no
+    window armed, the frame is sent inline, uncoalesced. Returns at once, as the
+    hook must: it runs inside the router's own state changes.
+
+    A send also pushes the chat list when the chats that need a person changed
+    since its last push, the one thing the list reads from the router
+    (``slot_projection.kas_slots_needing_person``); a run's progress pushes none.
+    """
+    latest = 0
+    armed = False
+    owed = False
+    pushed: frozenset[str] = frozenset()
+
+    def send() -> None:
+        nonlocal pushed
+        try:
+            state.broadcast_ws_owners(KAS_REVISION_FRAME, {"revision": latest})
+        except Exception:  # noqa: BLE001 -- a lost frame costs a redraw, never the run
+            logger.debug("kas_workflow_revision push failed", exc_info=True)
+        try:
+            from kiro_crew.dashboard.slot_projection import kas_slots_needing_person
+
+            needing = kas_slots_needing_person()
+            if needing != pushed:
+                state.push_slots_update()
+                pushed = needing
+        except Exception:  # noqa: BLE001 -- a lost push costs a late row, never the run
+            logger.warning("slots push after a workflow change failed", exc_info=True)
+
+    def arm(scheduler: Scheduler) -> None:
+        nonlocal armed
+        armed = True
+
+        def flush() -> None:
+            nonlocal armed, owed
+            if not owed:
+                armed = False
+                return
+            owed = False
+            send()
+            arm(scheduler)
+
+        scheduler(window_secs, flush)
+
+    def publish(revision: int) -> None:
+        nonlocal latest, owed
+        latest = revision
+        if armed:
+            owed = True
+            return
+        scheduler = schedule
+        if scheduler is None:
+            try:
+                scheduler = asyncio.get_running_loop().call_later
+            except RuntimeError:
+                send()
+                return
+        send()
+        arm(scheduler)
+
+    return publish
+
+
+async def recheck_step_approvals(approving: Collection[str] = ()) -> int:
+    """Judge held step approvals again after a chat's mode changed; how many were answered.
+
+    Called after every change of a chat's approval mode. A held step a rule now
+    refuses is rejected. *approving* names the chats (slot keys) whose own held
+    calls the change approved, the mode set to Trust or YOLO: their held steps that
+    now read Trust are approved too (``KasWorkflowRouter.recheck_pending``). The
+    router skips every other held approval whose chat's mode did not change, so one
+    call covers every chat. Nothing is decided while ``agent.kas_workflows`` is
+    off: a held step then waits for a person. A gateway holding no approval reads
+    no config. Never raises, so a mode change never fails on it.
+    """
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    try:
+        if router is None or not router.approvals():
+            return 0
+        if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
+            return 0
+        return int(await router.recheck_pending(approving))
+    except Exception:  # noqa: BLE001 -- the mode change already took; a held step waits
+        logger.debug("KAS step approval recheck failed", exc_info=True)
+        return 0
+
+
+def idle_held_sessions(state: Any) -> frozenset[str]:
+    """The session keys of chats whose run is working or waiting on a person here.
+
+    The session manager's idle hold (``SessionManager.set_idle_hold``). A run
+    lives in its chat's Kiro Agent process, and only the chat's own turns move
+    the idle clock, so without the hold a step still working an idle timeout
+    after the chat's last turn dies with the process. The pre-warm teardown
+    (``remove_if_unclaimed``) reads it too: the launch route starts a run on a
+    chat's session without claiming it. A run counts while a live
+    process of this gateway drives it and it is running, or paused on an ask
+    that waits for a person (``attention``). A run paused for any other reason,
+    a finished one, one with no live process and one whose chat is gone hold
+    nothing, so such a chat expires on the usual clock. Never raises: rows that
+    cannot be read hold nothing for that sweep.
+    """
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.kas_workflows import router as router_mod
+    from kiro_crew.kas_workflows import wire
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if router is None:
+        return frozenset()
+    try:
+        rows = router.rows()
+    except Exception:  # noqa: BLE001 -- the sweep then runs as it would with no runs
+        logger.warning("KAS run rows unreadable; no chat held off the idle clock", exc_info=True)
+        return frozenset()
+    held: set[str] = set()
+    for row in rows:
+        status = row.get("status")
+        waiting = status == wire.STATUS_PAUSED and bool(row.get("attention"))
+        if not row.get("driven") or (status != wire.STATUS_RUNNING and not waiting):
+            continue
+        slot_key = row.get("slotKey")
+        slot = state.get_slot(slot_key) if isinstance(slot_key, str) else None
+        if slot is not None:
+            held.add(effective_session_key(slot))
+    return frozenset(held)
+
+
+def _gateway_stopping(state: Any) -> bool:
+    sessions = getattr(state, "sessions", None)
+    return (
+        getattr(state, "workflow_startup_stopping", False) is True
+        or getattr(sessions, "admission_closed", False) is True
+    )
+
+
+async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> list[str]:
+    """Send each of *chats* whose run lost its Kiro Agent process a reconnect turn; the keys sent.
+
+    Run ``EXIT_RECONNECT_WAIT_SECS`` after a process crashed (the
+    ``runtime_death`` listener), for the chats whose runs that process drove.
+    Nothing is sent while the gateway is stopping, with no router, or while
+    ``agent.kas_workflows`` is off: an interrupted run then stays parked, as the
+    routes refuse to resume it. The router's own bounds pick among *chats*
+    (``due_reconnects``: one try per chat every ``RECONNECT_INTERVAL_SECS``, at
+    most ``RECONNECT_MAX_TRIES``).
+
+    A chat whose turn is running is waited for, up to ``BOOT_RECOVERY_TURN_SECS``:
+    that turn most likely ran on the process that died, and turn admission
+    reattaches runs only on an ordinary turn, which the failed one is not. A chat
+    still busy after the wait is left to its own next ordinary turn, and so is a
+    chat Pause all holds, whose next turn comes after Resume all.
+    """
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if _gateway_stopping(state) or router is None:
+        return []
+    if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
+        return []
+    from kiro_crew.dashboard.handlers.kas_workflows import _busy_or_paused, _send_reconnect
+    from kiro_crew.dashboard.state import load_window_off_loop
+
+    async def one(slot_key: str) -> bool:
+        slot = state.get_slot(slot_key)
+        if slot is None:
+            return False
+        task = getattr(slot, "task", None)
+        if getattr(slot, "running", False) and isinstance(task, asyncio.Future):
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task), timeout=router_mod.BOOT_RECOVERY_TURN_SECS
+                )
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise  # this pass was cancelled, not the chat's turn
+            except Exception:  # noqa: BLE001 -- a timeout or a failed turn reports itself
+                logger.debug("chat %s turn did not settle before its reconnect", slot_key)
+            slot = state.get_slot(slot_key)
+        if slot is not None:
+            await load_window_off_loop(slot)  # before the checks below (_send_reconnect)
+            slot = state.get_slot(slot_key)
+        if slot is None or _busy_or_paused(slot) or _gateway_stopping(state):
+            return False
+        return await _send_reconnect(state, router, slot_key)
+
+    due = router.due_reconnects(only=chats)
+    sent = await asyncio.gather(*(one(slot_key) for slot_key in due))
+    return [slot_key for slot_key, ok in zip(due, sent) if ok]
+
+
+def _death_listener(
+    state: Any, *, schedule: Scheduler | None = None
+) -> tuple[Callable[[object, runtime_death.RuntimeDeath], None], Callable[[], None]]:
+    """The crash listener that schedules :func:`reconnect_after_process_exit`, and its cancel.
+
+    Only a crash counts (``RuntimeDeath.expected`` False). A teardown the gateway
+    chose itself (an idle expiry, a reset, a recycle) is left to the chat's next
+    ordinary turn, which reattaches what it stopped; a reconnect after each one
+    would give a chat holding a paused run a new turn and a new process at every
+    idle expiry.
+
+    The pass reconnects only the chats whose runs the crashed process drove
+    (``slots_driven_by``, read at the death): a process started for another
+    chat's reconnect in the same project claims those runs in KAS's stale-run
+    sweep, and KAS then refuses their own chat's reconnect. The pass starts
+    ``EXIT_RECONNECT_WAIT_SECS`` after the crash, once KAS accepts a load of the
+    dead process's runs; a crash inside that wait moves the start to the same
+    delay after it, so one pass serves every chat the crashes left without a
+    process. *schedule* is ``loop.call_later`` of the running loop unless a
+    caller supplies one, and must return a handle with ``cancel()``. The cancel
+    drops a pass that has not started.
+    """
+    armed: list[Any] = []
+    chats: set[str] = set()
+
+    def cancel() -> None:
+        while armed:
+            armed.pop().cancel()
+        chats.clear()
+
+    def start(loop: asyncio.AbstractEventLoop) -> None:
+        armed.clear()
+        due = frozenset(chats)
+        chats.clear()
+
+        async def _go() -> None:
+            try:
+                await reconnect_after_process_exit(state, due)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- the chats' next turns still reattach
+                logger.info("KAS workflow reconnect after a process crash failed", exc_info=True)
+
+        task = loop.create_task(_go(), name="kas-workflow-exit-reconnect")
+        tasks = getattr(state, "_background_tasks", None)
+        if isinstance(tasks, set):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+    def on_death(runtime: object, death: runtime_death.RuntimeDeath) -> None:
+        from kiro_crew.kas_workflows import router as router_mod
+
+        router = getattr(router_mod, "_ROUTER", None)
+        if death.expected or _gateway_stopping(state) or router is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        left = router.slots_driven_by(runtime)
+        if not left:
+            return
+        while armed:
+            armed.pop().cancel()
+        chats.update(left)
+        later = schedule if schedule is not None else loop.call_later
+        armed.append(later(EXIT_RECONNECT_WAIT_SECS, lambda: start(loop)))
+
+    return on_death, cancel
+
+
+#: What :func:`install_kas_workflow_triggers` undoes on the next install or uninstall.
+_UNSUBSCRIBE: list[Callable[[], None]] = []
+
+
+def install_kas_workflow_triggers(state: Any) -> None:
+    """Give the router *state*'s hooks, listen for Kiro Agent process crashes, hold busy chats.
+
+    The hooks are the bell notes, the marker rows and the revision push; a
+    process crash schedules :func:`reconnect_after_process_exit`; and
+    :func:`idle_held_sessions` becomes *state*'s session manager's idle hold.
+    Installing again replaces the earlier install.
+    """
+    from kiro_crew.kas_workflows.router import dashboard_hooks, install_dashboard_hooks
+
+    hooks = dataclasses.replace(dashboard_hooks(state), changed=revision_publisher(state))
+    install_dashboard_hooks(hooks)
+    _unsubscribe_all()
+    on_death, cancel_reconnect = _death_listener(state)
+    _UNSUBSCRIBE.append(runtime_death.subscribe(on_death))
+    _UNSUBSCRIBE.append(cancel_reconnect)
+    set_idle_hold = getattr(getattr(state, "sessions", None), "set_idle_hold", None)
+    if callable(set_idle_hold):
+        set_idle_hold(lambda: idle_held_sessions(state))
+        _UNSUBSCRIBE.append(lambda: set_idle_hold(None))
+
+
+def uninstall_kas_workflow_triggers() -> None:
+    """Remove what :func:`install_kas_workflow_triggers` installed; a no-op when none is."""
+    from kiro_crew.kas_workflows.router import install_dashboard_hooks
+
+    install_dashboard_hooks(None)
+    _unsubscribe_all()
+
+
+def _unsubscribe_all() -> None:
+    while _UNSUBSCRIBE:
+        _UNSUBSCRIBE.pop()()
+
+
+__all__ = [
+    "EXIT_RECONNECT_WAIT_SECS",
+    "KAS_REVISION_FRAME",
+    "REVISION_PUSH_WINDOW_SECS",
+    "idle_held_sessions",
+    "install_kas_workflow_triggers",
+    "recheck_step_approvals",
+    "reconnect_after_process_exit",
+    "revision_publisher",
+    "uninstall_kas_workflow_triggers",
+]
