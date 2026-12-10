@@ -133,14 +133,14 @@ def _fence_roles(lines: list[str]) -> list[str]:
     for line in lines:
         body = line.rstrip("\r\n")
         if opened:
-            close = _FENCE_CLOSE_RE.match(body)
+            close = _FENCE_CLOSE_RE.fullmatch(body)
             if close and len(close.group(1)) >= opened:
                 roles.append(_CLOSE)
                 opened = 0
             else:
                 roles.append(_INNER)
             continue
-        start = _FENCE_OPEN_RE.match(body)
+        start = _FENCE_OPEN_RE.fullmatch(body)
         if start:
             roles.append(_OPEN)
             opened = len(start.group(1))
@@ -331,7 +331,7 @@ def fence_excess_tables(text: str, limit: int = FEISHU_CARD_TABLE_LIMIT) -> str:
                 and lines[i].lstrip().startswith("|")
                 and i + 1 < len(lines)
                 and roles[i + 1] == _OUT
-                and bool(_TABLE_DELIM_RE.match(lines[i + 1]))
+                and bool(_TABLE_DELIM_RE.fullmatch(lines[i + 1]))
             )
             if not is_head:
                 i += 1
