@@ -13041,7 +13041,7 @@
         "folder_conductor": "文件夹调度者",
         "folder_conductor_desc": "把启动文件夹内其他聊天的那个聊天移到该文件夹顶部，并加上 conductor 标签。",
         "kas_workflows": "配置了 Kiro Agent Server 时使用 Kiro Workflows",
-        "kas_workflows_desc": "在 Kiro Agent 运行的所有位置启用 Kiro Workflows：工作流标签页、Task Runner、从对话启动工作流，以及在启动时恢复中断的运行。保存在此网关，而非按设备保存；每个对话在下次会话启动时生效。",
+        "kas_workflows_desc": "启用 Kiro Workflows：工作流标签页、Task Runner、从对话启动工作流，以及在启动时恢复中断的运行。保存在此网关，而非按设备保存；每个对话在下次会话启动时生效。",
         "kas_workflows_desc_summary": "在仪表板聊天中运行 Kiro Agent 自带的工作流。",
         "kas_workflows_off_backend": "在仪表板聊天中运行 Kiro Agent 自带的工作流。在智能体后端变为 Kiro Agent 之前不会生效。",
         "kas_workflows_failed": "无法保存此设置。",

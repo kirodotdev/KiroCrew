@@ -13727,7 +13727,7 @@
         "folder_conductor": "Conductor della cartella",
         "folder_conductor_desc": "Sposta la chat che ha avviato le altre chat di una cartella in cima alla cartella, con un tag conductor.",
         "kas_workflows": "Usa Kiro Workflows quando Kiro Agent Server è configurato",
-        "kas_workflows_desc": "Attiva Kiro Workflows ovunque venga eseguito Kiro Agent: la scheda Workflow, il Task Runner, i workflow avviati da una chat e il recupero delle esecuzioni interrotte all'avvio. Salvato su questo gateway, non per dispositivo; ogni chat lo applica all'avvio della sua prossima sessione.",
+        "kas_workflows_desc": "Attiva Kiro Workflows: la scheda Workflow, il Task Runner, i workflow avviati da una chat e il recupero delle esecuzioni interrotte all'avvio. Salvato su questo gateway, non per dispositivo; ogni chat lo applica all'avvio della sua prossima sessione.",
         "kas_workflows_desc_summary": "Esegue i workflow propri di Kiro Agent nelle chat della dashboard.",
         "kas_workflows_off_backend": "Esegue i workflow propri di Kiro Agent nelle chat della dashboard. Nessun effetto finché il backend degli agenti non è Kiro Agent.",
         "kas_workflows_failed": "Impossibile salvare questa impostazione.",

@@ -13041,7 +13041,7 @@
         "folder_conductor": "フォルダーのコンドクター",
         "folder_conductor_desc": "フォルダー内の他のチャットを開始したチャットを、conductor タグを付けてそのフォルダーの先頭に移動します。",
         "kas_workflows": "Kiro Agent Server が設定されているとき Kiro Workflows を使う",
-        "kas_workflows_desc": "Kiro Agent が動作する場所すべてで Kiro Workflows を有効にします。Workflows タブ、Task Runner、チャットから開始したワークフロー、起動時の中断した実行の復元が対象です。デバイスごとではなくこのゲートウェイに保存され、各チャットは次のセッション開始時に反映します。",
+        "kas_workflows_desc": "Kiro Workflows を有効にします。Workflows タブ、Task Runner、チャットから開始したワークフロー、起動時の中断した実行の復元が対象です。デバイスごとではなくこのゲートウェイに保存され、各チャットは次のセッション開始時に反映します。",
         "kas_workflows_desc_summary": "ダッシュボードのチャットで Kiro Agent 独自のワークフローを実行します。",
         "kas_workflows_off_backend": "ダッシュボードのチャットで Kiro Agent 独自のワークフローを実行します。エージェントのバックエンドが Kiro Agent になるまで効果はありません。",
         "kas_workflows_failed": "この設定を保存できませんでした。",
