@@ -609,7 +609,7 @@ async def _run_task(args: argparse.Namespace) -> None:
 
 
 def _service_cmd(args: argparse.Namespace) -> int:
-    """Dispatch ``kirocrew service {install,uninstall,status}``.
+    """Dispatch ``kirocrew service {install,uninstall,status,disable,enable}``.
 
     Wraps :mod:`kiro_crew.service.controller` so that platform detection
     and the underlying systemctl/launchctl calls live there. The CLI
@@ -648,7 +648,63 @@ def _service_cmd(args: argparse.Namespace) -> int:
             resources=f"rc={rc}",
         )
         return rc
-    print("Usage: kirocrew service {install|uninstall|status}", file=sys.stderr)
+    if action in ("disable", "enable"):
+        if action == "disable":
+            from kiro_crew import kept_grants
+
+            # The mark reaches a running gateway only when it uses this data home.
+            # That is proven live, by this user's gateway on the port this home
+            # records (``port_in_this_home``), never from the environment: sudo,
+            # another KIROCREW_HOME and a home set in the unit's overrides file all
+            # fail the proof. A missed mark would let its grants come back. Asked
+            # only while the gateway is up: a crash-looping unit has no listener
+            # to prove, and no live gateway for a missed mark to leave running.
+            if service_controller.is_service_up() and not kept_grants.port_in_this_home(
+                resolve_client_port(None)
+            ):
+                print(
+                    f"❌ Could not confirm the running service uses this data home "
+                    f"({config_dir()}), so a stop from here would leave its kept YOLO and "
+                    "chat trust on. Run kirocrew service disable as the account the "
+                    "service runs as, without sudo, with the KIROCREW_HOME it uses. "
+                    "Nothing was stopped.",
+                    file=sys.stderr,
+                )
+                sel().log_api_access(
+                    caller="cli",
+                    operation="service_disable",
+                    outcome="denied",
+                    source="cli",
+                    resources="rc=1 reason=home_unconfirmed",
+                )
+                return 1
+            earlier = (kept_grants.kept_dir() / kept_grants.USER_STOP_FILE).exists()
+            marked = kept_grants.mark_user_stop("service_disable")
+            begun: list[bool] = []
+            try:
+                rc, stop_ran = service_controller.disable_service(lambda: begun.append(True))
+            except BaseException:
+                # Ctrl+C before any stop was sent (the sudo prompt): the gateway
+                # runs on. Once a stop was sent it may still land, so keep it.
+                if marked and not earlier and not begun:
+                    kept_grants.withdraw_user_stop()
+                raise
+            # Keep a new mark only when a stop ended a running gateway, whatever
+            # the exit code; a refused disable or stop, or a unit that was
+            # already stopped, leaves the gateway as it was.
+            if marked and not earlier and not stop_ran:
+                kept_grants.withdraw_user_stop()
+        else:
+            rc = service_controller.enable_service()
+        sel().log_api_access(
+            caller="cli",
+            operation=f"service_{action}",
+            outcome="allowed" if rc == 0 else "error",
+            source="cli",
+            resources=f"rc={rc}",
+        )
+        return rc
+    print("Usage: kirocrew service {install|uninstall|status|disable|enable}", file=sys.stderr)
     return 2
 
 
