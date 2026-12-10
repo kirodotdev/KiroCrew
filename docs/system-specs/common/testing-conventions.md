@@ -4024,7 +4024,9 @@ pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 It pins the reading rather than `probe`, because `prewarm_allowance` reads it
 without going through `probe`, and it pins nothing below it: a test about the
 slice, cgroup or host readers must not opt in, and a test about the posture
-patches the reader in its own body, on top of the fixture.
+patches the reader in its own body, on top of the fixture. It also pins a large
+machine (`embeddings_settings.small_memory_host`), since the ample allowance is
+the machine's pre-warm ceiling.
 
 ### 2. Wall-clock races
 

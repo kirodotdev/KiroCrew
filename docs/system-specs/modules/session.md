@@ -7601,8 +7601,8 @@ host memory is critical `resource_status.admission_check` defers background work
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
 pre-warms as memory tightens, from a ceiling that follows the machine
 (`prewarm_ceiling`: 3, or 1 on a machine with 16 GiB or less by
-`embeddings_settings.small_memory_host`, read at each use). A pre-warm is admitted only when the allowance the host
-would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,
+`embeddings_settings.small_memory_host`, read at each use). A pre-warm is
+admitted only when the allowance the host would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,
 0.5 GB) is at least one, so the re-probe after registration does not end the session
 it just started. Between chat signals, `dashboard/prewarm_pressure.py` hands each
 resource-pressure sample (every 5 s while tight or critical) to

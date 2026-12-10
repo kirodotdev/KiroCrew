@@ -94,13 +94,22 @@ async def test_on_a_small_machine_the_prewarm_follows_the_open_chat(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_hold_at_one_on_a_small_machine_still_starts_one(monkeypatch):
-    _machine(monkeypatch, True)
-    monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: rs.prewarm_ceiling())
-    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: rs.prewarm_ceiling())
+async def test_a_large_machine_keeps_three(monkeypatch):
+    # The same admission on a large machine leaves the older pre-warm alone.
+    _machine(monkeypatch, False)
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 40.0)
+    monkeypatch.setattr(rs, "_load_config", _thresholds)
+    monkeypatch.setattr(chat_runner, "_prewarm_allowance", rs.prewarm_allowance)
+    monkeypatch.setattr(
+        chat_runner,
+        "_prewarm_start_allowance",
+        lambda: rs.prewarm_allowance(start_cost_gb=rs.PREWARM_START_COST_GB),
+    )
+    chat_runner._armed_prefetches["dashboard:old"] = None
     slot = _ChatSlot("t1")
     state = _mock_state(slot)
     state.prewarm_hold = PrewarmHold(lambda: 0.0)
-    state.prewarm_hold.note_trim(1)
     await _spawn(state, slot)
+    state.sessions.remove_if_unclaimed.assert_not_awaited()
     state.sessions.get_or_create.assert_awaited_once()
+    assert len(chat_runner._armed_prefetches) == 2

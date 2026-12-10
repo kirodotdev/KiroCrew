@@ -249,8 +249,9 @@ _RESUME_PREFETCH_TTL_SECS = 600.0
 # process (RSS, plus the session's own MCP servers; the native session lock
 # too when resumed) until the TTL or idle sweep fires. The cap is HOST-
 # DERIVED (``resource_status.prewarm_allowance``): the machine's ceiling
-# (``resource_status.prewarm_ceiling``: the fixed number below, one on a machine
-# with 16 GiB or less) on an ample host, one session when memory is tight, none when it is
+# (``resource_status.prewarm_ceiling``: the number below, or one on a
+# machine with 16 GiB or less) on an ample host, one session when memory is
+# tight, none when it is
 # critical — so a host that cannot afford idle agent processes stops
 # pre-warming them instead of stacking one per slot and then evicting. The
 # allowance is applied at four points: as ADMISSION before the spawn, sized on
@@ -263,7 +264,7 @@ _RESUME_PREFETCH_TTL_SECS = 600.0
 # pre-warms beyond the posture's allowance between chat signals. A claimed
 # session is never touched by any of them — it just falls out of the
 # accounting.
-_RESUME_PREFETCH_MAX_LIVE = resource_status.PREWARM_MAX_LIVE
+_RESUME_PREFETCH_MAX_LIVE = resource_status.PREWARM_MAX_LIVE  # the large-machine ceiling
 
 
 # Registry value for a key whose spawn is admitted but not yet registered. It

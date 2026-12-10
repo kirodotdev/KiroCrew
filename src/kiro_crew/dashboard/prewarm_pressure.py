@@ -122,7 +122,7 @@ async def _trim(sessions: Any, allowance: int, hold: PrewarmHold) -> None:
     if ended:
         hold.note_trim(allowance)
         logger.info(
-            "Memory pressure: ended %d idle pre-warmed session(s) (allowance %d)",
+            "Pressure sample: ended %d idle pre-warmed session(s) (allowance %d)",
             ended,
             allowance,
         )

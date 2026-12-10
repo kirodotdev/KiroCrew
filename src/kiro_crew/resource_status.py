@@ -1598,15 +1598,15 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
 # servers, held live and unclaimed until a real turn arrives or the idle
 # sweep / prefetch TTL fires. The allowance is the per-host answer to "how
 # many of those may sit idle": none when the host is already in the critical
-# band, one in the tight band, and the historical fixed cap of three above
-# it. The bands ARE the advisory posture: the allowance is keyed by the
+# band, one in the tight band, and the machine's ceiling (:func:`prewarm_ceiling`)
+# above it. The bands ARE the advisory posture: the allowance is keyed by the
 # bucket ``_classify`` returns for the same reading and the same
 # ``_resolve_thresholds(cfg)`` result the ``[RESOURCES]`` line uses, so a
 # host tuned via ``agent.resource_pressure_gb`` / ``agent.resource_critical_gb``
 # gets a matching allowance, and the pre-warm population shrinks in step with
 # the posture rather than on a second, disagreeing scale. ``unknown`` (an
-# unreadable probe) keeps the fixed cap: a host the probe cannot measure is
-# never made worse by it.
+# unreadable probe) gets the ceiling: a host the probe cannot measure is never
+# made worse by it.
 #
 # SESSION = PROCESS is a premise here, not an accident of wording. It holds
 # today because every pre-warm spawns its own runtime. Where a session can join
@@ -1622,9 +1622,9 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
 # (``chat_turn.eager_spawn._admit_prefetch``'s caller), never the re-probe after a
 # pre-warm registered.
 #
-# The ceiling follows the machine (:func:`prewarm_ceiling`): a machine with
-# 16 GiB of memory or less (``embeddings_settings.small_memory_host``, the one
-# rule for a small machine) holds one idle pre-warm, a larger one three.
+# The ceiling follows the machine: one idle pre-warm on a machine with 16 GiB of
+# memory or less (``embeddings_settings.small_memory_host``, the one rule for a
+# small machine), three on a larger one.
 PREWARM_MAX_LIVE = 3
 PREWARM_MAX_LIVE_SMALL = 1
 _PREWARM_BY_POSTURE: dict[str, int] = {
@@ -1639,7 +1639,8 @@ def prewarm_ceiling() -> int:
     Read at each use, never frozen at import. A machine whose size cannot be read
     is not small, so it keeps :data:`PREWARM_MAX_LIVE`.
     """
-    # Imported here: embeddings_settings pulls in the config loader.
+    # Read off the module at each call, so a test pin on
+    # embeddings_settings.small_memory_host applies.
     from kiro_crew.embeddings_settings import small_memory_host
 
     return PREWARM_MAX_LIVE_SMALL if small_memory_host() else PREWARM_MAX_LIVE
@@ -1687,10 +1688,7 @@ def prewarm_allowance(
         return prewarm_allowance_for_posture(posture)
     except Exception:  # pragma: no cover - defensive; must never raise
         logger.debug("prewarm allowance probe failed — using the ceiling", exc_info=True)
-        try:
-            return prewarm_ceiling()
-        except Exception:  # pragma: no cover - the size read itself failed
-            return PREWARM_MAX_LIVE
+        return prewarm_ceiling()
 
 
 # Cached-verdict layer for callers that must never block: an admission decided
