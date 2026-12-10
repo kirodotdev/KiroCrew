@@ -2021,7 +2021,11 @@ result stays on the run record.
 Live progress reaches the browser as a `workflow_run_event` WS broadcast carrying
 the redacted event plus the run's `session_key`, and the frontend
 (`website/src/components/workflows/runModel.ts`) folds the stream into a phase tree and a
-budget snapshot. On a terminal state, `dashboard/workflow_inject.py` posts the
+budget snapshot. A run belongs to the chat tab its `session_key` names (`runBelongsToSlot`):
+the tab's own `dashboard:<key>`, or, for a tab whose turns run on a linked session (a cron
+tab on `cron:<id>`, a channel tab on `slack:<ts>`), the tab's `linked_session_key`, so that
+tab's progress bar, Activity panel run list and sidebar spinner show the runs its own agent
+started. On a terminal state, `dashboard/workflow_inject.py` posts the
 result into the originating chat slot and starts (or queues) an agent turn so the
 user gets a synthesized answer rather than a raw blob. That turn's prompt is the
 gateway's own words: it lands as an `inject` row (`injectKind: workflow`) on both the

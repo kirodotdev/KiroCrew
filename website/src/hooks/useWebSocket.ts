@@ -106,7 +106,7 @@ import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
    `chat_segment` and `chat_done` arms), and the silence watchdog, whose
    constants and thaw grace test/test_ws_status_cadence_contract.py reads
    from this file. Every export below keeps its original import path. */
-export { __resetRedactionHealForTests, __resetTurnEndCronRefreshForTests, healRedactionSwitchAfterReconnect, TURN_END_CRON_REFRESH_MS } from './websocket/serverState'
+export { __resetRedactionHealForTests, __resetTurnEndCronRefreshForTests, healRedactionSwitchAfterReconnect, invalidateRefreshQueries, TURN_END_CRON_REFRESH_MS } from './websocket/serverState'
 // The crewmate dashboard's cache prefix and its frame handler, reached through
 // this facade like every other owner binding. Both are named so a caller can
 // invalidate the same key the handler invalidates: a second spelling of that

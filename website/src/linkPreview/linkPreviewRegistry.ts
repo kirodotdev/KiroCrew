@@ -10,6 +10,7 @@
  */
 import { claimableUrlHost, claimsHost, grantedSet, readHostClaims } from '../appFrame/hosts'
 import { MAX_TEXT_PATTERNS, type RawTextPattern } from './textPatterns'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // The host rule lives in appFrame/hosts, shared by every point that names hosts.
 export { CC_SECOND_LEVELS, PUBLIC_SUFFIXES, isPublicSuffix, normalizeHost } from '../appFrame/hosts'
@@ -145,6 +146,7 @@ let served: readonly ResolvedLinkPreview[] = []
 export function setServedLinkPreviews(providers: readonly ResolvedLinkPreview[]): void {
   served = providers
 }
+registerModuleStateReset(() => setServedLinkPreviews([]))
 
 /** Whether an app's card answers a hover on `href` under a `data-link-preview-scope`. */
 export function servedLinkPreviewClaims(href: string): boolean {

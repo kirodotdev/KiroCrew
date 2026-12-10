@@ -1180,6 +1180,7 @@ def test_the_shared_runtime_entry_settles_the_record_from_what_it_hands_the_sess
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     rt = AcpRuntime(work_dir=str(tmp_path), acp_backend=ACP_BACKEND_CODEX)
 
@@ -1382,6 +1383,7 @@ def test_the_preview_going_off_mid_projection_drops_the_app_servers_it_records_a
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     acp_backend = ACP_BACKEND_CLAUDE if backend == "claude" else ACP_BACKEND_CODEX
     rt = AcpRuntime(work_dir=str(tmp_path), acp_backend=acp_backend)

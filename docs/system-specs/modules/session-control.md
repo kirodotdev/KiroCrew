@@ -2898,6 +2898,19 @@ skip the finished reply permanently. A read taken mid-reply therefore reports
 `streaming: true`, so an empty window while the target is composing is
 distinguishable from an empty window because nothing is happening.
 
+A Stop pressed mid-reply puts its stop card inside that tail: the card is a
+durable `system` row, but `_flush_segment` lands the finished reply before every
+stop card in the open segment (its chunk, tool-group and stop rows), so the card
+moves one place down when the segment flushes. The flush runs inside the turn,
+and a reply's text can reach it with no chunk row, so the cursor stops at the
+first stop card in that segment while the turn still runs or the segment holds a
+chunk. The card and the reply are served once the turn is over. Known limit: a
+card served after its turn ended still moves if a later turn starts with no user
+row (an agent-started turn) and streams straight after it; a `since` read that
+lands while that reply streams is refused with `cursor_unavailable`, and
+otherwise the card is served again and the reply skipped, as before. Pinned by
+`test_session_read_stop_card_cursor.py`.
+
 A stale cursor is refused, not clamped. A compacted or rewound transcript shrinks,
 so a `since` past the end answers 409 `cursor_unavailable` and the caller falls
 back to a tail read. Clamping it to the end would look friendlier and lose data:

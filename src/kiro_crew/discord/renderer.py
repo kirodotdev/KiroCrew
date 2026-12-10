@@ -1210,6 +1210,7 @@ class DiscordRenderer(Renderer):
         # And ``_buf`` is discarded ONLY when the seal actually LANDED: ``_seal_current``
         # swallows a failed send, so an unconditional clear would drop a segment the
         # reader never saw with no retry and no ``delivery_failed``.
+        tool_line_mid: str | None = None
         if (
             not from_on_done
             and self._stream_mid is not None
@@ -1220,9 +1221,22 @@ class DiscordRenderer(Renderer):
                 self._buf = []
                 self._delivery_text = None
                 self._open_new_message()
+            elif not self._segment_text().strip():
+                # Nothing sealed because the bubble shows only the tool line: the note
+                # replaces that line, and once that edit lands the answer opens below it.
+                tool_line_mid = self._stream_mid
         note = _as_subtext(f"💭 {body}")
         try:
-            posted = await self._client.send_message(self._channel_id, note)
+            posted: str | None = None
+            if tool_line_mid is not None and await self._client.edit_message(
+                self._channel_id, tool_line_mid, note, components=[]
+            ):
+                posted = tool_line_mid
+                self._open_new_message()
+                if self._stop_mid == tool_line_mid:
+                    self._stop_mid = None
+            if posted is None:
+                posted = await self._client.send_message(self._channel_id, note)
         except Exception:
             logger.debug("discord: thinking note send failed", exc_info=True)
             return
@@ -1239,7 +1253,7 @@ class DiscordRenderer(Renderer):
         # characters across two messages, is the leak this record guards.
         #
         # But when ``_stream_mid`` is STILL set -- the ``from_on_done`` path skips
-        # the seal, and a mid-turn seal that declined to fire leaves it too -- the
+        # the seal, and a declined seal or a failed tool-line edit leaves it too -- the
         # next thing shown is an EDIT of the bubble ABOVE the note, not a message
         # below it. Recording the note as that edit's predecessor would grade the
         # older bubble's own text against the note and, when the two join into a

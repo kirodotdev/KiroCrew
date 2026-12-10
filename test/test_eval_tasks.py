@@ -113,6 +113,70 @@ def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
     assert tasks.check_cases(_checkable(tasks.find_cases(SUITE, "all", []))) == []
 
 
+L2V2 = SUITE / "cases" / "long" / "L2v2-incident-multi"
+
+
+@pytest.fixture(scope="module")
+def l2v2_check():
+    spec = importlib.util.spec_from_file_location("l2v2_check", L2V2 / "hidden" / "check.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    previous_modules = set(sys.modules)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "path", sys.path.copy())
+        patch.setattr(sys, "dont_write_bytecode", True)
+        patch.delitem(sys.modules, "hidden", raising=False)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            for name in set(sys.modules) - previous_modules:
+                del sys.modules[name]
+    return module
+
+
+def _l2v2_parts(tmp_path: Path, answers: dict[str, str], check) -> dict[str, bool]:
+    """The hidden check's parts for L2v2's reference outputs with *answers* swapped in."""
+    out = tmp_path / "out"
+    shutil.copytree(L2V2 / "ref", out)
+    report = out / "report.md"
+    lines = report.read_text(encoding="utf-8").splitlines()
+    for label, value in answers.items():
+        lines = [f"{label}: {value}" if ln.startswith(f"{label}: ") else ln for ln in lines]
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    parts = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(out)
+        for name, test in vars(check).items():
+            if name.startswith("test_") and callable(test):
+                try:
+                    test()
+                except Exception:
+                    parts[name] = False
+                else:
+                    parts[name] = True
+    return parts
+
+
+def test_l2v2_reference_still_scores_every_part(tmp_path, l2v2_check):
+    parts = _l2v2_parts(tmp_path, {}, l2v2_check)
+    assert parts and all(parts.values()), [p for p, ok in parts.items() if not ok]
+
+
+def test_l2v2_q5_is_graded_against_the_submitted_q3_and_q4(tmp_path, l2v2_check):
+    # api-3's own clock, uncorrected: 46 min 13 s apart, where the true span is 45 min.
+    drifted = {"Q3": "2026-03-29T01:20:31Z", "Q4": "2026-03-29T02:06:44Z"}
+    parts = _l2v2_parts(tmp_path / "own", {**drifted, "Q5": "46"}, l2v2_check)
+    assert not parts["test_q3_the_api_first_5xx_on_true_time"]
+    assert not parts["test_q4_the_api_last_5xx_on_true_time"]
+    assert parts["test_q5_the_minutes_between"]
+    # The true span against that pair is the inconsistent answer.
+    parts = _l2v2_parts(tmp_path / "true", {**drifted, "Q5": "45"}, l2v2_check)
+    assert not parts["test_q5_the_minutes_between"]
+    # With no readable Q3 there is no span to check, so even the true 45 fails.
+    parts = _l2v2_parts(tmp_path / "unread", {"Q3": "around 01:19", "Q5": "45"}, l2v2_check)
+    assert not parts["test_q5_the_minutes_between"]
+
+
 def test_a_build_commit_starts_no_background_git_maintenance(tmp_path):
     # A detached `git maintenance run --auto` holds objects/maintenance.lock while the
     # build's local clone copies objects/, and removes it mid-copy.

@@ -693,7 +693,7 @@ def _check_acyclic(tasks: list[Task]) -> None:
                 stack.pop()
 
 
-_MAX_YAML_SIZE = 256 * 1024  # 256 KB
+_MAX_YAML_CHARS = 256 * 1024
 _MAX_AGENTS = 50
 
 
@@ -710,8 +710,8 @@ def decompose_yaml(yaml_content: str) -> list[Task]:
     most ordinary way for a hand-written spec to be wrong — take the runtime
     path instead.
     """
-    if len(yaml_content) > _MAX_YAML_SIZE:
-        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_SIZE})")
+    if len(yaml_content) > _MAX_YAML_CHARS:
+        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_CHARS})")
     try:
         import yaml as _yaml  # type: ignore[import-untyped]
     except ImportError as exc:

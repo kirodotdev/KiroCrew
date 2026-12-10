@@ -29,7 +29,11 @@ async def _trigger_through_gateway(tmp_path: Path, job_id: str) -> tuple[bool, s
     )
     app = web.Application()
     app["state"] = SimpleNamespace(
-        crons=SimpleNamespace(get_job_async=_no_job, get_history=lambda: history)
+        crons=SimpleNamespace(
+            get_job_async=_no_job,
+            get_history=lambda: history,
+            raise_if_store_unreadable=lambda: None,
+        )
     )
     app.router.add_post("/api/crons/{job_id}/run", api_cron_run)
     server = TestServer(app, host="127.0.0.1")
@@ -56,7 +60,11 @@ async def test_traversal_shaped_id_keeps_the_plain_not_found(tmp_path: Path) -> 
     app = web.Application()
     history = CronHistoryStore(base_dir=tmp_path)
     app["state"] = SimpleNamespace(
-        crons=SimpleNamespace(get_job_async=_no_job, get_history=lambda: history)
+        crons=SimpleNamespace(
+            get_job_async=_no_job,
+            get_history=lambda: history,
+            raise_if_store_unreadable=lambda: None,
+        )
     )
     request = make_mocked_request(
         "POST", "/api/crons/x/run", match_info={"job_id": "../escape"}, app=app

@@ -34,6 +34,7 @@ __all__ = [
     "MERMAID_INFO",
     "flatten_mermaid_body",
     "flatten_pipe_tables",
+    "open_table_start",
     "open_thinking_start",
     "strip_thinking_tags",
 ]
@@ -185,6 +186,33 @@ def flatten_pipe_tables(text: str) -> str:
         out.extend(flattened if flattened else lines[index:end])
         index = end
     return "\n".join(out)
+
+
+def open_table_start(text: str) -> int | None:
+    """Where a table that a later line would still rewrite begins in *text*, else ``None``.
+
+    :func:`flatten_pipe_tables` passes a header row, with or without its
+    separator, through as written until a data row with a cell in it follows,
+    and then replaces both with bullets. So a trailing header, or header and
+    separator, can still turn into something else; a table already flattened
+    only gains bullets. Read with the reduction's own tests, over the run of rows
+    that ends *text*, the way the reduction scans it.
+    """
+    lines = text.split("\n")
+    first = len(lines)
+    while first and _TABLE_ROW_RE.fullmatch(lines[first - 1]):
+        first -= 1
+    if first == len(lines):
+        return None
+    start = len(lines) - 1  # a last row with no separator after it may be a header
+    for index in range(first, len(lines) - 1):
+        if _is_separator(lines[index + 1]):
+            rows = [_row_cells(row) for row in lines[index + 2 :]]
+            if _flatten_rows(_row_cells(lines[index]), rows):
+                return None  # already bullets: later rows only add to them
+            start = index
+            break
+    return sum(len(line) + 1 for line in lines[:start])
 
 
 # ── mermaid diagrams ──

@@ -192,7 +192,9 @@ codex decodes them, UTF-8 with an optional BOM, and read through
 another process holds the file is retried within that function's bounded
 budget before the file counts as unreadable and the override is dropped
 (`_read_codex_mcp_disable_overrides`). A mounted server takes the place of a
-`config.toml` server with the same name (`DISABLE_MCP_CONFIG_FILTERING`).
+`config.toml` server with the same name (`DISABLE_MCP_CONFIG_FILTERING`); one the
+user's `config.toml` defines with the other transport is left out instead, unless
+it is a Kiro Crew server (`drop_config_transport_clashes`).
 codex-acp 2.7.x and older drop that override for a session that mounts servers,
 so there codex still starts the `config.toml` servers beside them
 (`acp/harness/codex.py`, the `CODEX_CONFIG` residuals). From
