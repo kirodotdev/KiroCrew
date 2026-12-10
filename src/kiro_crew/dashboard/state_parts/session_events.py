@@ -126,6 +126,30 @@ def _record_crew_log_class(state: Any, slot: Any) -> None:
         )
 
 
+def _cut_streamed_segment(state: Any, slot: Any) -> None:
+    """Finalize the text *slot*'s open turn streamed so far as a segment of its own.
+
+    For a notice appended while a turn may be streaming: otherwise the chunks above
+    the notice are stranded when the segment flushes below it, and the whole reply
+    is saved again under the notice. The reply goes on, so it is not marked cut
+    off. A slot with no dashboard turn has no cut, and nothing happens. A cut that
+    fails is logged, and the caller still posts its notice.
+    """
+    cut = getattr(slot, "_steer_segment_cut", None)
+    if callable(cut):
+        try:
+            cut(interrupted=False)
+        except Exception:
+            logger.warning("Segment cut before a notice failed on %s", slot.key, exc_info=True)
+            return
+        # The cut persists quietly; tell the browser the streaming row is
+        # finished, so the notice lands as a row of its own.
+        # shortcut: the steer cut drops the wire redactor's withheld tail, so the
+        # frozen row can lack its last few characters until the turn-end refresh;
+        # upgrade when the cut can release a boundary-safe tail for a notice.
+        state.broadcast_ws("chat_segment", {"slot": slot.key})
+
+
 _AUTO_COMPACT_NOTICE = "🔄 Auto-compacted at {pct:.0f}%."
 
 
@@ -799,6 +823,10 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
             # `notice` marks the borrowed tag: a stuck turn is the OPPOSITE
             # of a completed one, so `is_turn_interrupted` must not read
             # this row as a `/compact` request's result.
+            #
+            # The turn is still open and may resume, so its text so far becomes
+            # a segment first, as the leftover-memory notice's does.
+            _cut_streamed_segment(self, slot)
             slot.append(
                 "assistant",
                 message,
@@ -874,15 +902,8 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
             return
         try:
             # The turn is streaming, so finalize its text so far as a segment
-            # first, as a crewmate send does: otherwise the chunks above this
-            # row are stranded when the segment flushes below it. The reply goes
-            # on, so it is not marked cut off.
-            cut = getattr(slot, "_steer_segment_cut", None)
-            if callable(cut):
-                cut(interrupted=False)
-                # The cut persists quietly; tell the browser the streaming row is
-                # finished, so the notice lands as a row of its own.
-                self.broadcast_ws("chat_segment", {"slot": slot.key})
+            # first, as a crewmate send does.
+            _cut_streamed_segment(self, slot)
             slot.append(
                 "assistant",
                 message,
