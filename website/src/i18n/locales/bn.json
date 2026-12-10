@@ -15900,8 +15900,7 @@
       "cancel_waiting_run": "শুরু হওয়ার আগে এই রানটি বাতিল করো",
       "waiting_to_start": "অপেক্ষায়",
       "starts_by": "{{time}}-এর মধ্যে শুরু হবে",
-      "one_shot_last_ran": "শেষবার {{time}}-এ চলেছে। আবার চালাও, বা মুছে ফেলো",
-      "one_shot_missed_while_paused": "বিরতিতে থাকার সময় এর সময় পেরিয়ে গেছে। এখনই চালাও, বা মুছে ফেলো"
+      "one_shot_missed_while_paused": "বিরতিতে থাকার সময় এর সময় পেরিয়ে গেছে"
     },
     "servicesTab": {
       "channels": "চ্যাট প্ল্যাটফর্ম",

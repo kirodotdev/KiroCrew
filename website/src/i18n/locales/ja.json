@@ -15475,8 +15475,7 @@
       "cancel_waiting_run": "開始前にこの実行をキャンセル",
       "waiting_to_start": "待機中",
       "starts_by": "{{time}}までに開始",
-      "one_shot_last_ran": "最終実行は {{time}}。もう一度実行するか、削除してください",
-      "one_shot_missed_while_paused": "一時停止中に実行時刻が過ぎました。今すぐ実行するか、削除してください"
+      "one_shot_missed_while_paused": "一時停止中に実行時刻が過ぎました"
     },
     "servicesTab": {
       "channels": "チャットプラットフォーム",

@@ -15900,8 +15900,7 @@
       "cancel_waiting_run": "शुरू होने से पहले इस रन को रद्द करो",
       "waiting_to_start": "प्रतीक्षा में",
       "starts_by": "{{time}} तक शुरू होगा",
-      "one_shot_last_ran": "पिछली बार {{time}} पर चला। इसे फिर से चलाओ, या हटा दो",
-      "one_shot_missed_while_paused": "रुके रहने के दौरान इसका समय निकल गया। इसे अभी चलाओ, या हटा दो"
+      "one_shot_missed_while_paused": "रुके रहने के दौरान इसका समय निकल गया"
     },
     "servicesTab": {
       "channels": "चैट प्लेटफ़ॉर्म",

@@ -16325,8 +16325,7 @@
       "cancel_waiting_run": "Cancelar esta ejecución antes de que empiece",
       "waiting_to_start": "En espera",
       "starts_by": "Empieza como máximo a las {{time}}",
-      "one_shot_last_ran": "Última ejecución a las {{time}}. Ejecútalo de nuevo o elimínalo",
-      "one_shot_missed_while_paused": "Se pasó su hora mientras estaba en pausa. Ejecútalo ahora o elimínalo"
+      "one_shot_missed_while_paused": "Se pasó su hora mientras estaba en pausa"
     },
     "servicesTab": {
       "channels": "Plataformas de chat",

@@ -15475,8 +15475,7 @@
       "cancel_waiting_run": "在开始前取消此次运行",
       "waiting_to_start": "等待中",
       "starts_by": "最晚 {{time}} 开始",
-      "one_shot_last_ran": "上次运行于 {{time}}。可以再次运行，或删除它",
-      "one_shot_missed_while_paused": "暂停期间错过了运行时间。可以立即运行，或删除它"
+      "one_shot_missed_while_paused": "暂停期间错过了运行时间"
     },
     "servicesTab": {
       "channels": "聊天平台",
