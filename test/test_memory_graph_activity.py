@@ -57,9 +57,38 @@ def test_a_frame_names_ids_kind_store_and_time_and_nothing_else():
         activity.activity_frame("", "search", ["user.a"])
 
 
-def test_a_frame_is_capped():
+def test_a_frame_keeps_every_id_it_is_given():
     frame = activity.activity_frame("", activity.RECALL, [f"user.n{i}" for i in range(500)])
-    assert frame is not None and len(frame["ids"]) == activity.IDS_CAP
+    assert frame is not None and len(frame["ids"]) == 500
+
+
+def test_a_frame_names_every_placed_memory_in_its_order(monkeypatch, tmp_path):
+    from kiro_crew import memory_graph_service, memory_stores
+    from kiro_crew.dashboard.handlers import memory_graph_layout_api
+
+    keys = [f"lesson.n{i}" for i in range(100)]
+    # 100 read memories over 70 topics: the last 30 share a topic with an earlier
+    # one, and all go out, since a kind filter can hide the earlier one.
+    topic = {key: (float(i), 0.0, i % 70) for i, key in enumerate(keys)}
+    sidecar = SimpleNamespace(
+        placed=lambda ids: {i: topic[i] for i in ids if i in topic},
+        revision=lambda: "L1",
+        meta=lambda: {},
+        id_salt=lambda: b"k" * 16,
+    )
+    monkeypatch.setattr(memory_stores, "resolve_store_path", lambda store: tmp_path / "memory.db")
+    monkeypatch.setattr(
+        memory_graph_service, "graph_for", lambda db: SimpleNamespace(sidecar=sidecar)
+    )
+    frame = activity._located_frame(
+        "", activity.SESSION_START, [keys[0], "user.unplaced", *keys[1:]]
+    )
+    gid = memory_graph_layout_api._graph_id
+    assert frame is not None
+    assert frame["ids"] == [gid(k, b"k" * 16) for k in keys]
+    assert frame["clusters"] == {gid(k, b"k" * 16): i % 70 for i, k in enumerate(keys)}
+    # A read the layout places none of would light nothing: no frame.
+    assert activity._located_frame("", activity.RECALL, ["user.unplaced"]) is None
 
 
 def test_nothing_is_sent_without_an_open_owner_socket():
@@ -270,11 +299,11 @@ async def test_announcement_locates_both_read_kinds_without_node_tiles(monkeypat
     activity.announce(state, "member-alice", kind, [f"user.n{i}" for i in range(500)])
     await asyncio.wait_for(sockets.sent.wait(), timeout=30)
     frame = sockets.frames[0][1]
-    assert queried == [[f"user.n{i}" for i in range(activity.IDS_CAP)]]
+    assert queried == [[f"user.n{i}" for i in range(500)]]
     assert frame["layout"] == "L1"
     gid = memory_graph_layout_api._graph_id
-    assert frame["ids"] == [gid(f"user.n{i}", b"k" * 16) for i in range(activity.IDS_CAP)]
-    assert frame["clusters"] == {gid("user.n0", b"k" * 16): 7, gid("user.n63", b"k" * 16): 9}
+    assert frame["ids"] == [gid("user.n0", b"k" * 16), gid("user.n499", b"k" * 16)]
+    assert frame["clusters"] == {gid("user.n0", b"k" * 16): 7, gid("user.n499", b"k" * 16): 9}
     assert "user.n" not in json.dumps(frame)
     assert set(frame) == {"store", "kind", "ids", "ts", "layout", "clusters"}
     assert frame["kind"] == kind and frame["store"] == "member-alice"

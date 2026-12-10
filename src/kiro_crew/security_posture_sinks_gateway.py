@@ -358,7 +358,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Memory graph activity frames",
         "memory_graph_activity.py",
         "The memory_activity frame sent to owner dashboard sockets when memories "
-        "are read: store, kind, time and up to 64 memory ids, never memory text. "
+        "are read: store, kind, time and the memory ids the read carried (one "
+        "prompt's lessons and findings, or one bounded recall reply), never memory text. "
         "Each id passes through the graph routes' own id redaction before the frame "
         "is broadcast.",
     ),
