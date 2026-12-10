@@ -22,13 +22,13 @@ import sys
 from typing import Any
 
 import pytest
-from spawn_test_helpers import await_gone, kill_leftovers
+from spawn_test_helpers import kill_leftovers
 
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps.backend_sdk import limited_spawn
 from kiro_crew.testing.ids import UNALLOCATABLE_PID, unallocatable_pids
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, default_timeout
 
 _PIPE = asyncio.subprocess.PIPE
 _DEVNULL = asyncio.subprocess.DEVNULL
@@ -293,6 +293,7 @@ _FORGERIES = {
     "constructed": lambda plan: limited_spawn.SandboxedPlan(tuple(plan)),
     "copy": copy.copy,
     "deepcopy": copy.deepcopy,
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle -- the bytes are this test's own dumps of its own plan; the round trip is the forgery under test
     "pickle": lambda plan: pickle.loads(pickle.dumps(plan)),
     "subclass": _subclass,
     "moved-token": _moved_token,
@@ -393,105 +394,149 @@ def _spawned(monkeypatch: pytest.MonkeyPatch, transport: _Transport) -> Any:
 
 @pytest.fixture
 def signals(monkeypatch: pytest.MonkeyPatch) -> tuple[list[tuple[Any, ...]], dict[str, Any]]:
-    """Every read and kill ``platform_compat`` would make, recorded; nothing is signalled."""
+    """Every read and kill ``platform_compat`` would make, recorded; nothing is signalled.
+
+    ``tree["descendants"]`` is what the read answers (a list, ``None`` or an exception to
+    raise); a pid in ``tree["unpinned"]`` still names its process after the pidfd route.
+    A kill by a bare pid or group is recorded as ``"bare"``, which no test expects.
+    """
     seen: list[tuple[Any, ...]] = []
-    tree: dict[str, Any] = {"descendants": [], "leaders": set()}
+    tree: dict[str, Any] = {"descendants": [], "unpinned": set()}
 
-    def descendants(pid: int) -> list[int]:
+    def pinned(pid: int) -> list[tuple[int, str]] | None:
         seen.append(("read", pid))
-        return list(tree["descendants"])
+        answer = tree["descendants"]
+        if isinstance(answer, BaseException):
+            raise answer
+        return None if answer is None else list(answer)
 
-    def attributed(pid: int, token: str) -> list[int]:
-        seen.append(("read", pid, token))
-        return list(tree["descendants"])
+    def by_pidfd(targets: list[tuple[int, str]], **kwargs: Any) -> int:
+        seen.append(("pidfd", list(targets), kwargs))
+        return len(targets)
 
-    def group_of(pid: int, *, reaped: bool) -> int | None:
-        return pid if pid in tree["leaders"] and not reaped else None
+    def start_id(pid: int) -> str | None:
+        listed = tree["descendants"] if isinstance(tree["descendants"], list) else []
+        return dict(listed).get(pid) if pid in tree["unpinned"] else None
 
-    def kill_group(pgid: int, sig: int) -> bool:
-        seen.append(("group", pgid, sig))
-        return True
+    def signal_pinned(pid: int, start: str, sig: int) -> None:
+        seen.append(("signal", pid, start, sig))
 
-    async def kill_pid(pid: int, sig: int = platform_compat.SIGTERM) -> bool:
-        seen.append(("pid", pid, sig))
-        return True
-
-    async def kill_tree(pid: int, sig: int = platform_compat.SIGTERM) -> bool:
-        seen.append(("tree", pid, sig))
+    async def drain(proc: object) -> bool:
+        seen.append(("drain", proc))
         return True
 
     async def kill_and_reap(proc: object, *, timeout: float | None = None) -> None:
         seen.append(("reap", proc, timeout))
 
-    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
-    monkeypatch.setattr(platform_compat, "attributed_descendants", attributed)
-    monkeypatch.setattr(platform_compat, "process_start_time", lambda pid: "root-start")
-    monkeypatch.setattr(platform_compat, "_isolated_group_of_live_child", group_of)
-    monkeypatch.setattr(platform_compat, "kill_process_group", kill_group)
-    monkeypatch.setattr(platform_compat, "kill_pid_async", kill_pid)
-    monkeypatch.setattr(platform_compat, "kill_process_tree_async", kill_tree)
+    def bare(*args: Any) -> bool:
+        seen.append(("bare", args))
+        return True
+
+    async def bare_async(*args: Any) -> bool:
+        return bare(*args)
+
+    monkeypatch.setattr(platform_compat, "pinned_descendants", pinned)
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", by_pidfd)
+    monkeypatch.setattr(platform_compat, "get_process_start_id", start_id)
+    monkeypatch.setattr(platform_compat, "_signal_pinned_pid", signal_pinned)
+    monkeypatch.setattr(platform_compat, "terminate_windows_asyncio_tree", drain)
     monkeypatch.setattr(platform_compat, "kill_and_reap", kill_and_reap)
+    for name in ("kill_pid", "kill_process_group", "kill_process_tree"):
+        monkeypatch.setattr(platform_compat, name, bare)
+    for name in ("kill_pid_async", "kill_process_tree_async"):
+        monkeypatch.setattr(platform_compat, name, bare_async)
     return seen, tree
 
 
-@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
-def test_the_tree_is_read_first_then_each_descendant_then_the_child(
-    chokepoint, signals, monkeypatch, windows
+_SIGKILL = platform_compat.SIGKILL
+
+
+@pytest.mark.parametrize("linux", [True, False], ids=["linux", "macos"])
+def test_each_descendant_is_killed_by_its_identity_before_the_child(
+    chokepoint, signals, monkeypatch, linux
 ) -> None:
     seen, tree = signals
     proc = _spawned(monkeypatch, _Transport())
-    _root, leader, member, nested = unallocatable_pids(4)
-    tree["descendants"] = [leader, member, nested]
-    # Windows has no process groups: every descendant there is ended by itself.
-    tree["leaders"] = set() if windows else {leader}
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    _root, parent, child, grandchild = unallocatable_pids(4)
+    tree["descendants"] = [(parent, "s-parent"), (child, "s-child"), (grandchild, "s-grand")]
+    # The one a pidfd could not pin still names its process afterwards.
+    tree["unpinned"] = {child}
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", linux)
     _run(sdk.kill_and_reap(proc, timeout=FALLBACK_TIMEOUT_SECS, tree=True))
-    kill = platform_compat.SIGKILL
-    assert seen == [
-        ("read", proc.pid, "root-start") if windows else ("read", proc.pid),
-        ("pid", leader, kill) if windows else ("group", leader, kill),
-        ("pid", member, kill),
-        ("pid", nested, kill),
-        ("reap", proc, FALLBACK_TIMEOUT_SECS),
-    ]
+    leaf_first = [(grandchild, "s-grand"), (child, "s-child"), (parent, "s-parent")]
+    if linux:
+        kills = [("pidfd", leaf_first, {"grace_secs": 0}), ("signal", child, "s-child", _SIGKILL)]
+    else:
+        kills = [("signal", pid, start, _SIGKILL) for pid, start in leaf_first]
+    assert seen == [("read", proc.pid), *kills, ("reap", proc, FALLBACK_TIMEOUT_SECS)]
 
 
-def test_a_windows_child_whose_start_cannot_be_read_has_no_tree_to_trust(
-    chokepoint, signals, monkeypatch
+@pytest.mark.parametrize(
+    "answer", [None, [], OSError("unreadable")], ids=["none", "empty", "raised"]
+)
+def test_a_tree_that_cannot_be_read_leaves_only_the_child_and_its_group(
+    chokepoint, signals, monkeypatch, answer
 ) -> None:
     seen, tree = signals
     proc = _spawned(monkeypatch, _Transport())
-    tree["descendants"] = list(unallocatable_pids(3)[1:])
-    monkeypatch.setattr(platform_compat, "process_start_time", lambda pid: None)
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    _run(sdk.kill_and_reap(proc, tree=True))
-    assert seen == [("reap", proc, None)]
-
-
-def test_a_reaped_child_is_only_reaped_again(chokepoint, signals, monkeypatch) -> None:
-    seen, tree = signals
-    proc = _spawned(monkeypatch, _Transport(returncode=0))
-    tree["descendants"] = list(unallocatable_pids(3)[1:])
-    _run(sdk.kill_and_reap(proc, tree=True))
-    assert seen == [("reap", proc, None)]
-
-
-def test_a_child_reaped_while_its_tree_is_read_keeps_no_list(
-    chokepoint, signals, monkeypatch
-) -> None:
-    seen, _tree = signals
-    transport = _Transport()
-    proc = _spawned(monkeypatch, transport)
-
-    def reaped_during_the_read(pid: int) -> list[int]:
-        seen.append(("read", pid))
-        transport.returncode = -9
-        return list(unallocatable_pids(3)[1:])
-
-    monkeypatch.setattr(platform_compat, "process_descendants", reaped_during_the_read)
+    tree["descendants"] = answer
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     _run(sdk.kill_and_reap(proc, tree=True))
     assert seen == [("read", proc.pid), ("reap", proc, None)]
+
+
+def test_a_kill_that_raises_still_reaps_the_child(chokepoint, signals, monkeypatch) -> None:
+    seen, tree = signals
+    proc = _spawned(monkeypatch, _Transport())
+    tree["descendants"] = [(unallocatable_pids(2)[1], "s")]
+
+    def refused(targets: list[tuple[int, str]], **kwargs: Any) -> int:
+        seen.append(("pidfd", list(targets), kwargs))
+        raise OSError("refused")
+
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", refused)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    _run(sdk.kill_and_reap(proc, tree=True))
+    assert seen[0] == ("read", proc.pid)
+    assert seen[-1] == ("reap", proc, None)
+    assert not [entry for entry in seen if entry[0] == "bare"]
+
+
+def test_a_reaped_posix_child_is_only_reaped_again(chokepoint, signals, monkeypatch) -> None:
+    seen, tree = signals
+    proc = _spawned(monkeypatch, _Transport(returncode=0))
+    tree["descendants"] = [(unallocatable_pids(2)[1], "s")]
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    _run(sdk.kill_and_reap(proc, tree=True))
+    assert seen == [("reap", proc, None)]
+
+
+@pytest.mark.parametrize("returncode", [None, 0], ids=["running", "exited"])
+def test_a_windows_tree_is_drained_through_exact_handles(
+    chokepoint, signals, monkeypatch, returncode
+) -> None:
+    seen, tree = signals
+    proc = _spawned(monkeypatch, _Transport(returncode=returncode))
+    tree["descendants"] = [(unallocatable_pids(2)[1], "s")]
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    _run(sdk.kill_and_reap(proc, timeout=FALLBACK_TIMEOUT_SECS, tree=True))
+    assert seen == [("drain", proc), ("reap", proc, FALLBACK_TIMEOUT_SECS)]
+
+
+def test_a_windows_drain_that_fails_still_reaps_the_child(chokepoint, signals, monkeypatch) -> None:
+    seen, _tree = signals
+    proc = _spawned(monkeypatch, _Transport())
+
+    async def pending(target: object) -> bool:
+        seen.append(("drain", target))
+        raise OSError("a member is still draining")
+
+    monkeypatch.setattr(platform_compat, "terminate_windows_asyncio_tree", pending)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    _run(sdk.kill_and_reap(proc, tree=True))
+    assert seen == [("drain", proc), ("reap", proc, None)]
 
 
 class _SubProcess(asyncio.subprocess.Process):
@@ -547,6 +592,10 @@ def test_without_tree_any_handle_goes_to_the_gateway_kill_as_before(signals) -> 
 # ── real children ───────────────────────────────────────────────────────────
 
 
+#: The real-interpreter case runs on one worker under ``-n auto --dist loadgroup`` and starts
+#: its children one after another, so no two interpreters cold-start side by side.
+_REAL_CHILDREN = pytest.mark.xdist_group(name="app_sdk_spawn_limited_real_children")
+
 #: Starts a grandchild outside its own process group (a new session on POSIX, a new
 #: process group on Windows) holding the inherited stdout, prints its pid and waits on
 #: it. Only a kill that reaches past the child's group ends the grandchild.
@@ -560,73 +609,82 @@ _PARENT = (
     "sys.stdout.flush()\n"
     "kid.wait()\n"
 )
+_NOFILE = [
+    sys.executable,
+    "-c",
+    "import resource; print(resource.getrlimit(resource.RLIMIT_NOFILE))",
+]
 
 
-@pytest.fixture
-def unsandboxed_plans(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The chokepoint answers the argv as given, so a real child runs it."""
-
-    async def prepare(argv: list[str], mode: str, **_kwargs: Any) -> tuple[Any, ...]:
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv_async", prepare)
+async def _unsandboxed(argv: list[str], mode: str | None = None, **_kwargs: Any) -> tuple[Any, ...]:
+    """The chokepoint answering the argv as given, so a real child runs it."""
+    return list(argv), dict(os.environ), None
 
 
-def test_a_real_descendant_outside_the_child_group_is_ended(unsandboxed_plans) -> None:
-    grandchildren: list[int] = []
+def _gone(pid: int) -> bool:
+    return not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid)
 
-    async def scenario() -> asyncio.subprocess.Process:
-        plan = await sdk.sandboxed_argv_async([sys.executable, "-c", _PARENT])
-        proc = await sdk.spawn_limited(plan, stdout=_PIPE)
-        try:
-            assert proc.stdout is not None
-            line = await asyncio.wait_for(proc.stdout.readline(), FALLBACK_TIMEOUT_SECS)
-            grandchildren.append(int(line))
-            await sdk.kill_and_reap(proc, timeout=FALLBACK_TIMEOUT_SECS, tree=True)
-        finally:
-            if proc.returncode is None:
-                await platform_compat.kill_and_reap(proc)
-        return proc
 
+async def _output(proc: asyncio.subprocess.Process) -> bytes:
     try:
-        proc = asyncio.run(asyncio.wait_for(scenario(), FALLBACK_TIMEOUT_SECS * 3))
-        assert proc.returncode is not None
-        (grandchild,) = grandchildren
-        assert await_gone(
-            grandchild, budget=FALLBACK_TIMEOUT_SECS
-        ), f"grandchild {grandchild} outlived kill_and_reap(tree=True)"
+        out, _err = await proc.communicate()
     finally:
-        kill_leftovers(grandchildren)
+        if proc.returncode is None:
+            await platform_compat.kill_and_reap(proc)
+    return out
 
 
-@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="POSIX resource limits")
-@pytest.mark.parametrize("profile", [sandbox.RLIMIT_PROFILE_TOOL, sandbox.RLIMIT_PROFILE_BUILD])
-def test_a_real_child_runs_under_the_profile_the_gateway_applies(
-    unsandboxed_plans, profile
-) -> None:
-    probe = [
-        sys.executable,
-        "-c",
-        "import resource; print(resource.getrlimit(resource.RLIMIT_NOFILE))",
-    ]
-
-    async def read(proc: asyncio.subprocess.Process) -> bytes:
-        try:
-            out, _err = await asyncio.wait_for(proc.communicate(), FALLBACK_TIMEOUT_SECS)
-        finally:
-            if proc.returncode is None:
-                await platform_compat.kill_and_reap(proc)
-        return out
-
-    async def scenario() -> tuple[bytes, bytes]:
-        plan = await sdk.sandboxed_argv_async(probe)
-        limited = await read(await sdk.spawn_limited(plan, profile=profile, stdout=_PIPE))
-        direct = await read(
-            await sandbox.create_subprocess_limited(
-                *probe, profile=profile, stdin=_DEVNULL, stdout=_PIPE
+async def _real_children(results: dict[str, Any], grandchildren: list[int]) -> None:
+    results["step"] = "start the tree"
+    plan = await sdk.sandboxed_argv_async([sys.executable, "-c", _PARENT])
+    proc = await sdk.spawn_limited(plan, stdout=_PIPE)
+    try:
+        assert proc.stdout is not None
+        grandchildren.append(int(await proc.stdout.readline()))
+        results["step"] = "stop the tree"
+        await sdk.kill_and_reap(proc, tree=True)
+        results["child_returncode"] = proc.returncode
+        results["step"] = f"wait for grandchild {grandchildren[0]} to go"
+        await async_wait_until(lambda: _gone(grandchildren[0]), timeout=FALLBACK_TIMEOUT_SECS)
+        results["grandchild_gone"] = True
+    finally:
+        if proc.returncode is None:
+            await platform_compat.kill_and_reap(proc)
+    if not platform_compat.IS_POSIX:
+        return
+    for profile in (sandbox.RLIMIT_PROFILE_TOOL, sandbox.RLIMIT_PROFILE_BUILD):
+        results["step"] = f"probe the {profile} profile"
+        limited = await _output(
+            await sdk.spawn_limited(
+                await sdk.sandboxed_argv_async(list(_NOFILE)), profile=profile, stdout=_PIPE
             )
         )
-        return limited, direct
+        direct = await _output(
+            await sandbox.create_subprocess_limited(
+                *_NOFILE, profile=profile, stdin=_DEVNULL, stdout=_PIPE
+            )
+        )
+        results.setdefault("nofile", {})[profile] = (limited, direct)
+    results["step"] = "done"
 
-    limited, direct = asyncio.run(asyncio.wait_for(scenario(), FALLBACK_TIMEOUT_SECS * 3))
-    assert limited.strip() and limited == direct
+
+@_REAL_CHILDREN
+def test_real_children_end_their_whole_tree_and_run_under_the_profile(monkeypatch) -> None:
+    """Every real child of this module, started by one test in order, under one ceiling."""
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv_async", _unsandboxed)
+    results: dict[str, Any] = {"step": "not started"}
+    grandchildren: list[int] = []
+    try:
+        asyncio.run(asyncio.wait_for(_real_children(results, grandchildren), default_timeout()))
+    except asyncio.TimeoutError:
+        pytest.fail(f"the real children did not finish; stopped at: {results['step']}")
+    finally:
+        kill_leftovers(grandchildren)
+    # A descendant in a session (a process group on Windows) of its own is ended too.
+    assert results.get("grandchild_gone") is True, results
+    assert results["child_returncode"] is not None, results
+    if platform_compat.IS_POSIX:
+        assert set(results["nofile"]) == {sandbox.RLIMIT_PROFILE_TOOL, sandbox.RLIMIT_PROFILE_BUILD}
+        for profile, (limited, direct) in results["nofile"].items():
+            # The gateway's own limited spawn under the same profile is the reference.
+            assert limited.strip() and limited == direct, (profile, results)

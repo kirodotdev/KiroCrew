@@ -502,8 +502,10 @@ returns its ``(argv, env, cleanup)`` as a plan only that call issues, and
 starts it once, unchanged, under the ``tool`` or ``build`` resource-limit profile,
 returning the ``asyncio`` process; any other value, a changed plan or a second start is
 refused with nothing started. ``kill_and_reap(proc, tree=True)`` takes only a process
-``spawn_limited`` returned: it reads the child's descendants first, then kills each of
-them and the child with its group, so one that left the group is ended too. The child
+``spawn_limited`` returned: on POSIX it reads the child's descendants first, each tied to
+its start, then kills each one only while its pid still names it, and the child with its
+group, so one that left the group is ended too; on Windows it drains the tree through
+exact process handles. The child
 runs in the plan's own sandbox, under a ceiling never above the caller's own; it gains no
 reach the plan did not give it.
 """

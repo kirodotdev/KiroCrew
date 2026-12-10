@@ -22,14 +22,18 @@ may hold the governance ceilings as they were when it was prepared), so a second
 prepares again.
 
 **Stopping the tree.** ``kill_and_reap(proc, tree=True)`` accepts only a ``Process``
-:func:`spawn_limited` returned, never a pid or another handle. While the child is still
-unreaped it reads the child's descendants first, before any signal reparents one (on
-Windows only those whose every parent link is attributed by creation time), then kills
-each of them (the whole group of one that leads its own, the process alone otherwise),
-parents first, and last the child and its group through ``platform_compat.kill_and_reap``.
-Every kill goes through ``platform_compat``; nothing here probes a pid with a signal. A
-child already reaped is only reaped again, since its pid may name another process by
-now, and so is one reaped while its descendants were being read.
+:func:`spawn_limited` returned, never a pid or another handle. On POSIX, while the child
+is still unreaped, it reads the child's descendants first, before any signal reparents
+one, each as a ``(pid, start id)`` pair bound to the parent it was listed under
+(``platform_compat.pinned_descendants``), and kills each of them, leaves first, only
+while its pid still names that process: through a held pidfd on Linux, by a fresh
+start-id read just before the signal on macOS. No group is signalled by a descendant's
+number. Last, ``platform_compat.kill_and_reap`` kills the child and its group and reaps
+it. A POSIX child already reaped is only reaped again, since its pid may name another
+process by now. On Windows the tree is drained through exact process handles
+(``platform_compat.terminate_windows_asyncio_tree``), which pin the child and each member
+it reaches, so no pid there can have been reused either, and the child is then reaped.
+Nothing here probes a pid with a signal.
 """
 
 from __future__ import annotations
@@ -242,27 +246,26 @@ def _spawned_here(proc: object) -> bool:
         return proc in _SPAWNED
 
 
-def _descendants_of(pid: int) -> list[int]:
-    """*pid*'s descendants, parents before children, read before anything is killed.
+def _kill_pinned(descendants: list[tuple[int, str]]) -> None:
+    """SIGKILL each ``(pid, start id)`` only while that pid is still the process it names.
 
-    On Windows a parent link is a bare pid the system keeps after the parent exits, so
-    each link must be attributed by creation time against the parent it was reached
-    through; a child with an unreadable root token has no attributable tree.
+    Leaf first. On Linux each signal goes through a pidfd held across the identity
+    check (``platform_compat.terminate_pids_pinned``), so a pid freed and handed to
+    another process since the read is never hit; one that route could not pin, and
+    every one on macOS, is signalled right after its start id is read again, the
+    same route ``platform_compat.terminate_popen_tree_pinned`` takes. No group is
+    signalled by a descendant's number.
     """
-    if platform_compat.IS_WINDOWS:
-        token = platform_compat.process_start_time(pid)
-        return platform_compat.attributed_descendants(pid, token) if token else []
-    return platform_compat.process_descendants(pid)
-
-
-async def _kill_descendant(pid: int) -> None:
-    """Kill the group *pid* leads, or *pid* alone when it leads none. Never raises."""
-    with contextlib.suppress(Exception):
-        group = platform_compat._isolated_group_of_live_child(pid, reaped=False)
-        if group is not None:
-            platform_compat.kill_process_group(group, platform_compat.SIGKILL)
-        else:
-            await platform_compat.kill_pid_async(pid, platform_compat.SIGKILL)
+    leaf_first = list(reversed(descendants))
+    if platform_compat.IS_LINUX:
+        platform_compat.terminate_pids_pinned(leaf_first, grace_secs=0)
+        leaf_first = [
+            (pid, start_id)
+            for pid, start_id in leaf_first
+            if platform_compat.get_process_start_id(pid) == start_id
+        ]
+    for pid, start_id in leaf_first:
+        platform_compat._signal_pinned_pid(pid, start_id, platform_compat.SIGKILL)
 
 
 async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None) -> None:
@@ -278,16 +281,20 @@ async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float
         )
 
     async def _cleanup() -> None:
-        if proc.returncode is None:
-            descendants: list[int] = []
+        if platform_compat.IS_WINDOWS:
+            # Exact process handles pin the child and every member it reaches, so no
+            # pid here can have been handed to another process; it reaches the tree
+            # after the child exited, too. A drain left pending stays with the sweep.
             with contextlib.suppress(Exception):
-                descendants = await asyncio.to_thread(_descendants_of, proc.pid)
-            # Still unreaped once the read is over, so the pid it walked from was
-            # this child's for the whole read; otherwise the list is not trusted.
-            if proc.returncode is None:
-                for pid in descendants:
-                    await _kill_descendant(pid)
-        # The child and, while it is unreaped, the group it leads.
+                await platform_compat.terminate_windows_asyncio_tree(proc)
+        elif proc.returncode is None:
+            descendants: list[tuple[int, str]] | None = None
+            with contextlib.suppress(Exception):
+                descendants = await asyncio.to_thread(platform_compat.pinned_descendants, proc.pid)
+            if descendants:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(_kill_pinned, descendants)
+        # The child and, while it is unreaped, the group it leads; then the reap.
         await platform_compat.kill_and_reap(proc, timeout=timeout)
 
     await platform_compat._run_cleanup_shielded(_cleanup())

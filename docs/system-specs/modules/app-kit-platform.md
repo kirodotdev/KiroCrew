@@ -12347,7 +12347,7 @@ that wants one helper does not pay for the security stack.
 | Git hooks (level 17; `git` level 70) | `git_hook_disable_args(cwd, *, mode, env, git)`, `git_hook_disable_args_async(cwd, *, mode, env, git)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner and `backend_sdk.git_hooks._checked_git` vetting `git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
-| Process and locks (`tree` level 74) | `kill_and_reap(proc, *, timeout, tree)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak set of `spawn_limited` children: while the child is unreaped, `platform_compat.process_descendants` (POSIX) or `platform_compat.attributed_descendants` from `process_start_time` (Windows) on a worker thread, kept only when the child is still unreaped after it, then per descendant `kill_process_group` on the group it leads (`_isolated_group_of_live_child`) or `kill_pid_async`, then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded` |
+| Process and locks (`tree` level 74) | `kill_and_reap(proc, *, timeout, tree)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak set of `spawn_limited` children: on POSIX, while the child is unreaped, `platform_compat.pinned_descendants` on a worker thread, then `terminate_pids_pinned` (Linux) and `_signal_pinned_pid` for each `(pid, start id)`, leaf first; on Windows `platform_compat.terminate_windows_asyncio_tree`; then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded` |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
 | Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
 | Process liveness (level 27) | `current_process_identity()`, `pid_identity_alive(pid, pid_domain, start_id)` | the `dashboard.crash_dump_store` names of the same spelling, after a type check of the key |
@@ -13672,20 +13672,26 @@ removes the plan's cleanup path once the child has exited.
 `kill_and_reap(proc, *, timeout=None, tree=False)` gains `tree`: `False` is the level-7
 call, unchanged, and `True` takes only a `Process` `spawn_limited` returned (exactly that
 type, in the module's weak set) and raises `TypeError` for anything else, a pid, a handle
-`asyncio` started for the app, or a subclass, before anything is signalled. While the
-child is unreaped, its descendants are read first, off the loop, before any signal
-reparents one: `process_descendants` on POSIX, and on Windows `attributed_descendants`
-from the child's own `process_start_time`, so a stale parent link under a recycled pid
-never names a stranger. The list is kept only when the child is still unreaped after the
-read, so the pid it walked from was the child's throughout. Then each descendant is
-killed, parents first (the group it leads with `kill_process_group`, or itself with
-`kill_pid_async`), and last the child with its group while unreaped
-(`platform_compat.kill_and_reap`, its tree on Windows), all under `_run_cleanup_shielded`,
-so a descendant that `setsid()`-ed out of the group is ended too and no longer holds the
-pipes `communicate()` drains. A child already reaped is only reaped again, since its pid
-may name another process; call it while the child runs. Nothing probes a pid with a
-signal, so the Windows `os.kill(pid, 0)` hazard does not arise. A process started after
-the read outside the child's group is the one it can miss. `test/test_spawn_audit.py`
+`asyncio` started for the app, or a subclass, before anything is signalled. On POSIX,
+while the child is unreaped, its descendants are read first, off the loop, before any
+signal reparents one, each as a `(pid, start id)` pair bound to the parent it was listed
+under (`platform_compat.pinned_descendants`, which drops a pid recycled during the walk
+with its subtree). Then each is killed, leaves first, only while its pid still names that
+process: `terminate_pids_pinned` holds a pidfd across the identity check and the signal on
+Linux, and a target it could not pin, and every one on macOS, goes through
+`_signal_pinned_pid`, which reads the start id again just before the signal (the route
+`terminate_popen_tree_pinned` takes). No group is signalled by a descendant's number. Last
+comes the child with its group while unreaped (`platform_compat.kill_and_reap`), all
+under `_run_cleanup_shielded`, so a descendant that `setsid()`-ed out of the group is
+ended too and no longer holds the pipes `communicate()` drains. A POSIX child already
+reaped is only reaped again, since its pid may name another process; call it while the
+child runs. On Windows the tree is drained through exact process handles
+(`platform_compat.terminate_windows_asyncio_tree`, from a duplicate of the child's own
+handle), which pin the child and every member they reach, so no pid there can have been
+reused, and then the child is reaped; a drain left pending stays with the cleanup sweep.
+Nothing probes a pid with a signal, so the Windows `os.kill(pid, 0)` hazard does not
+arise. A process started after the read outside the child's group is the one it can
+miss. `test/test_spawn_audit.py`
 counts `redeem_sandboxed_plan` as a routed, cgroup-scoped spawn token, and
 `test_the_limited_spawn_only_redeems_a_chokepoint_plan` pins that only
 `sandboxed_argv_async` issues a plan, from the chokepoint's own answer. `tree` is not in
