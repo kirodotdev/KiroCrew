@@ -80,8 +80,11 @@ export const panBy = (view: View, d: Point, bounds?: GraphBbox): View => {
 }
 
 /** Zoom by `factor` (above 1 zooms out) keeping the layout point under `at` still. */
-export function zoomAt(view: View, size: Size, at: Point, factor: number): View {
-  const k = clampK(view.k / factor)
+export const zoomAt = (view: View, size: Size, at: Point, factor: number): View => zoomTo(view, size, at, view.k / factor)
+
+/** Zoom to scale `to` keeping the layout point under `at` still. */
+export function zoomTo(view: View, size: Size, at: Point, to: number): View {
+  const k = clampK(to)
   const fixed = toLayout(view, size, at)
   return { k, cx: fixed.x - (at.x - size.width / 2) / k, cy: fixed.y + (at.y - size.height / 2) / k }
 }
