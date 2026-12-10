@@ -384,6 +384,12 @@ class _PolicyServer:
                 try:
                     conn.settimeout(FALLBACK_TIMEOUT_SECS)
                     request = conn.recv(65536).decode("latin-1")
+                    if not request:
+                        # The client closed without a request: on macOS truststore checks
+                        # the chain after the handshake and hangs up when it fails.
+                        self.handshake_errors.append("closed after the handshake, no request")
+                        self._refused.set()
+                        continue
                     self.paths.append(request.split(" ", 2)[1] if " " in request else request)
                     conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
                 except OSError:
