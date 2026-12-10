@@ -1218,6 +1218,12 @@ See [Task Runner](task-runner.md) for how a step is verified.
 |-----|-------------|---------|
 | `taskrunner.test_command` | Argument list run after each step, no shell (e.g. ["python", "-m", "pytest", "-q"]). Exit 0 verifies the step. Empty = not configured. | empty |
 
+### Cron
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `cron.sign_in_notice` | Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. A change applies without a restart, the next time a job starts waiting; it does not change a wait that has already started. Only an edition whose tools sign in with the host's credential holds a run. | `true` |
+
 ### Cron history
 
 Caps on what each cron run keeps in its history record (`kirocrew cron history`).
