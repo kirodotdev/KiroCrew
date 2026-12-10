@@ -223,6 +223,7 @@
     "changelog": "변경 내역",
     "click_to_collapse_readouts": "클릭하여 표시값 접기",
     "click_to_expand_readouts": "클릭하여 표시값 펼치기",
+    "readouts": "표시값",
     "click_to_hide": "클릭하여 숨기기",
     "close": "닫기",
     "collapse_sidebar": "사이드바 접기",

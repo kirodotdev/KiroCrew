@@ -8,7 +8,7 @@
  * the top bar — see ChatPage.responsivePanel.test.tsx for its coverage.)
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { safeSetItem } from '../utils/safeStorage'
 import { setDesktopUpdateAvailable, sseStatus } from '../store/dashboardSlice'
@@ -16,6 +16,8 @@ import type { StatusData } from '../types'
 import { MAC_FULLSCREEN_TOP_RESERVE_PX } from '../lib/electron'
 import { api } from '../api/client'
 import { namedCeiling } from './namedCeiling'
+import { TOPBAR_CONTAINER_FOLDS } from '../lib/useTopbarCollapse'
+import { setActiveId } from '../store/instancesSlice'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
@@ -113,6 +115,104 @@ describe('App top bar — readout capsule collapse', () => {
     expect(dot.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByLabelText('System metrics')).toBeTruthy()
     expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe('0')
+  })
+
+  describe('while a fold hides the readouts', () => {
+    // jsdom runs no container queries or measured ladder, so the fold is
+    // stood in for by the one thing every fold rule does to the probe.
+    let foldStyle: HTMLStyleElement
+    const StubObserver = globalThis.ResizeObserver
+    beforeEach(() => {
+      foldStyle = document.createElement('style')
+      foldStyle.textContent = '.tb-capsule-fold-probe{display:none}'
+      document.head.appendChild(foldStyle)
+      // A real observer delivers once after observe; the file's stub never
+      // does. Delivered for the actions group only, where the fold is read.
+      globalThis.ResizeObserver = class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(el: Element) {
+          if (!el.classList.contains('tb-right')) return
+          const entry = { target: el, contentRect: el.getBoundingClientRect() } as unknown as ResizeObserverEntry
+          queueMicrotask(() => act(() => this.cb([entry], this as unknown as ResizeObserver)))
+        }
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+    })
+    afterEach(() => {
+      foldStyle.remove()
+      globalThis.ResizeObserver = StubObserver
+    })
+
+    const foldedDot = async () => {
+      const dot = await screen.findByLabelText(/Gateway connected/i)
+      await waitFor(() => expect(dot.getAttribute('aria-haspopup')).toBe('dialog'))
+      return dot
+    }
+
+    it('reads the fold from a probe that every fold rule hides', async () => {
+      const { container } = renderWithProviders(<App />, { route: '/chat' })
+      await foldedDot()
+      const probe = container.querySelector('.tb-capsule-fold-probe') as HTMLElement
+      // The one selector the measured rung and both container rungs share.
+      expect(probe.matches(TOPBAR_CONTAINER_FOLDS.right[5]!)).toBe(true)
+    })
+
+    it('closes on a click outside and when the Crew is hidden', async () => {
+      const { store } = renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      expect(screen.getByTestId('capsule-fold-popover')).toBeTruthy()
+      fireEvent.pointerDown(document.body)
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+
+      fireEvent.click(dot)
+      expect(screen.getByTestId('capsule-fold-popover')).toBeTruthy()
+      act(() => { store.dispatch(setActiveId('remote-crew')) })
+      await waitFor(() => expect(screen.queryByTestId('capsule-fold-popover')).toBeNull())
+    })
+
+    it('opens the readouts in a popover and leaves the saved toggle alone', async () => {
+      renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      expect(dot.getAttribute('aria-expanded')).toBe('false')
+      expect(dot.getAttribute('aria-label')).toMatch(/click to expand readouts/)
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+      const saved = localStorage.getItem('mc-topbar-capsule-collapsed')
+
+      fireEvent.click(dot)
+      const popover = screen.getByTestId('capsule-fold-popover')
+      expect(within(popover).getByLabelText('System metrics')).toBeTruthy()
+      expect(popover.getAttribute('aria-label')).toBe('Readouts')
+      expect(dot.getAttribute('aria-expanded')).toBe('true')
+      expect(dot.getAttribute('aria-label')).toMatch(/click to collapse readouts/)
+      expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe(saved)
+
+      fireEvent.click(dot)
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+      expect(dot.getAttribute('aria-expanded')).toBe('false')
+      expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe(saved)
+    })
+
+    it('opens the readouts even when the capsule was collapsed before the fold', async () => {
+      safeSetItem('mc-topbar-capsule-collapsed', '1')
+      renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      expect(within(screen.getByTestId('capsule-fold-popover')).getByLabelText('System metrics')).toBeTruthy()
+      expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe('1')
+    })
+
+    it('closes on Escape and hands focus back to the dot', async () => {
+      renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      const popover = screen.getByTestId('capsule-fold-popover')
+      expect(document.activeElement).toBe(popover)
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByTestId('capsule-fold-popover')).toBeNull()
+      expect(document.activeElement).toBe(dot)
+    })
   })
 
   it('starts collapsed when the persisted flag is set', async () => {
