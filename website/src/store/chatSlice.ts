@@ -64,6 +64,7 @@ import { addSlotSwitchCases, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Frame roles that retire a slot's pending STATELESS question card.
  *
@@ -1346,6 +1347,14 @@ export const awaitSideRestore = createAsyncThunk<'restored' | 'failed' | 'timeou
 
 /** The newest socket-open re-read sent per slot. */
 const latestSideResyncRead = new Map<string, object>()
+/** Test seam: no spawn inventory or Side Chat read in flight, as at load. */
+function __resetChatReadsForTests(): void {
+  spawnInventoryRead = null
+  sideRestoreReads.clear()
+  retiredSideRestoreReads.clear()
+  latestSideResyncRead.clear()
+}
+registerModuleStateReset(__resetChatReadsForTests)
 
 /**
  * Side Chat frames reach only the sockets connected when they are sent. While
