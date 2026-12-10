@@ -123,6 +123,9 @@ def test_startup_targets_tolerate_a_path_the_filesystem_rejects(monkeypatch, tmp
 def test_startup_targets_keep_the_lexical_name_when_realpath_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(sys, "executable", "")
+    # An empty executable resolves the launcher beside the cwd; run in an empty directory
+    # so a checkout's own "kirocrew" folder is not picked up (Windows CI).
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(seals, "_gateway_site_dirs", lambda: [])
     monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "nohome"))
