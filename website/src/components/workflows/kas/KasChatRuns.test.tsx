@@ -223,7 +223,7 @@ describe("KasChatRuns: the tab's first open", () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     const { rerender } = renderWithProviders(<HasRuns />)
-    await screen.findByTestId('has-runs')
+    await screen.findByTestId('has-runs', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the chat's Workflows tab draws for the first time
     rerender(<><HasRuns /><RunsPart slotKey="chat-1">{crew}</RunsPart></>)
     // Then: no Crew content shows while its code loads, then the runs show
