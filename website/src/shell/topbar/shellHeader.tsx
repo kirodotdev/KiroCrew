@@ -802,6 +802,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 {capsuleFold.open && (
                   <CapsuleFoldPopover fold={capsuleFold}>
                     {withSeparators(readouts(true, true))}
+                    <MetricsErrorNotice metrics={metrics} inFold />
                   </CapsuleFoldPopover>
                 )}
               </motion.div>

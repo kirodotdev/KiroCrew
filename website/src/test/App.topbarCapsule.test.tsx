@@ -203,6 +203,46 @@ describe('App top bar — readout capsule collapse', () => {
       expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe('1')
     })
 
+    it('shows the metrics failure notice in the popover of a collapsed capsule', async () => {
+      // Collapsed, the bar has no metrics control and so no notice of its own.
+      safeSetItem('mc-topbar-capsule-collapsed', '1')
+      safeSetItem('mc-topbar-metrics', '1')
+      vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
+      try {
+        renderWithProviders(<App />, { route: '/chat' })
+        const dot = await foldedDot()
+        fireEvent.click(dot)
+        const popover = screen.getByTestId('capsule-fold-popover')
+        expect(await within(popover).findByTestId('topbar-metrics-error')).toBeTruthy()
+        expect(screen.getAllByTestId('topbar-metrics-error')).toHaveLength(1)
+      } finally {
+        vi.mocked(api.system).mockReset()
+        vi.mocked(api.system).mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as Awaited<ReturnType<typeof api.system>>)
+      }
+    })
+
+    it('says in the popover when the metrics update fails behind an older frame', async () => {
+      // With a frame on screen the bar tells this through the metrics hover
+      // card, which the popover's copy does not have.
+      safeSetItem('mc-topbar-metrics', '1')
+      const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+      const dot = await foldedDot()
+      fireEvent.click(dot)
+      const popover = screen.getByTestId('capsule-fold-popover')
+      await within(popover).findByText(/CPU 25/)
+      expect(within(popover).queryByTestId('topbar-metrics-error')).toBeNull()
+      vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
+      try {
+        await act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
+        const notice = await within(screen.getByTestId('capsule-fold-popover')).findByTestId('topbar-metrics-error')
+        expect(notice.textContent).toContain('The last metrics update failed')
+        expect(screen.getAllByTestId('topbar-metrics-error')).toHaveLength(1)
+      } finally {
+        vi.mocked(api.system).mockReset()
+        vi.mocked(api.system).mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as Awaited<ReturnType<typeof api.system>>)
+      }
+    })
+
     it('closes on Escape and hands focus back to the dot', async () => {
       renderWithProviders(<App />, { route: '/chat' })
       const dot = await foldedDot()

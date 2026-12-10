@@ -369,10 +369,16 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
 }
 
 /** The read-failure hand-off that follows the desktop capsule. */
-export function MetricsErrorNotice({ metrics }: { metrics: MetricsReadout }) {
+export function MetricsErrorNotice({ metrics, inFold = false }: { metrics: MetricsReadout; inFold?: boolean }) {
   const { capsuleCollapsed, metricsOpen, sysMetrics, sysMetricsError } = metrics
-  if (capsuleCollapsed || !metricsOpen || sysMetrics || !sysMetricsError) return null
-  const message = i18nT('app.metrics_unavailable')
+  if (!metricsOpen || !sysMetricsError) return null
+  // The bar's copy follows the capsule and goes with it when it is collapsed;
+  // with a frame on screen the failure is told by the metrics hover card. The
+  // fold popover (capsuleFold.tsx) shows its metrics control whatever the
+  // saved toggle says and has no hover card, so its copy covers both of those
+  // cases, and the bar's copy and the popover's never show at once.
+  if (inFold ? !sysMetrics && !capsuleCollapsed : capsuleCollapsed || sysMetrics) return null
+  const message = sysMetrics ? i18nT('app.metrics_card_fetch_failed') : i18nT('app.metrics_unavailable')
   return (
     <ErrorNotice
       variant="inline"
