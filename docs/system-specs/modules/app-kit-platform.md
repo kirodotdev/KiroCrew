@@ -9275,7 +9275,9 @@ again after a Node install (§40);
 level 73 adds `backend_present` on `pod status --json`, `pod ls --json --orphans` and
 `--checkout` on `pod up` (§40);
 level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
-which only the owner's own yes writes the app's missing host-exec grant (§40).
+which only the owner's own yes writes the app's missing host-exec grant (§40);
+level 75 adds `ChatEmbed`'s `composerControls`, host controls on the left of the embed's
+composer row (its `ChatEmbed` props table).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61 and 72, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one

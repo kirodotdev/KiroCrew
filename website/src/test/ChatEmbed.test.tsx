@@ -106,6 +106,45 @@ describe('ChatEmbed', () => {
       expect(screen.getByPlaceholderText('Message...')).toBeInTheDocument()
     })
 
+    it('renders no composer controls slot when the host passes none', async () => {
+      await act(async () => {
+        renderWithProviders(<ChatEmbed slotKey="slot-1" />)
+      })
+      expect(screen.queryByTestId('chat-embed-composer-controls')).not.toBeInTheDocument()
+    })
+
+    it.each([[false], [null]])('renders no composer controls slot for %s', async (value) => {
+      // A host's `cond && <Picker/>` hands over false; nothing may render for it.
+      await act(async () => {
+        renderWithProviders(<ChatEmbed slotKey="slot-1" composerControls={value} />)
+      })
+      expect(screen.queryByTestId('chat-embed-composer-controls')).not.toBeInTheDocument()
+    })
+
+    it('draws a 0 inside the composer controls slot, not loose in the row', async () => {
+      await act(async () => {
+        renderWithProviders(<ChatEmbed slotKey="slot-1" composerControls={0} />)
+      })
+      expect(screen.getByTestId('chat-embed-composer-controls')).toHaveTextContent('0')
+    })
+
+    it('renders composerControls on the left of the composer row, before the draft and Send', async () => {
+      await act(async () => {
+        renderWithProviders(
+          <ChatEmbed slotKey="slot-1" composerControls={<button type="button">Mode: Normal</button>} />,
+        )
+      })
+      const slot = screen.getByTestId('chat-embed-composer-controls')
+      const control = screen.getByRole('button', { name: 'Mode: Normal' })
+      expect(slot).toContainElement(control)
+      const draft = screen.getByLabelText('Chat message')
+      const send = screen.getByLabelText('Send message')
+      // Same row as the draft and Send, ahead of both in document order.
+      expect(slot.parentElement).toBe(send.parentElement)
+      expect(slot.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(slot.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
     it('shows agent label when agent prop provided', async () => {
       await act(async () => {
         renderWithProviders(<ChatEmbed slotKey="slot-1" agent="privacy-dev" />)

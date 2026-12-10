@@ -251,5 +251,7 @@
  * Level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
  * which only the owner's own yes writes an older install's missing host-exec grant; a
  * page gains nothing at that level.
+ * Level 75 adds `ChatEmbed`'s `composerControls`, host controls drawn on the left of the
+ * embed's composer row; the backend gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 74
+export const APP_SDK_LEVEL = 75

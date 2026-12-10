@@ -494,6 +494,9 @@ both again under the record lock ``disable_app`` holds. The answer is ``"granted
 no is kept until the gateway restarts, and every decision is a Security Event Log row
 attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
 the owner's enable of the app grants and nothing else.
+
+Level 75 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
+embed's composer row. The backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 74
+APP_SDK_LEVEL = 75
