@@ -390,9 +390,11 @@ probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the sl
 slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
 The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
 or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note
-keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool and
-`admission_check`'s refusal reason (what a deferred cron firing reports) name the ceiling
-the same way. A host-bound reading keeps the "Host memory" wording. Shared memory
+keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool,
+`admission_check`'s refusal reason (what a deferred cron firing reports) and the posture
+reading a watching conductor's work-ledger wake carries (`combined_posture`, and the memory
+text of a step of decline) name the ceiling the same way. A host-bound reading keeps the
+"Host memory" wording, and the conductor wake keeps "memory N GB free". Shared memory
 is named once it holds a tenth of the ceiling (`_SLICE_SHMEM_NOTABLE_RATIO`): it is usually
 files in a tmpfs (`/dev/shm`, a tmpfs `/tmp`), charged to the slice until they are deleted,
 and no reclaim can drop it. The ample path reads nothing extra, and nothing gates on the

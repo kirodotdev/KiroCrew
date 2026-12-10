@@ -343,7 +343,12 @@ def combined_posture(status: ResourceStatus, disk: tuple[str, str]) -> tuple[str
         return None
     disk_level, disk_text = disk
     level = memory if _POSTURE_RANK[memory] >= _POSTURE_RANK[disk_level] else disk_level
-    reading = f"memory {status.available_gb:.1f} GB free"
+    # A slice-bound figure is what agents have left under their ceiling, not what the
+    # host has free: word it as the bell notes and the [RESOURCES] line do.
+    if getattr(status, "agent_ceiling", None) is None:
+        reading = f"memory {status.available_gb:.1f} GB free"
+    else:
+        reading = f"memory {status.memory_reading()}"
     if disk_text:
         reading += f"; {disk_text}"
     return level, reading
@@ -878,8 +883,16 @@ class ResourcePressureNotifier:
         step = WORSEN_STEPS.get(level)
         if step is None:
             return
+        ceiling = getattr(status, "agent_ceiling", None)
         moved = self._step_of_decline(
-            reading, step, (status.decision_posture == level, self._disk[0] == level)
+            reading,
+            step,
+            (status.decision_posture == level, self._disk[0] == level),
+            memory_free=(
+                "free"
+                if ceiling is None
+                else f"left under the {gb_text(ceiling.ceiling_gb)} GB agent memory ceiling"
+            ),
         )
         if moved is None:
             return
@@ -900,9 +913,12 @@ class ResourcePressureNotifier:
         reading: tuple[float, float | None],
         step: tuple[float, float],
         binding: tuple[bool, bool],
+        memory_free: str = "free",
     ) -> str | None:
         """What fell a step below the reference, or ``None``. Moves the reference.
 
+        *memory_free* words the memory figure: "free" for the host's own, the
+        ceiling's name for a slice-bound one, as :meth:`ResourceStatus.memory_reading`.
         Only an axis at the current level (*binding*: memory, disk) can step: on a
         host tight on disk alone, ordinary swings of ample memory are not news. No
         reference rises between two wakes: a binding axis keeps its reference, and
@@ -914,7 +930,9 @@ class ResourcePressureNotifier:
         moved: list[str] = []
         new_memory = memory if binding[0] else min(memory, now_memory)
         if binding[0] and memory - now_memory >= step[0]:
-            moved.append(f"memory {now_memory:.1f} GB free, was {memory:.1f} GB at the last wake")
+            moved.append(
+                f"memory {now_memory:.1f} GB {memory_free}, was {memory:.1f} GB at the last wake"
+            )
         if disk is None or now_disk is None:
             new_disk = now_disk
         else:

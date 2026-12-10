@@ -279,6 +279,8 @@ of memory (`ample`, `tight`, `critical`, as `resource_status` reads it) and disk
 `critical`). When it changes, every conductor with an active `work-ledger`
 patrol is woken once, with the reading:
 `[work-ledger wake] host posture is tight (memory 3.1 GB free; /tmp LOW on space, 6% space free, 40% inodes free (90000 inodes))`.
+When the agents' own memory ceiling is the tighter figure, the reading says so, as
+`resource_status` does: `memory ~0.4 GB left under the 48 GB agent memory ceiling, ~16 GB free on the host`.
 A patrol held because every open item waits on a person is released by a
 posture change too, so the wake still reaches the conductor.
 The same posture again wakes nobody, and `ample` wakes nobody until a worse

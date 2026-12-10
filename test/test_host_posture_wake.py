@@ -20,7 +20,14 @@ import pytest
 
 from kiro_crew import work_ledger
 from kiro_crew.notifications import resource_pressure as rp
-from kiro_crew.resource_status import POSTURE_AMPLE, POSTURE_CRITICAL, POSTURE_TIGHT, TempHeadroom
+from kiro_crew.resource_status import (
+    POSTURE_AMPLE,
+    POSTURE_CRITICAL,
+    POSTURE_TIGHT,
+    ResourceStatus,
+    TempHeadroom,
+)
+from kiro_crew.resource_status_agent_ceiling import AgentCeiling
 
 CONDUCTOR = "chat-conductor"
 OTHER_CONDUCTOR = "chat-other-conductor"
@@ -617,6 +624,67 @@ def test_steps_charge_the_posture_budget_and_stop_at_its_cap(monkeypatch):
         monkeypatch.setattr(rp, "_worsened", (f"tight:mem{step}", "host posture still tight"))
         woke += len(_posture_briefs(CONDUCTOR))
     assert woke == ledger_wake.MAX_WAKES_PER_ITEM_PER_HOUR
+
+
+# -- the reading names the ceiling it measured (resource-protection.md) ---------- #
+
+
+def _slice_bound(posture: str, available_gb: float) -> ResourceStatus:
+    """A 64 GB host whose agents slice binds: 48 GB ceiling, 16.2 GB free on the host."""
+    return ResourceStatus(
+        available_gb=available_gb,
+        cpu_count=16,
+        load_per_cpu=0.5,
+        posture=posture,
+        pressure_gb=4.0,
+        critical_gb=2.0,
+        agent_ceiling=AgentCeiling(ceiling_gb=48.0, host_available_gb=16.2, shmem_gb=0.0),
+    )
+
+
+def test_a_slice_bound_level_wake_names_the_ceiling_and_the_host_figure():
+    _bound_item(CONDUCTOR, "chat-w1")
+    pulls: list[int] = []
+    _notifier(pulls, [(POSTURE_AMPLE, "")]).observe_posture(_slice_bound(POSTURE_CRITICAL, 0.4))
+    assert pulls == [1]
+    assert _posture_briefs(CONDUCTOR) == [
+        "[work-ledger wake] host posture is critical (memory ~0.4 GB left under the 48 GB"
+        " agent memory ceiling, ~16 GB free on the host)"
+    ]
+
+
+def test_a_slice_bound_step_names_the_ceiling_and_keeps_its_token():
+    pulls: list[int] = []
+    notifier = _notifier(pulls, [(POSTURE_AMPLE, "")])
+    notifier.observe_posture(_slice_bound(POSTURE_TIGHT, 3.9))
+    notifier.observe_posture(_slice_bound(POSTURE_TIGHT, 2.8))
+    assert pulls == [1, 1]
+    token, text = rp.worsened()
+    assert token.startswith("tight:") and token.endswith(":1:mem2.8:disk-")
+    assert text == (
+        "host posture still tight and worse (memory 2.8 GB left under the 48 GB agent memory"
+        " ceiling, was 3.9 GB at the last wake)"
+    )
+
+
+def test_a_host_bound_reading_keeps_its_wording_and_the_disk_text_follows():
+    host_bound = ResourceStatus(
+        available_gb=3.1,
+        cpu_count=16,
+        load_per_cpu=0.5,
+        posture=POSTURE_TIGHT,
+        pressure_gb=4.0,
+        critical_gb=2.0,
+    )
+    assert rp.combined_posture(host_bound, (POSTURE_AMPLE, "")) == (
+        POSTURE_TIGHT,
+        "memory 3.1 GB free",
+    )
+    assert rp.combined_posture(_slice_bound(POSTURE_TIGHT, 2.8), (POSTURE_TIGHT, "/tmp x")) == (
+        POSTURE_TIGHT,
+        "memory ~2.8 GB left under the 48 GB agent memory ceiling, ~16 GB free on the host;"
+        " /tmp x",
+    )
 
 
 # -- a worker that grows (rfc-resource-control.md §4.3) --------------------------- #
