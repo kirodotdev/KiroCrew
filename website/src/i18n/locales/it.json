@@ -21852,6 +21852,7 @@
     "field_created": "Creato",
     "field_updated": "Aggiornato",
     "field_topic": "Argomento",
+    "connected_memories": "Ricordi collegati",
     "topic_memories_one": "{{formatted}} ricordo",
     "topic_memories_other": "{{formatted}} ricordi",
     "topic_memories_many": "{{formatted}} ricordi",

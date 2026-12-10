@@ -11975,6 +11975,7 @@
     "field_created": "Created",
     "field_updated": "Updated",
     "field_topic": "Topic",
+    "connected_memories": "Connected memories",
     "topic_memories_one": "{{formatted}} memory",
     "topic_memories_other": "{{formatted}} memories",
     "filters": "Filters",

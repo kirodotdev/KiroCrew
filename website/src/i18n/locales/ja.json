@@ -20846,6 +20846,7 @@
     "field_created": "作成日時",
     "field_updated": "更新日時",
     "field_topic": "トピック",
+    "connected_memories": "つながっているメモリ",
     "topic_memories_other": "{{formatted}} 件のメモリ",
     "filters": "フィルター",
     "for_experiences": "{{group}} · 経験",

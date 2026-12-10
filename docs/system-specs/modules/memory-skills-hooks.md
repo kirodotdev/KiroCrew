@@ -2802,7 +2802,26 @@ faintest memory link's opacity so they sit under the memories' own
 (`withTopicLinks`, `hubLinkAlpha`): a link seen at the overview does not vanish
 on the way in. At either memory level a
 memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). Hovering or focusing a memory lights its own links and
-dims the rest. Once the view settles it draws at most 6,000 links, the closest
+dims the rest. A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
+its colour and that of every memory it links to; every other memory and link is painted toward the canvas's
+colour by `SELECTION_DIM_SHARE` (0.55), the share the box selection's veil uses (`SelectionDim`), so both
+dims look alike. Its own links are drawn at every level, also at the overview, opaque, 2 CSS px wide
+(`CLICKED_LINK`, against 1 px) and taken 30% toward the text colour. One dim shows at a time: while a box
+selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). The
+names of memories outside the kept set dim with their marks (`DIMMED_NAME_OPACITY`); topic names do not.
+A recall still lights a dimmed memory, from its dimmed colour, so on the light theme its light is paler.
+The kept set, the lit lines and the card's list are one list (the opened row's `links`, which the server
+gives both ways), so a lit line always ends on a kept memory. The dim ends with the detail: its close
+button, Escape, a still press on empty canvas (`onBackgroundClick`, through `dropOpened`, so an open
+edit box keeps it; a press that travelled `STILL_PRESS_PX`, 4 px, or more ends a pan or a box drag and
+closes nothing, nor does one with the select switch on), and it moves with a click on another memory. The detail lists the memories it links to under its
+fields, strongest cosine first, a fact by its value (`ConnectedMemories`, `rowTitle`), each a button that
+opens that memory and centres the view on it; a memory with no link shows no list, a long one scrolls in
+its own box (`max-h-64`), and a linked memory with no title read yet is read at its place (`nameDot`,
+`NAMING_LANES` = 4 at a time, the next one asked as each read ends, whatever it brought) and joins the
+list when it lands; one the picture does not place, or whose
+read brings no title, is left out of the list. A press on a row moves the keyboard focus into the new
+card (`focusOnOpen`). Once the view settles it draws at most 6,000 links, the closest
 pairs with both ends in view (`linksInView`, `LINK_BUDGET`): drawing all 54k of
 the 23k-memory store stalled frames for 0.5 to 1 s in software WebGL. Links of
 one chat are not drawn. The + and − buttons and keys and Fit to view move the

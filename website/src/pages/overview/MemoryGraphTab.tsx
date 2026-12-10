@@ -17,6 +17,7 @@ import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
 import { boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail, PANEL_PX } from './memoryPage/MemoryGraphDetail'
+import { ConnectedMemories } from './memoryPage/ConnectedMemories'
 import { GraphControls } from './memoryGraph/GraphControls'
 import { noticeText } from './memoryGraph/noticeText'
 import { useClosable } from './memoryGraph/useClosable'
@@ -33,7 +34,9 @@ import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
-import { NO_DIM, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
+import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
+import { CLICKED_LINK, STILL_PRESS_PX, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
+import { useClickFocus } from './memoryGraph/useClickFocus'
 import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
@@ -130,6 +133,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const jump = useJumpToMemories()
   /** The memory a tap or Enter opened, shown over the graph (MemoryGraphDetail). */
   const [opened, setOpened] = useState<(Pick<GraphNodeRow, 'id' | 'ref' | 'record' | 'cluster'> & { at?: string }) | null>(null)
+  /** The opened memory's focus on the canvas (clickFocus), set with `opened`; null while none is open. */
+  const clickRef = useRef<ClickFocus | null>(null)
   /** The opened detail's edit box is open: its typed text outlives a drop, a new build or a gone memory. */
   const editingRef = useRef(false)
   /** The one way a page event closes the opened detail: when `drops` says so, and never
@@ -523,12 +528,20 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const zoom = zoomFromFit(viewRef.current, sizeRef.current, boundsRef.current)
     const topic = topicColors(clustersRef.current, boundsRef.current, colors.dark).dot
     const focusIndex = focusRef.current ? shown.items.findIndex(x => x.id === focusRef.current) : -1
-    const at = hoveredRef.current ?? (focusIndex >= 0 ? focusIndex : null)
+    const pointed = hoveredRef.current ?? (focusIndex >= 0 ? focusIndex : null)
+    // A clicked memory's own links stand out and the rest dim with their memories (clickFocus).
+    const click = clickRef.current, clickAt = click ? shown.items.findIndex(x => x.id === click.id) : -1
+    // A pointer or the keyboard on the clicked memory itself shows the click's look, not the hover's.
+    const at = pointed === clickAt ? null : pointed
     const { from, to, t } = fadeRef.current, e = easeOut(t)
     const rgba = new Float32Array(links.length * 4)
     links.forEach((l, i) => {
       const rgb = topic.get(l.cluster) ?? colors.unclustered
       let alpha: number
+      if (at === null && isClickedLink(l, clickAt)) {
+        mixInto(rgba, i * 4, rgb, colors.labelRgb, CLICKED_LINK.toward); rgba[i * 4 + 3] = CLICKED_LINK.alpha
+        return
+      }
       if (at !== null) alpha = linkAlpha(zoom, l.sim, l.a === at || l.b === at ? 'lit' : 'dim')
       else {
         // A lit set strengthens the links between its hits, topic links too, from each
@@ -539,7 +552,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         alpha = e >= 1 ? next : lerp(litLinkAlpha(base, from, a, b), next, e)
       }
       // Written in place: a temporary array per link fed the garbage collector.
-      rgba[i * 4] = rgb[0]; rgba[i * 4 + 1] = rgb[1]; rgba[i * 4 + 2] = rgb[2]; rgba[i * 4 + 3] = alpha
+      mixInto(rgba, i * 4, rgb, colors.backgroundRgb, at === null && click?.dim && clickAt >= 0 ? SELECTION_DIM_SHARE : 0); rgba[i * 4 + 3] = alpha
     })
     // shortcut: the dev pre-bundle has no patched setLinkColorsNow, so a zoom frame
     // there only stages the colours, and the links take their new ink when the zoom
@@ -570,11 +583,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // the way in, it only fades under the memories' own (paintLinks).
     const links = level === 'topics' ? topicLinksRef.current
       : withTopicLinks(linksInView(all, shown.items, box, LINK_BUDGET, linkRule(level, view.k, LINK_FAR_PX)), topicLinksRef.current)
-    linksRef.current = links
-    const pairs = new Float32Array(links.length * 2)
-    links.forEach((l, i) => { pairs[i * 2] = l.a; pairs[i * 2 + 1] = l.b })
+    // A clicked memory's own links are drawn at every level, wider than the rest.
+    const click = clickRef.current, clickAt = click ? shown.items.findIndex(x => x.id === click.id) : -1
+    const drawn = withClickedLinks(links, shown.items, clickAt, click?.connected ?? [])
+    linksRef.current = drawn
+    const pairs = new Float32Array(drawn.length * 2), widths = new Float32Array(drawn.length)
+    drawn.forEach((l, i) => { pairs[i * 2] = l.a; pairs[i * 2 + 1] = l.b; widths[i] = isClickedLink(l, clickAt) ? CLICKED_LINK.width : 1 })
     g.setLinks(pairs)
-    g.setLinkWidths(new Float32Array(links.length).fill(1))
+    g.setLinkWidths(widths)
     paintLinks()
   }, [paintLinks])
 
@@ -618,13 +634,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const shown = shownRef.current, n = shown.items.length
     const topic = topicColors(clustersRef.current, boundsRef.current, colors.dark).dot
     const rgba = new Float32Array(n * 4), shapes = new Float32Array(n)
+    // A clicked memory keeps its colour and that of the memories it links to; the rest
+    // go toward the canvas's colour as a box selection's veil takes them (clickFocus).
+    const click = clickRef.current, kept = click?.dim && shown.items.some(x => x.id === click.id) ? click.kept : null
     shown.items.forEach((node, i) => {
       shapes[i] = KIND_SHAPE[node.kind]
       const rgb = topic.get(node.cluster) ?? colors.unclustered
       // An experience fades with recall's weight for it; facts and lessons do
       // not. The zoom's ink multiplies this in the shader (scaleMarks).
       const alpha = node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1
-      rgba[i * 4] = rgb[0]; rgba[i * 4 + 1] = rgb[1]; rgba[i * 4 + 2] = rgb[2]; rgba[i * 4 + 3] = alpha
+      mixInto(rgba, i * 4, rgb, colors.backgroundRgb, kept && !kept.has(node.id) ? SELECTION_DIM_SHARE : 0); rgba[i * 4 + 3] = alpha
     })
     g.setPointColors(rgba)
     g.setPointSizes(markSizes())
@@ -745,6 +764,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const movedAt = useRef(0)
   /** The last pan or zoom by hand (finger, wheel, keys), not a camera flight. */
   const handMovedAt = useRef(-Infinity)
+  /** The last press on the canvas: where it went down and how far it travelled before it lifted.
+   *  A click that ends a pan or a box drag travelled; only a still press closes the opened memory. */
+  const pressRef = useRef({ x: 0, y: 0, moved: 0, down: false })
   /** A finger or a pan drag is down: the view counts as moving until it lifts. */
   const handHeld = useRef(false)
   const swapIn = useCallback(() => {
@@ -818,11 +840,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  hovered or focused: its own title is read, once at a time, and `named` runs
    *  when it joined the picture's rows. */
   const naming = useRef(new Set<string>())
-  const nameDot = useCallback((node: GraphNodeRow, named: () => void) => {
+  /** `ended` runs once the read is over, whatever it brought (or when none is sent): a caller pacing several reads moves on. */
+  const nameDot = useCallback((node: GraphNodeRow, named: () => void, ended?: () => void) => {
     // Read where the current picture places it, in the build's frame, at the moment
     // of the read: the row hovered or focused may be from before a swap.
     const place = placeOf(picRef.current.picture, node.id)
-    if (node.label || naming.current.has(node.id) || !place) return
+    if (node.label || naming.current.has(node.id) || !place) { ended?.(); return }
     const at = [place.x, place.y] as const
     naming.current.add(node.id)
     // Read at its own place, in the build's frame, not where its disc is drawn.
@@ -836,8 +859,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (took === null) again = true
       else if (took) named()
     }, error => {
-      setLiveError({ error, retry: () => nameDotRef.current(node, named) })
-    }).finally(() => { naming.current.delete(node.id); if (again) nameDotRef.current(node, named) })
+      setLiveError({ error, retry: () => nameDotRef.current(node, named, ended) })
+    }).finally(() => { naming.current.delete(node.id); if (again) nameDotRef.current(node, named, ended); else ended?.() })
   }, [store])
   const nameDotRef = useRef(nameDot)
   nameDotRef.current = nameDot
@@ -1183,7 +1206,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const node = liveMark(picRef.current.answering, shown.items[index])
         if (node) openRef.current(node)
       },
-      onBackgroundClick: (event) => { flyIntoTopicAt(event) },
+      // A press on empty canvas closes the opened memory, and with it the dim it holds.
+      // Not the end of a pan (it moved the view just now), nor a press that belongs to drawing a box.
+      onBackgroundClick: (event) => { if (!flyIntoTopicAt(event) && !touchSelectRef.current && pressRef.current.moved < STILL_PRESS_PX) dropOpened(() => true) },
     } as ConstructorParameters<typeof Graph>[1])
     } catch (err) {
       // No WebGL here (an old browser, a locked-down VM): say so; search and filters stay usable.
@@ -1320,9 +1345,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     cancelGesture.current = cancel
     const notePointer = (e: PointerEvent) => { touchInputRef.current = e.pointerType === 'touch' }
     // Capture runs before cosmos.gl's own pointerdown, which picks against the set shown now.
-    const notePress = (e: PointerEvent) => { notePointer(e); pickedShownRef.current = shownRef.current }
+    const notePress = (e: PointerEvent) => { notePointer(e); pickedShownRef.current = shownRef.current; pressRef.current = { x: e.clientX, y: e.clientY, moved: 0, down: true } }
+    // How far the press travels, on the window: a pan or a box drag may leave the canvas before it lifts.
+    const noteTravel = (e: PointerEvent) => { const p = pressRef.current; if (p.down) p.moved = Math.max(p.moved, Math.hypot(e.clientX - p.x, e.clientY - p.y)) }
+    const noteLift = () => { pressRef.current.down = false }
     el.addEventListener('pointerdown', notePress, true)
     el.addEventListener('pointermove', notePointer, true)
+    window.addEventListener('pointermove', noteTravel, true)
+    window.addEventListener('pointerup', noteLift, true)
     // Recolour live when the user switches light/dark (`<html data-theme>`).
     const themeObserver = new MutationObserver(() => {
       colorsRef.current = readGraphColors()
@@ -1335,6 +1365,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       activity.dispose(); activityRef.current = null
       detach(); cancelGesture.current = null; themeObserver.disconnect()
       el.removeEventListener('pointerdown', notePress, true); el.removeEventListener('pointermove', notePointer, true)
+      window.removeEventListener('pointermove', noteTravel, true); window.removeEventListener('pointerup', noteLift, true)
       pickedShownRef.current = null
       g.destroy(); cosmosRef.current = null
       firstDrawRef.current = false; setDrawn(false)
@@ -1614,6 +1645,27 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }, [gone, store])
   const openRef = useRef(openNode)
   openRef.current = openNode
+  /** A memory as the picture holds it now: read for a view, drawn, or only placed (no title yet). */
+  const rowOf = useCallback((id: string) => picRef.current.detail(id) ?? shownRef.current.items.find(n => n.id === id)
+    ?? (placeOf(picRef.current.picture, id) ? { id, label: '' } as GraphNodeRow : undefined), [])
+  const repaintFocus = useCallback(() => { if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
+  const connected = useClickFocus({ openedId: opened?.id ?? null, dim: !lit && !picked && !selectPending && !box, rowOf, nameDot, focus: clickRef, repaint: repaintFocus })
+  /** The memory last opened from the card's list: its card takes the keyboard focus the pressed row had. */
+  const pickedFromList = useRef<string | null>(null)
+  // Any other open (a click on a dot, a close) is not from the list: its card leaves the focus where it is.
+  useEffect(() => { if (!opened || opened.id !== pickedFromList.current) pickedFromList.current = null }, [opened])
+  /** A press on a connected memory in the card: it opens as a click on its dot does, and the view moves to it. */
+  const pickConnected = useCallback((id: string) => {
+    const drawn = shownRef.current.items.find(n => n.id === id), row = picRef.current.detail(id) ?? drawn
+    if (!row?.ref) return
+    pickedFromList.current = id
+    openRef.current(row)
+    if (!drawn) return
+    // On a wide screen the card covers the canvas's right edge: the memory goes to the middle of what is left.
+    const view = viewRef.current, width = sizeRef.current.width
+    const shift = phone ? 0 : Math.min(PANEL_PX + 24, width / 2) / 2 / view.k
+    flyTo({ ...view, cx: drawn.x + shift, cy: drawn.y })
+  }, [flyTo, phone])
   /** A tap whose dot had moved: tried once more when the read it started ends. */
   const movedTap = useRef<{ seq: number; id: string } | null>(null)
   useEffect(() => {
@@ -1679,6 +1731,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
   const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
+    related={<ConnectedMemories rows={connected.rows} onPick={pickConnected} />} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
     // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
@@ -1730,7 +1783,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       <p className="sr-only" aria-live="polite">{focusedText}</p>
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-px overflow-hidden">
-        {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} focused={focusId} />}
+        {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} focused={focusId} kept={opened && shownRef.current.items.some(x => x.id === opened.id) ? connected.kept : null} />}
         <SelectionDim sink={dimSink} on={!box && (picked !== null || (selectPending && liftTook))} view={viewRef} size={sizeRef} />
         {hover && <GraphLabel label={hover} reduced testId="memory-graph-hover" />}
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}

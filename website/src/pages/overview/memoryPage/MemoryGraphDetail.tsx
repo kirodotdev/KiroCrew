@@ -4,7 +4,7 @@
  * sheet on a phone), with the same edit, forget and history actions. The graph
  * stays mounted behind it, so closing returns to the same zoom and place.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
@@ -21,12 +21,16 @@ import { MemoryRecordDetail } from './MemoryRecordDetail'
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 export const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, top, onClose, onEdited, onForgotten, onEditing }: {
+export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focusOnOpen, phone, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
   /** Its topic on the graph and how many memories that holds: a touch screen has no hover line to say it. */
   topic?: string | null
+  /** The memories it has a line to on the graph, shown under its fields. */
+  related?: ReactNode
+  /** Opened from another card's list: this card takes the focus once it shows, so the keyboard keeps its place. */
+  focusOnOpen?: boolean
   phone: boolean
   /** A wide screen's panel top, in px from the graph area's, when notices stand above it; else 12. */
   top?: number
@@ -79,6 +83,10 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, top, o
     },
   })
   const editing = !!edit.dialog
+  const panel = useRef<HTMLDivElement>(null)
+  // A phone's sheet is a Modal, which takes the focus itself.
+  const shown = !!row, focused = useRef(false)
+  useEffect(() => { if (focusOnOpen && shown && !focused.current) { focused.current = true; panel.current?.focus() } }, [focusOnOpen, shown])
   useEffect(() => { onEditing?.(editing) }, [editing, onEditing])
   // Gone from the store (forgotten here or elsewhere): nothing is left to show,
   // unless its edit box is open with what the person typed: that stays until they
@@ -95,7 +103,7 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, top, o
   const closeButton = <IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 shrink-0 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
   let content
   if (row) {
-    content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
+    content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} related={related} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
       onEdit={() => edit.begin({ type: 'set', row })} onForget={() => edit.begin({ type: 'forget', row })}
       onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
       onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
@@ -108,7 +116,7 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, top, o
   return <>
     {/* A phone's detail is its own sheet (MemoryRecordDetail opens a Modal); a wide
         screen's sits over the graph's right edge, scrolling on its own. */}
-    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div data-testid="memory-graph-detail" className="absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain" style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}>{notice}{readError}{content}</div>}
+    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div ref={panel} tabIndex={-1} data-testid="memory-graph-detail" className="absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain outline-none" style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}>{notice}{readError}{content}</div>}
     {edit.dialog}
   </>
 }

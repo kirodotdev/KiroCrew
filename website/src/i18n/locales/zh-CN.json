@@ -20846,6 +20846,7 @@
     "field_created": "创建时间",
     "field_updated": "更新时间",
     "field_topic": "主题",
+    "connected_memories": "相连的记忆",
     "topic_memories_other": "{{formatted}} 条记忆",
     "filters": "筛选",
     "for_experiences": "{{group}} · 经历",

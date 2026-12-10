@@ -21349,6 +21349,7 @@
     "field_created": "Erstellt",
     "field_updated": "Aktualisiert",
     "field_topic": "Thema",
+    "connected_memories": "Verbundene Erinnerungen",
     "topic_memories_one": "{{formatted}} Erinnerung",
     "topic_memories_other": "{{formatted}} Erinnerungen",
     "filters": "Filter",

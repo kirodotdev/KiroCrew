@@ -1,0 +1,85 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+import { ConnectedMemories } from '../pages/overview/memoryPage/ConnectedMemories'
+import { connectedOf, isClickedLink, keptIds, mixInto, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
+import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
+import { GraphLabels } from '../pages/overview/memoryGraph/GraphLabels'
+
+describe('a clicked memory\'s connected memories', () => {
+  it('come strongest first, each once, never itself, ties in a fixed order', () => {
+    const row = { id: 'a', links: [['c', 0.6], ['b', 0.9], ['a', 1], ['d', 0.6], ['b', 0.9]] as [string, number][] }
+    expect(connectedOf(row).map(c => c.id)).toEqual(['b', 'c', 'd'])
+    expect(connectedOf({ id: 'a' })).toEqual([])
+    expect([...keptIds('a', connectedOf(row))].sort()).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('draw one line from the clicked memory to each connected memory drawn, and none of its others', () => {
+    const items = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, cluster: 0 }))
+    // The view drew a-b, b-c, a-e (e is not in a's list) and a topic link.
+    const view = [{ a: 0, b: 1, sim: 0.9, cluster: 0 }, { a: 1, b: 2, sim: 0.8, cluster: 0 }, { a: 0, b: 4, sim: 0.6, cluster: 0 }, { a: 0, b: 3, sim: 1, cluster: 0, hub: true }]
+    const drawn = withClickedLinks(view, items, 0, [{ id: 'b', sim: 0.9 }, { id: 'c', sim: 0.7 }, { id: 'gone', sim: 0.6 }])
+    expect(drawn.map(l => `${l.a}-${l.b}${l.hub ? ' hub' : ''}`).sort()).toEqual(['0-1', '0-2', '0-3 hub', '1-2'])
+    expect(drawn.filter(l => isClickedLink(l, 0)).map(l => `${l.a}-${l.b}`).sort()).toEqual(['0-1', '0-2'])
+    expect(isClickedLink(view[3], 0)).toBe(false)
+    expect(withClickedLinks(view, items, -1, [])).toBe(view)
+  })
+
+  it('dim by the box selection\'s share: a colour drawn under its veil', () => {
+    const out = new Float32Array(3)
+    mixInto(out, 0, [1, 0.5, 0], [0, 0, 0.5], SELECTION_DIM_SHARE)
+    // The veil lays the canvas colour over at SELECTION_DIM_SHARE: what shows is that mix.
+    expect(Array.from(out).map(x => +x.toFixed(4))).toEqual([0.45, 0.225, 0.275])
+  })
+
+  it('read a fact by its value and anything else by its first line; an unread memory has no line yet', () => {
+    expect(rowTitle({ kind: 'fact', label: 'user.travel.n7 = arrive early' })).toBe('arrive early')
+    expect(rowTitle({ kind: 'episode', label: '\nfirst line\nsecond' })).toBe('first line')
+    expect(rowTitle({ kind: 'lesson', label: '' })).toBeNull()
+    expect(rowTitle(undefined)).toBeNull()
+  })
+})
+
+describe('the names under a click\'s dim', () => {
+  it('dim a memory\'s name outside the kept set, never a topic\'s name or a kept memory\'s', () => {
+    const box = { x: 0, y: 0, width: 40, height: 18 }
+    const labels = [
+      { id: 'a', at: { x: 0, y: 0 }, text: 'kept', rank: 1, box },
+      { id: 'b', at: { x: 0, y: 0 }, text: 'other', rank: 1, box },
+      { id: 't', at: { x: 0, y: 0 }, text: 'topic', rank: 1, centred: true, box },
+    ]
+    render(<GraphLabels sink={{ current: () => {} }} initial={{ current: labels }} track={() => {}} kept={new Set(['a'])} />)
+    const dimmed = (text: string) => screen.getByText(text).closest('[data-dimmed]') !== null
+    expect([dimmed('kept'), dimmed('other'), dimmed('topic')]).toEqual([false, true, false])
+  })
+})
+
+describe('the card\'s list of connected memories', () => {
+  it('shows nothing, not even a heading, for a memory with no line', () => {
+    const { container } = render(<ConnectedMemories rows={[]} onPick={() => {}} />)
+    expect(container.innerHTML).toBe('')
+  })
+
+  it.each([1, 5, 40])('lists all %i rows in order, each a button that picks its memory, inside its own scroll box', n => {
+    const rows = Array.from({ length: n }, (_, i) => ({ id: `m${i}`, title: `memory ${i}` }))
+    const onPick = vi.fn()
+    render(<ConnectedMemories rows={rows} onPick={onPick} />)
+    const list = screen.getByTestId('memory-graph-connected')
+    const buttons = within(list).getAllByRole('button')
+    // No count cap and no "showing N of M" line.
+    expect(buttons.map(b => b.textContent)).toEqual(rows.map(r => r.title))
+    expect(list.textContent).not.toMatch(/\bof\b/)
+    expect(list.querySelector('ul')!.className).toMatch(/max-h-64/)
+    expect(list.querySelector('ul')!.className).toMatch(/overflow-y-auto/)
+    fireEvent.click(buttons[n - 1])
+    expect(onPick).toHaveBeenCalledWith(`m${n - 1}`)
+  })
+
+  it('keeps each row a full tap target at a phone width', () => {
+    render(<div style={{ width: 360 }}><ConnectedMemories rows={[{ id: 'a', title: 'a very long memory title '.repeat(8) }]} onPick={() => {}} /></div>)
+    const button = screen.getByRole('button')
+    expect(button.className).toMatch(/min-h-11/)
+    expect(button.className).toMatch(/w-full/)
+    expect(button.querySelector('span')!.className).toMatch(/line-clamp-2/)
+  })
+})
