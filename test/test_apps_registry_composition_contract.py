@@ -762,7 +762,7 @@ class TestAPatchOnTheFacadeReachesEveryCallSite:
         # Every registry git spawn runs the validated ABSOLUTE git, not a bare
         # ``git`` resolved on PATH, so a git spawn is recognised by its basename.
         def _is_git(argv: tuple[str, ...]) -> bool:
-            return bool(argv) and os.path.basename(argv[0]) == "git"
+            return bool(argv) and os.path.basename(argv[0]).lower() in ("git", "git.exe")
 
         # The non-git spawns keep their fixed leading shape.
         non_git = [argv for argv in spawned if not _is_git(argv)]

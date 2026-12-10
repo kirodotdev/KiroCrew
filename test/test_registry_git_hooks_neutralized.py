@@ -60,7 +60,7 @@ def _git_subcommand_index(argv: list[str]) -> int:
 
 def _assert_neutralized(argvs: list[list[str]]) -> None:
     """Every captured git argv must carry the hooks neutralizer before its subcommand."""
-    git_argvs = [a for a in argvs if a and os.path.basename(a[0]) == "git"]
+    git_argvs = [a for a in argvs if a and os.path.basename(a[0]).lower() in ("git", "git.exe")]
     assert git_argvs, f"expected at least one git spawn, captured: {argvs}"
     for argv in git_argvs:
         sub = _git_subcommand_index(argv)
@@ -84,7 +84,11 @@ def _install_capture(monkeypatch, module, sink: list[list[str]]) -> None:
         # closed so no call site reaches a disk read of a real checkout.
         sub = _git_subcommand_index(list(argv))
         tokens = list(argv)[sub : sub + 2]
-        if argv and os.path.basename(argv[0]) == "git" and tokens[:1] in (["init"], ["remote"]):
+        if (
+            argv
+            and os.path.basename(argv[0]).lower() in ("git", "git.exe")
+            and tokens[:1] in (["init"], ["remote"])
+        ):
             return _FakeProc(returncode=0, output=b"")
         return _FakeProc(returncode=1)
 
@@ -238,7 +242,7 @@ async def test_every_registry_git_spawn_carries_the_hooks_neutralizer(monkeypatc
         "_fetch_git_blob": await _capture_blob(monkeypatch, tmp_path),
     }
     for site, argvs in captures.items():
-        git_argvs = [a for a in argvs if a and os.path.basename(a[0]) == "git"]
+        git_argvs = [a for a in argvs if a and os.path.basename(a[0]).lower() in ("git", "git.exe")]
         assert git_argvs, f"{site} captured no git spawn: {argvs}"
         _assert_neutralized(argvs)
 
@@ -250,7 +254,7 @@ async def test_negative_control_removing_the_splice_makes_the_pull_site_red(monk
     with pytest.MonkeyPatch.context() as removed:
         removed.setattr(checkout, "_HOOKS_NEUTRALIZER_ARGV", ())
         argvs = await _capture_clone_or_pull_pull(removed, tmp_path)
-    git_argvs = [a for a in argvs if a and os.path.basename(a[0]) == "git"]
+    git_argvs = [a for a in argvs if a and os.path.basename(a[0]).lower() in ("git", "git.exe")]
     assert git_argvs, argvs
     with pytest.raises(AssertionError):
         _assert_neutralized(argvs)

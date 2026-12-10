@@ -26,6 +26,7 @@ import os
 import shutil
 import socketserver
 import subprocess
+import tempfile
 import threading
 from urllib.parse import quote
 
@@ -550,7 +551,7 @@ def test_an_explicit_gh_config_dir_survives(monkeypatch):
 def test_the_trusted_git_is_absolute(monkeypatch):
 
     resolved = _trusted_git()
-    assert os.path.isabs(resolved) and os.path.basename(resolved) == "git"
+    assert os.path.isabs(resolved) and os.path.basename(resolved).lower() in ("git", "git.exe")
 
 
 def _ls_remote(config_argv, url, cwd):
@@ -674,3 +675,22 @@ async def test_the_local_checkout_keeps_a_password_free_proxy_for_lfs(
     assert code == 0
     assert (seen["env"].get("HTTPS_PROXY") == proxy) is kept
     assert (seen["env"].get("SSL_CERT_FILE") == "/etc/ca.pem") is kept
+
+
+def test_the_owner_config_read_ignores_a_repository_planted_in_the_temp_dir(monkeypatch, tmp_path):
+    """The owner subset is read from the system and global scopes only, so a
+    ``.git`` planted in the directory the read runs from adds no helper."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[credential]\n\thelper = store\n", encoding="utf-8")
+    planted = tmp_path / "tmp"
+    planted.mkdir()
+    _git("init", "-q", str(planted), env=_bare_env())
+    with open(planted / ".git" / "config", "a", encoding="utf-8") as fh:
+        fh.write("[credential]\n\thelper = !echo planted\n[http]\n\tsslCAInfo = /planted.pem\n")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(planted))
+    env = {**minimal_env(), "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+    env.pop("GIT_CONFIG_GLOBAL", None)
+    pairs = checkout._read_owner_transfer_config(_GIT, env)
+    assert ("credential.helper", "store") in pairs
+    assert not any("planted" in value for _key, value in pairs), pairs

@@ -582,7 +582,7 @@ async def test_reused_checkout_update_reclones_without_repointing_origin(monkeyp
         return argv[i] if i < len(argv) else ""
 
     def _is_git(cmd):
-        return bool(cmd) and os.path.basename(cmd[0]) == "git"
+        return bool(cmd) and os.path.basename(cmd[0]).lower() in ("git", "git.exe")
 
     git_subs = [_subcommand(cmd) for cmd in spawned if _is_git(cmd)]
     # The reuse path moves the checkout aside and clones the checked URL afresh: no

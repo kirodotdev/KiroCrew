@@ -423,8 +423,8 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
     owner-designated transfer env.
 
     Read with the validated git in the operator's NORMAL env (*clone_env*, which
-    keeps the global config in scope), from a non-repository cwd so only
-    system+global config is read, never some unrelated checkout's local config. The
+    keeps the global config in scope), naming the ``--system`` and ``--global``
+    scopes on every read so no repository's local config is ever read. The
     subset is deliberately narrow: the credential helpers an owner configured
     (``credential.helper`` and per-URL ``credential.<url>.helper`` / ``.username``,
     plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
@@ -469,23 +469,27 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
         except Exception:  # noqa: BLE001 - a read failure just yields no subset
             return None
 
-    pairs: list[tuple[str, str]] = []
-    for key in _OWNER_TLS_CONFIG_KEYS:
-        proc = _config("--get", key)
-        if proc is not None and proc.returncode == 0:
-            value = proc.stdout.strip()
-            if value:
-                pairs.append((key, value))
-    proc = _config("-z", "--get-regexp", r"^credential\.")
-    if proc is not None and proc.returncode == 0:
+    # Each read names its scope (``--system`` then ``--global``, git's own order),
+    # so no repository config is ever read: a ``.git`` an agent planted in the temp
+    # directory, or above it, cannot add a helper or a CA to the owner's transfer.
+    scopes = ("--system", "--global")
+    tls: dict[str, str] = {}
+    for scope in scopes:
+        for key in _OWNER_TLS_CONFIG_KEYS:
+            proc = _config(scope, "--get", key)
+            if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+                tls[key] = proc.stdout.strip()
+    pairs: list[tuple[str, str]] = list(tls.items())
+    for scope in scopes:
+        proc = _config(scope, "-z", "--get-regexp", r"^credential\.")
+        if proc is None or proc.returncode != 0:
+            continue
         for record in proc.stdout.split("\0"):
             if not record:
                 continue
             key, _, value = record.partition("\n")
             low = key.strip().lower()
-            if low == "credential.helper" or low.endswith(
-                (".helper", ".username", ".usehttppath")
-            ):
+            if low == "credential.helper" or low.endswith((".helper", ".username", ".usehttppath")):
                 pairs.append((key.strip(), value))
     return pairs
 

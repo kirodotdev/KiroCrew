@@ -254,7 +254,11 @@ class TestTimeoutsAreReadWhereTheyAreUsed:
             return list(argv), None
 
         async def _spawn(*argv, **kwargs):
-            if argv and os.path.basename(argv[0]) == "git" and argv[1:2] == ("init",):
+            if (
+                argv
+                and os.path.basename(argv[0]).lower() in ("git", "git.exe")
+                and argv[1:2] == ("init",)
+            ):
                 dest.mkdir(parents=True)
             if "fetch" in argv:
                 return _NeverExits()
@@ -480,7 +484,8 @@ class TestGitFetchAndPullFailClosed:
         )
         assert result == {"ok": False, "name": "demo-app", "error": "git fetch failed (exit 1)"}
         assert not any(
-            a and os.path.basename(a[0]) == "git" and a[1:2] == ("init",) for a in spawned
+            a and os.path.basename(a[0]).lower() in ("git", "git.exe") and a[1:2] == ("init",)
+            for a in spawned
         )
         assert (dest / "keep.txt").read_text(encoding="utf-8") == "user state"
 
