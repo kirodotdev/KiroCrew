@@ -123,11 +123,12 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
             rules.append(f'(deny file-read* (subpath "{escaped}"))')
         if mask.write_sealed:
             # Linux bind-masks these roots away, which blocks both directions; macOS
-            # needs an explicit write deny as well. Governance metadata is a trust root,
-            # a writable voice-runtime image would race the gateway's decoder spawn, and
-            # a crew-home secret that is read-denied but writable can still be
-            # OVERWRITTEN. Not every mask: ``.aws`` is rewritten legitimately when a tool
-            # refreshes a cached token.
+            # needs an explicit write deny as well. A hidden tree is write-denied as well
+            # as read-denied, and ``file-write*`` covers rename and unlink, so the tree
+            # stays at the path its read rule names. It also keeps governance metadata, the voice-runtime image and a
+            # crew-home secret from being OVERWRITTEN. A credential tree such as
+            # ``.aws`` loses nothing it could use: only the tiers that read-deny it mask
+            # it, so a tool inside could not read back a token cache it refreshed there.
             rules.append(f'(deny file-write* (subpath "{escaped}"))')
             if mask.literal_write_sealed:
                 # A leaf may be a plain file; whether a subpath rule alone reaches a
@@ -173,6 +174,9 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
     for target in plan.files:
         escaped = _quoted(target)
         rules.append(f'(deny file-read* (literal "{escaped}"))')
+        # A hidden file is write-denied as well as read-denied (``file-write*`` includes
+        # rename and unlink).
+        rules.append(f'(deny file-write* (literal "{escaped}"))')
         rules.append(f'(deny file-link (literal "{escaped}"))')
 
     for mask in plan.masks:

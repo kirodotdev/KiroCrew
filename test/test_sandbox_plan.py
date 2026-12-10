@@ -387,7 +387,8 @@ def test_seatbelt_write_seals_the_trees_whose_writes_matter() -> None:
     assert by_path[f"{CREW}/policy_cache"].write_sealed
     assert by_path[f"{CREW}/.env"].write_sealed and by_path[f"{CREW}/.env"].literal_write_sealed
     assert by_path[VOICE].write_sealed
-    assert not by_path[f"{HOME}/.aws"].write_sealed
+    # A read-masked credential tree is write-sealed too.
+    assert by_path[f"{HOME}/.aws"].write_sealed
 
 
 def test_seatbelt_guards_every_ancestor_of_a_caller_mask_against_rename() -> None:
@@ -729,8 +730,10 @@ _SEATBELT_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "/srv/u/.aws"))
+(deny file-write* (subpath "/srv/u/.aws"))
 (deny file-link (subpath "/srv/u/.aws"))
 (deny file-read* (subpath "/srv/u/.gnupg"))
+(deny file-write* (subpath "/srv/u/.gnupg"))
 (deny file-link (subpath "/srv/u/.gnupg"))
 (deny file-write* (subpath "/srv/u/.kiro/crew/policy_cache"))
 (deny file-link (subpath "/srv/u/.kiro/crew/policy_cache"))
@@ -761,8 +764,10 @@ _SEATBELT_GOLDEN = """\
 (deny file-write* (subpath "/srv/u/.kiro/agents"))
 (deny file-link (subpath "/srv/u/.kiro/agents"))
 (deny file-read* (literal "/srv/u/.netrc"))
+(deny file-write* (literal "/srv/u/.netrc"))
 (deny file-link (literal "/srv/u/.netrc"))
 (deny file-read* (literal "/srv/u/.kiro/crew/.env"))
+(deny file-write* (literal "/srv/u/.kiro/crew/.env"))
 (deny file-link (literal "/srv/u/.kiro/crew/.env"))
 (deny file-read* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
 (deny file-write* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
