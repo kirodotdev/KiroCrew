@@ -911,7 +911,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             announcement a screen-reader user gets. Nothing visible: the banner
             already says it. */}
         {isMobile && !tabStripOnly && !connected && authRequired && (
-          <span role="status" data-testid="mobile-offline-sr" className="sr-only">{i18nT('app.gateway_offline_session_expired_see_banner_above')}</span>
+          <span role="status" data-testid="mobile-offline-sr" className="sr-only">{gatewayStatusMsg}</span>
         )}
       </header>
     </>

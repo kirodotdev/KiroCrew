@@ -41,6 +41,7 @@ import {
 } from '../api/client'
 import { queryClient } from '../api/queryClient'
 import { noteSignInCommand } from '../api/signInCommand'
+import enManual from '../i18n/locales/en.manual.json'
 import { recentErrors, reportForError, findReport, recordError, __resetErrorJournalForTests, TRANSPORT_REJECTION_COOLDOWN_MS, TRANSPORT_REJECTION_WINDOW_CAP } from '../utils/errorReport'
 import { buildErrorPrompt } from '../utils/errorReport.prompt'
 import { copyToClipboard } from '../utils/clipboard'
@@ -606,6 +607,7 @@ describe('artifact write tracking', () => {
 const SIGN_IN_SENTENCES = [
   'run_kirocrew_token_then_paste_sign_in_url',
   'session_expired_sign_in_again',
+  'browser_not_signed_in_sign_in',
   'stale_owner_session_sign_in_again',
   'token_not_accepted',
   'sign_in_url_not_verified_here',
@@ -641,6 +643,64 @@ describe('session-expired banner', () => {
     expect(el.textContent).toContain('kirocrew token')
     expect(el.querySelector('input')).not.toBeNull()
     expect(el.querySelector('button svg.lucide-x')).not.toBeNull()
+  })
+
+  it('tells a browser that never signed in so, without expiry wording', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'no_refresh_cookie' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    const el = banner() as HTMLElement
+    expect(el.querySelector('b')?.textContent).toBe(enManual.api.client.browser_not_signed_in)
+    expect(el.textContent).not.toMatch(/expired|no longer valid/i)
+    expect(el.querySelector('input')).not.toBeNull()
+
+    // A card's refusal says the same thing as the banner.
+    fetchMock.mockResolvedValue(res(403, JSON.stringify({ error: 'Token required' }), {
+      headers: { 'X-Auth-Required': 'true' },
+    }))
+    await expect(api.securityStats()).rejects.toThrow(enManual.api.client.browser_not_signed_in_sign_in)
+  })
+
+  it('words the first refused request from the refresh answer, even while it is pending', async () => {
+    let answerRefresh: (r: Response) => void = () => {}
+    fetchMock.mockImplementation((url: string) => (url === '/api/auth/refresh'
+      ? new Promise<Response>((resolve) => { answerRefresh = resolve })
+      : Promise.resolve(res(403, JSON.stringify({ error: 'Token required' }), {
+        headers: { 'X-Auth-Required': 'true' },
+      }))))
+    const refused = api.securityStats()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything()))
+    answerRefresh(res(401, JSON.stringify({ error: 'no_refresh_cookie' })))
+    await expect(refused).rejects.toThrow(enManual.api.client.browser_not_signed_in_sign_in)
+  })
+
+  it('hands the settled refresh answer on with the refusal', async () => {
+    fetchMock.mockImplementation((url: string) => Promise.resolve(url === '/api/auth/refresh'
+      ? res(503, '')
+      : res(403, JSON.stringify({ error: 'Token required' }), { headers: { 'X-Auth-Required': 'true' } })))
+    await expect(api.securityStats()).rejects.toMatchObject({ authRequired: true, refresh: { ok: false, status: 503 } })
+  })
+
+  it('keeps the refresh answer when it settles while the refusal body is still being read', async () => {
+    let refreshed!: () => void
+    const refreshSettled = new Promise<void>((resolve) => { refreshed = resolve })
+    const refusal = res(403, JSON.stringify({ error: 'Token required' }), { headers: { 'X-Auth-Required': 'true' } })
+    const readBody = refusal.text.bind(refusal)
+    // The body answers only after the refresh has settled and left its slot.
+    refusal.text = async () => { await refreshSettled; await new Promise((r) => setTimeout(r, 0)); return readBody() }
+    fetchMock.mockImplementation((url: string) => {
+      if (url !== '/api/auth/refresh') return Promise.resolve(refusal)
+      refreshed()
+      return Promise.resolve(res(503, ''))
+    })
+    await expect(api.securityStats()).rejects.toMatchObject({ authRequired: true, refresh: { ok: false, status: 503 } })
+  })
+
+  it('keeps the expiry wording when the refresh chain was revoked', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'refresh_chain_revoked' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(banner()?.querySelector('b')?.textContent).toBe(enManual.api.client.session_expired)
   })
 
   it('is idempotent — a second challenge does not stack a second banner', async () => {

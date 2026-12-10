@@ -807,7 +807,7 @@ interface CatalogFetchHooks {
  * failure instead, so the boot loop retries and the notice reports it.
  */
 async function awaitRefreshOrThrow(authError: ApiError): Promise<void> {
-  const recovery = pendingRefresh()
+  const recovery = authError.refresh ? Promise.resolve(authError.refresh) : pendingRefresh()
   if (!recovery) return
   const result = await recovery
   if (result.ok) return

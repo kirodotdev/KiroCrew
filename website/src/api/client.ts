@@ -16,7 +16,8 @@
  */
 import { installSessionExpiryHandler } from './sessionExpirySignal'
 import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal } from './apiError'
-import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { pendingRefresh, refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
 import {
   STALE_OWNER_SESSION_CODE,
@@ -392,6 +393,7 @@ export function removeAuthBanner(): void {
   // hand-off. Deliberately after the stale-owner return above: that denial is not
   // disproved by an unrelated success, and re-asking the hub for it loops forever.
   _embeddedHandoffPosted = false
+  noteNotSignedIn(false)
   if (!_sessionExpiredShown) return
   _sessionExpiredShown = false
   const el = document.getElementById('mc-session-expired')
@@ -583,7 +585,9 @@ function showSessionExpiredBanner(lead?: string): void {
   el.id = 'mc-session-expired'
   el.style.cssText = AUTH_BANNER_CSS
   const b = document.createElement('b')
-  b.textContent = lead ?? i18nT('api.client.session_expired')
+  // A browser holding no session at all never signed in, so nothing expired.
+  b.textContent = lead
+    ?? (isNotSignedIn() ? i18nT('api.client.browser_not_signed_in') : i18nT('api.client.session_expired'))
   const input = document.createElement('input')
   input.type = 'text'
   input.placeholder = i18nT('api.client.paste_token_url_or_raw_token')
@@ -991,7 +995,9 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   const message = staleOwnerSession
     ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
     : authRequired
-      ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))
+      ? signInSentence(isNotSignedIn()
+        ? i18nT('api.client.browser_not_signed_in_sign_in')
+        : i18nT('api.client.session_expired_sign_in_again'))
       : edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
         || statusErrText(r.status, errText)
@@ -1201,8 +1207,14 @@ const parseJson = async (r: Response, benign?: Benign, nullOn204 = false) => {
     // rejection, which the acceptance-receipt wires have to treat as
     // indeterminate and would show as "delivery unconfirmed" instead of an
     // error. The app-sdk's `jsonFetch` keeps the same guard.
+    // Taken before the body read: the refresh may settle, and leave the slot, during it.
+    const recovery = isAuthRequiredResponse(r) ? pendingRefresh() : null
     const errText = flattenCrewApiError(await r.text().catch(() => r.statusText))
-    throw apiFailure(r, errText, benign)
+    // The refresh's answer picks the sign-in wording; the error carries it on.
+    const refresh = recovery ? await recovery : null
+    const failure = apiFailure(r, errText, benign)
+    if (refresh) failure.refresh = refresh
+    throw failure
   }
   return r.json()
 }

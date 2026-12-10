@@ -2107,7 +2107,16 @@ the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banne
 shows only if that answer is not `tokenAccepted`. The try is spent until a request
 proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
 the banner, so an exchange that is accepted without restoring requests, or a
-refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
+refused one, reaches the banner on the next 403 instead of asking again. A
+terminal refresh answering `no_refresh_cookie` means this
+browser holds no session at all (a first visit, or cookies gone), so nothing
+expired: `website/src/api/refreshOnce.ts` records that in
+`website/src/api/signInState.ts`, and the banner lead, the sign-in sentence an
+auth-refused request's `ApiError` carries (built only after the shared refresh
+settles, so the classification is known), the prerequisite gate's sign-in screen
+and the gateway status capsule say "not signed in" and point at the Dashboard
+link or `kirocrew token`. Any other terminal answer keeps the expiry wording, and
+the first 2xx clears the flag. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also

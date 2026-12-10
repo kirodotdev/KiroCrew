@@ -187,6 +187,23 @@ describe('useTheme: installed-theme catalog replay after silent auth recovery', 
     expect(result.current.customThemesLoadError).toBeNull()
   })
 
+  it('reports a transient refresh failure the refusal carries as a retryable error, not the auth denial', async () => {
+    // The client waits for the refresh before it rejects, so by the time the
+    // catalog sees the refusal the single-flight slot is empty again: the
+    // settled answer rides on the error instead.
+    const { fetchFn } = installRefreshFetch()
+    const denial = new ApiError(403, 'Session expired', 'Token required', true)
+    denial.refresh = { ok: false, status: 503, body: null }
+    themesFn.mockRejectedValueOnce(denial).mockResolvedValue(catalog)
+
+    const { result } = await renderBootedTheme()
+    await waitFor(() => expect(result.current.customThemesLoadError).not.toBeNull())
+
+    expect(result.current.customThemesLoadError).toMatchObject({ status: 503, authRequired: false })
+    expect(fetchFn).not.toHaveBeenCalled()
+    expect(themesFn).toHaveBeenCalledTimes(1)
+  })
+
   it('does not route non-auth failures through the refresh path', async () => {
     // Retry/backoff for these failures is covered in useTheme.signInReplay.test.tsx;
     // here only that the auth branch (pendingRefresh + replay) is not entered.
