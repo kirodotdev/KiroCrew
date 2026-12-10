@@ -64,7 +64,7 @@ def service_runs_pid(pid: int) -> bool:
         if plat == common.Platform.SYSTEMD:
             pids = _systemd_main_pids()
         elif plat == common.Platform.LAUNCHD:
-            pids = _launchd_all_pids()
+            pids = _launchd_pids(every_domain=True)
         else:
             return False
     except (OSError, subprocess.SubprocessError):
@@ -120,7 +120,7 @@ def _systemd_main_pids() -> list[int]:
     return pids
 
 
-def _launchd_pids() -> list[int]:
+def _launchd_pids(*, every_domain: bool = False) -> list[int]:
     """``pid`` of the agent in the one domain ``macos.restart()`` would kickstart.
 
     The same walk as that restart: the domains in its order, skipping one that
@@ -128,6 +128,10 @@ def _launchd_pids() -> list[int]:
     A job in a later domain is never restarted, so it does not count. A domain
     whose ``print`` fails ends the walk with nothing read, as ``restart()``
     would refuse there.
+
+    ``every_domain`` reads every domain ``service disable`` boots out instead:
+    a loaded job with no ``pid`` (a ``gui/<uid>`` copy that exited beside a
+    running ``user/<uid>`` one) does not end the walk.
     """
     from kiro_crew.pod import launchd as pod_launchd
     from kiro_crew.service import macos
@@ -137,42 +141,6 @@ def _launchd_pids() -> list[int]:
     # From the fixed system directories only, as ``_systemd_show`` resolves
     # ``systemctl``: this runs inside the gateway, whose ``PATH`` can lead with a
     # directory an agent can write to.
-    launchctl = platform_compat.trusted_system_bin("launchctl")
-    if launchctl is None:
-        return []
-    for domain in macos._legacy_domains():
-        try:
-            res = subprocess.run(
-                [launchctl, "print", f"{domain}/{macos.LAUNCHD_LABEL}"],
-                capture_output=True,
-                check=False,
-                timeout=_LAUNCHCTL_TIMEOUT_SECS,
-                **UTF8_TEXT,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            logger.info("Service identity: launchd domain %s did not answer (%s)", domain, exc)
-            return []
-        if pod_launchd._service_absent(res) or macos._domain_unavailable(res):
-            continue
-        if res.returncode != 0:
-            return []
-        pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
-        return [pid] if pid else []
-    return []
-
-
-def _launchd_all_pids() -> list[int]:
-    """``pid`` of the agent in EVERY domain ``service disable`` boots out.
-
-    Unlike :func:`_launchd_pids`, a loaded job with no ``pid`` (a ``gui/<uid>``
-    copy that exited beside a running ``user/<uid>`` one) does not end the walk.
-    A domain whose ``print`` fails gives ``[]``, so the proof fails closed.
-    """
-    from kiro_crew.pod import launchd as pod_launchd
-    from kiro_crew.service import macos
-
-    if not macos.PLIST_PATH.exists():
-        return []
     launchctl = platform_compat.trusted_system_bin("launchctl")
     if launchctl is None:
         return []
@@ -194,6 +162,8 @@ def _launchd_all_pids() -> list[int]:
         if res.returncode != 0:
             return []
         pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
+        if not every_domain:
+            return [pid] if pid else []
         if pid:
             pids.append(pid)
     return pids

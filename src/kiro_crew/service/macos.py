@@ -446,8 +446,8 @@ def _legacy_domains() -> tuple[str, ...]:
 def _bootout(*, wait: bool) -> bool:
     """``bootout`` the agent from every domain that holds it.
 
-    Returns True when launchd accepted a bootout, False when the agent was
-    not loaded in any searched domain or launchd refused (the refusal is
+    Returns True when launchd accepted a bootout in any domain, False when the
+    agent was not loaded in any searched domain or launchd refused (each refusal is
     logged). With ``wait``, polls until the label has left the domain, because
     ``bootout`` is asynchronous.
     """
@@ -469,12 +469,14 @@ def _bootout(*, wait: bool) -> bool:
             continue
         # A missing domain (gui/<uid> with nobody at the desktop) holds no job:
         # move on to the next one rather than calling it a refusal.
+        # A refusal is logged and the walk goes on: a bootout another domain
+        # accepted still stopped a gateway, which the caller's user-stop mark
+        # must keep. The caller reads what is left loaded from is_loaded().
         if not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
             log.warning(
                 "launchctl bootout %s refused (rc=%s): %s",
                 target, res.returncode, (res.stderr or res.stdout).strip(),
             )
-            return False
     return booted
 
 
