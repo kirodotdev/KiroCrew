@@ -2136,25 +2136,10 @@ and the re-read on a tab shown again are `lib/pollWhileVisible.ts`'s. Neither
 the return nor the timer re-reads while a draft is open or a document editor
 has focus (a pending read disables the editor and drops its focus); closing the
 draft, or the next tick after the editor loses focus, catches up.
-On the Graph tab that re-read asks only for the overview: its memories are read
-again when the overview's `revision` or `layout` differs from the one they were
-read under, when the overview has no `revision` (an older gateway), after a
-rebuilt layout, on Refresh, and about every 10 minutes while the tab is running,
-checked at each poll (`REREAD_AFTER_MS`, on the tab's own clock, which does not
-run while the computer sleeps; a hidden tab does not poll, so a window that
-ended while it was hidden is caught at the first poll after it is shown again).
-Refresh and that periodic re-read ask the overview with `reconcile=1` first, and
-the server reconciles the layout whatever the store's stamps say, at most once
-every 5 s per store (`StoreGraph.refresh`'s `force`, `FORCED_RECONCILE_SECS`;
-any other value of the parameter is the plain poll); the memories are read again
-under that answer. A plain poll reconciles only when the store's file stamp or
-its revision counter moved, so it shows a change when one of those moved, and
-anything else shows at the next Refresh or periodic re-read. At the same
-revision a plain poll asks again only for a tile that never arrived (a failed
-read). A tile's read-error notice shows only while a tile in view is missing:
-it goes when the last missing tile arrives, when a pan leaves only cached tiles
-in view, and when the view zooms out to topics (`settleTileNotice`); a search
-or box-count notice stays.
+On the Graph tab that re-read reads nothing: the graph is drawn from the store's
+stored picture and read again only by its own refresh (below). A change of the
+store, of the overview's `revision`, or the page's own poll shows at the next
+refresh; a person who wants it now presses Refresh.
 The revision (`memory_graph_layout_api._nodes_revision`) joins three parts. The
 first is the layout's build time and three counters in its meta
 (`LayoutSidecar.nodes_revision`): placements (a new row, or one whose vector
@@ -2172,7 +2157,7 @@ unchanged; a failed counter read keeps the last value. The second part is a
 token of the gateway process, since label code can change with an upgrade; the
 third is a digest of the redaction chain's inputs besides the text
 (`memory_graph_redact.exemptions`: its code and the installed context's two
-exemption sets), since labels and the salted node ids depend on them. A write
+exemption sets), since labels and the redacted record ids depend on them. A write
 that changes no memory record (a recall's `last_accessed_at`, an audit event, a
 `memory_meta` row) leaves the revision as it was, and a vector write leaves the
 content counter alone. A change of confidence or source alone, a new conflict
@@ -2281,11 +2266,18 @@ always reachable. The rail and the record detail open and shut over 225 ms
 (width with the list reflowing beside it, the content clipped; the detail also
 slides and fades, and switching records only crossfades); reduced motion snaps.
 `ref` filters to exact records by ten hex digits of `sha256("kind:id")`
-(`memory_record_facets.record_ref`, at most 500). `box` (`x0,y0,x1,y1` in layout
-units, `memory_record_facets.parse_box`) requires `box_layout`, the layout revision the
-Graph drew from, and accepts optional `box_kinds`. It filters to the
-rows whose stored layout point lies in that box (`resolve_box`, read from the
-layout file with no cap). List, selection refresh, preview and apply reject a
+(`memory_record_facets.record_ref`, at most 500). `box` (one box per disc the
+Graph's box covers, `[disc, x0, y0, x1, y1]` in the layout's build frame, each
+disc once, at most 2,048 and no more than the layout has discs,
+`memory_record_facets.parse_disc_boxes`) requires `box_layout`, the layout
+revision the Graph drew from, and accepts optional `box_kinds`. It filters to
+the rows of each disc whose stored layout point lies in that disc's box
+(`resolve_box`, `LayoutSidecar.ids_at_revision`, read from the layout file with
+no cap, on the index `(cluster, x)`, which a build makes and the background pass
+adds to a file built without it). Such a list has more numbers than a URL holds,
+so the list sends it as `POST /api/memory/records`, the same parameters as a
+JSON body (at most 256 KB) with `box` as its list; the query string carries no
+box, and a body without a box is refused (any other list goes by GET). List, selection refresh, preview and apply reject a
 missing revision with 400 and a changed revision with 409 `stale_memory_box`,
 before resolving any rows; the list shows the error and asks for a new box.
 The Graph tab's hand-off carries the box and layout revision. Each node carries its
@@ -2302,25 +2294,82 @@ The graph stays mounted behind it, so closing (or
 Escape) returns to the same zoom and place. A box drawn on empty canvas offers "N selected" (`/api/memory/graph/select`)
 and Show in Memories, which replaces the list's search, kind and filters with
 one removable chip. The Graph fills the content width and the window height
-below it (at least 420 px) and re-fits on resize. On desktop it follows the
+below it (at least 420 px; where less than that shows at once, as on a phone held
+sideways, the height in view less a margin, never under 240 px, so the count chip
+at the canvas's top and the controls at its bottom show together: `canvasFloor`)
+and re-fits on resize. On desktop it follows the
 Figma model: wheel or two-finger swipe pans, pinch or Ctrl/Cmd + wheel zooms at
-the pointer, drag on empty canvas selects, Space + drag or middle-drag pans
-(Space is taken only while focus is on the page body or inside the graph, so a
-focused control elsewhere keeps it), and one line at the graph's bottom left says
-"Hold Space to pan" (kept clear of labels; not shown on a touch screen, which has
-no Space key, `useIsTouchDevice`); touch pans with one finger and pinches with
-two (`memoryGraphGestures.ts`). A pinch zooms around the previous finger midpoint,
+the pointer, a mouse drag or a middle-button drag pans (a press on a memory stays
+its click, and a plain click on empty canvas clears the selection), and Space has
+no meaning there; touch pans with one finger and pinches with two
+(`memoryGraphGestures.ts`). A box is drawn through one switch, the same with a
+mouse and on a touch screen: it sits with the fit and zoom buttons
+(`GraphViewControls`, named "Select an area", `aria-pressed`; with a mouse it shares
+a group with Fit, at the usual size). While it is on, a mouse drag or one finger
+draws the box, over a memory too; two fingers still zoom and move the map, and a
+second finger drops a box being drawn. While it is on, one line at the graph's bottom left (on a touch screen, above the controls) says
+"Drag to select an area" (`select_drag_hint`; it takes no pointer, describes the switch through
+`aria-describedby`, and the names keep clear of its corner), and it goes when the switch goes off.
+It turns itself off when a box that took a drawn memory is lifted (a mouse or a finger)
+(`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
+lit), since the next move is a pan or a tap on the count's actions. That is
+decided in the lift's own handler, never by the count, which takes a few tenths
+of a second on a large store. Only the person's press, Escape and the lift write
+the switch; no reply does (a count, a recount, a search's lit set, a new picture).
+A count the picture did not show leaves it on with the selection standing, and
+the person presses it to pan; a box the count finds empty after the lift took
+something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
+Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection, and it turns the switch off whichever Escape layer answers, so the next drag pans. While it is
+on the button is filled and the canvas border takes the accent colour, both with
+no transition on a touch screen, so the switch reads off in the frame the finger
+lifts; it adds no text. On a touch screen the four buttons are one row of two groups
+8 px in from the canvas's lower right and 8 px apart: [switch, fit] and [zoom out,
+zoom in], left to right, 40 px targets with 18 px glyphs (`CONTROLS_BOX` keeps a
+186 x 56 px corner clear of labels for it). The two in a group touch each other, so a
+tap between them lands on one; two to a group keeps the row within the two-buttons rule. There the "Drag to select an area" hint sits 8 px above
+the row, right-aligned with it, with the canvas's width less 16 px, so it reads on one
+line at 390 px wide and no word sits under a button. With a mouse the switch and fit
+share one group above a vertical zoom group, at the usual size.
+The selection's count chip ends with a close button ("Clear selection"),
+the way to drop a selection where no empty canvas is left to tap. The close stands
+in its own region behind a thin divider at the chip's right end
+(`memoryGraph/SelectionChip.tsx`), so the group with Show in Memories and Copy to…
+keeps two buttons; on a touch screen it is a 44 px target. While a selection
+stands (from the lift when the box took a drawn memory, while it is counted,
+until the chip goes; a box over empty canvas dims nothing until its count finds
+a memory; a new box drops the standing selection at its lift, so while it is
+counted the chip offers no actions and a count that gives up leaves nothing
+selected), everything
+outside the selected area is dimmed, so the selected memories are the ones in
+full colour: four strips of the canvas's colour lie around the area
+(`memoryGraph/SelectionDim.tsx`), the same after a mouse box and a touch box. The
+box's outline is not kept. The area is held in the layout's coordinates and the
+strips are placed again at each camera move, so they stay on the graph through a
+pan or a zoom; nothing fades in or out. A pinch zooms around the previous finger midpoint,
 then pans by the midpoint's movement, keeping the same layout point under it
 unless the pan reaches the layout bounds. These gestures are the camera's only
 owner: cosmos.gl's own d3-zoom stays on its canvas even with `enableZoom: false`
 and would start a pan on a one-finger touch event or a mouse press over a point,
 from a transform `setViewTransform` never updates, so the tab gives it a filter
-that rejects every event (`memoryGraph/cosmosZoom.ts`). The arrow keys move focus to the nearest node
-(or cluster) on screen in that direction, Enter opens the focused memory or
-zooms into the focused cluster, and Escape clears it; Escape anywhere on the
+that rejects every event (`memoryGraph/cosmosZoom.ts`). The arrow keys walk the topic names drawn on
+screen first: the first press focuses the name nearest the centre, the next ones
+the nearest name in that direction, and Enter flies into the focused topic through
+the same `flyIntoTopic` a press on its name uses. From a focused name with no name
+further that way, and from a focused memory, the keys move to the nearest memory on
+screen in that direction, at every zoom, and Enter opens it. A name a pan carried past
+the canvas edge is no target. A focused name is ringed in the accent, as a focused dot
+is, and the focus line reads its name and count; for a memory it reads the title, its
+topic and that topic's count. Escape clears the focus; Escape anywhere on the
 page also cancels an active box drag or a pending count and clears the selection,
 through the shared Escape stack (`useEscapeLayer`); a cancelled drag selects
 nothing on pointer-up, and a cancelled count cannot restore the selection.
+The selection has one clear (`clearSelection`, which moves `selectGen`) and one
+writer of a count's answer (`takeSelection`, which takes it only under the
+generation it was asked at; one check, `countIsCurrent`, compares the
+generation, and only the writer and a count asked again after a forget ask it:
+a stale answer, or a Retry of one, does nothing): Escape, a click on empty canvas, a new box, a kind
+change, new search words, a new layout and Copy to all clear through it, so a
+count that lands after any of them is dropped.
 Labels and the focus ring are DOM text over the canvas. Tags are filter toggles in rows and in the detail panel, which
 shows each score as its bare value, the grouped source label (raw source on
 hover), one Created time and plain-text revisions ("Edited · time", "Current").
@@ -2339,7 +2388,8 @@ tile; only Confidence below 0.5 is red.
 
 The page's Graph tab, after Memories, draws every fact, lesson and experience
 of the selected store from a layout the server builds and keeps
-(`memory_graph_layout.py`, `memory_graph_sidecar.py`, `memory_graph_service.py`;
+(`memory_graph_layout.py`, `memory_graph_sidecar.py` with its disc slot finder
+`memory_graph_slots.py`, `memory_graph_service.py`;
 routes `/api/memory/graph/{overview,nodes,search,select}?store=`, the same
 owner-gated resolver as the profile documents; a bot's lessons come from its own
 vector tier, never the Global lessons file). The layout lives in
@@ -2374,36 +2424,132 @@ layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
 nearest the middle when the file has none. A row placed later, or placed again
 (a row that gets its vector moves from where its tags put it), then takes the
-free slot of its topic's sunflower nearest that place (`LayoutSidecar.place`,
+free slot of its topic's sunflower nearest that place, every row of a batch that
+is placed again leaving its place before any row takes a slot (`LayoutSidecar.place`,
 the build's count per topic kept as `slots` in the file's meta), so the slot a
 moved row leaves is filled by its topic's next placement and a topic keeps one
-filled round between builds; once a topic's slots are all taken, a row keeps
-the place its map gave it. The file holds positions, the
+filled round between builds. A slot counted free is still tested against the
+dots of its own disc really there (any dot of that disc within half a spacing of
+it, held by a neighbouring slot or off its slots, makes it taken); another disc's
+dots are not, since a grown disc overlaps its neighbours in the build's frame
+and the page draws the discs apart (below). Once a topic's slots are all taken,
+the disc takes the next slot of its own sunflower, one past its last
+(`_Slots.grow`: the radius goes to `r * sqrt((n + 1) / n)`, which leaves every
+slot it had where it was). So every row sits on a slot, no row lands on another,
+and growth never moves another row. The no-topic disc takes slots the same way. A file built before `slots` was kept gets the
+counts worked out once by the background pass (`derived_slots`: a build gives a
+disc of `count` rows the radius `DISC_UNIT * sqrt(count)`). Once per build,
+after its placements, the pass also corrects dots already in a wrong place
+(`LayoutSidecar.misplaced_plan`): a dot not on a slot of its own disc (within
+`_ON_SLOT`, 1e-4 of half a slot spacing, above the rounding of a stored place),
+and every dot but the nearest (ties: the smallest id) on a slot another holds,
+leaves its place (all of a disc's such dots first, so none keeps another from
+a free slot) and takes the free slot of its own topic nearest it, or with none free the next slot
+of its sunflower as above; every other dot keeps its place, no topic is
+re-packed, the token sums a later row is placed by move with the dots (as a
+build makes them from where its rows ended), and meta `slots_on_slot` names the
+build the pass planned on. The pass writes `slots_checked` beside it with the
+same value: that key is what an older package's check (which kept a dot within
+half a spacing of its slot) reads, so a file this check ran on is not checked
+again by it, and a file only that older check ran on (its build named by
+`slots_checked` alone) is checked once more by this one. Beside `slots_on_slot` the check stores the positions
+counter as it left it (`on_slot_at`), and every placement this package makes moves
+that stamp with the counter; so when the counter moved without it (an older
+package placed rows after a rollback, possibly between slots) the check is due
+again for the same build. The file holds positions, the
 per-cluster maps and each node's redacted id and label (`redacted`, below), never
 unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
 before opening databases (`memory_graph_files.is_graph_layout_file`,
 `snapshot_archive._staging_ignore`), so a hot layout journal cannot fail a backup.
 Redaction keeps the same exclusion as defence in depth
-(`snapshot_redact._is_derived_index`); the next graph read rebuilds the layout. Each graph read first
-reconciles the file with the store (`StoreGraph.refresh`, keyed on the store
-file's stat and a 16-byte fingerprint of each row's vector): new rows are
-placed through their cluster's stored linear map, gone rows are removed, and
-when more rows were placed this way than 20% of the rows the last build laid
-out (`REBUILD_DRIFT`; a build of an empty store counts as one row), or the layout
-version or vector width changed, a full build runs in the background while the
-old file keeps serving. The finished build of an open store is reconciled with the store in its own
-work file before it replaces the served one, so a graph read, which runs outside
-the store's lock, is never answered from rows that miss the writes made while the
-child ran; a reconcile that fails there leaves the build for the next read or memory pass to
-finish, not to a new build. Drift waits while the store is still embedding (its count
+(`snapshot_redact._is_derived_index`); the next graph read rebuilds the layout. A graph
+read never waits for the file to catch up with the store: it answers from the file
+as it is (`StoreGraph.serve`: two stats, the file's meta row and the store's revision
+counter, nothing that grows with the store). When the store's files moved since the
+last catch-up, a build exited, the weights' day or decay settings changed, or the
+read is forced (Refresh, `reconcile=1`), it asks for a background catch-up and
+answers. The page's progress poll (`poll=1`) reads the state and asks for none, so
+a store whose files move with every recall is not caught up again for every poll.
+After a pass that placed and removed nothing, a read whose store moved with no new
+revision (an access stamp, a vector) asks for none for `IDLE_PASS_SECS` (20 s); a
+real add, edit or forget moves the revision counter and is asked for at once. One
+catch-up thread runs per store (`memory-graph-upkeep-<store>`); a read during it
+starts none and waits for none, and a change that lands during it is caught up by
+one more pass after it, which nobody forced waits `PASS_GAP_SECS` (2 s) after the
+last one (a forced ask wakes it). The worker decides it has nothing more to do and
+stops being the store's worker in one step, so an ask as it ends starts a new one;
+`forget_graphs` stops each graph before it leaves the registry, and keeps (and logs)
+a graph whose pass has not ended within `STOP_JOIN_SECS` (60 s), so no second graph
+works on that file beside it. Passes are numbered per store: a forced read is told
+the number of the pass that covers it (`pass_asked`, the next pass to start, which
+reads its plan after the ask) and every overview carries the last one that ended
+(`pass_done`). Every write of a pass, its two meta writes (`ensure_slots`,
+`note_content`) included, starts through one helper
+(`memory_graph_sidecar.begin_write`): the write transaction first (`BEGIN
+IMMEDIATE`), then the check that the file is still the build its plan was read
+from (`same_build`, the file's `built_at`), so no other writer comes between
+the check and the writes; a file another build or graph replaced makes the write raise
+`LayoutReplaced`, write nothing and end the pass (logged). A failed pass leaves
+no stamp, so the next pass redoes its work. A pass (`StoreGraph._pass`, under the store's
+upkeep lock, which an adoption also takes, so a build and a catch-up never write the
+file together) adopts a finished build, checks the store's vector width (a scan, so
+never in a read), and reconciles the file with the store, keyed on the store file's
+stat and a 16-byte fingerprint of each row's vector. The finished build of an open store is reconciled with the store in its own work file before it replaces the served one (`StoreGraph._finish_build`), so a graph read is never answered from rows that miss the writes made while the child ran; a reconcile that fails there leaves the build for the next read or pass to finish, not to a new build. A pass, and the background starter (both hold the upkeep lock), reconcile it with the store's lock let go, so requests answer from the served file meanwhile and nobody else finishes that build; they take the store's lock again to adopt it, and adopt nothing when the store's build changed meanwhile (`stop`). With no file served yet, the request that finds the build finished does this itself, under the store's lock: there is no file a request could answer from until it ends. The comparison runs inside
+SQLite with the store attached read-only to the layout file
+(`LayoutSidecar.catch_up_plan`, once per pass, outside the file's lock): only
+counts, the ids to remove and the ids of the rows to place come back. New rows are
+placed through their cluster's stored linear map, `PLACE_BATCH` (512) rows at a
+time: each batch's vectors are read from the store and its places computed outside
+the file's lock, which only the batch's few writes take, so a read waits for one
+batch's writes at most; gone rows are removed in one transaction; a store that
+does not fade weighs every experience in one statement. Every set goes to SQLite as
+one JSON value and comes back as one aggregated value, because each row a statement
+returns is a step that gives up the interpreter lock, and taking it back can cost a
+5 ms switch interval per busy thread in the process. A pass stops at its next batch
+on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), which
+joins its thread; no pass starts after it. While a pass runs, the overview carries
+`catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
+Topic names come from the layout file as it is; the pass that removes a forgotten
+row clears the name of a topic it was in only when the name came from forgotten
+rows alone (see below). Until that pass, a topic that still
+holds a row the store forgot goes unnamed in every overview, a poll's too
+(`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
+file attached), since its name may be made of that memory's words. Which rows the
+store forgot since the last pass is read from its revision and event logs after
+the marks that pass recorded in the layout's meta (`forget_marks`: each log's last
+id and that row's time, `memory_graph_forgotten.store_marks`). When a marked row
+is not the one recorded, the database was replaced since (a snapshot restore, a
+copy of an older store), so the store and the layout are compared whole until the
+next pass records new marks. A forget that writes neither log (a write that
+bypasses the store's own writers) is not seen this way: the next pass removes it.
+A failed pass is reported as `catchup: {failed: true}`, logged, and asked again
+after `BUILD_RETRY_SECS` or at once by a forced read (Refresh, and every Retry on
+the tab). The SQL needs SQLite 3.24 with the
+JSON functions (the task queue's floor) and no `UPDATE ... FROM`; a SQLite without
+the JSON functions is logged once and every graph read answers 503, with no build;
+a background pass or build start refuses the same way, and the page's progress poll
+stops at a 503.
+A node page is sorted after its rows are decoded, and its cursor compares the
+stored weight of the cursor's row. A node page leaves out a node whose
+memory was forgotten since the last catch-up (the label read takes live rows only),
+so its id and text never come back; a dots page leaves it out too, a link to it is
+left out with it, and a box (`memory_edit._with_box`) takes only live rows, so no
+count, list or copy takes it (`memory_graph_forgotten.live_ids`). When more rows were placed this way than 20% of
+the rows the last build laid out (`REBUILD_DRIFT`; a build of an empty store counts
+as one row), or the layout version changed (both read from the file's meta by the
+read itself), or the vector width changed (seen by the pass), a full build runs in
+the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
 the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` until it is adopted; starting a build first tries to remove every such file left beside
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
 failure cannot fail a write. Until the first build finishes every route answers
-`{"status": "building"}`. The build child keeps its progress in a status file
+`{"status": "building"}`; when it failed and no new one runs, `{"status": "failed"}`
+(`StoreGraph._unbuilt_status`), and the tab shows "The graph could not be built."
+with Retry. The next build starts at the first graph read after `BUILD_RETRY_SECS`,
+or at once on a forced read (Retry). The build child keeps its progress in a status file
 named after that attempt's work file (`.graph_layout.sqlite.<pid>.<random>.building-progress`,
 `memory_graph_progress`), staged under `<status file>.tmp` (created new, never through
 a link) and renamed over it at each phase change, at most every 0.25 s inside a phase,
@@ -2509,8 +2655,12 @@ neighbours sit about 70 px apart and a phone's view still holds dozens of
 memories; a pan keeps the view's centre over the layout's bounds (`panBy`), so
 neither ever leaves the canvas showing empty space, which read as a blank canvas
 on a phone. Its opacity follows the screen-saturation rule (`inkAlpha`): a
-cluster's dots ink about 60% of its disc on screen, never below 18% opacity,
-so a crowded topic reads light at the overview and turns solid as it spreads.
+topic's dots ink about 60% of its round on screen, never below 18% opacity,
+so a crowded view reads light at the overview and turns solid as it spreads.
+The view takes one ink for every dot (`viewInk`): the build sizes each round by
+√count, so `inkAlpha` gives every topic the same value right after a build, and
+the view's ink is the one for the median r²/count of every topic the overview
+returned. A topic that grew or shrank since the build, or a pan, does not move it.
 Labels are plain text with a halo, always horizontal. A topic's name sits over
 its cluster in a deeper (light theme) or paler (dark theme) shade of its colour,
 semibold, one size for every topic (13 px on a canvas under 600 px, 15 wider),
@@ -2533,12 +2683,19 @@ first and never twice: a taken name falls to the next term alone, then to the
 title of a row near the centre. A name is one to three title-case words
 (`topic_name`), a phrase alone ("PR Review"), within 30 characters with an "&",
 acronyms in capitals and small words lower case inside it ("Drive to Green").
-A name comes from the rows' own text, so forgetting a memory clears the name of
-the topic it was in (`LayoutSidecar.remove`) and counts toward `REBUILD_DRIFT`,
-and a row that moves to another topic clears the name of the one it left
-(`LayoutSidecar.place`);
-the topic draws no name until the next build names it from the rows left, and
-its hover text is its count. A file built before this (no `forget_clears_names`
+A name comes from the rows' own text, so the build records the rows each name
+came from (`name_parts`, `name_rows`, meta `name_rows`): one part per term of the
+name, holding the topic's rows that carry the term, or the one row whose title
+it is. Forgetting a memory (`LayoutSidecar.remove`) drops it from those rows and
+counts toward `REBUILD_DRIFT`; a row that moves to another topic
+(`LayoutSidecar.place`) leaves the rows of the one it left. A topic's name is
+cleared only when one of its parts has no row left (`_unname`), so no name
+carries words that came only from forgotten rows, and a name the remaining rows
+still give stays; a topic whose rows are all forgotten loses it. A cleared
+topic draws no name until the next build names it from the rows left, and its
+hover text is its count. A file built before the names recorded their rows (no
+`name_rows` in its meta) clears the name of every topic a forget or move
+touches. A file built before this (no `forget_clears_names`
 in its meta) is rebuilt once, in the background, while it keeps serving with
 its topics unnamed (`LayoutSidecar.clusters`).
 The build puts each full source text, tag and dot-separated fact-key namespace
@@ -2554,9 +2711,10 @@ and responses retain their memory-field redaction. The text is read for naming
 only and never written to the layout file. The
 canvas wraps a name over at most 2 lines of 150 px (96 px on a canvas under
 600 px, so two or three names fit side by side) and never cuts it or adds "…";
-a name that still does not fit drops its last word (`topicLines`). Each name is
-centred on its own disc, sliding in just far enough to show whole when the disc
-is near an edge. Names are placed in spiral order (`topicOrder`): with the whole
+a name that still does not fit drops its last word (`topicLines`). Each name
+stands over its topic's memories, sliding in just far enough to show whole near
+an edge. A tap or click on a topic's name flies the camera into that topic
+(`flyIntoTopicAt`), fitting its disc as drawn (`reach`), also when the name covers a memory's dot. Names are placed in spiral order (`topicOrder`): with the whole
 store in view, by distance from the layout's middle; zoomed in, by distance
 from the topic nearest the middle of the screen, so the place being looked at
 is named first. A name is skipped when its grid cell already has one (cells
@@ -2578,8 +2736,11 @@ first sentence end, colon, semicolon, dash or comma, skipping a leading date or
 time) (`canvasLabel`), wrapped over at most 2 lines of 160 px between words, or
 between characters in text with no spaces (`memoryLines`). A title is never cut
 and never contains "…": one that does not fit, or whose source already carries
-an ellipsis, leaves that memory unnamed. Hover names use the same measured
-placement and two-line rule, up to 320 px wide, and stay inside all four canvas
+an ellipsis, leaves that memory unnamed. A hover name is the memory's title and,
+on its own lines, its topic and that topic's count ("<topic> · N memories",
+left out when it does not fit). A touch screen has no hover: the memory a tap
+opens shows the same topic line as the Topic field of its detail. Hover names
+use the same measured placement and two-line rule, up to 320 px wide, and stay inside all four canvas
 edges and outside the zoom-control and pan-hint corners. They have no CSS
 truncation; text that cannot fit is available in the detail view opened by a tap.
 A memory's name sits beside its mark, vertically centred, 6 px from its
@@ -2622,32 +2783,337 @@ content box, inside its 1 px border, which is the box cosmos.gl draws in. A topi
 distinctive tags or key namespaces, skipping ids (an `issue-`, `pr` or `#`
 reference, any run of 4+ digits, a bare number) and spellings that differ only
 by `-`, `_` or `.`. On a phone the kind pills keep one row that scrolls
-sideways, its clipped edges faded, so the canvas stays on screen. Up to 50,000
-memories of the selected kinds (`NODE_BUDGET`) are drawn as memories at every
-zoom: the tab sums those kinds' overview totals (all kinds when none is selected)
-and reads them whole, in parallel, on one fixed grid of tiles per layout (`gridStep`, 4 × 4;
-a selection of one page is one read), following the cursor over pages of at most
-2,000 (`PAGE_CAP`), and shows the clusters with their topic labels only until
-the tiles in view are in. Tiles are read nearest the middle of the view first, and
-once the view is zoomed in past the whole store, the first tile in view is enough
-to draw memories; the rest join as they come, so a slow read never leaves the view
-holding one growing, empty cluster disc. A larger selection draws clusters zoomed out and reads
-the grid tiles around the view as it opens into nodes. Overview clusters still
-include all kinds until cluster replies carry per-kind counts. A tile is read in
-the background and joins the drawing when it arrives; cached tiles are not read
-again. Above 60,000 cached nodes (`CACHE_CAP`), off-screen tiles are evicted oldest
-first. Each arriving tile protects the current view's tile keys and selected kinds,
-so a pan during a read changes which tiles are kept. Tiles in view stay even if
-they alone exceed the cap; a single oversized tile is also kept whole. Evicted
-tiles are read again when needed. When the overview is read again (a write, a
-rebuilt layout), the drawn memories stay as they are until every tile in view is
-back (at most 15 s, `HOLD_MAX_MS`), so the graph never shows a few tiles of the
-whole; then each mark moves from where it was drawn to its new place over 900 ms
-(`MORPH_MS`, `morphStart`; at once under reduced motion). Tiles that arrive within 250 ms join
+sideways, its clipped edges faded, so the canvas stays on screen. The graph draws
+memories at every zoom; there is no cluster stage and no cap on the rows read or
+kept. The graph draws from the store's picture (`memoryGraph/useGraphPicture.ts`,
+`graphPicture.ts`): every dot of the store, read whole in one pass of dots pages
+(`GET /api/memory/graph/nodes?fields=dots`: id, kind, place, topic and weight,
+no memory text), four tiles at a time on one 4 x 4 grid, following each cursor
+over pages of at most 2,000 (`PAGE_CAP`); a store of one page is read in one full
+page with its titles. Every page is of the overview's own layout, placement
+included: pages of two placements of one build can each miss a memory the newer
+placement moved between their tiles. A page of another build starts the read
+again (at most twice); a page of the same build placed anew (the server placing
+new vectors, as while a store is still being embedded) starts it again. While
+the read's overview reports the server's catch-up running, the read reads no
+pages: it polls the overview each second until no catch-up runs, then starts
+again, with no time bound and no error, the drawn picture staying meanwhile.
+With none running it starts again after 1 s, for up to a minute
+(`PLACEMENT_WAIT_MS`), and only then is the read a failure. A read started
+again asks for no pass of its own (`poll=1` on the overview and on the nodes
+route, which then serves the file as it is) and does not reconcile: only a
+Refresh's first attempt does. Meanwhile the read shows its own stage, `Reading memories` with the
+memories read of the overview's total, from 0 again on each new read (the bar
+never goes back). A box's titles (`readDetails`) are read again from the first
+page, at most twice, when its pages are of two layouts. The picture is kept in the browser's IndexedDB
+(`memoryGraph/pictureStore.ts`, database `kirocrew-memory-graph`), one record per
+memory store: per dot its opaque graph id, kind, place, topic and weight;
+per topic its id, place, radius, count and shift (below); the build, the bounds,
+the kind totals and the overview's `gone_at` it was read under (version 5; a
+version-4 record, which kept no shifts, a version-3 record, which kept no
+`gone_at`, a version-2 record, which named a person, and a version-1 record,
+which held fact keys, are dropped on first read). A record is not kept
+per person: every store's graph is read by the same people on a gateway (the
+owner and Shared Crew teammates pass the same owner gate,
+`resolve_requested_memory_store`, for every store, and every other dashboard
+session is refused for every store), the record holds no text, and another
+gateway is another origin with its own browser store. When the server refuses a
+store's graph read (the owner gate's 403, not a lapsed sign-in), the record for
+that store is deleted, nothing kept is drawn again, and the tab shows the
+refusal as a first read's failure; a later session the server lets in reads the
+store anew. Topic names,
+memory titles, links and records are never stored: the names come with one
+overview read, and the titles, links and records of a view of at most 2,000
+memories are read for it, one read per disc the view meets with the view's box
+moved back by that disc's shift and cut to that disc's square (widened by
+1/100, the rounding of the drawn places its radius comes from), four at a time
+(`readDrawnDetails`), as one unit: a page of another build, or two pages of a
+disc that name different builds, mark none of them read (pages of two
+placements of one build are one read of it: placing a row moves only that row), and a failed read
+ends only once every lane has (the picture's own read of its tiles likewise); the rest
+are joined to its dots in place, with no new points for the canvas. Places are the server's, in the frame
+of the layout's last full build, where a disc that grew since (`_Slots.grow`)
+can cover a neighbour. When a picture is read (at open, and at Refresh) the
+page works out where each disc is drawn: from the build's centres and the radii
+just read, each widened to the farthest of its dots the read brought (`reach`:
+a row placed between the overview and the tiles can sit on a grown slot past it;
+the disc boxes and the fit of a tap on a topic's name use the same radius, names and ink keep the server's), the build's own push-apart (`memoryGraph/discPack.ts` `discShifts`,
+`_separate`'s arithmetic on Float64 in the same order, gap 0.35 of the median
+radius, the same bits as Python: `test/test_memory_graph_disc_pack.py` and
+`discPack.test.ts` share `website/src/test/fixtures/discPack.json`), 200
+rounds, then one round at a time while two rims touch (at most 1,800 more),
+then, should rims still touch, every centre moves out from their mean by the
+factor that clears the closest pair. Discs on one centre, which no round can push
+apart, are first set a thousandth of their two radii apart; a topic whose place
+or radius is not a number is left out at the read. Each disc's shift is kept with the picture;
+nothing else moves a disc. A dot is drawn at its place plus its disc's shift,
+and topic names, links, search hits and the bounds for fitting and zoom follow
+(the build's bounds stay the ones the tiles are read with); a search lights and
+fits only the hits the picture holds, where it draws them. What starts from a
+region on screen asks the server by disc in the build's frame (`discBoxes`):
+the zoomed titles read, a box select, the count of a kept box after a swap, and
+the hand-off to the Memories list (a box means the picture it was begun on: a
+drag begun while a swap holds or moves the marks is cancelled at its start, and
+every new picture cancels a drag in flight, since the canvas then shows neither
+picture's places; at release the picture and the drawn layout must still be the
+ones the drag began on, for a picture rendered before the page swaps it in; a box that meets no disc clears the selection and any count
+still pending, as every other clear does); a tap, the naming of one dot and the read of
+one dot after an edit ask at the dot's own place. A record read back is checked
+(version, store, shape, opaque and distinct ids, bounds in order, finite
+places, weights and shifts, one shift per topic, no radius below zero, no two
+discs overlapping or meeting where they are drawn (`drawable`, the same rule a
+fresh read must meet before it is published), at most 1,000,000 rows) and one
+that does not check is
+deleted, never drawn; a picture that would not check is never written. The
+record, the evictions and the index of records change in one read-write
+transaction, so two browser tabs cannot lose an entry. At most 12 stores and
+48 MB are kept, the oldest record going first, with no message. Opening the tab,
+returning to it or reloading the page draws the stored picture before any network
+answer; only a first open whose browser store answered that it holds nothing
+shows the loading card, with the
+one bar: the build's share (`progress`) fills its first half while the server
+builds, the tiles read whole of the tiles to read the rest (all of it with no build),
+never backwards and never full before the picture shows. Until the canvas draws
+its first frame of dots the age, Refresh and the controls hold their place unseen
+and the wait shows over the canvas (entering after 300 ms). The picture is read
+again once, in the background and unseen, when the tab is entered with a stored
+one this page has not read yet or with one older than 10 minutes
+(`REFRESH_EVERY_MS`; that read reconciles first, as Refresh does), and on
+Refresh, never on a timer: while the tab stays open it changes only on Refresh.
+Coming back to the Graph tab from another Memory tab is an open: it makes the
+same age check against the same bound (`GraphTabShown`), a hidden tab never
+checks, and a return within the bound does nothing. Refresh
+asks the server to reconcile first (`reconcile=1`) and takes the layout once the
+server's catch-up is done, so the picture is swapped once; a first read, and the
+one over a stored picture, take the file as it is and never wait for the
+catch-up. A Refresh that stopped waiting (`REFRESH_WAIT_MS`) swaps the picture
+it read but keeps the drawn picture's age. One read at a
+time per store, and a press while one runs starts none. Only a read a person
+asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
+a press during the unseen read makes it show. While such a read waits for a layout
+build, the loading card lists the build's stages under its bar, as during any
+build; while it waits for the catch-up, one stage `Placing N new memories` (N, the
+rows the server places; "new" keeps it apart from the store's total on the same
+screen) with its rows placed of N (`catch_up_placing`, `build_count`);
+while the tiles are read, one stage `Reading memories` with the memories
+read of the overview's total (`build_phase_read`, `build_count`). A read under
+Refresh shows one stage at a time in the age's own slot, the stage's name and
+its count in place of `Updated …`, with a 2 px bar (`GraphBar`) along the slot's
+bottom edge inside the row's height, so the title row keeps its height before,
+during and after the read and nothing under it moves; a screen reader hears each
+stage's name once (an `aria-live` region holding the name alone, never a count).
+While the server catches the layout up with no read waiting, its stage and count
+take the same slot with no bar (on a phone the count alone), and Refresh turns
+primary when a reply named a newer build than the drawn one.
+On a screen too narrow for the row, the row shrinks to it and Refresh stays
+whole: the stage's name (or the age) is cut with an ellipsis and the count is
+kept; the bar's name and the live region keep the full text.
+`Reading memories` stays the copy of a Refresh's tile read too: it names the
+step the read is in, the same words as the loading card's stage. While the fresh read after a failed gone
+check runs, nothing of the dropped picture takes input or is drawn (its names
+only fade out over `MOTION_MS`, 250 ms, hidden from screen readers), and nothing
+moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
+fieldset, with the last kind counts), only the canvas is cleared, and the same
+stage shows inside it (`memory-graph-rereading`, in the tab's one main render),
+entering after 300 ms so a read that ends sooner shows only the cleared canvas.
+An opened detail stays mounted through it, with its edit box and typed text; when
+the fresh picture lands it stays if that picture holds the memory, or while its
+edit box is open (saving a memory gone meanwhile meets the edit's own error), and
+closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
+on it (after a first read, under the unseen read) takes the age's place in the title
+row, with no bar: its words alone, the same on a phone and a desktop
+(`Placing N new memories`, `catch_up_placing`, or `Placing new memories`,
+`catch_up_placing_unknown`, until the server has counted them: never a wrong or
+zero number). It shows no rows-placed count: the person did not start it and acts
+on nothing it counts. The words are never cut or shortened; where they do not fit
+beside Refresh (a narrow phone), Refresh goes to the next line and the words wrap.
+It is polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked
+again). When it ends the age comes back. If the poll that saw it end names a
+new placement of the drawn picture's own build, or its placement at a later revision
+(the last batch landed between the read's revision and its bounds), one unseen read moves the
+picture to it by itself, keeping the view and the selection as any same-build
+swap does; if a read is running then, that read ends first (landed or failed)
+and the unseen read follows it. Another build is not swapped in: Refresh is
+marked due. The names an answer carries are taken as they are (an empty set
+is "no topic named"). Refresh polls (asking for no pass) until
+`pass_done` reaches its `pass_asked`, whatever other readers or writes do, for at
+most `REFRESH_WAIT_MS` (60 s), after which it logs one console line and reads the
+layout as it is; a gateway that numbers no passes is waited on until no catch-up
+runs. A poll of the read (the build's, or Refresh's wait) whose answer is lost (the
+network, a 500, 502 or 504) is asked again, each wait twice the last up to 8 s, for at
+most `REFRESH_WAIT_MS` after the first loss; a 503 (a gateway that cannot serve the
+graph), another refusal and a pass the server reports failed are answers, not losses. A Refresh that meets a failed catch-up keeps the
+picture and shows the load error with Retry. A catch-up nobody waits on that failed
+shows nothing: the picture stays as drawn, with its age, and the page asks the
+overview again quietly, at most three times a minute apart (`CATCH_UP_TRIES`,
+`CATCH_UP_RETRY_MS`; the server runs a failed pass again on a request a minute or
+more later, `BUILD_RETRY_SECS`). A notice whose reason is unknown shows its title
+as its one line. The bar under Refresh follows the
+loading card's rules: an empty track before a number, a sweep only after 3 s
+with none, and a sweep fades before a fill. The drawn picture stays usable
+(pan, zoom, tap, search, box select) until the read is done; then the new one is
+swapped in whole, in one step: the drawn marks hold until the view is read from
+it and each moves from where it was drawn to its new place over 900 ms
+(`MORPH_MS`, `morphStart`; at once under reduced motion). A failed background
+read (the unseen one, Refresh or Retry) keeps the drawn picture and says so above it
+until a read lands, through Retry too, or until the person closes it; the unseen read that failed shows no bar.
+A failure on the Graph tab has a close control (`ErrorNotice`'s `onDismiss`) only when something the person
+can use is under it: the failed view, title, link or box read (`memory-graph-read-error`, with Retry), the
+failed read over a drawn picture (Refresh stays in the header), the failed read over an empty store ("No
+memory data" and Refresh stay), and search by meaning not ready. A failure that is all an area shows is that
+area's state and has none: the failed first read (its Retry stays beside it) and the canvas that could not
+start. A closed notice stays gone for that failure; the next failure shows again whatever its text, and so
+does whatever a read leaves when it ends (`useClosable`). Over a drawn graph every notice stands in one
+column over the canvas's top edge (`memoryGraph/GraphNotices.tsx`, `memory-graph-notices`), so none moves or
+resizes the canvas: the lit and box counts first, then a copy's status, then the failures, each on the card's own ground. The column takes no pointer events around
+what it holds, keeps clear of an open detail panel on the right; on a canvas under 676 px (12 + `NOTICES_MIN_PX` 280 +
+`PANEL_PX` 360 + 24) it takes the full width and at most half the height, and the panel starts under it
+(`MemoryGraphDetail`'s `top`), so no notice covers the panel's title, close, Edit or Forget. It ends above the zoom controls (and the
+select line while it shows); taller than that, it scrolls inside itself. With no graph drawn (the first
+read, an empty store) a notice stays in the card's flow. A failure's title says what to do by what is
+on screen: over a drawn picture a failed read says to press Retry to bring the graph up to date
+(`refresh_failed`), any other failed read over the drawn graph says to press Retry to load what is missing
+(`read_failed`), and with nothing drawn the title says the graph did not load (`load_failed`). The tiles of the drawn picture are read from it in
+memory, so no tile read of its own fails. A swap keeps the titles and
+links read for views only when its revision is unchanged and nobody asked for
+it; it never moves the camera (a search read again updates what is lit), and a
+selection on the same build is counted again at the new layout, unless the new
+picture draws one of its discs at another shift: its dim would then lie over the
+old places, so the selection is cleared, as a box is at its lift (`discsMoved`). The title line shows how old
+the drawn picture is (`Updated …`, the product's own `fmtRelative`, short style:
+`now`, then seconds under a minute, then minutes, hours, days) and Refresh; the
+title never breaks, the age and Refresh always have their own line under it on
+a phone (and wrap below it as one group on any other screen too narrow for
+them), and while an asked read runs its stage and bar take the age's slot. Nothing is drawn under the dots: a
+topic shows as its dots and its name alone. A row that gains a vector is placed
+again and leaves its old slot empty until the next full build
+([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot
+whose record no view has read yet reads the memories at its place first: only
+an answer at the layout that gave that place, lacking it, takes it out of the
+picture (and the stored record), and nothing opens; an answer while the layout
+builds, or at another layout, leaves the dot. Every read at a dot's place (a tap,
+a hover's or a focus's title, an edited dot's re-read, and their retries) takes
+the place and its layout from the current picture at the moment it reads
+(`placeOf`), never from the row pressed, hovered or focused earlier, which a swap
+may have moved; a dot the current picture no longer holds reads nothing. Only the latest tap opens. A dot whose record is
+read opens at once, and the detail reads that exact record again before it shows
+any text, closing and taking the dot out of the picture when the record is gone.
+A hover or a keyboard focus on a dot with no title yet (a far view) reads that
+dot's title and names it when it lands. A memory forgotten
+from the Graph tab's detail leaves the canvas with its name and links in the
+frame the forget succeeds, before any read, and stays when the forget
+fails. The page keeps one forget count per store (`useGraphPicture`'s `forgets`): a forget
+on the page raises it and drops the browser's kept picture of that store (`dropPicture`);
+an edit in the detail raises it too (`edited`), so no answer begun before it writes the
+memory's old title over the new one.
+Every graph read the page asks for takes the count when it starts, whether its answer
+carries text, ids or only a number, and one that started under an older count is dropped
+whole and asked again (`startedBeforeForget`, the one check): a picture read, the names for
+a kept picture, the kept picture's look-up, a view's titles, a hovered or focused dot's
+title, a tapped dot's read, an edited dot's re-read, a search, and a box count (a drawn box
+and a kept box counted again over a swap). A recall's live lights are pushed, not asked
+for, and carry ids only: the page lights only an id that is in the drawn picture and drops
+every other one, so a forgotten memory's id lights nothing. What the screen worked out
+from the picture keys on the same count, in one place (`useForgetDerived`): on a forget a
+kept box is counted again, a lit search is asked again, a hover name and a keyboard focus
+are dropped, and the canvas names of dots that left (and every topic name) go at once and
+are placed again. A number worked out before the forget (a box count, "N found") may be one
+too high until its recount lands. A forget starts no graph read
+of its own. During a new build's hold or a running morph it leaves when that ends.
+A memory forgotten anywhere else (the Memories tab, an agent, another browser
+tab or device) leaves at the tab's next gone check, with no picture read: the
+layout file records every row that leaves it (`LayoutSidecar.remove` writes
+`removed`, keeping the newest `REMOVED_KEEP` = 20,000), the picture keeps the
+overview's `gone_at` it was read under (`goneAt`, so `PICTURE_VERSION` 4), and
+the check asks one overview with `gone_since`, whose `gone` names the graph id
+of every row that left since (`LayoutSidecar.removed_since`, one snapshot), and
+of every row the store forgot that the file still holds until the catch-up
+removes it (`memory_graph_forgotten.forgotten_in`; named at every check until
+then, and taken out only when the picture holds it). Every graph route that
+answers with memories passes its rows through one exit last,
+`memory_graph_forgotten.only_live`: the ids live in the store at that moment.
+The dots page and the full page (its rows and every link), the search hits and
+the box count use it, so a memory forgotten while the route read the layout
+file, even one a catch-up placed in between, is not returned. The overview's
+topic names are the one exception, since a name holds no ids to filter: they
+take the forgotten rows read before and again after the names, so such a
+memory's topic goes unnamed, and the layout file's removals counter brackets the
+three reads: when a removal landed among them the names are read again, at most
+`NAMES_TRIES` (3) times, and then the reply names no topic (the page then shows
+a topic's count alone). `test_memory_graph_live_exit.py` has one test that fails
+when a route skips the exit and names the overview as the exception. Every
+selection on the page has one clear and one writer (`clearSelection`,
+`takeSelection`), and Show in Memories and Copy to are off while a box is
+counted again. Each
+leaves through the same path as a forget on the page (`useGraphPicture`'s
+`checkGone`), so the forget count moves everything above, and an opened detail
+of it closes. A failed request (network, timeout, any reply that is not a
+success) is no answer: the picture stays as drawn, with no notice, and the next
+check (the page's poll, or the next picture) asks again; a refusal ends as any
+refused read does. When the server answers but cannot say what left, the check
+fails closed: an answer that is not a ready overview with a list of ids (a layout
+being rebuilt, a missing or malformed list), and `gone: null` (another build,
+process or redaction set, a token older than the kept removals) drop the picture,
+here and in the browser's store, and read it again; only
+when that read fails too, or the check on that fresh read's own picture fails
+too, does the load error show, with Retry, and no further read starts until
+Retry. An answer for a picture since replaced checks the new one at once, and
+every picture a read swaps in is checked at once (`checks`). A picture from the
+browser's store is drawn only until its first check answers: it takes no
+hover, tap or key input and names nothing on the canvas (`answering`). When the
+check answers, what was held back is placed again at once, with no camera move:
+the names on the canvas (and with them the keyboard's topic targets), a hover
+the pointer is still on, and the focused mark's line for a screen reader.
+
+One writer sets what is drawn (`useGraphPicture`'s `commit`), and one drops it
+(`invalidate`). Every writer that waits on the network (a read, the stored copy,
+the topic names, a view's titles) takes the store's generation when it starts;
+a forget, an edit, a check that cannot answer and a refusal move it, and
+`commit` drops an answer begun under an older one. A drop also stops the read
+in flight, and the fresh read carries on as asked (a person's Refresh stays
+theirs, reconciled first). Every id a gone check names, held by the picture or
+not, and every id forgotten here, joins the store's gone list, marked with how
+many reads had started; `commit` takes those out of every picture it sets, so a
+read begun before the check, or the stored copy, cannot draw one. A read started
+after the mark settles it (`settleGone`): the server forgot the memory before that
+read began and answers only live memories, so an id it still returns was written
+again under the same key (a fact's graph id comes from its key) and is drawn. A
+gone list of many memories leaves the picture in one pass (`withoutDots`, one
+forget, one node-cache pass). Through a re-read the title row is the same element,
+the Card's first child in every state, with the dropped picture's age held unseen
+and Refresh off. The picture, names and titles are never changed in
+place (`Readonly` types; `memoryGraphPicture.test.tsx` also fails on a
+`pictures.set` or `pictures.delete` outside `commit` and `invalidate`). Every drop, and every swap to a picture of another build, runs the tab's
+one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so
+a drop is seen even when the next picture lands before a render without one):
+the box selection and its count, an opened detail, the search hits (asked again),
+the hover title and the canvas names go; a new build's first draw drops a
+keyboard focus. A mark can outlive its memory until the canvas redraws (after a
+running motion, or the next tile swap): the hover title, the keyboard focus row,
+arrow keys, a tap, Enter and the names placed on the canvas all go through one
+lookup of live memories (`memoryGraph/liveMarks.ts`, `liveMark`: the memory is in
+the current picture), so such a mark is draw-only. A refusal of the check is not
+told apart: the fresh read meets it and ends as any refused read does. The
+tab checks once as soon as a picture is drawn, a stored one included, then every
+30 s while the page is shown (`MEMORY_PAGE_POLL_MS`, `pollWhileVisible`). Until
+that first check lands, a stored picture can draw a dot of a memory forgotten
+while the page was closed; a title, a tap, a box and a copy all ask the server,
+which has no row for it. A picture from an older gateway has no token and asks
+nothing. A memory moved by a placement can sit at its old place until the next
+read. Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
-mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
-their look never jumps when the zoom stops, and repaints once more when it
-settles. A settle keeps every name already shown first, a topic's while its
+mark. A zoom sizes and inks the dots in the frame the camera moves and sends no
+per-dot buffer: the zoom's dot size goes to cosmos.gl's `pointSizeScale` and its
+ink (`viewInk`) to the patched shader's `kcInk` uniform, which scales each dot's
+own alpha before the search and recall lights read it, so a lit hit and a recall
+flash stay as bright as before. The per-dot buffers keep only what differs per
+memory: its kind's size factor (`KIND_SIZE`), its topic colour and an experience's
+fade; they are sent for theme, filter, focus and new memories only. Links fade with
+the zoom too and get one colour buffer every frame of a zoom through
+`setLinkColorsNow`, with no `render()`, so the look never steps and a running
+motion keeps running. Without the shader patch (the dev pre-bundle) the stock
+`pointOpacity` carries the ink, and a zoom frame only stages the link colours,
+which take the zoom's ink at the settle's draw. A settle keeps every name already shown first, a topic's while its
 disc stays on screen at least 24 px wide (`KEEP_TOPIC_PX`) even when another
 name now shares its grid cell, and adds others only where there is room. Placed names stay visible during
 the move until their replacements are ready, and each one rides the camera the
@@ -2676,21 +3142,19 @@ past the canvas edge, or one the last placement dropped while its fade-out
 runs, is hidden (`filter: opacity(0)`), so no name shows cut. Each name binds
 its element after every render, so a kept name rides from its own placement.
 During a pan or zoom by
-hand nothing is picked again under the finger and the level of detail holds in
-both directions: clusters stay clusters and only scale, memories stay memories
-(picked again from the cache when the view leaves them), and names are picked
-again and the level is decided once, after the view settles. A finger never shows a hover name. New names fade in and departing
+hand the memories stay drawn (picked again from the cache when the view leaves
+them), a tile that arrives waits for the settle unless nothing is drawn yet, and
+names are picked again once, after the view settles. A finger never shows a hover name. New names fade in and departing
 names fade out over the camera's same 250 ms cubic ease-out, instantly under
 reduced motion. If no memory title fits a sparse view, topic names remain its
-fallback. In the memories view, the fallback's and a dense view's topic names
+fallback. The fallback's and a dense view's topic names
 each stand on a memory of their topic drawn on screen, not on the topic's centre:
 zoomed in, or for a small topic, its memories lie spread around that centre, and a
 name there stood in the space between them (`scanOnScreen`). The name takes the
 memory nearest the centre and stays on it while that memory is drawn on screen, is
 eligible (while a search is lit, only its hits are) and the name stays placed (a
 collision can drop it), so a small pan never moves a name being read. A topic with no memory on screen is not
-named. A name that moves to another memory (its memory left the screen, or the
-clusters view opened into memories) fades in on the new memory and, when its old
+named. A name that moves to another memory (its memory left the screen) fades in on the new memory and, when its old
 place is still on screen, out there (one already past the edge is hidden there),
 instantly under reduced motion. One pass over the drawn memories counts
 those on screen, keeps the first 301 for titles and picks each topic's memory. When no
@@ -2771,8 +3235,8 @@ request was not slower (median 17-27 ms with or without a build). A store must p
 passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
-build of those stores whose child has exited, under the store's lock as a graph read
-does: reconciles it with the open store and adopts it (or, for a store not open, adopts
+build of those stores whose child has exited, as an upkeep pass does: reconciles it
+with the open store (the store's lock let go) and adopts it under the store's lock (or, for a store not open, adopts
 it alone), logs it, or logs the failure and leaves the retry to the next graph read
 (`BUILD_RETRY_SECS`). Then, unless any build child runs, it starts the build of the
 first store in that order that has memories and no usable
@@ -2848,45 +3312,88 @@ is about 1.3 MB of JSON and 0.3 MB gzipped, so a whole 23,015-memory store is
 width is read again only when its files change.
 The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own
-group above a vertical +/− group, with a gap between them. A failed node, search or box read shows an error with Retry, never
+group above a vertical +/− group, with a gap between them. That fit view (the
+overview's bounds in the frame, whatever kind pill is on) is the farthest the camera
+rests (`memoryGraph/zoomFloor.ts`): − and its key stop on it, and − is drawn disabled
+there (`aria-disabled`, so it keeps focus); any flight that would end further out
+(a step, a search's fit) ends on it. A pinch or Ctrl/Cmd + wheel may pull past it
+against growing resistance (`stretchK`: in log zoom the overshoot is
+`ln(1/0.7) * (1 - e^(-input / ln(1/0.7)))`, so the first step moves at the input's
+pace and the graph never shows below 70% of its fit size), and when the hand lets go
+(the last finger or a pan drag lifts, or 200 ms pass with no wheel event, a zoom or a
+pan) the camera flies back over the usual 250 ms ease-out to exactly the fit view,
+never while a hand still holds the view; a new pinch, wheel or drag during that flight
+takes the camera at once, and its own release flies back again. A release, a resize or
+a new overview never stops a camera move already under way: that move's target is
+already held at the fit view or closer. Under reduced motion there is no stretch: a zoom out
+stops on the fit view. A resize, a rotation or a new overview that leaves the view at
+rest past the new fit view jumps to it. A failed node, search or box read shows an error with Retry, never
 an empty result, and Refresh reads the overview, the nodes in view and the search
-again. The detail panel's shared refresh after an edit, forget, restore or proposal
-resolution uses that same reload: it clears cached nodes and pending selections,
-drops old replies and refetches the visible tiles even when the layout revision
-has not changed. A successful overview refetch after a Memories-tab write also
+again. A change made in the detail panel reads no whole picture: a forget takes
+the dot out at once, and any other change reads the memory's own row again at its
+place (`rereadDot`) and asks the search again, so a memory that no longer matches
+goes dark. A successful overview refetch after a Memories-tab write also
 clears cached nodes and reads the visible tiles again, including when React Query
 reuses an identical overview. It keeps the camera; layout changes still invalidate
-box selections. Search runs on the server (up to 50,000 matches): it uses the
-Memories list's default word search (`memory_edit.matching_scores`), with every
-match scored 1. It reads the list's cached light summaries and applies the list's
-kind and filters (box included) to them, so no full record is built per match
-under the store lock. The graph does not add matches from the list's separate meaning
-mode or apply a recall cutoff. The reply says `meaning: false`; an embedding
-model is not needed. The canvas lights the
-set (`memoryGraph/graphLight.ts`): each hit glows by its score relative to the
-set's own range (opacity 0.7 to 1, drawn 1.5 to 2.2 times its size), every other mark dims to
-0.1 opacity and turns 80% grey, links between two hits grow 3× stronger and the
-rest dim, only the topics holding hits keep their names, each with its hit count
-(`topic · 12`), a chip says how many are lit (`12 found`), and the
-camera fits the lit set. Lighting, changing and clearing (the search box is a
-search field: its clear button and Escape empty it) fade over the same 250 ms
-ease-out as a camera move, and jump straight to the end under reduced motion.
+box selections. Search runs on the server (up to 50,000 matches) and lights
+exactly the rows the Memories list lists for the same words in the same mode
+(`memory_edit.matching_scores`, which shares the list's matcher, cut-off and kind
+filter, and reads the list's cached light summaries with its filters, box
+included, so no full record is built per match under the store lock). The search box carries the list's Words / Meaning switch
+(`SearchModeSwitch`), flush at the box's end, or on its own row under it on a
+phone. Words (the default) scores every match 1, needs no embedding model and
+replies `meaning: false`. Meaning (`mode=meaning`) lights every row at or above
+`MEANING_CUTOFF` with its meaning `match` as its score and replies
+`meaning: true`; the rows under the cut-off, which the list counts and offers to
+show, stay dark. Without an embedding model it answers 409
+`meaning_unavailable`, and the graph shows the list's "Search by meaning is not
+available" notice with its Search by words button. A box drawn over a lit search
+counts (`/api/memory/graph/select` with `q` and `mode`) and hands to the Memories
+list the same words in the same mode. The canvas lights the set on its dots, in
+the patched point shader (`memoryGraph/graphSearchLight.ts` plans it,
+`ActivityRunner.setSearch` uploads two per-point buffers once per search,
+`SEARCH_GLSL` in `scripts/cosmos-graph-activity.mjs` draws it, so no dot is
+repainted on the CPU while it moves): hits light by score rank, the best at once and
+the last 900 ms later (earlier ranks closer together), each rising over 220 ms and
+brightened by its score relative to the set's own range; a hit is its own dot made
+bright, at its own size and shape, with no glow around it; the best ten flash
+brighter once; every other dot dims to 0.1 opacity and turns 80% grey over the same
+1,120 ms. Links between two hits grow 3× stronger and the rest dim over that beat,
+only the topics holding hits keep their names, each with its hit count
+(`topic · 12`), a chip says how many are lit (`12 found`), and the camera fits the
+lit set for a new query, mode or kind filter; the same query read again (a swap,
+a poll after a write) leaves the camera where the person put it. The same answer again (the same matches and scores in the same order, as a re-run after a placement brings) keeps the lights as they are (`sameMatches`). A new search starts from how dim the graph already is; clearing (the search
+box is a search field: its clear button and Escape empty it) returns every dot over
+380 ms; recall lights nothing while a search is lit. Under reduced motion, or with
+the tab hidden, the end state shows at once. A search that answers before the
+canvas's WebGL device is up is sent again once it is (`g.ready`), and one sent
+before the dots are placed is sent again when they are (`ActivityRunner.refit`).
 The graph also shows memory reads as they happen. `GET /api/memory/recall` (the
 agent's `memory_recall`, the page's Test recall) and a session's first prompt send
 a `memory_activity` frame (`memory_graph_activity.announce`) to owner sockets only
 (`broadcast_ws_owners`, and only while one is open): the store, the kind
-(`recall` or `session_start`), at most 64 memory ids through the graph's own id
+(`recall` or `session_start`), memory ids through the graph's own id
 redaction, and the time, never memory text. A recall names the stored ids of
 exactly the rows its bounded reply carries, by the positions
 `bound_recall_payload` reports in `kept`, never by matching redacted text, which
 two ids can share. A bounded lookup of those ids in the
 existing layout runs off the event loop and adds their cluster ids and the layout
-revision. It never builds a layout. The tab uses cluster identities only for its
-current revision, so reads light the cluster overview even before any node tiles
-are cached. If the lookup fails, node-level activity still works. The tab of that store
-(`memoryGraph/graphActivityRunner.ts`) lights at most 20 hits a second, coalesced.
-A session start lights its own marks without spreading. A recall lights its origin
-and up to four nearest marks within 14% of the cluster's radius immediately,
+revision; the frame then keeps every id the layout places, in read order, and
+leaves out an id it does not place, which is drawn nowhere. Its size is bounded by
+what one read carries (one prompt's lessons and findings, or one bounded recall
+reply), with no count cap, so a kind filter that hides one read memory of a
+cluster still leaves the others to light it; a read that names no placed id sends
+no frame. It never builds a layout; with no usable layout no frame is sent, since
+a stored id would light no dot. The tab lights memories by id only: ids are the
+graph's opaque ids, keyed per layout file and the same across placements, so a frame lights its dots
+whatever placement it was read at, and the tab does not read the frame's cluster
+ids or layout revision. A frame naming a memory not drawn yet lights nothing. The tab of that store
+(`memoryGraph/graphActivityRunner.ts`) keeps one waiting origin per cluster and
+lights every waiting cluster, whatever kind of read named it: a session start
+lights each cluster it touches whole, as a recall does. One step starts at most
+`STEP_MARKS` (6,000) marks; the clusters left light in the next frames, so a read
+over every cluster of a large store never holds one long frame, and none is dropped. It lights each
+origin and up to four nearest marks within 14% of the cluster's radius immediately,
 then spreads radially through that cluster in 200 ms. Arrival is linear with
 distance; each arriving mark rises with an 80 ms smoothstep. Neighbouring clusters
 stay unchanged. Full coverage triggers a 60 ms ease-out-back strike
@@ -2924,7 +3431,7 @@ own colours (hover, focus and greying still apply on top): a tween of link
 colours in flight uses them from then on, and colours a
 `setLinkColors` staged for a later `render()` are replaced. When it cannot
 upload (no device yet, links waiting for a `render()`, another link count) it
-keeps nothing and returns false. The tab does not call it yet. Lights stop under
+keeps nothing and returns false; the tab then stages them with `setLinkColors`. Lights stop under
 reduced motion, while the browser tab is hidden and while the canvas is off
 screen (scrolled away, or its tab hidden), and reads received while stopped are
 dropped. The canvas holds memories whose own position or whose cluster disc
@@ -2935,8 +3442,8 @@ box and zoom, even when it keeps every memory. Camera picks with unchanged
 ordered ids keep the same array and GPU positions. Camera picks and later tile
 arrivals within the same layout and kind filter, the one that releases a held
 picture and moves the marks included, remap retained lights by memory id
-without restarting their clocks and keep queued hits. Layout replacements,
-kind-filter changes and switches between clusters and nodes reset activity.
+without restarting their clocks and keep queued hits; a row placed under the
+same build keeps them too. A new build and a kind-filter change reset activity.
 Links and lights index the drawn memories. cosmos.gl's
 point occlusion culling is off: it drew every mark twice and changed no pixel
 by more than 2 levels on the 23k store. The canvas is
@@ -2946,16 +3453,35 @@ and filters stay usable. Each kind pill carries a dot in the colour its nodes ar
 drawn in, the graph's colour key. Every string in a node or search reply passes
 through the same memory redaction as the Memories list, including node ids,
 record ids, link ids and search match ids, so search still highlights the
-redacted nodes. A node, link or match id that redaction changed also carries `#`
-and a short digest of the stored id keyed with the layout file's own random
-salt (`_graph_id`, `id_salt` in the sidecar's meta, never sent), so two keys that redact alike
-stay two nodes, each opening its own memory; `record.id` stays the plain redacted id the
-Memories list shows. The record
+redacted nodes. Every graph route (dots page, full page, links, search, activity
+frames) names a memory by one opaque id: `m` and 16 hex digits of a digest of the
+stored id keyed with the layout file's own random salt (`_graph_id`, `id_salt` in
+the sidecar's meta, never sent). A fact's stored id is its key, words a person or
+an agent wrote; the opaque id carries none of them, cannot be read back and cannot
+be checked against a guess, and it stays the same for a memory while the layout
+file lasts. Two keys that redact alike stay two nodes, each opening its own
+memory; only the full page's `record.id` carries the redacted stored id the
+Memories list opens a row by, and the browser never stores it. The record
 ref stays opaque. A node's label is redacted whole, then cut to
-80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the layout
-on which the box was drawn: after that layout changes, Retry clears the selection
-without a request, and a count is accepted only for the drawn layout. The hand-off
-carries that layout as `box_layout`. With an active word search, a box selects
+80 characters (`LABEL_CHARS`). A box count and its Retry stay bound to the build
+on which the box was drawn: after a new build, Retry clears the selection
+without a request. Under one build every other memory keeps its place, so a
+count that comes back from any placement of the drawn build (a memory written
+elsewhere since) is the same box and is taken at once, with no second drag and
+no other read; a count from another build clears the box, reads nothing, and
+shows Refresh as the primary button (`GraphAge`'s `due`), since only Refresh
+brings that build's picture; a search reply from another build clears what is
+lit the same way, and so do a kept box counted again on another build after a
+swap, a names overview or a progress poll of another build, a zoomed view's
+titles, and the one-dot reads of a tap, a hover and an edit; a reply that names
+no layout, or one read across a rebuild (`changed`), names no build and marks
+nothing. Refresh stays due for the store (a
+forget or a return to the tab keeps it) until a read lands. A box is sent as one box per disc it covers, in the build's
+frame and cut to that disc's square widened by 1/100 (the dots route rounds
+places to 1/100, so a rim dot drawn inside the box is inside its cut), so a swap to a newer placement of the same build counts a selected box
+again by the same rule, and it still means the same memories whatever the new
+picture shifted the discs by. The hand-off carries the layout the server counted under as
+`box_layout`. With an active word search, a box selects
 only the matches the graph lights inside it: the box and kind filter cut to the
 first 50,000 matches of the graph search's word matcher, in its order
 (`memory_graph_selection.lit`). Every reader of a box resolves it in one place,
@@ -2969,8 +3495,12 @@ placement counter in the sidecar's meta table. Each nonempty `place()` increment
 that counter in the same transaction as its new or moved rows; removals do not
 increment it. A full build starts at zero with its new build time; the reconcile
 before its adoption counts what it places.
-A reply from another revision makes the tab drop its cached nodes and box count
-and read the overview again. The build
+A reply read across a placement of the same build names the newer placement; only one
+read across a rebuild says `changed`. A box count names the revision it was counted at,
+so its hand-off takes exactly the rows counted.
+A reply from another build makes the tab drop its box count and read the
+picture again; a node or search reply from a newer placement of
+the same build is used as it is, since every other row kept its place. The build
 child reads both of its passes in one SQLite read transaction, starts with `-P`
 and `embeddings_child._child_creationflags()`, and files the vector fingerprint
 of every row that has one, whatever its width, so a mixed-width store is not
@@ -5462,10 +5992,10 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
-| GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
-| GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
-| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list, a bulk edit and a copy of it are |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the graph ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file, or `{"status": "failed"}` when the first build failed and none runs |
+| GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`). With `fields=dots` each carries only `id`, `kind`, `x`, `y` (to 1/100), `cluster` and `weight` (to 1/1000): no label, link or record, so the read that paints the whole store carries no memory text |
+| GET | `/api/memory/graph/search` | Laid-out points of the rows the Memories list lists for `q` in `mode` (`words`, the default, or `meaning`; 409 `meaning_unavailable` without a model); optional `kind`; each match carries `x`, `y`, `cluster` and `score` (1 for a word match, the meaning `match` otherwise); at most 50,000 matches plus the `total` and `meaning` |
+| POST | `/api/memory/graph/select` | How many nodes lie in the body's `boxes` (one `[disc, x0, y0, x1, y1]` per disc, in the layout's build frame, each disc once; at most 256 KB; more boxes than the layout has discs is a box drawn on another build, answered `count: 0` with the current `layout`, so the page takes its other-build path) for the optional `kinds`, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The store is named in the query as on every graph route; a malformed body is 400 `invalid_graph_query`: an optional field left out takes its default, and one sent as null or as another type is refused with the route's own text. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused. A count first waits (at most `SELECT_WAIT_SECS`, 10 s) for a catch-up pass that is running or asked for, so the layout it names is the one its hand-off reads next (the tab shows the catch-up's stage and counts in the count's place meanwhile, or "Loading graph data…", and Escape or a new box drops it; past the wait the count answers as the layout stands); one whose layout revision still moved between its two reads reads the box again, at most three times. The reply's `layout` is the revision the box was counted at, never a later one, so its hand-off takes exactly the rows counted |
 | GET/PUT | `/api/memory/settings` | Consolidation settings; see the memory settings card above |
 | GET | `/api/memory/carve` | Filter or count one crew store by carve facet. Query: the five facet names, `kind`, `count_by`, `limit`, `offset`, plus the shared `?store=`. Absent, it reads the global store; present, it is owner-gated like every other store-scoped route. 409 `facets_unsupported` on the v1 lineage, 400 `unknown_facet`, 400 `invalid_pagination`, 503 `store_unavailable`. Every answer echoes the `store` it read. See [Who reads a facet](#who-reads-a-facet) |
 | GET | `/api/memory/episodic` | Paginated episodic list |

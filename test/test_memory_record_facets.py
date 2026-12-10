@@ -329,7 +329,7 @@ def test_box_counts_follow_the_ids_the_box_holds_now():
         }
         for n in range(3)
     ]
-    box = {"box": [0.0, 0.0, 1.0, 1.0]}
+    box = {"box": [[0, 0.0, 0.0, 1.0, 1.0]]}
     before = {**box, memory_record_facets.BOX_IDS: frozenset({"f0"})}
     after = {**box, memory_record_facets.BOX_IDS: frozenset({"f0", "f1", "f2"})}
 
