@@ -850,6 +850,19 @@ def _is_cached_command(own: str, cached: str) -> bool:
     )
 
 
+def _only_command_differs(own: object, cached: object) -> bool:
+    """Whether ``command`` is the only string argument the two dicts disagree on."""
+    if not (isinstance(own, dict) and isinstance(cached, dict)):
+        return False
+    if not (isinstance(own.get("command"), str) and isinstance(cached.get("command"), str)):
+        return False
+    return not any(
+        isinstance(v, str) and isinstance(cached.get(k), str) and cached[k] != v
+        for k, v in own.items()
+        if k != "command"
+    )
+
+
 def _shell_words(line: str) -> list[str] | None:
     """*line* split into shell words, or ``None`` when its quoting does not close."""
     try:
@@ -1077,7 +1090,12 @@ def build_permission_event(
             and _cached_args is not None
             and _args_name_another_call(_own_args, _cached_args)
         ):
-            _tool_call_id_reused = True
+            # A Claude PreToolUse hook answers updatedInput.command: the request
+            # carries the command that runs, the cached frame the model's own.
+            _tool_call_id_reused = not (
+                harness_backend == ACP_BACKEND_CLAUDE
+                and _only_command_differs(_own_args, _cached_args)
+            )
             tool_call = {**tool_call, "input": _own_args}
             raw_params_cache = shell_cache = tool_input_cache = tool_input_redacted_cache = None
             mcp_server_name_cache = tool_name_cache = diff_path_cache = tool_kind_cache = None
