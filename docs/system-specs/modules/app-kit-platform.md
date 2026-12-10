@@ -13650,10 +13650,14 @@ stdout and the `pod:` line on stderr, and for a refusal raised before the pod is
 error, argparse's own or `--expect-missing` without `--expect-checkout`, which prints no
 object either. A caller therefore treats a nonzero exit, a missing object or any outcome
 but those two as "not torn down". `pod down <name> --expect-checkout <path>
---expect-missing` also refuses while the path is still on disk (`missing_refusal`): one
-`os.lstat` of `<path>`, so any entry there, a link wherever it points or a dangling one
-included, is present, and only `FileNotFoundError` or `NotADirectoryError` is absent; any
-other error refuses, since "could not look" is not "gone". It runs in the same hold of
+--expect-missing` also refuses while the path is still on disk (`missing_refusal`): an
+`os.lstat` of `<path>` as spelled and as `os.path.normpath` spells it, so any entry there,
+a link wherever it points or a dangling one included, is present, and the path is absent
+only when both raise `FileNotFoundError` or `NotADirectoryError`; any other error refuses,
+since "could not look" is not "gone". Both spellings are asked because a trailing
+separator or a `.` component makes the system follow a link at the last name, which
+would read a dangling link there as gone, and a `..` after a link reaches where the link
+leads, which the lexical form alone does not. It runs in the same hold of
 `pod_name_mutex` as the pin compare, after it and before anything is stopped, so the pin
 compare decides first and a pod pinned elsewhere refuses as that, and a refusal writes the
 same `pod.down` denial row (error `the expected checkout is still on disk`) and exits 1

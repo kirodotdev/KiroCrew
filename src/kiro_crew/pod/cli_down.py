@@ -70,17 +70,25 @@ def missing_refusal(checkout: str) -> str | None:
     dangling one too, since a caller that expects the checkout gone must not take a
     link standing at its path for its absence. Any other error, a parent the CLI cannot
     search for one, refuses: "could not look" is not "gone".
+
+    The path is looked at as spelled and as :func:`os.path.normpath` spells it, and is
+    absent only when neither answers: a trailing separator or a ``.`` or ``..``
+    component makes the system follow a link at the path's last name, so the spelled
+    form alone would read a dangling link there as gone, and the lexical form alone
+    can miss what a ``..`` after a link really reaches.
     """
     if not checkout:
         return "no checkout was named to expect"
-    try:
-        os.lstat(checkout)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except (OSError, ValueError) as exc:
-        reason = getattr(exc, "strerror", None) or exc
-        return f"cannot tell whether the expected checkout is on disk ({reason})"
-    return "the expected checkout is still on disk"
+    for path in dict.fromkeys((checkout, os.path.normpath(checkout))):
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError) as exc:
+            reason = getattr(exc, "strerror", None) or exc
+            return f"cannot tell whether the expected checkout is on disk ({reason})"
+        return "the expected checkout is still on disk"
+    return None
 
 
 @dataclass

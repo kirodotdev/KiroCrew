@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import types
 from pathlib import Path
 from typing import Iterator
@@ -468,6 +469,41 @@ class TestExpectMissing:
         link.symlink_to(tmp_path / "nowhere")
         assert cli_down.missing_refusal(str(link)) == "the expected checkout is still on disk"
 
+    @requires_symlinks
+    @pytest.mark.skipif(
+        not platform_compat.IS_POSIX, reason="POSIX resolves a link before . and .."
+    )
+    @pytest.mark.parametrize("suffix", ["/", "//", "/.", "/./"])
+    def test_a_dangling_link_spelled_to_be_followed_is_present(
+        self, tmp_path: Path, suffix: str
+    ) -> None:
+        """A trailing separator or ``.`` makes the system follow the link, which the
+        spelled path alone would read as gone; its last name still holds the link."""
+        link = tmp_path / "demo"
+        link.symlink_to(tmp_path / "nowhere")
+        spelled = str(link) + suffix
+        with pytest.raises((FileNotFoundError, NotADirectoryError)):
+            Path(spelled).lstat()
+        assert cli_down.missing_refusal(spelled) == "the expected checkout is still on disk"
+
+    @requires_symlinks
+    @pytest.mark.skipif(
+        not platform_compat.IS_POSIX, reason="POSIX resolves a link before . and .."
+    )
+    def test_a_dotdot_after_a_link_is_judged_where_it_really_leads(self, tmp_path: Path) -> None:
+        """``link/../demo`` reaches the link target's sibling, which is on disk, while its
+        lexical form names a path that is not: either answering is present."""
+        (tmp_path / "far" / "dir").mkdir(parents=True)
+        (tmp_path / "far" / "demo").mkdir()
+        (tmp_path / "near").mkdir()
+        (tmp_path / "near" / "link").symlink_to(tmp_path / "far" / "dir")
+        spelled = str(tmp_path / "near" / "link" / ".." / "demo")
+        assert not (tmp_path / "near" / "demo").exists()
+        assert cli_down.missing_refusal(spelled) == "the expected checkout is still on disk"
+
+    def test_a_trailing_separator_on_a_gone_path_is_still_absent(self, tmp_path: Path) -> None:
+        assert cli_down.missing_refusal(str(tmp_path / "gone") + "/") is None
+
     def test_a_path_whose_parent_is_gone_is_absent(self, tmp_path: Path) -> None:
         assert cli_down.missing_refusal(str(tmp_path / "nothing" / "demo")) is None
 
@@ -481,7 +517,7 @@ class TestExpectMissing:
         def _denied(path: str) -> object:
             raise PermissionError(13, "Permission denied", path)
 
-        monkeypatch.setattr(cli_down, "os", types.SimpleNamespace(lstat=_denied))
+        monkeypatch.setattr(cli_down, "os", types.SimpleNamespace(lstat=_denied, path=os.path))
         assert cli_down.missing_refusal("/locked/demo") == (
             "cannot tell whether the expected checkout is on disk (Permission denied)"
         )
