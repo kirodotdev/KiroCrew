@@ -265,6 +265,23 @@ def register_bench_parser(sub: argparse._SubParsersAction) -> None:
         help="Rank on the keyword measure alone, as a session with no vectors does",
     )
 
+    lb = bench_sub.add_parser(
+        "lesson-budget",
+        help="Measure what the session-start lesson budget leaves out (deterministic)",
+        description=(
+            "Counts the rules and findings the session-start block carries on a made-up "
+            "store, and which path brings a left-out rule back: the first message, the "
+            "per-message read, the topic index or the recall call."
+        ),
+    )
+    lb.add_argument(
+        "--size",
+        type=_positive_int,
+        action="append",
+        help="Lessons in the store; repeat for more stores (default: 200 and 2000)",
+    )
+    lb.add_argument("--seed", type=int, default=0, help="Seed of the made-up store (default: 0)")
+
     sr = bench_sub.add_parser(
         "session-recall",
         help="Measure session search recall/MRR against a golden set (deterministic)",
@@ -330,7 +347,7 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
     if action is None:
         print(
             "usage: kirocrew bench "
-            "{list,fetch,retrieval,kb-retrieval,lesson-recall,session-recall,compare}",
+            "{list,fetch,retrieval,kb-retrieval,lesson-recall,lesson-budget,session-recall,compare}",
             file=sys.stderr,
         )
         return 2
@@ -373,6 +390,9 @@ def _bench_dispatch(args: argparse.Namespace) -> int:
 
     if action == "lesson-recall":
         return _lesson_recall(args)
+
+    if action == "lesson-budget":
+        return _lesson_budget(args)
 
     if action == "session-recall":
         return _session_recall(args)
@@ -706,6 +726,19 @@ def _lesson_recall(args: argparse.Namespace) -> int:
         print(f"refusing to run: store error while building the eval store: {exc}", file=sys.stderr)
         return 1
     print(format_lesson_report(report, k=args.k))
+    return 0
+
+
+def _lesson_budget(args: argparse.Namespace) -> int:
+    """Run the lesson budget bench; lazy imports, like ``_lesson_recall``."""
+    from kiro_crew.eval.bench.lesson_budget import (
+        DEFAULT_SIZES,
+        format_lesson_budget_report,
+        run_lesson_budget,
+    )
+
+    reports = [run_lesson_budget(size, seed=args.seed) for size in args.size or DEFAULT_SIZES]
+    print(format_lesson_budget_report(reports))
     return 0
 
 
