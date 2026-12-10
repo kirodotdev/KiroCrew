@@ -68,6 +68,7 @@ from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INITIALIZED,
     METHOD_KAS_MCP_STATUS,
     METHOD_KAS_TOOLS_CHANGED,
+    METHOD_MCP_GOVERNANCE_DISABLED,
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
@@ -825,6 +826,9 @@ class McpSessionReport:
     #: snapshots list them (:data:`REGISTRY_FILTER_FIELDS`). They never report, so
     #: without this they would read as still connecting for the whole session.
     registry_dropped: tuple[str, ...] = ()
+    #: True once kiro-cli said it turned MCP off for this session
+    #: (:data:`METHOD_MCP_GOVERNANCE_DISABLED`): no declared server will report.
+    governance_off: bool = False
     #: Called with no argument each time a frame the transport folded in changed
     #: this report (:meth:`fold_frame`), so a reader can publish the new state at
     #: once instead of polling for it. Set by the session's provider
@@ -964,6 +968,7 @@ class McpSessionReport:
         self.switched_off = ()
         self.secret_withheld = ()
         self.registry_dropped = ()
+        self.governance_off = False
         self._snapshot_at = 0
         self._heard = False
         self.left_to_turn, self.left_omitted = (), 0
@@ -1523,6 +1528,10 @@ class McpSessionReport:
         if not owned:
             return False
         self._folds += 1
+        if msg.is_method(METHOD_MCP_GOVERNANCE_DISABLED):
+            changed = not self.governance_off
+            self.governance_off = True
+            return changed
         if msg.is_method(METHOD_KAS_MCP_STATUS):
             snapshot = read_status_snapshot(
                 msg.params,
