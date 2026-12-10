@@ -172,6 +172,22 @@ describe('PromptInstructionsEditor', () => {
     expect(box.value).toBe('Rules from another window.')
   })
 
+  it('shows its description between the label and the box', () => {
+    render(
+      <PromptInstructionsEditor
+        label={LABEL}
+        description="Keep it short."
+        value=""
+        defaultText={DEFAULT_TEXT}
+        buildPreview={instructions => FRAMING + instructions}
+        onSave={vi.fn()}
+        maxLength={4000}
+      />
+    )
+    const box = screen.getByLabelText(LABEL)
+    expect(screen.getByText('Keep it short.').compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('previews the fixed framing with the instructions in the box', () => {
     const { box } = renderEditor()
     expect(preview().textContent).toBe(FRAMING + DEFAULT_TEXT)
