@@ -1560,6 +1560,14 @@ authenticated as a different account. A spawn stamp proves a wrong account only
 through its store or vault component, never its key component: a harness that
 strips the key (a Crew-owned KAS relay) is unaffected by a key rotation, which the ordinary
 baseline comparison still reports.
+**Read sharing**: every store read writes an `invoked` and a terminal SEL audit
+row (`kiro_prerequisite.identity_fingerprint`). Status readers (`allow_cached`)
+reuse a value read in the last 5 s, and those that miss it together share one
+read, shielded so a poll whose client went away cannot cancel it for the others.
+A caller acting on the answer (`allow_cached=False`: the turn gate, a probe, a
+spawn stamp, the boot seed) always reads the store itself and never joins a read
+already in flight, since that read may predate a logout
+(`test/test_identity_fingerprint_read_sharing.py`).
 **Boot-seeded baseline** (`seed_sessions_baseline`): the running-children
 baseline is adopted from the store at gateway startup, before anything can
 spawn a kiro-backed child, so every child postdates the read. This removes the

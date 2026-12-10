@@ -7125,8 +7125,11 @@ builds the whole reply in one worker thread inside
 every question in that reply and is audited as every read is, a read that raises is
 read and audited again, and the next reply reads afresh
 (`test/test_kas_bundle_sign_in_reads.py`). The relay check's own reader
-(`kas_route.kiro_cli_signed_out`, through `identity_fingerprint`) is not part of
-that block. A message for a runtime's own
+(`kas_route.kiro_cli_signed_out`, through `identity_fingerprint`, audit id
+`kiro_prerequisite.identity_fingerprint`) is shared in the same block through
+`lts_sign_in.kiro_cli_identity_read`: its first definitive answer serves every
+route question in the reply, and an answer that is not definitive is read again
+(`test/test_identity_fingerprint_read_sharing.py`). A message for a runtime's own
 failure names the route that runtime's harness recorded (`KasHarness.spawn_route`,
 read as `AcpRuntime.kas_spawn_route`), never this slot, which another chat's spawn
 can move first; `kirocrew doctor` prints a `route:` row computed
