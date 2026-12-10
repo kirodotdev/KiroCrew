@@ -125,6 +125,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_VAULT_FINGERPRINT_SEP,
         _IDENTITY_CLAIM_FIELDS,
         _IDENTITY_FINGERPRINT_READ_ID,
+        _STORE_READ_MAX_AGE_SECS,
+        _STORE_STAT_SUFFIXES,
         _api_key_identity_claim,
         _claim_digest,
         _combine_identity_fingerprints,
@@ -133,7 +135,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _identity_claims,
         _identity_components,
         _store_choice_is_certain,
+        _store_reads,
+        _store_reads_lock,
+        _store_stat_key,
         identity_fingerprint,
+        store_identity_fingerprint,
     )
     from kiro_crew.kiro_prerequisite_identity_store import (  # noqa: F401
         _AUTH_IDENTITY_TABLES,
@@ -290,6 +296,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import subprocess  # noqa: F401
     import sys  # noqa: F401
     import tempfile  # noqa: F401
+    import threading  # noqa: F401
     import time  # noqa: F401
     import urllib.request  # noqa: F401
     import weakref  # noqa: F401

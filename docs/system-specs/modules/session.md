@@ -1568,6 +1568,20 @@ A caller acting on the answer (`allow_cached=False`: the turn gate, a probe, a
 spawn stamp, the boot seed) always reads the store itself and never joins a read
 already in flight, since that read may predate a logout
 (`test/test_identity_fingerprint_read_sharing.py`).
+Past the 5 s, a status reader still reads the kiro-cli store only when it
+changed: `store_identity_fingerprint` keeps the store's last definitive answer
+per path with the `(st_ino, st_size, st_mtime_ns, st_ctime_ns)` of
+`data.sqlite3`, `-wal` and `-journal`, taken before the read, and reuses it while
+that stat is unchanged and the answer is under 60 s old. The vault and API-key
+components are read every time. A caller acting on the answer reads the store
+and refreshes the kept answer. An answer that is not definitive, or a stat that
+cannot be taken, is never kept. The KAS route check
+(`kas_route.kiro_cli_signed_out`) reuses the same kept answer. A poll answered
+from it reads nothing and writes no audit row. A rewrite that keeps all four
+stat fields of every file (two writes inside one tick of the filesystem clock,
+a deferred timestamp update, a cached network-filesystem stat) is seen at the
+60 s age. A test that rewrites a store and re-reads it expires both caches
+(`_expire_identity_cache`).
 **Boot-seeded baseline** (`seed_sessions_baseline`): the running-children
 baseline is adopted from the store at gateway startup, before anything can
 spawn a kiro-backed child, so every child postdates the read. This removes the
