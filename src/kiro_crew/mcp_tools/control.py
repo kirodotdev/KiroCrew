@@ -750,6 +750,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_tools.control_parts.schemas import (  # noqa: F401
         _ARMING_STEER_STRUCTURED_BY_DEFAULT,
         _ARMING_STEER_STRUCTURED_ON_CONDITION,
+        _FOLLOWUP_CARD_BUDGET_CHARS,
         _MONITOR_MESSAGE_BUDGET_CHARS,
         _WATCH_STEER_STRUCTURED_DEFAULT,
         _WATCH_WORK_LEDGER,

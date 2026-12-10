@@ -58,6 +58,11 @@ _WATCH_WORK_LEDGER = "work-ledger"
 #: ``test_directive_tool_size_limits.py`` fails if a message this long stops fitting.
 _MONITOR_MESSAGE_BUDGET_CHARS = 1500
 
+#: The card size ``suggest_followup`` advertises for all items' text, counted as
+#: ``session_directive.encode`` escapes it; the card must fit ``MAX_DIRECTIVE_CHARS``.
+#: ``test_suggest_followup_card_budget.py`` fails if a card this long stops fitting.
+_FOLLOWUP_CARD_BUDGET_CHARS = 2000
+
 #: The sentences in the two monitoring descriptors that decide WHICH SIDE has to
 #: justify itself before a supported pull request is armed.
 #: ``monitoring.prefer_structured_arming`` picks one; nothing else in either
@@ -1250,7 +1255,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "items": {
                         "type": "array",
                         "maxItems": 3,
-                        "description": "Follow-up suggestions, most valuable first.",
+                        "description": (
+                            "Follow-up suggestions, most valuable first. Keep all items' "
+                            f"text together under about {_FOLLOWUP_CARD_BUDGET_CHARS:,} "
+                            "characters, counting a non-ASCII character as six (an emoji "
+                            "as twelve) and a quote, backslash or newline as two: the card "
+                            "returns inside this tool's result, capped at "
+                            f"{MAX_DIRECTIVE_CHARS:,} encoded characters. A longer card is "
+                            "refused and nothing is shown, so put a long handoff in a file "
+                            "and point the prompt at it."
+                        ),
                         "items": {
                             "type": "object",
                             "properties": {
