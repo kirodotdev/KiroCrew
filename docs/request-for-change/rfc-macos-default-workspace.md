@@ -169,10 +169,10 @@ this RFC changes or depends on:
 - `cli_setup.py:_setup_workspace_dir` takes its default from the legacy check
   when nothing is saved.
 - The scratch-root refusal in `config/paths.py`
-  (`_validate_scratch_root_override`) refuses the default base and its parents.
-  On macOS that set moves from `/Volumes/workplace` and its parents to
-  `~/workplace` and its parents. A pinned volume folder is then treated like any
-  other saved root, which that check has never covered.
+  (`_validate_scratch_root_override`) is unaffected. It checks the default base
+  and its parents only on Windows. On every other platform it refuses any
+  override with "unsupported platform" before that check, so the macOS default
+  never reaches it.
 
 A grep of `docs/decisions/` for `Volumes`, `kirocrew-workspace` and "default
 workspace" finds only the saved-root boot-wait entry, so no recorded decision
@@ -189,11 +189,11 @@ another machine.
 
 - A doctor or startup warning that leaves config alone. The data-home move used
   this, but only because no supported install had old data to move
-  (`docs/system-specs/modules/config.md:401-409`). Here real installs keep their
-  task runs and run folders under the old root. With the new default and only a
-  warning, those runs drop out of the list on the first upgraded boot. The repo's
-  practice for a changed default is to keep existing installs where they were
-  (#18342, #41204).
+  (`docs/system-specs/modules/config.md`, "Data Home Location"). Here real
+  installs keep their task runs and run folders under the old root. With the new
+  default and only a warning, those runs drop out of the list on the first
+  upgraded boot. The repo's practice for a changed default is to keep existing
+  installs where they were (#18342, #41204).
 - Pinning every install, `~/workplace` included. That turns a default into a
   stored value nobody chose, the ambiguity the
   `config/superseded_defaults.py` module docstring describes. A later default
@@ -235,8 +235,10 @@ another machine.
   `test/test_taskrunner_atomic_persistence.py`. Update the text that describes
   the old default: the comment above `_WORKSPACE_DIR_NAME` in `config/paths.py`,
   the `workspace_root()` docstring, the comments in `_home_runs_file` and
-  `_load_runs`, `docs/system-specs/modules/config.md:559` (setup is no longer
-  the only writer) and `:564`, and `docs/system-specs/modules/taskrunner.md:848`.
+  `_load_runs`, the "Workspace Root" section of
+  `docs/system-specs/modules/config.md` (its resolution order, where setup is no
+  longer the only writer, and its macOS row), and the "Runs Persistence" section
+  of `docs/system-specs/modules/taskrunner.md`.
 
 ## Open questions
 
