@@ -359,6 +359,13 @@ python3 scripts/local-gate.py
   --max-worker-restart=2`; a bare override silently drops `--dist loadgroup` and
   scatters `@pytest.mark.xdist_group` tests into flaky races.
 
+**Two green PRs can merge into a red `main`.** A PR that adds or edits a gate,
+registry, shrink-only baseline or generated file, or adds something one covers (a
+route, tool, UI string, reset function), rebases onto the latest `main`,
+regenerates, reruns that check and pushes right before merging. Wrong: a route
+added on a base older than the gate that classifies routes. Steps:
+[testing-conventions § Merge-safe ratchets and counts](docs/system-specs/common/testing-conventions.md#merge-safe-ratchets-and-counts).
+
 **No hand-written file over 2,000 lines; put new code in a new module.** A new
 responsibility gets a new module, never a new section in a large file, and a change
 that takes a code file past 1,600 lines splits it in the same PR or in one before it.
