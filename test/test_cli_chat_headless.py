@@ -1073,6 +1073,34 @@ def test_stop_reads_the_slot_list_again_for_children_made_since_the_last_poll(mo
     assert ("DELETE", f"/api/chat/slots/{WORKER}", None) in gw.calls
 
 
+def test_an_error_row_ends_the_run_past_the_row_its_file_changes_ride_on():
+    # A turn that changed files and wrote no reply gets a text-less assistant row
+    # after its error row.
+    user = {"role": "user", "content": "go"}
+    error = {
+        "role": "error",
+        "content": "Not signed in to Kiro.",
+        "meta": {"kind": "auth_required"},
+    }
+    files = {"role": "assistant", "content": "", "meta": {"file_changes": [{"path": "a.py"}]}}
+    assert h.last_agent_turn([user, error, files]) == ("error", "Not signed in to Kiro.")
+    # A later turn with no opener row that ran tools and only changed files ends on
+    # that row, not on an older answer.
+    answer = {"role": "assistant", "content": "Pick one [OPTIONS: a | b]"}
+    nudge = {"role": "nudge", "content": "[auto-nudge cycle 2]"}
+    tool = {"role": "tool", "content": "fs_write a.py"}
+    assert h.last_agent_turn([user, answer, nudge, tool, files]) == ("assistant", "")
+    # The notice rows a turn ends on read as its error or its answer, past the row.
+    gave_up = {"role": "notice", "content": "No response.", "meta": {"kind": "empty_turn"}}
+    advisory = {
+        "role": "notice",
+        "content": "Blocked by hook",
+        "meta": {"kind": "harness_advisory"},
+    }
+    assert h.last_agent_turn([user, tool, gave_up, files]) == ("error", "No response.")
+    assert h.last_agent_turn([user, tool, advisory, files]) == ("assistant", "Blocked by hook")
+
+
 def test_an_empty_turn_notice_ends_the_run_as_error():
     # The runner gave up on an empty reply: no assistant row, only its notice.
     user = {"role": "user", "content": "go"}

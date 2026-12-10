@@ -49,3 +49,78 @@ def test_a_running_turn_is_never_flagged() -> None:
     row = slot.to_dict()
     assert row["interrupted"] is False
     assert row["interrupted_by_sign_in"] is False
+
+
+#: The text-less row a turn's file changes ride on, written after the turn's error row.
+_FILE_CHANGES_ROW = {
+    "role": "assistant",
+    "content": "",
+    "meta": {"file_changes": [{"path": "notes.md"}]},
+}
+
+
+def test_the_slot_summary_reads_past_the_row_a_turns_file_changes_ride_on() -> None:
+    slot = _ChatSlot("chat-1")
+    slot.messages = [
+        {"role": "user", "content": "edit the notes"},
+        dict(_SIGN_IN_ERROR),
+        dict(_FILE_CHANGES_ROW),
+    ]
+    row = slot.to_dict()
+    assert row["interrupted"] is True
+    assert row["interrupted_by_sign_in"] is True
+
+
+def test_a_restart_adds_no_row_after_a_sign_in_error_the_file_changes_row_follows(
+    tmp_path, monkeypatch
+) -> None:
+    """A marker that outlived its process after the turn's error row and its file
+    changes landed: the turn already ends on an error, so no restart row is added."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.slot_persistence.turn_marker import _reconcile_local_turn_marker
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    slot = _make_state(tmp_path).get_or_create_slot("s1")
+    slot.append("user", "edit the notes", broadcast=False)
+    slot.append(
+        "error", "Not signed in.", "msg msg-err", broadcast=False, meta={"kind": "auth_required"}
+    )
+    slot.append("assistant", "", "msg msg-a", broadcast=False, meta=dict(_FILE_CHANGES_ROW["meta"]))
+    before = len(slot.messages)
+    assert _reconcile_local_turn_marker(slot, 1) is True
+    assert len(slot.messages) == before
+    assert transcript_rows.newest_error_is_sign_in(slot.messages) is True
+
+
+def test_a_restart_lands_its_row_after_a_later_turns_file_changes() -> None:
+    """A later turn with no opener row that ran tools and only changed files did not
+    end on the older error, so the restart row is owed."""
+    from kiro_crew.dashboard.slot_persistence.turn_marker import _latest_turn_shows_an_error
+
+    rows = [
+        {"role": "user", "content": "edit the notes"},
+        dict(_SIGN_IN_ERROR),
+        {"role": "tool", "content": "fs_write notes.md"},
+        dict(_FILE_CHANGES_ROW),
+    ]
+    assert _latest_turn_shows_an_error(rows) is False
+    assert _latest_turn_shows_an_error(rows[:2] + rows[3:]) is True
+
+
+def test_the_walk_drops_only_a_file_changes_row_that_follows_an_error_row() -> None:
+    from kiro_crew.dashboard.system_notices import newest_first_past_file_changes_row
+
+    error = dict(_SIGN_IN_ERROR)
+    notice = {"role": "notice", "content": "Fell back."}
+    tool = {"role": "tool", "content": "fs_write notes.md"}
+    files, older_files = dict(_FILE_CHANGES_ROW), dict(_FILE_CHANGES_ROW)
+
+    def walk(rows: list) -> list:
+        return list(newest_first_past_file_changes_row(rows))
+
+    assert walk([error, notice, files]) == [notice, error]
+    assert walk([error, tool, files]) == [files, tool, error]
+    assert walk([error, older_files, files]) == [files, error]
+    assert walk([files]) == [files]
+    assert walk([notice, files]) == [files, notice]

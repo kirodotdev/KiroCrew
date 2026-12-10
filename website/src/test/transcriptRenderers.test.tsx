@@ -789,7 +789,7 @@ describe('a capability refusal as the newest state owns recovery', () => {
     it(`${code}: the composer withholds Resume until a new turn opens`, () => {
       const row = msg('error', { content: `${code}: x`, meta: { code, member: 'reviewer' } })
       expect(newestErrorOwnsRecovery([msg('user'), row])).toBe(true)
-      expect(newestErrorOwnsRecovery([msg('user'), row, msg('assistant')])).toBe(false)
+      expect(newestErrorOwnsRecovery([msg('user'), row, msg('assistant', { content: 'ok' })])).toBe(false)
     })
   }
   it('leaves an ordinary error row to Resume', () => {
@@ -959,7 +959,7 @@ describe('a turn that hit its time limit links to the setting', () => {
   })
 })
 
-describe('newestErrorOwnsRecovery -- one rule for the composer beneath the four remedy cards', () => {
+describe('newestErrorOwnsRecovery -- one rule for the composer beneath the remedy cards', () => {
   const user = () => msg('user', { content: 'hi' })
   const failed = () => msg('error', { content: 'Request session/new timed out after 90s', meta: { kind: 'session_start_failed' } })
   const resumed = () => msg('inject', { content: '[Continue -- requested by the user]', meta: { injectKind: 'recovery' } })
@@ -976,6 +976,32 @@ describe('newestErrorOwnsRecovery -- one rule for the composer beneath the four 
   it.each(owners)('holds under %s, and lets go once a later turn opens', (_label, rows) => {
     expect(newestErrorOwnsRecovery(rows)).toBe(true)
     expect(newestErrorOwnsRecovery([...rows, msg('user', { content: 'again' })])).toBe(false)
+  })
+
+  // The text-less row a turn's file changes ride on, which lands after the turn's error row.
+  const fileChanges = () => msg('assistant', { content: '', meta: { file_changes: [{ path: 'notes.md' }] } })
+  const everyRemedyCard: Array<[string, ChatMessage[]]> = [
+    ...owners,
+    ['an image repair', [user(), msg('error', { content: 'Image too large.', meta: { kind: 'image_repair' } })]],
+    ['a capability refusal', [user(), msg('error', { content: 'Capabilities changed.', meta: { code: 'materialization_changed' } })]],
+    ['a host with no sandbox', [user(), msg('error', { content: 'No sandbox.', meta: { code: 'host_sandbox_unavailable' } })]],
+    ['a removed install', [user(), msg('error', { content: 'Restart Kiro Crew.', meta: { notice: 'install_removed' } })]],
+  ]
+
+  it.each(everyRemedyCard)('holds under %s with the row its file changes ride on below it', (_label, rows) => {
+    expect(newestErrorOwnsRecovery(rows)).toBe(true)
+    expect(newestErrorOwnsRecovery([...rows, fileChanges()])).toBe(true)
+    expect(newestErrorOwnsRecovery([...rows, fileChanges(), msg('assistant', { content: 'ok' })])).toBe(false)
+    // A later turn with no opener row (an agent-started one) that ran tools.
+    expect(newestErrorOwnsRecovery([...rows, msg('tool', { content: 'fs_write a.py' }), fileChanges()])).toBe(false)
+  })
+
+  it('holds under an image repair with a status notice between it and the row its file changes ride on', () => {
+    // The image repair card reads past status notices; one is no turn row either.
+    const notice = msg('assistant', { content: 'Task run finished.', meta: { kind: 'taskrunner_notice' } })
+    const repair = msg('error', { content: 'Image too large.', meta: { kind: 'image_repair' } })
+    expect(newestErrorOwnsRecovery([user(), repair, notice, fileChanges()])).toBe(true)
+    expect(newestErrorOwnsRecovery([user(), repair, fileChanges(), notice])).toBe(true)
   })
 
   it('does not hold for an error with no remedy of its own, such as a throttle, nor for no error', () => {

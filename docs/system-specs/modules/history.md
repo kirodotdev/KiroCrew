@@ -2835,7 +2835,9 @@ no longer destroy older turns.
   follows it. Unless the newest turn already
   ends in an error row or in the user's own Stop card, one `error` row
   (`meta.kind = "gateway_restart_interruption"`) lands past the window boundary
-  so the next save writes it. An unanswered opener gets the row too: it proves
+  so the next save writes it. `_latest_turn_shows_an_error` reads past the
+  text-less assistant row a turn's file changes ride on when it follows that turn's
+  error row (`system_notices.newest_first_past_file_changes_row`). An unanswered opener gets the row too: it proves
   the interruption to `is_turn_interrupted`, but a chat cut after a tool call
   showed the person no reply and no error. A second restart before that save re-decides from
   the same bytes, so rows do not accumulate. A turn's exit clears the marker,

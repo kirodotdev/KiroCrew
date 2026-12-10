@@ -534,6 +534,64 @@ def test_the_unread_times_follow_the_live_badge_rule(tail: dict, want: tuple) ->
     assert (summary.last_reply_ts, summary.last_unread_ts, summary.unread_failed) == want
 
 
+def test_a_failed_turn_badges_past_the_row_its_file_changes_ride_on() -> None:
+    """A turn that changed files and wrote no reply gets a text-less assistant row
+    after its error row; the badge reads the failure, at the newest row."""
+    rows = [
+        {"role": "user", "content": "edit the notes", "ts": "1"},
+        {"role": "error", "content": "Input is too long.", "ts": "2"},
+        {"role": "assistant", "content": "", "ts": "3", "meta": {"file_changes": [{"path": "a"}]}},
+    ]
+    summary = slot_row_memo.summarize_rows(
+        rows,
+        transient_roles=frozenset(),
+        redact=str,
+        parse_options=lambda text: [],
+        strip_options=str,
+        is_system_notice=is_system_notice,
+        last_message_preview=str,
+        retry_kind="transient_retry",
+    )
+    assert (summary.last_unread_ts, summary.unread_failed) == ("3", True)
+    with_notice = [*rows[:2], {"role": "notice", "content": "Fell back.", "ts": "2.5"}, rows[2]]
+    summary = slot_row_memo.summarize_rows(
+        with_notice,
+        transient_roles=frozenset(),
+        redact=str,
+        parse_options=lambda text: [],
+        strip_options=str,
+        is_system_notice=is_system_notice,
+        last_message_preview=str,
+        retry_kind="transient_retry",
+    )
+    assert summary.unread_failed is True
+
+
+@pytest.mark.parametrize(
+    "between",
+    [{"role": "user", "content": "next", "ts": "3"}, {"role": "tool", "ts": "3"}],
+    ids=["a-newer-message", "a-later-turns-tool-row"],
+)
+def test_an_older_failure_does_not_badge_a_newer_text_less_row(between: dict) -> None:
+    rows = [
+        {"role": "user", "content": "edit the notes", "ts": "1"},
+        {"role": "error", "content": "Input is too long.", "ts": "2"},
+        between,
+        {"role": "assistant", "content": "", "ts": "4", "meta": {"file_changes": [{"path": "a"}]}},
+    ]
+    summary = slot_row_memo.summarize_rows(
+        rows,
+        transient_roles=frozenset(),
+        redact=str,
+        parse_options=lambda text: [],
+        strip_options=str,
+        is_system_notice=is_system_notice,
+        last_message_preview=str,
+        retry_kind="transient_retry",
+    )
+    assert (summary.last_unread_ts, summary.unread_failed) == ("4", False)
+
+
 _PLACEHOLDER = (
     "(No assistant response was recorded for the preceding turn. This placeholder "
     "was inserted automatically to preserve message alternation \u2014 it is not a "

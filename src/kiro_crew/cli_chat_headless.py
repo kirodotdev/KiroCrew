@@ -473,16 +473,27 @@ def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     harness hook ended with only an advisory shows its output, so it reads as the
     turn's answer. The runner's empty-response notice (``EMPTY_TURN_NOTICE_KIND``)
     reads as an error: once the chat is idle, it is how a turn that gave up on an
-    empty reply ends. Other notices are not turn output.
+    empty reply ends. Other notices are not turn output. The text-less row a turn's
+    file changes ride on is read past to the row that ended its turn, unless a later
+    turn's row comes first.
     """
+    from kiro_crew.dashboard.system_notices import TURN_ROW_ROLES, is_file_changes_row
+
+    # The row a turn's file changes ride on, read past to the row that ended its turn.
+    files_row: dict[str, Any] | None = None
     for msg in reversed(messages or []):
+        if files_row is None and is_file_changes_row(msg):
+            files_row = msg
+            continue
         role = _turn_role(msg)
         if role in ("assistant", "error", "system"):
             content = msg.get("content")
             return role, content if isinstance(content, str) else json.dumps(content)
         if role == "user":
-            return "", ""
-    return "", ""
+            break
+        if files_row is not None and role in TURN_ROW_ROLES:
+            break  # a later turn (a tool row, no opener) ended quietly on it
+    return ("assistant", "") if files_row is not None else ("", "")
 
 
 def newest_user_text(messages: list[dict[str, Any]]) -> str:

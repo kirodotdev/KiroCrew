@@ -64,7 +64,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     queue_persist_signature,
 )
 from kiro_crew.dashboard.slot_registry import SlotRegistry
-from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.system_notices import is_system_notice, newest_first_past_file_changes_row
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_WS_FLAG, WebSocketHub, WsPayload
 from kiro_crew.deny_guidance import remediation_for
 from kiro_crew.deny_notice import (  # noqa: F401 -- re-exported for dashboard importers
@@ -481,6 +481,7 @@ _BOUND_FOR_IMPORTERS = (
     mint_row_mid,
     mkdirs_owner_only,
     monotonic_transcript_ts,
+    newest_first_past_file_changes_row,
     normalize_note,
     os,
     owner_only_opener,
