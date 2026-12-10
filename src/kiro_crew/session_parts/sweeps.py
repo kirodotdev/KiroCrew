@@ -53,8 +53,8 @@ member: the class binds it by name (``kiro_crew.session``), so it reads and writ
 manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
-Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_injection_probe``,
-``_subagent_probe``.
+Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_idle_hold``,
+``_injection_probe``, ``_subagent_probe``.
 
 Instance fields read: none.
 """
@@ -64,7 +64,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import platform_compat, released_sessions, shutdown_event
@@ -179,6 +179,8 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         has_attached_subagents=lambda key: self._has_attached_subagents(key),
         # Same reason, different owner: the gateway installs this one.
         has_pending_injection=lambda key: self._has_pending_injection(key),
+        # And again: the dashboard installs the idle hold.
+        idle_held_keys=lambda: self._idle_held_keys(),
     )
 
 
@@ -271,6 +273,29 @@ def _has_pending_injection(self: SessionManager, key: str) -> bool:
     if probe is None:
         return False
     return bool(probe(key))
+
+
+def set_idle_hold(self: SessionManager, fn: "Callable[[], Iterable[str]] | None") -> None:
+    """Install the "which session keys must the idle clock not expire right now?" source.
+
+    The idle sweep adds what it names to ``session.idle_exempt_keys`` for that
+    sweep only, and asks again just before each idle reset; nothing is written to
+    the config. It holds the idle axis alone, as the list does: a held session
+    whose slot has closed is still reaped as orphaned, and the RSS recycle never
+    asks. The dashboard installs it for chats whose Kiro Workflows run is working
+    or waiting on a person in the chat's own process. Synchronous and must not
+    raise: a raising source stops that sweep, which then expires nothing. ``None``
+    uninstalls it.
+    """
+    self._idle_hold = fn
+
+
+def _idle_held_keys(self: SessionManager) -> frozenset[str]:
+    """The keys the installed idle hold names, folded onto the live sessions; none without one."""
+    hold = getattr(self, "_idle_hold", None)
+    if hold is None:
+        return frozenset()
+    return frozenset(self._fold_key(key) for key in hold())
 
 
 def set_idle_compaction_probe(

@@ -646,6 +646,30 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value passes through the credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Workflows run messages",
+        "kas_workflows/router.py",
+        "Run and step names, step notes, held approval titles, commands and plan text, "
+        "and the reconnect replies the router writes into a chat transcript, "
+        "a bell notification, the security event log or an approval card. Kiro Agent "
+        "and the recipe author supply this text, so it is redacted where the router "
+        "builds it, before any of those surfaces sees it.",
+    ),
+    (
+        "Kiro Workflows step questions",
+        "kas_workflows/asks.py",
+        "A workflow step's (or a chat's own Kiro Agent) question text, answer labels "
+        "and plan task text, shown on the run view, the chat's permission card and a "
+        "channel approval card. Redacted where the question is parsed.",
+    ),
+    (
+        "Kiro Workflows step chat",
+        "kas_workflows/step_transcripts.py",
+        "Text of a workflow step's own session, kept from the session/update frames "
+        "its Kiro Agent process sends and served by the step transcript route. "
+        "Neutralized, redacted through redact_via_context and capped as each "
+        "transcript is rendered.",
+    ),
+    (
         "Chat pin previews",
         "dashboard/chat_pins.py",
         "Message previews submitted to POST /api/chat/pins are persisted to "

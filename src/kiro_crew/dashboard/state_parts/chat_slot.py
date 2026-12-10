@@ -202,6 +202,7 @@ class _ChatSlot:
         "_stop_escalated_card_id",
         "_pending_reset_history_key",
         "_pending_reset_clears_cwd",
+        "_pending_reset_project_only",
         "_pending_discard_conversation_key",
         "_pending_discard_from_wake",
         "_pending_discard_drops_plan",
@@ -548,6 +549,7 @@ class _ChatSlot:
     _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
     _pending_reset_clears_cwd: bool
+    _pending_reset_project_only: bool
     _pending_discard_conversation_key: str | None
     _pending_discard_from_wake: bool
     _pending_discard_drops_plan: bool
