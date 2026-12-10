@@ -515,6 +515,97 @@ def test_a_cwd_that_holds_or_sits_in_a_declared_mask_is_refused(
     assert prepare.calls == []
 
 
+def _fold_case_under(monkeypatch, root: Path) -> None:
+    """Model a case-insensitive filesystem (APFS, ext4 casefold) under *root* only.
+
+    The model of ``test_sandbox_argv_launcher_plan``'s case-alias tests: name lookup
+    folds case for ``stat`` and ``lstat``, and ``realpath`` keeps the spelling it was
+    given, because it walks with ``lstat``. A symlink cannot stand in for the alias
+    (``realpath`` resolves it to the protected name, which the name check refuses) and
+    Linux has no directory hard links. Every path outside *root*, and every path that
+    exists as spelled, goes to the real call.
+    """
+    real = {"stat": os.stat, "lstat": os.lstat}
+    prefix = str(root) + os.sep
+
+    def fold(path: str) -> str | None:
+        resolved = str(root)
+        for part in os.path.relpath(path, resolved).split(os.sep):
+            try:
+                entries = os.listdir(resolved)
+            except OSError:
+                return None
+            match = next((e for e in entries if e.lower() == part.lower()), None)
+            if match is None:
+                return None
+            resolved = os.path.join(resolved, match)
+        return resolved
+
+    def folding(name: str):
+        def fake(path, *args, **kwargs):
+            try:
+                return real[name](path, *args, **kwargs)
+            except FileNotFoundError:
+                spelling = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
+                folded = (
+                    fold(spelling)
+                    if isinstance(spelling, str) and spelling.startswith(prefix)
+                    else None
+                )
+                if folded is None:
+                    raise
+                return real[name](folded, *args, **kwargs)
+
+        return fake
+
+    monkeypatch.setattr(os, "stat", folding("stat"))
+    monkeypatch.setattr(os, "lstat", folding("lstat"))
+
+
+@pytest.mark.parametrize(
+    ("declared", "cwd_parts"),
+    [
+        # The window is the protected leaf under another case.
+        (None, ("EDITS",)),
+        # The window sits in the protected leaf, named in another case.
+        (None, ("Edits", "draft")),
+        # The window holds a declared mask, named in another case.
+        ("scratch/kept", ("SCRATCH",)),
+    ],
+    ids=["is-the-leaf", "sits-in-the-leaf", "holds-a-declared-mask"],
+)
+def test_a_case_alias_of_a_protected_path_is_refused_before_preparing(
+    chokepoint, crew, monkeypatch, declared, cwd_parts
+) -> None:
+    prepare, _, _, ran = chokepoint
+    data = crew / "apps" / "meetings" / "data"
+    (data / "edits" / "draft").mkdir(parents=True)
+    (data / "scratch" / "kept").mkdir(parents=True)
+    if declared is not None:
+        monkeypatch.setattr(
+            "kiro_crew.sandbox._app_declared_leaves", lambda: (f"apps/meetings/data/{declared}",)
+        )
+    cwd = data / Path(*cwd_parts)
+    _fold_case_under(monkeypatch, crew)
+    assert os.lstat(cwd).st_ino == os.lstat(data / Path(*cwd_parts).as_posix().lower()).st_ino
+    with pytest.raises(ValueError, match="hidden or read-only"):
+        sdk.run_sandboxed(["ls"], hide_data_home=_ctx(crew, "meetings"), cwd=cwd)
+    assert prepare.calls == ran == []
+
+
+def test_a_case_alias_of_an_unprotected_folder_still_opens_its_window(
+    chokepoint, crew, monkeypatch
+) -> None:
+    prepare, _, _, ran = chokepoint
+    scratch = _scratch(crew)
+    _fold_case_under(monkeypatch, crew)
+    alias = scratch.parent / "SCRATCH"
+    sdk.run_sandboxed(["ls"], hide_data_home=_ctx(crew), cwd=alias)
+    ((_args, kwargs),) = prepare.calls
+    assert kwargs["extra_private_dirs"] == (str(alias),)
+    assert ran[0]["cwd"] == str(alias)
+
+
 def test_a_cwd_that_holds_a_path_the_caller_hides_is_refused(chokepoint, crew) -> None:
     prepare, _, _, _ = chokepoint
     work = _scratch(crew)

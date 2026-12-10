@@ -30,7 +30,9 @@ path. The rules for it, each a refusal before anything is prepared:
   backend for; with neither, no directory in the data home is exempt;
 * it may not hold or sit in a protected path: any hidden or read-only data-home leaf
   (the ceilings and an app's declared masks included), any entry of
-  ``security.sensitive_home_dirs()``, or any path the caller hides;
+  ``security.sensitive_home_dirs()``, or any path the caller hides. This is judged by
+  name and by directory identity, so a second name for a protected directory (another
+  case on a case-insensitive filesystem) refuses too;
 * a working directory outside the data home opens no window and is passed resolved.
 
 A layout the launcher could not mask by name (the data home reached through a link the
@@ -43,6 +45,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -250,15 +253,68 @@ def exempt_cwd(
             "with hide_data_home, the child's working directory must resolve strictly "
             "inside the app's own data_dir"
         )
-    for target in _protected_targets(hidden):
-        for spelling in spawn._spellings(target):
-            if spawn._within(spelling, resolved) or spawn._within(resolved, spelling):
-                # The protected path is not named: the list records where secrets live.
-                raise ValueError(
-                    "the child's working directory holds or sits in a path the sandbox "
-                    "keeps hidden or read-only, so it cannot be opened to the child"
-                )
-    return real, (real, info.st_dev, info.st_ino)
+    targets = {s for target in _protected_targets(hidden) for s in spawn._spellings(target)}
+    window = (info.st_dev, info.st_ino)
+    by_name = any(spawn._within(s, resolved) or spawn._within(resolved, s) for s in targets)
+    if by_name or _overlaps_by_identity(real, own, window, targets):
+        # The protected path is not named: the list records where secrets live.
+        raise ValueError(
+            "the child's working directory holds or sits in a path the sandbox "
+            "keeps hidden or read-only, so it cannot be opened to the child"
+        )
+    return real, (real, *window)
+
+
+def _overlaps_by_identity(
+    real: str, own: str, window: tuple[int, int], targets: Iterable[str]
+) -> bool:
+    """Whether the window at *real* is, sits in or holds a protected target by identity.
+
+    A name comparison misses a second name the filesystem gives one directory. On a
+    case-insensitive filesystem (APFS, ext4 casefold) ``data/EDITS`` and ``data/edits``
+    are one directory, and ``realpath`` keeps the spelling it was given, so the window
+    would bind that directory under a name no mask matches. ``(st_dev, st_ino)`` is the
+    filesystem's own answer, read with ``lstat`` as ``sandbox_workspace`` reads it. The
+    window sits in a target when the target's identity is the window's or one of its
+    ancestors' up to *own*, the app's ``data_dir``; it holds one when the window's
+    identity is on a target's ancestor chain, a target not created yet included. A path
+    that cannot be read has no identity and matches nothing, so a filesystem that keeps
+    case apart answers as the name comparison does.
+    """
+    seen: dict[str, tuple[int, int] | None] = {}
+
+    def identity(path: str) -> tuple[int, int] | None:
+        if path not in seen:
+            try:
+                found = os.lstat(path)
+            except (OSError, ValueError):
+                seen[path] = None
+            else:
+                seen[path] = (found.st_dev, found.st_ino)
+        return seen[path]
+
+    chain: set[tuple[int, int]] = set()
+    current = real
+    while True:
+        found = identity(current)
+        if found is not None:
+            chain.add(found)
+        parent = os.path.dirname(current)
+        if os.path.normcase(current) == own or parent == current:
+            break
+        current = parent
+    for target in targets:
+        if identity(target) in chain:
+            return True
+        current = target
+        while True:
+            if identity(current) == window:
+                return True
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+    return False
 
 
 def whole_data_home(

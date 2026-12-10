@@ -12976,8 +12976,11 @@ profile, and `SpawnMasks.confirm_cwd` after the preparation and before the start
 working directory that holds `..`, resolves to `data_dir` itself, to anywhere else in
 the data home or out of `data_dir` through a link, or holds or sits in a hidden,
 read-only or visible data-home leaf, an app-declared mask, an entry of
-`security.sensitive_home_dirs()` or a caller path is refused with `ValueError`; one
-outside the data home opens no window and is passed resolved. The app is the
+`security.sensitive_home_dirs()` or a caller path is refused with `ValueError`, by name
+and by `(st_dev, st_ino)` (`data_home_mask._overlaps_by_identity`: a target whose
+identity is the window's or an ancestor's up to `data_dir`, or the window's identity on
+a target's ancestor chain), so a name in another case on a case-insensitive filesystem
+refuses too; one outside the data home opens no window and is passed resolved. The app is the
 `AppContext` passed as the value, whose `data_dir` must resolve to `app_dir(name)/data`,
 or for `True` the app `start_child` names or the `KIROCREW_APP_NAME` of a spawned
 backend; with neither, no working directory in the data home is exempt. A data home the

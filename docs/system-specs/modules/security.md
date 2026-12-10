@@ -3307,8 +3307,10 @@ the existing narrowing primitives and never `extra_visible_dirs`:
   and Seatbelt carves the same subtree out of the root's read and write denies after
   `sandbox_exec_argv` re-reads that identity. Its ancestors and siblings stay masked, a
   window that holds or sits in any hidden, read-only or visible data-home leaf or an
-  entry of `security.sensitive_home_dirs()` is refused before planning, and nothing but
-  the working directory can name a window.
+  entry of `security.sensitive_home_dirs()` is refused before planning, judged by name and
+  by directory identity (`lstat`'s `st_dev` and `st_ino`), so a second name for a
+  protected directory, such as another case on a case-insensitive filesystem, is refused
+  too, and nothing but the working directory can name a window.
 
 Writes outside the window never reach the real data home: Linux sends them to the
 root's discarded stand-in, Seatbelt denies them. A root the namespace plan would fold
