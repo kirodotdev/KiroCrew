@@ -478,8 +478,8 @@ BOT_BOUND_REFUSAL = (
     "bot with /bots."
 )
 
-#: The refusal for a turn whose ``/bots`` pick names a Bot that no longer
-#: resolves (deleted, or renamed in config). Running it as a template of that
+#: The refusal for a turn whose ``/bots`` pick names a Bot that does not
+#: resolve (deleted, or renamed in config). Running it as a template of that
 #: name would skip the owner check a Bot turn passes.
 BOT_GONE = (
     "⚠️ The bot this chat was set to run as no longer exists. Pick a bot again "

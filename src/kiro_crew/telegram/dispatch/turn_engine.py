@@ -407,7 +407,7 @@ async def _run_turn(
             _pickers._audit_bot_refusal(user_id, "telegram.bot_turn", _channel_crew.crew_agent)
             raise UnknownMemoryStore(_pickers.BOT_OWNER_ONLY)
         if bot and _channel_crew is None and resumed_key is None:
-            # The route's ``/bots`` pick names a Bot that no longer resolves.
+            # The route's ``/bots`` pick names a Bot that does not resolve.
             # Running the name as a template would skip the owner check above,
             # so the turn is refused until someone picks again.
             raise UnknownMemoryStore(_pickers.BOT_GONE)
