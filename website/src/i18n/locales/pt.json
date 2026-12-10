@@ -19768,6 +19768,7 @@
         "open_sign_in": "Abrir a página de login",
         "plugin": "Plugin do Session Manager",
         "plugin_install_page": "Abrir a página de instalação do Session Manager plugin da AWS",
+        "plugin_left_off": "Peça ao administrador do computador em que o {{productName}} roda que impeça outras contas de alterar a pasta {{folder}} e os programas que ela contém. Até lá, a conexão com uma crew pelo Session Manager falha: o {{productName}} não deixa que os programas aws e ssh que ele inicia procurem nessa pasta o plugin em {{path}}. O que a verificação da pasta encontrou: {{reason}}.",
         "plugin_missing": "Não instalado — necessário para alcançar a crew sem abrir nenhuma porta SSH.",
         "plugin_missing_needs_admin": "Instalar exige direitos de administrador (sudo) no computador em que o {{productName}} roda. Se você não os tiver, peça a um administrador que instale ali o Session Manager plugin da AWS e depois verifique de novo.",
         "plugin_missing_no_command": "Instale-o no computador em que o {{productName}} roda seguindo os passos da AWS e depois verifique de novo.",

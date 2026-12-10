@@ -18836,6 +18836,7 @@
         "open_sign_in": "Open sign-in page",
         "plugin": "Session Manager plugin",
         "plugin_install_page": "打开 AWS 的 Session Manager plugin 安装页面",
+        "plugin_left_off": "让运行 {{productName}} 的电脑管理员禁止其他账户更改文件夹 {{folder}} 及其中的程序。在此之前，通过 Session Manager 连接 Crew 会失败：{{productName}} 不让它启动的 aws 和 ssh 程序在该文件夹中查找位于 {{path}} 的插件。文件夹检查发现：{{reason}}。",
         "plugin_missing": "未安装 — 要在不开放任何 SSH 端口的情况下连接该 Crew，需要它。",
         "plugin_missing_needs_admin": "安装它需要运行 {{productName}} 的电脑上的管理员权限（sudo）。如果你没有，请让管理员在那台电脑上安装 AWS 的 Session Manager plugin，然后重新检查。",
         "plugin_missing_no_command": "请按照 AWS 的步骤在运行 {{productName}} 的电脑上安装它，然后重新检查。",

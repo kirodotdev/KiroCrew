@@ -9170,6 +9170,7 @@
         "open_sign_in": "Open sign-in page",
         "plugin": "Session Manager plugin",
         "plugin_install_page": "Open AWS’s Session Manager plugin install page",
+        "plugin_left_off": "Ask the administrator of the computer that runs {{productName}} to stop other accounts from changing {{folder}} and its programs. Until then, Session Manager connections fail: {{productName}} keeps the aws and ssh programs it starts from finding {{path}}. Folder check: {{reason}}.",
         "plugin_missing": "Not installed — needed to reach the crew without opening any SSH port.",
         "plugin_missing_needs_admin": "Installing it needs admin rights (sudo) on the computer that runs {{productName}}. If you don’t have them, ask an administrator to install AWS’s Session Manager plugin there, then re-check.",
         "plugin_missing_no_command": "Install it on the computer that runs {{productName}} by following AWS’s steps, then re-check.",

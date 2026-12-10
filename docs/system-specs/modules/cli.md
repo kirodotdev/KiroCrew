@@ -1253,6 +1253,13 @@ the profile's own Region (`aws.configured_region`, `aws configure get region`);
 when that names another Region it warns with it and the `--region` to pass, since
 `launch` would use the default too. A Region `--region` or the last launch chose
 gets no warning, and neither does an agent session, which may not run that read.
+An installed plugin whose folder the gateway leaves off the `PATH` it gives its
+`aws` and `ssh` children (the directory check refuses that folder, or another
+refused tool in it keeps it off; `ssm.session_manager_plugin_left_off()`) is a
+warning (⚠) naming the plugin's file, that folder and why, and what the
+computer's administrator changes, with no command. It leaves the exit code at 0:
+launch and connect still count the plugin as installed. `cloud launch` and
+`cloud connect` print the same warning and go on.
 
 The cloud wizard's cursor menus (instance size, existing deployments) support
 arrow keys in an interactive terminal (`↑`/`↓`, `j`/`k`, digit shortcuts, Enter
