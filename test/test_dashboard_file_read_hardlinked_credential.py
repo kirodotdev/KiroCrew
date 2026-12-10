@@ -67,6 +67,32 @@ async def test_a_hard_link_to_the_signing_key_is_refused(tmp_path, mock_sel, sig
 
 
 @pytest.mark.asyncio
+async def test_an_alias_unlinked_after_the_open_is_still_refused(
+    tmp_path, monkeypatch, mock_sel, signing_key
+):
+    # Another process removes the alias between the open and the fstat: the leaf is back
+    # at one link, and the open descriptor still reads the key.
+    from kiro_crew.dashboard import handlers
+
+    alias = tmp_path / "hl_key"
+    os.link(signing_key, alias)
+    real_open = handlers.files._open_rb_nofollow
+
+    def open_then_unlink(path):
+        fd = real_open(path)
+        os.unlink(path)
+        return fd
+
+    monkeypatch.setattr(handlers.files, "_open_rb_nofollow", open_then_unlink)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/file-read", params={"path": str(alias)})
+        body = await resp.text()
+
+    assert resp.status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
 async def test_an_ordinary_hard_linked_file_is_still_served(tmp_path, mock_sel, signing_key):
     # A second name alone is not the signal: git, pnpm and snapshot tools make them.
     original = tmp_path / "notes.md"
@@ -81,18 +107,17 @@ async def test_an_ordinary_hard_linked_file_is_still_served(tmp_path, mock_sel, 
     assert "hello" in body
 
 
-def test_identities_name_only_multilinked_credential_leaves(tmp_path, signing_key):
-    assert sandbox.multilinked_credential_leaf_identities() == frozenset()
+def test_identities_name_the_leaf_whatever_its_link_count(tmp_path, signing_key):
+    # An alias unlinked after a reader opened it leaves the leaf at one link, and the
+    # open descriptor must still match.
+    info = os.stat(signing_key)
+    assert sandbox.credential_leaf_identities() == frozenset({(info.st_dev, info.st_ino)})
 
     os.link(signing_key, tmp_path / "alias")
-    info = os.stat(signing_key)
 
-    assert sandbox.multilinked_credential_leaf_identities() == frozenset(
-        {(info.st_dev, info.st_ino)}
-    )
+    assert sandbox.credential_leaf_identities() == frozenset({(info.st_dev, info.st_ino)})
 
 
-@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
 def test_a_symlinked_leaf_contributes_its_referent(tmp_path, only_the_test_home):
     # A dotfile manager symlinks ``.env``; a hard link to the file it points at is the
     # same credential under a third name.
@@ -105,4 +130,4 @@ def test_a_symlinked_leaf_contributes_its_referent(tmp_path, only_the_test_home)
     os.link(referent, tmp_path / "alias")
     info = os.stat(referent)
 
-    assert (info.st_dev, info.st_ino) in sandbox.multilinked_credential_leaf_identities()
+    assert (info.st_dev, info.st_ino) in sandbox.credential_leaf_identities()
