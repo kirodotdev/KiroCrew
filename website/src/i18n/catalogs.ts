@@ -21,6 +21,7 @@ import pt from './locales/pt.json'
 import ru from './locales/ru.json'
 import de from './locales/de.json'
 import ja from './locales/ja.json'
+import tr from './locales/tr.json'
 import ko from './locales/ko.json'
 import it from './locales/it.json'
 import enXA from './locales/en-XA.json'
@@ -57,6 +58,7 @@ const AUTHORED_CATALOGS: Record<string, { translation: Record<string, unknown> }
   ru: { translation: ru },
   de: { translation: de },
   ja: { translation: ja },
+  tr: { translation: tr },
   ko: { translation: ko },
   it: { translation: it },
 }
