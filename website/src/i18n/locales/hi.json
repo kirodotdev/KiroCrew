@@ -12212,6 +12212,8 @@
       "resume_all_sessions_one": "{{count}} सत्र फिर शुरू करो",
       "resume_all_sessions_other": "{{count}} सत्र फिर शुरू करो",
       "resume_all_resuming": "फिर शुरू हो रहा है…",
+      "resume_all_resume_one": "फिर शुरू करो",
+      "resume_all_resume_one_label": "«{{title}}» फिर शुरू करो",
       "resume_all_done_one": "{{count}} सत्र फिर शुरू किया गया",
       "resume_all_done_other": "{{count}} सत्र फिर शुरू किए गए",
       "resume_all_partial_one": "{{count}} सत्र फिर शुरू किया गया · {{left}} फिर शुरू नहीं हुआ",

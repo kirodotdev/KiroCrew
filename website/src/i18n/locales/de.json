@@ -12212,6 +12212,8 @@
       "resume_all_sessions_one": "{{count}} Sitzung fortsetzen",
       "resume_all_sessions_other": "{{count}} Sitzungen fortsetzen",
       "resume_all_resuming": "Wird fortgesetzt…",
+      "resume_all_resume_one": "Fortsetzen",
+      "resume_all_resume_one_label": "„{{title}}“ fortsetzen",
       "resume_all_done_one": "{{count}} Sitzung fortgesetzt",
       "resume_all_done_other": "{{count}} Sitzungen fortgesetzt",
       "resume_all_partial_one": "{{count}} Sitzung fortgesetzt · {{left}} nicht fortgesetzt",

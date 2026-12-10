@@ -11937,6 +11937,8 @@
       "resume_all_interrupted_other": "중단된 세션 {{count}}개",
       "resume_all_sessions_other": "세션 {{count}}개 재개",
       "resume_all_resuming": "재개 중…",
+      "resume_all_resume_one": "재개",
+      "resume_all_resume_one_label": "‘{{title}}’ 재개",
       "resume_all_done_other": "세션 {{count}}개를 재개했습니다",
       "resume_all_partial_other": "세션 {{count}}개를 재개했습니다 · {{left}}개는 재개되지 않았습니다",
       "resume_all_nothing": "재개할 항목이 없습니다",

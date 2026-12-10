@@ -12278,6 +12278,8 @@
       "resume_all_sessions_one": "[Ŕèşùɱè {{count}} şèşşìøñ ··············]",
       "resume_all_sessions_other": "[Ŕèşùɱè {{count}} şèşşìøñş ··············]",
       "resume_all_resuming": "[Ŕèşùɱìñğ… ··············]",
+      "resume_all_resume_one": "[Ŕèşùɱè ·········]",
+      "resume_all_resume_one_label": "[Ŕèşùɱè “{{title}}” ··············]",
       "resume_all_done_one": "[Ŕèşùɱèð {{count}} şèşşìøñ ··············]",
       "resume_all_done_other": "[Ŕèşùɱèð {{count}} şèşşìøñş ···············]",
       "resume_all_partial_one": "[Ŕèşùɱèð {{count}} şèşşìøñ · {{left}} ñøţ ŕèşùɱèð ················]",

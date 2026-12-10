@@ -7278,6 +7278,8 @@
       "resume_all_sessions_one": "Resume {{count}} session",
       "resume_all_sessions_other": "Resume {{count}} sessions",
       "resume_all_resuming": "Resuming…",
+      "resume_all_resume_one": "Resume",
+      "resume_all_resume_one_label": "Resume “{{title}}”",
       "resume_all_done_one": "Resumed {{count}} session",
       "resume_all_done_other": "Resumed {{count}} sessions",
       "resume_all_partial_one": "Resumed {{count}} session · {{left}} not resumed",

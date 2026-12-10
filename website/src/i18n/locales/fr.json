@@ -12487,6 +12487,8 @@
       "resume_all_sessions_many": "Reprendre {{count}} sessions",
       "resume_all_sessions_other": "Reprendre {{count}} sessions",
       "resume_all_resuming": "Reprise en cours…",
+      "resume_all_resume_one": "Reprendre",
+      "resume_all_resume_one_label": "Reprendre « {{title}} »",
       "resume_all_done_one": "{{count}} session reprise",
       "resume_all_done_many": "{{count}} sessions reprises",
       "resume_all_done_other": "{{count}} sessions reprises",

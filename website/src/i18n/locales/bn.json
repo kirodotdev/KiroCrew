@@ -12212,6 +12212,8 @@
       "resume_all_sessions_one": "{{count}}টি সেশন আবার শুরু করো",
       "resume_all_sessions_other": "{{count}}টি সেশন আবার শুরু করো",
       "resume_all_resuming": "আবার শুরু হচ্ছে…",
+      "resume_all_resume_one": "আবার শুরু করো",
+      "resume_all_resume_one_label": "«{{title}}» আবার শুরু করো",
       "resume_all_done_one": "{{count}}টি সেশন আবার শুরু করা হয়েছে",
       "resume_all_done_other": "{{count}}টি সেশন আবার শুরু করা হয়েছে",
       "resume_all_partial_one": "{{count}}টি সেশন আবার শুরু করা হয়েছে · {{left}}টি আবার শুরু হয়নি",

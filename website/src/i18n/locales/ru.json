@@ -12762,6 +12762,8 @@
       "resume_all_sessions_many": "Возобновить {{count}} сессий",
       "resume_all_sessions_other": "Возобновить {{count}} сессий",
       "resume_all_resuming": "Возобновление...",
+      "resume_all_resume_one": "Возобновить",
+      "resume_all_resume_one_label": "Возобновить «{{title}}»",
       "resume_all_done_one": "Возобновлена {{count}} сессия",
       "resume_all_done_few": "Возобновлены {{count}} сессии",
       "resume_all_done_many": "Возобновлено {{count}} сессий",

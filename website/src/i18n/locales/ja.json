@@ -11937,6 +11937,8 @@
       "resume_all_interrupted_other": "中断されたセッション {{count}} 件",
       "resume_all_sessions_other": "{{count}} 件のセッションを再開",
       "resume_all_resuming": "再開しています…",
+      "resume_all_resume_one": "再開",
+      "resume_all_resume_one_label": "「{{title}}」を再開",
       "resume_all_done_other": "{{count}} 件のセッションを再開しました",
       "resume_all_partial_other": "{{count}} 件のセッションを再開しました · {{left}} 件は再開されていません",
       "resume_all_nothing": "再開するものはありません",

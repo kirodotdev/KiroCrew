@@ -2,8 +2,9 @@ import { useState, useRef, useCallback, useEffect } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { api } from '../api/client'
 
-/** How long the spinner may outlive a press that neither starts a turn nor is refused. */
-const SPINNER_BACKSTOP_MS = 30_000
+/** How long the spinner may outlive a press that neither starts a turn nor is
+ *  refused. The sidebar's per-session Resume (`resumeAll.tsx`) waits the same. */
+export const SPINNER_BACKSTOP_MS = 30_000
 
 /**
  * The Resume press and its spinner, owned once for every surface that offers

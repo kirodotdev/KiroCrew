@@ -11937,6 +11937,8 @@
       "resume_all_interrupted_other": "{{count}} 个被中断的会话",
       "resume_all_sessions_other": "恢复 {{count}} 个会话",
       "resume_all_resuming": "正在恢复…",
+      "resume_all_resume_one": "恢复",
+      "resume_all_resume_one_label": "恢复“{{title}}”",
       "resume_all_done_other": "已恢复 {{count}} 个会话",
       "resume_all_partial_other": "已恢复 {{count}} 个会话 · {{left}} 个未恢复",
       "resume_all_nothing": "没有可恢复的会话",

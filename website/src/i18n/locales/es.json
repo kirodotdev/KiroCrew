@@ -12487,6 +12487,8 @@
       "resume_all_sessions_many": "Reanudar {{count}} sesiones",
       "resume_all_sessions_other": "Reanudar {{count}} sesiones",
       "resume_all_resuming": "Reanudando…",
+      "resume_all_resume_one": "Reanudar",
+      "resume_all_resume_one_label": "Reanudar «{{title}}»",
       "resume_all_done_one": "{{count}} sesión reanudada",
       "resume_all_done_many": "{{count}} sesiones reanudadas",
       "resume_all_done_other": "{{count}} sesiones reanudadas",
