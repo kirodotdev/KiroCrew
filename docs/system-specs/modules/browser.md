@@ -377,7 +377,7 @@ auto-install (see the driver section).
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
 | Windows without Chrome | Edge | same |
-| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
+| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --disable-gpu --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
