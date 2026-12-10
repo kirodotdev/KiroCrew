@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Mapping
 
+from kiro_crew.agent_sdk.tool_input import shell_text
 from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     SUBAGENT_BATCH_COMPLETION_PREFIX,
@@ -611,9 +612,17 @@ def extract_log_redirect_target(command: str) -> str:
     should inspect that file's tail instead of blindly re-running the command.
     ``/dev/null`` and fd-dups (``2>&1``) are ignored, and so is a ``>`` that is
     part of another token (``->``, ``=>``): the text scanned is whatever input the
-    stalled tool received, which for a file write is the file's content.
+    stalled tool received, which for a file write holds the file's content.
+
+    That input is the cached tool input, for a shell call its JSON arguments
+    (``{"command": "make > build.log", ...}``), so the shell text of a JSON input
+    is read out of its ``command`` field first, as the other liveness readers read
+    it: scanned as JSON, a target that ends the command carries the closing quote
+    and comma. Raw shell text is scanned as it is, JSON-looking words inside it
+    included. shortcut: a command over the retained bound whose cut splits a JSON
+    escape is scanned undecoded; decode the head and tail apart if that shows up.
     """
-    for m in _REDIRECT_TARGET_RE.finditer(command or ""):
+    for m in _REDIRECT_TARGET_RE.finditer(shell_text(command or "")):
         target = m.group(1).strip("\"'")
         if not target or target == "/dev/null":
             continue
