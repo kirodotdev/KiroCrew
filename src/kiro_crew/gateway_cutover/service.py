@@ -4,10 +4,9 @@ Which checkout the running gateway runs from (its own package, the launchd agent
 program, the staged pointer target), which systemd unit or launchd label it runs
 under, the restart backend that drives it (systemd, launchd, or a foreground
 process), the cached service-active and start-id probes, and the systemd drop-in a
-cutover writes. Holds ``_GATEWAY_SERVICE_ACTIVE`` / ``_GATEWAY_SERVICE_CHECK_AT``
-and the verdict behind them, ``_GATEWAY_SERVICE_VERDICT``, which
-``_gateway_service_probe`` rebinds, and the health route's start-id cache, which
-``_gateway_start_id_read`` rebinds.
+cutover writes. Holds ``_GATEWAY_SERVICE_ACTIVE`` / ``_GATEWAY_SERVICE_CHECK_AT``,
+which ``_gateway_service_probe`` rebinds, and the health route's start-id cache,
+which ``_gateway_start_id_read`` rebinds.
 """
 
 from __future__ import annotations
@@ -167,10 +166,6 @@ _GATEWAY_SERVICE_TTL = 30.0
 # The single in-flight service probe. A probe spawns its own `systemctl` scopes,
 # so concurrent cache misses await this one task instead of each starting one.
 _GATEWAY_SERVICE_INFLIGHT: asyncio.Task[bool] | None = None
-# The last probe's whole verdict, rebound in the same step as
-# ``_GATEWAY_SERVICE_ACTIVE``: (active, the ``kind`` of the backend that drives the
-# gateway or None, the live unit's status code when none drives it or None).
-_GATEWAY_SERVICE_VERDICT: tuple[bool, str | None, str | None] | None = None
 # How long the health route reuses a finished start-identity read, in seconds.
 # The dashboard's restart handshake polls /api/health about every 2 s and only
 # while a restart is in progress, so a 2 s reuse delays the handshake by at most
@@ -475,11 +470,9 @@ def _joinable(task: asyncio.Task[Any]) -> bool:
 
 async def _gateway_service_probe(now: float) -> bool:
     """The uncached probe behind :func:`_gateway_service_active`, cached as of *now*."""
-    global _GATEWAY_SERVICE_ACTIVE, _GATEWAY_SERVICE_CHECK_AT, _GATEWAY_SERVICE_VERDICT
+    global _GATEWAY_SERVICE_ACTIVE, _GATEWAY_SERVICE_CHECK_AT
     svc = _gateway_backend()
     active = False if svc is None else await svc.active()
-    manager = svc.kind if svc is not None and active else None
-    status: str | None = None
     if not active:
         # Foreground backend is the last-resort restart path for hosts without
         # a drivable service manager. If eligible, the Restart button and the
@@ -490,33 +483,10 @@ async def _gateway_service_probe(now: float) -> bool:
         if _foreground_eligible(status):
             fg = _foreground_backend()
             if fg is not None and await fg.status() == backends.STATUS_OK:
-                active, manager, status = True, fg.kind, None
+                active = True
     _GATEWAY_SERVICE_ACTIVE = active
     _GATEWAY_SERVICE_CHECK_AT = now
-    _GATEWAY_SERVICE_VERDICT = (active, manager, status)
     return _GATEWAY_SERVICE_ACTIVE
-
-
-async def _gateway_service_verdict() -> tuple[bool, str | None, str | None]:
-    """:func:`_gateway_service_active` with the facts behind it; never raises.
-
-    ``(active, manager, status)``: *manager* is the ``kind`` of the backend that
-    drives the gateway (``systemd``, ``launchd``, ``foreground``) when *active*, and
-    *status* is the live unit's :func:`_live_user_unit_status` code when it is not.
-    The same cached probe, so it starts no spawn the cache would not. A probe that
-    raises answers ``(False, None, None)``: no manager known, and no code to word.
-    """
-    try:
-        active = await _gateway_service_active()
-    except Exception as exc:  # noqa: BLE001 -- the pointer route must still answer
-        # The type only, as for the start identity below.
-        host_tools.logger.debug("gateway service probe failed: %s", type(exc).__name__)
-        return False, None, None
-    verdict = _GATEWAY_SERVICE_VERDICT
-    if verdict is None or verdict[0] != active:
-        # No probe recorded the facts behind this answer: only the yes or no is known.
-        return active, None, None
-    return verdict
 
 
 async def _gateway_start_id() -> str | None:

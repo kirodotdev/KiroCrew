@@ -29,11 +29,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 import kiro_crew.sel as sel_module
+from kiro_crew import gateway_service_facts
 from kiro_crew.apps import core_route_grants, manager
 from kiro_crew.apps.builtins.dev_fleet import pointer_broker
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import updates_apply
-from kiro_crew.gateway_cutover import cutover, leases, plan
+from kiro_crew.gateway_cutover import cutover, leases
 
 NAME = "dev-fleet"
 OWNER = "owner-subject"
@@ -154,7 +155,7 @@ async def test_the_copys_token_reads_the_pointer(registered, audit, monkeypatch)
     state = cutover.PointerState(live="/wt/main", staged=None, staged_cancel_available=False)
     monkeypatch.setattr(cutover, "pointer_state", AsyncMock(return_value=state))
     # The service facts probe the host's service manager; this test is about the token.
-    monkeypatch.setattr(plan, "service_answer", AsyncMock(return_value={}))
+    monkeypatch.setattr(gateway_service_facts, "facts", AsyncMock(return_value={}))
     status, body = await _call("app", "GET", routes.POINTER_PATH)
     assert status == 200 and body["live"] == "/wt/main"
     assert [r["outcome"] for r in audit.rows if r["operation"] == routes.POINTER_OPERATION] == [

@@ -26,6 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import TEAMMATE_SUBJECT, enable_teammates, publish_teammate
 
 import kiro_crew.sel as sel_module
+from kiro_crew import gateway_service_facts
 from kiro_crew.apps.core_route_grants import app_holds_exact_entry
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manager import (
@@ -40,7 +41,7 @@ from kiro_crew.dashboard.handlers import gateway_cutover as routes
 from kiro_crew.dashboard.handlers import updates_apply
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.token_auth_app_scope import app_token_path_allowed
-from kiro_crew.gateway_cutover import cutover, leases, plan, service
+from kiro_crew.gateway_cutover import cutover, leases, service
 from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -58,7 +59,7 @@ POINTER_STATE_KEYS = {
     "previous",
     "live_verified",
 }
-#: A service answer as ``plan.service_answer`` shapes it.
+#: A service answer as ``gateway_service_facts.facts`` shapes it.
 SERVICE = {
     "manager": "systemd",
     "active": True,
@@ -115,7 +116,7 @@ def fresh_leases(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def service_answer(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     stub = AsyncMock(return_value=dict(SERVICE))
-    monkeypatch.setattr(plan, "service_answer", stub)
+    monkeypatch.setattr(gateway_service_facts, "facts", stub)
     return stub
 
 
@@ -360,7 +361,7 @@ async def test_the_service_facts_drop_a_start_identity_that_is_no_number(
         ),
     )
     monkeypatch.setattr(
-        service, "_gateway_service_verdict", AsyncMock(return_value=(True, "systemd", None))
+        gateway_service_facts, "_restart_verdict", AsyncMock(return_value=(True, "systemd", "ok"))
     )
     monkeypatch.setattr(service, "_cached_gateway_start_id", AsyncMock(return_value=planted))
     status, body = await _call("app", "GET", POINTER)

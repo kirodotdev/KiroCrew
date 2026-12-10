@@ -20,8 +20,7 @@ The modules, lowest layer first:
     the restart backend for this host, and the systemd drop-in a cutover writes.
 ``plan``
     What a cutover tells the operator: its dry-run plan, the remedy when the
-    service cannot be driven, the service facts the pointer route serves, and the
-    one-level undo binding.
+    service cannot be driven, and the one-level undo binding.
 ``target``
     The cutover's target check: a worktree root of its own repository, a real
     directory the operator owns, holding the package.

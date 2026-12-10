@@ -15762,35 +15762,36 @@ app's namespace, so the trust prompt lists them in its host-path box at install,
 and update (§ 33, "The trust prompt names the host paths").
 
 **The service facts** (level 78). The pointer read answers the gateway as a service
-under `service`, built by `plan.service_answer` from the probes `service` already keeps:
+under `service`, built by `gateway_service_facts.facts`, which reads the cutover's own
+modules and sits outside their package:
 
 | Field | Value |
 |---|---|
 | `manager` | `"systemd"`, `"launchd"` or `"foreground"`, the `kind` of the backend a restart from the gateway runs through while one is automatic; `null` otherwise |
-| `active` | Whether a restart from the gateway is automatic: the verdict of `service._gateway_service_active`: a running user unit or launchd agent, or else a foreground restart the gateway may run (eligible, and its backend's `status()` is `ok`) |
+| `active` | Whether a restart from the gateway is automatic, by the cutover's own check (`cutover._make_live_inner`): the live service's status (`service._live_user_unit_status`) is `ok`, or else that status allows the foreground last resort (`service._foreground_eligible`) and the foreground backend's `status()` is `ok`. A running agent or unit is not enough: a launchd agent whose definition lacks the restart contract runs, and still answers `false` with that remedy |
 | `start_id` | The identity that changes when a replacement gateway starts (`service._cached_gateway_start_id`: systemd's `ExecMainStartTimestampMonotonic`, or the launchd or foreground pid), or `null`. Reported whether or not the restart is automatic, so a page can watch a manual one land |
-| `reason` | Why a restart is manual, in the cutover's own remedy text for the unit status the probe found (`plan._make_live_status_error`), or a generic sentence when the probe failed; `null` while a restart is automatic |
+| `reason` | Why a restart is manual, in the cutover's own remedy text for the status it found (`plan._make_live_status_error`), or a generic sentence when the service manager could not be asked; `null` while a restart is automatic |
 | `manual_restart_command` | `"kirocrew restart"` (`plan._manual_restart_command`), the generic command, which names no file |
 
-`service._gateway_service_probe` records the backend's `kind` and the unit status beside
-the yes or no it caches, in the same step, so the answer reads the 30-second verdict and
-the 2-second start identity and starts no spawn those caches would not; `?fresh=1` skips
-the pointer caches only. A probe that raises answers `active: false` with the generic
-reason, and the pointer still answers. The answer carries no secret and no path: a
-start identity that is not at most 20 ASCII digits is dropped, so no probe output but a
-number reaches it, and the reason names only a unit or a launchd label. Windows has no
-backend a restart from the gateway drives (`gateway_backends.backend` answers `None`
-there, and the foreground restart is POSIX-only), so a Windows gateway, one a scheduled
-task starts included, answers `manager: null`, `active: false` and the `no_systemd`
-reason. The route keeps its exact-entry gate, action, tier and `read` row, and the field
-adds no permission. It is for an app's page: no agent tool or verb answers it.
+Each check spawns the service manager and a page polls the pointer, so one verdict is
+reused for `service._GATEWAY_SERVICE_TTL` (30 seconds) with one read in flight, and the
+start identity is the health route's 2-second read; `?fresh=1` skips the pointer caches
+only. A read that raises answers `active: false` with the generic reason, is not kept,
+and the pointer still answers. The answer carries no secret and no path: a start
+identity that is not at most 20 ASCII digits is dropped, so no probe output but a number
+reaches it, and the reason names only a unit or a launchd label. Windows has no backend
+a restart from the gateway drives (`gateway_backends.backend` answers `None` there, and
+the foreground restart is POSIX-only), so a Windows gateway, one a scheduled task starts
+included, answers `manager: null`, `active: false` and the `no_systemd` reason. The
+route keeps its exact-entry gate, action, tier and `read` row, and the field adds no
+permission. It is for an app's page: no agent tool or verb answers it.
 `scripts/adoption_pin.py` counts the route's entry at level 34 and does not count the
 field, so a pin whose app reads `service` names level 78 itself (`--min-sdk-level`); on
-an older host the key is missing. Pinned by `test/test_gateway_cutover_service_answer.py`
-(each field on each manager branch over the real backends, a number-only start identity
-with a planted token, no path in the answer) and `test/test_gateway_cutover_routes.py`
-(the old keys unchanged, the action and tier, one `read` row, no facts for a refused
-caller).
+an older host the key is missing. Pinned by `test/test_gateway_service_facts.py` (each
+field on each manager branch over the real backends, a running agent the cutover would
+not bounce, one read reused and shared, a number-only start identity with a planted
+token, no path in the answer) and `test/test_gateway_cutover_routes.py` (the old keys
+unchanged, the action and tier, one `read` row, no facts for a refused caller).
 
 **The target check** (`target.verify_cutover_target`) is the gateway's, never the
 app's. The path is a SELECTOR: the gateway's own git and its own open of the directory

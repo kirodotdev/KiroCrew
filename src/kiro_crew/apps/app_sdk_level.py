@@ -540,8 +540,8 @@ gateway as a service, ``{manager, active, start_id, reason, manual_restart_comma
 whether one is; ``start_id`` is the digits-only identity that changes when a replacement
 gateway starts, or ``null``; ``reason`` words why a restart is manual, ``null`` while it is
 automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, which names
-no file. It is read from the gateway's cached service probes. It grants nothing: the
-read's exact-entry gate, action, tier and audit row are unchanged.
+no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
+nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
 """
 
 APP_SDK_LEVEL = 78

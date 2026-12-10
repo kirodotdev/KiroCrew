@@ -35,8 +35,6 @@ _CALLERS = 8
 class _GatedBackend:
     """A service backend whose reads wait until the test sets ``release``."""
 
-    kind = "systemd"
-
     def __init__(self, stamp: str = "stamp-1") -> None:
         self.stamp = stamp
         self.start_id_reads = 0

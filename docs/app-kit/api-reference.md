@@ -3935,7 +3935,9 @@ route all the same.
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,
     a scheduled task's included, answers `null`.
-  - `active`: whether a restart from the Gateway is automatic.
+  - `active`: whether a restart from the Gateway is automatic. A Gateway its manager
+    runs can still answer `false` when that manager's definition needs refreshing
+    first; `reason` says how.
   - `start_id`: a string of digits that changes when a replacement Gateway starts,
     whether or not the restart was automatic, or `null`.
   - `reason`: why a restart is manual, worded for the person; `null` while it is
