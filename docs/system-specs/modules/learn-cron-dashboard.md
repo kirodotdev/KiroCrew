@@ -568,6 +568,15 @@ no later lesson call, and a client that stopped waiting before the route answere
 see one. A row the compare-and-delete kept records nothing. Pinned by
 `test/test_lesson_sweep_notice.py`.
 
+**A save into a full JSONL store names the rows the row cap evicted.** When the
+JSONL store is at `_MAX_LESSONS_TOTAL` and the insert drops an OLDER row
+(`_prune_to_total`), `POST /api/lessons` still answers `inserted` and adds
+`evicted`: the evicted rules, redacted like `superseded`. It is kept apart from
+`superseded` because the new rule did not conflict with these rows; the store
+was full. The field is omitted when nothing was evicted, and the vector store,
+which has no row cap, never sends it. `learn_add` and remember-and-pin print it
+as a REMOVED warning.
+
 Stores user corrections (e.g. "use X instead of Y", "remember that X", "never use X"), saved by the agent's `learn_add` tool or extracted by history consolidation, in `~/.kiro/crew/lessons.jsonl`. Categories: `tool`, `preference`, `knowledge`. Injected into LLM context as a `[Learned corrections]` block with complete applicable rules; startup does not trim uncertain rules by recency.
 
 **The JSONL file is per-target, so the three `/api/lessons` routes carry a store dimension.** `~/.kiro/crew/lessons.jsonl` is the DEFAULT store's file; a caller bound to a named memory store reads and writes `memory_stores/<name>/lessons.jsonl` instead, and `_lesson_jsonl_store` picks between them by the caller's BINDING, never by which file holds rows. `LessonStore.path` is the resolver — construct the store and read it, never compose `<dir>/lessons.jsonl`, or the two fall onto different files while both look correct. Full rule, including why keying on population is a data leak: [memory-skills-hooks](memory-skills-hooks.md#which-store-a-dashboard-route-reads-store). Because a silo-bound crew's corrections land in that file exactly when the silo has no `memory.db`, this tier is the one a vector-only injection audit is blind to; `security.scan_memory` scans every store's lessons file for that reason — see [security](security.md).

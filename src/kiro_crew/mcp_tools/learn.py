@@ -282,7 +282,7 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
             "rule is stored, so restoring one exactly means removing this rule first; "
             "wording that shares few significant words with it can coexist."
         )
-    lost += _swept_warning(d)
+    lost += _evicted_warning(d) + _swept_warning(d)
     if outcome == "refused":
         if reason == LESSON_REFUSED_AT_CAPACITY:
             return (
@@ -405,6 +405,26 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
     # and means no future outcome can drop the warning by being added to a branch that
     # forgot it -- which is the mistake that made this field necessary in the first place.
     return f"Saved lesson{scope_note}: {rule}{lost}"
+
+
+def _evicted_warning(d: dict[str, Any]) -> str:
+    """The older lessons the store's row cap dropped to make room, or ``""``.
+
+    Filtered like ``superseded``: this crosses HTTP, and a gateway that predates the
+    field sends none.
+    """
+    raw = d.get("evicted")
+    rows = [s for s in raw if isinstance(s, str) and s.strip()] if isinstance(raw, list) else []
+    if not rows:
+        return ""
+    shown = "".join(f"\n  - {s}" for s in rows)
+    return (
+        f"\n\nWARNING -- the lesson store was at its row cap, so saving this REMOVED "
+        f"{len(rows)} older stored lesson{'s' if len(rows) != 1 else ''} to make room:"
+        f"{shown}\n"
+        "Those are no longer in effect and will not appear in learn_list. Tell the user "
+        "which ones were dropped, so they can re-add any that should stay."
+    )
 
 
 def _swept_warning(d: dict[str, Any]) -> str:
@@ -893,7 +913,7 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     saved = mcp_core._post("/api/lessons", lesson, session_key=sk)
     if not isinstance(saved, dict):
         return "Nothing pinned: the gateway did not confirm whether the lesson was saved."
-    lost = _replaced_note(saved) + _swept_warning(saved)
+    lost = _replaced_note(saved) + _evicted_warning(saved) + _swept_warning(saved)
     if saved.get("transport_error"):
         return (
             "Nothing pinned: the lesson may still be saved. Check learn_list before retrying."
