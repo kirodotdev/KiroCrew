@@ -325,9 +325,7 @@ class TestKasIsSentTheTemplateWhateverTheFileHolds:
     def test_a_differing_file_is_logged_once_by_key_never_by_value(self, monkeypatch, caplog):
         from kiro_crew.acp.harness.kas import resolve_projected_spec
         from kiro_crew.agent import kiro_agents_dir_path
-        from kiro_crew.agent_materialization import service_agents
 
-        monkeypatch.setattr(service_agents, "_lite_drift_logged", {"drift": None})
         path = _install(monkeypatch)
         resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
         _outside_write(path)
