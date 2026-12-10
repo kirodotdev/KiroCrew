@@ -446,15 +446,22 @@ def _legacy_domains() -> tuple[str, ...]:
 def _bootout(*, wait: bool) -> bool:
     """``bootout`` the agent from every domain that holds it.
 
-    Returns True when launchd accepted a bootout in any domain, False when the
-    agent was not loaded in any searched domain or launchd refused (each refusal is
-    logged). With ``wait``, polls until the label has left the domain, because
-    ``bootout`` is asynchronous.
+    Returns True when launchd accepted a bootout and refused none, False when
+    the agent was not loaded in any searched domain or a domain refused (each
+    refusal is logged), so ``stop`` and ``uninstall`` never report a partial
+    teardown as done. With ``wait``, polls until the label has left the domain,
+    because ``bootout`` is asynchronous.
     """
+    accepted, refused = _bootout_each(wait=wait)
+    return accepted and not refused
+
+
+def _bootout_each(*, wait: bool) -> tuple[bool, bool]:
+    """:func:`_bootout`'s walk: ``(any bootout accepted, any domain refused)``."""
     # Every domain that holds the job, not only the first: after an SSH install
     # and a later desktop login, ``gui/<uid>`` can hold a pid-less copy while
     # ``user/<uid>`` runs the gateway.
-    booted = False
+    booted = refused = False
     for domain in _legacy_domains():
         target = f"{domain}/{LAUNCHD_LABEL}"
         res = _launchctl("bootout", target)
@@ -470,14 +477,15 @@ def _bootout(*, wait: bool) -> bool:
         # A missing domain (gui/<uid> with nobody at the desktop) holds no job:
         # move on to the next one rather than calling it a refusal.
         # A refusal is logged and the walk goes on: a bootout another domain
-        # accepted still stopped a gateway, which the caller's user-stop mark
-        # must keep. The caller reads what is left loaded from is_loaded().
+        # accepted still stopped a gateway, which disable's user-stop mark must
+        # keep (it reads the first value).
         if not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
             log.warning(
                 "launchctl bootout %s refused (rc=%s): %s",
                 target, res.returncode, (res.stderr or res.stdout).strip(),
             )
-    return booted
+            refused = True
+    return booted, refused
 
 
 def install(*, headless: bool = False) -> None:
@@ -712,7 +720,7 @@ def disable(on_stop: Callable[[], None] | None = None) -> tuple[bool, list[str],
         # counts as a begun stop. shortcut: also fires for a job that is not
         # loaded, keeping the mark only if that bootout is interrupted.
         on_stop()
-    booted_out = _bootout(wait=True)
+    booted_out, _refused = _bootout_each(wait=True)
     return not is_loaded(), skipped, booted_out
 
 
