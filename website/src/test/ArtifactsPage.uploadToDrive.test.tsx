@@ -112,9 +112,10 @@ describe('Artifacts library: Upload to the default store', () => {
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const upload = await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS)
     expect(screen.queryByRole('link', { name: 'Open in My Drive' })).toBeNull()
-    // On a narrow screen the text gives way to the icon, so the row keeps room
-    // for the artifact's name; the button keeps its name for screen readers.
-    expect(within(upload).getByText('Upload a private copy to My Drive')).toHaveClass('hidden', 'sm:inline')
+    // On a narrow screen the labelled button gives way to the row's named
+    // "More actions" menu, so the name keeps its room and the upload keeps its words.
+    expect(upload.closest('[data-upload-wide]')).toHaveClass('hidden', 'sm:inline-flex')
+    expect(screen.getByRole('button', { name: 'More actions' }).closest('[data-upload-narrow]')).toHaveClass('sm:hidden')
 
     upload.focus()
     fireEvent.click(upload)
@@ -124,7 +125,6 @@ describe('Artifacts library: Upload to the default store', () => {
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     // The same text button: it still names the destination, not a bare icon.
     expect(control).toHaveTextContent('My Drive')
-    expect(within(control).getByText('My Drive')).toHaveClass('hidden', 'sm:inline')
     // The keyboard user who pressed it is still on it, not dropped to the page.
     await waitFor(() => expect(control).toHaveFocus())
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
@@ -145,6 +145,30 @@ describe('Artifacts library: Upload to the default store', () => {
     // A re-publish would send the recorded audience back and could restore a
     // reader someone revoked at the destination.
     expect(m.publishArtifactToCoreProvider).not.toHaveBeenCalled()
+  })
+
+  it('drops the hand-off from an upload error while a folder name is being typed', async () => {
+    const m = seed(mk(), [mkProvider('drive')])
+    m.publishArtifactToCoreProvider.mockResolvedValue({ error: 'provider unavailable' })
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS))
+    const notice = await screen.findByTestId('upload-to-drive-error', {}, LIBRARY_MS)
+    expect(notice).toHaveTextContent('Ask the agent')
+    fireEvent.click(screen.getByRole('button', { name: /New folder/i }))
+    await screen.findByLabelText('New folder name', {}, LIBRARY_MS)
+    // Leaving for chat now would throw away the unsaved folder name.
+    await waitFor(() => expect(screen.getByTestId('upload-to-drive-error')).not.toHaveTextContent('Ask the agent'), LIBRARY_MS)
+  })
+
+  it('puts a Home card\'s upload in a named menu, not a bare icon', async () => {
+    localStorage.setItem('mc-artifacts-view', 'grid')
+    seed(mk(), [mkProvider('drive')])
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    await screen.findByText('Launch Notes', {}, LIBRARY_MS)
+    const more = await screen.findByRole('button', { name: 'More actions' }, LIBRARY_MS)
+    expect(screen.queryByRole('button', { name: 'Upload a private copy to My Drive' })).toBeNull()
+    fireEvent.pointerDown(more, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(await screen.findByRole('menuitem', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS)).toBeInTheDocument()
   })
 
   it('says why an upload failed, in the destination\'s own words', async () => {

@@ -35,7 +35,7 @@ import { useConfirm } from '../components/ConfirmDialog'
 
 import { i18nT } from '../i18n/t'
 import { LiveSitesNotice } from '../components/library/LiveSiteLink'
-import { UploadTargetsError } from '../components/library/UploadToDrive'
+import { UploadHandoffSafe, UploadTargetsError } from '../components/library/UploadToDrive'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuideSelection } from '../guide/guidePredicates'
 
@@ -947,6 +947,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   return (
     <>
       {confirmDialog}
+      {/* The loading return above renders `confirmDialog` first in a fragment
+        * too, so the dialog stays mounted across a reload; the provider wraps
+        * only what follows it. */}
+      <UploadHandoffSafe.Provider value={handoffSafe}>
       {/* One DndContext spans the side list, breadcrumb, folder cards and
           gallery/table so artifacts and folders can be dragged between all
           of them. It renders no DOM of its own. */}
@@ -1587,6 +1591,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
             showItemTitle />
         )}
       </AnimatePresence>
+      </UploadHandoffSafe.Provider>
     </>
   )
 }

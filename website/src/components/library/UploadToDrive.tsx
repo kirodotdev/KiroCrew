@@ -11,7 +11,7 @@
  * panel as its only route: that one asks before anything goes public, and
  * switching destination needs an unpublish first.
  */
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, ChevronDown, ExternalLink, HardDriveUpload, Loader2, MoreHorizontal } from 'lucide-react'
 import { api } from '../../api/client'
@@ -130,10 +130,15 @@ export function UploadToDriveMenuItems({ u }: { u: UploadToDrive }) {
   )
 }
 
-/** Why the last upload failed, inline on the entry. A library entry holds no
- *  unsaved input, so the hand-off is on there; the viewer, whose editor can
- *  hold an unsaved buffer, turns it off. */
-export function UploadToDriveError({ u, askAgent = true }: { u: UploadToDrive | null; askAgent?: boolean }) {
+/** Whether leaving for chat is safe on the page around a library entry: the
+ *  library turns it off while a folder name is being typed, as its own notices do. */
+export const UploadHandoffSafe = createContext(true)
+
+/** Why the last upload failed, inline on the entry. The hand-off follows the
+ *  page's `UploadHandoffSafe`; the viewer, whose editor can hold an unsaved
+ *  buffer, turns it off with `askAgent`. */
+export function UploadToDriveError({ u, askAgent }: { u: UploadToDrive | null; askAgent?: boolean }) {
+  const pageSafe = useContext(UploadHandoffSafe)
   if (!u?.error) return null
   return (
     <span role="presentation" className="relative z-10 block mt-1" onClick={(e) => e.stopPropagation()}>
@@ -142,16 +147,17 @@ export function UploadToDriveError({ u, askAgent = true }: { u: UploadToDrive | 
         className="whitespace-normal"
         title={i18nT('pages.artifactsPage.upload_to_provider_failed_title', { provider: u.target.display_name })}
         message={u.error}
-        askAgent={askAgent}
+        askAgent={askAgent ?? pageSafe}
         testId="upload-to-drive-error"
       />
     </span>
   )
 }
 
-/** The one upload control of an entry with room for it: a press uploads; once
- *  a copy exists it opens a menu with a new version and the copy's link. */
-export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive; labelled?: boolean }) {
+/** A wide Home row's one upload control, naming the destination: a press
+ *  uploads; once a copy exists the same text button opens a menu with a new
+ *  version and the copy's link. */
+export function UploadToDriveControl({ u }: { u: UploadToDrive }) {
   const label = uploadLabel(u)
   // A first upload swaps the plain button for the menu trigger, and React drops
   // the focus the person had on it; give it to the new trigger, unless they
@@ -167,51 +173,27 @@ export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive
   }, [hasCopy])
   const press = () => { pressed.current = true; u.upload() }
   const icon = u.pending ? <Loader2 size={13} className="animate-spin" /> : <HardDriveUpload size={13} />
-  // `labelled` shows the destination as text at the point of action, where the
-  // row has room, before and after the first upload; elsewhere the icon carries
-  // it in its tooltip.
-  if (labelled && !u.viewUrl) {
-    return (
-      <span ref={wrapRef} role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
-        <Btn aria-label={label} aria-busy={u.pending || undefined} aria-disabled={u.pending || undefined} onClick={press} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
-          {icon}<span className="hidden sm:inline">{label}</span>
-        </Btn>
-      </span>
-    )
-  }
   return (
-    // `relative z-10` lifts the control above a card's or row's open button.
+    // `relative z-10` lifts the control above the row's open button.
     <span ref={wrapRef} role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
       {u.viewUrl ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            {labelled ? (
-              // The same text button after the first upload, now naming the
-              // destination and opening the menu, so it still reads as the
-              // control just pressed.
-              <Btn aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
-                {icon}<span className="hidden sm:inline">{u.target.display_name}</span><ChevronDown size={12} aria-hidden="true" />
-              </Btn>
-            ) : (
-              <IconButton aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive">
-                {icon}
-              </IconButton>
-            )}
+            {/* The same text button after the first upload, now naming the
+              * destination and opening the menu, so it still reads as the
+              * control just pressed. */}
+            <Btn aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
+              {icon}<span>{u.target.display_name}</span><ChevronDown size={12} aria-hidden="true" />
+            </Btn>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <UploadToDriveMenuItems u={u} />
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
-        <IconButton
-          aria-label={label}
-          aria-busy={u.pending || undefined}
-          aria-disabled={u.pending || undefined}
-          onClick={press}
-          data-testid="upload-to-drive"
-        >
-          {icon}
-        </IconButton>
+        <Btn aria-label={label} aria-busy={u.pending || undefined} aria-disabled={u.pending || undefined} onClick={press} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
+          {icon}<span>{label}</span>
+        </Btn>
       )}
     </span>
   )
@@ -221,7 +203,7 @@ export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive
  *  pop-out and the upload items, so the row keeps the controls it had. */
 export function PopoutAndUploadMenu({ a, u }: { a: Artifact; u: UploadToDrive }) {
   return (
-    <span role="presentation" className="relative inline-flex" onClick={(e) => e.stopPropagation()}>
+    <span role="presentation" className="relative z-10 inline-flex" onClick={(e) => e.stopPropagation()}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <IconButton aria-label={i18nT('pages.artifactsPage.more_actions')} aria-busy={u.pending || undefined}>

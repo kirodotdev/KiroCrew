@@ -26,7 +26,7 @@ import { timeAgo } from '../utils/timeAgo'
 import { i18nT } from '../i18n/t'
 import { ArtifactMiniThumb } from '../components/library/ArtifactThumbs'
 import { LiveSiteLink } from '../components/library/LiveSiteLink'
-import { UploadToDriveControl, UploadToDriveError, UploadToDriveMenuItems, useUploadToDrive, type UploadToDrive } from '../components/library/UploadToDrive'
+import { PopoutAndUploadMenu, UploadToDriveControl, UploadToDriveError, UploadToDriveMenuItems, useUploadToDrive, type UploadToDrive } from '../components/library/UploadToDrive'
 import { PublicationMark, PublicationSyncError } from './ArtifactsPageGallery'
 
 /** How many entries each group shows before "Show all". */
@@ -169,10 +169,11 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
               )}
             </div>
             {/* The library grid's card has a "⋯" menu, which takes the upload;
-              * Home's card has only the star, so the upload stands beside it. */}
+              * Home's card gets one "More actions" menu with the pop-out and the
+              * upload, so the upload is offered in words, not as a bare icon. */}
             {onDelete
               ? <CardActions a={a} onDelete={onDelete} deleting={deletingSlug === a.slug} upload={upload} />
-              : upload && <UploadToDriveControl u={upload} />}
+              : upload && <PopoutAndUploadMenu a={a} u={upload} />}
             <StarToggle a={a} busy={h.pinningSlug === a.slug} onToggle={h.onTogglePin} />
           </div>
         </div>
@@ -273,7 +274,14 @@ function ArtifactRow({ a, meta, h }: { a: Artifact; meta: string; h: HomeHandler
         <UploadToDriveError u={upload} />
       </div>
       <span className="shrink-0 max-w-[30%] min-w-0"><LiveSiteLink slug={a.slug} /></span>
-      {upload && <UploadToDriveControl u={upload} labelled />}
+      {/* Wide rows name the destination on the button; a narrow row gives the
+        * name its room and offers the same words in a "More actions" menu. */}
+      {upload && (
+        <>
+          <span data-upload-wide className="hidden sm:inline-flex shrink-0"><UploadToDriveControl u={upload} /></span>
+          <span data-upload-narrow className="sm:hidden shrink-0"><PopoutAndUploadMenu a={a} u={upload} /></span>
+        </>
+      )}
       <KindPill kind={a.kind} />
       <span className="shrink-0 max-w-[45%] text-[11px] text-muted truncate">{meta}</span>
     </motion.li>
