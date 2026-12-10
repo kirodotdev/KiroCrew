@@ -3334,12 +3334,10 @@ sentence when this process could not create a file in `<repo>/.venv`'s `site-pac
 answered from memory), so the sync stops with the supported route instead of failing at
 pip after the merge
 (`test/test_dep_sync_unwritable_venv.py`,
-`test_sync_refuses_a_read_only_gateway_venv_before_fetch`). No install-time pip
-step runs for a Python app on any interpreter: an app whose build would install into the
-gateway's interpreter (`pyproject.toml` / `setup.py`, or a `requirements.txt` with no
-out-of-process consumer) is refused with a reason
-(`registry_pipeline/install_desktop_gate._desktop_build_refusal`), and a `requirements.txt`
-the runtime provisions into the app's own deps directory passes.
+`test_sync_refuses_a_read_only_gateway_venv_before_fetch`). A registry install's Python build step
+keeps its existing verdict (refused on the desktop app's bundled interpreter, run by pip
+elsewhere); on a gateway venv the sandboxed pip now fails at its first write to
+`site-packages`, and the install reports that failure.
 
 Hides credential paths from kiro-cli subprocess tree using platform-native isolation:
 

@@ -111,48 +111,44 @@ class TestRunAppBuild:
         assert spawned == [["/usr/bin/npm", "install"]]
 
     @pytest.mark.asyncio
-    async def test_requirements_only_with_no_consumer_is_refused(
+    async def test_requirements_only_uses_the_requirements_file(
         self, tmp_path, monkeypatch, pip_importable
     ):
-        """A requirements.txt nothing provisions out of process would need a pip
-        step into the gateway's interpreter, so it is refused and no pip runs."""
         (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
-        spawned = _fake_sandbox(monkeypatch, [])
-        result = await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False)
-        assert result == {"ok": False, "name": "demo", "error": registry._INPROCESS_BUILD_REFUSAL}
-        assert spawned == []
+        spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
+        assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-r", "requirements.txt"]]
 
     @pytest.mark.asyncio
-    async def test_pyproject_is_refused(self, tmp_path, monkeypatch, pip_importable):
+    async def test_pyproject_installs_the_project(
+        self, tmp_path, monkeypatch, pip_importable
+    ):
         (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
         (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
-        spawned = _fake_sandbox(monkeypatch, [])
-        log: list[str] = []
-        result = await registry._run_app_build(tmp_path, "demo", log, manifest=AppManifest.from_dict({}), self_managed=False)
-        assert result == {"ok": False, "name": "demo", "error": registry._INPROCESS_BUILD_REFUSAL}
-        assert "code" not in result  # the desktop code is for the bundled interpreter only
-        assert spawned == []
-        assert any(registry._INPROCESS_BUILD_REFUSAL in line for line in log)
+        spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
+        assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
 
     @pytest.mark.asyncio
-    async def test_setup_py_is_refused(self, tmp_path, monkeypatch, pip_importable):
-        (tmp_path / "setup.py").write_text("from setuptools import setup\n", encoding="utf-8")
-        spawned = _fake_sandbox(monkeypatch, [])
-        result = await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False)
-        assert result == {"ok": False, "name": "demo", "error": registry._INPROCESS_BUILD_REFUSAL}
-        assert spawned == []
-
-    @pytest.mark.asyncio
-    async def test_the_refusal_does_not_depend_on_pip_being_found(
+    async def test_setup_py_installs_the_project(
         self, tmp_path, monkeypatch, pip_importable
     ):
-        """No pip on PATH changes nothing: no install-time pip step runs anyway."""
+        (tmp_path / "setup.py").write_text("from setuptools import setup\n", encoding="utf-8")
+        spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
+        assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+
+    @pytest.mark.asyncio
+    async def test_missing_path_pip_does_not_skip_the_python_build(
+        self, tmp_path, monkeypatch, pip_importable
+    ):
+        """The Python build runs via ``sys.executable -m pip`` — the gateway's own
+        interpreter — so a host with no pip anywhere on PATH must still build."""
         (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
         monkeypatch.setattr(registry.shutil, "which", lambda name: None)
-        spawned = _fake_sandbox(monkeypatch, [])
-        result = await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False)
-        assert result == {"ok": False, "name": "demo", "error": registry._INPROCESS_BUILD_REFUSAL}
-        assert spawned == []
+        spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
+        assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
 
     @pytest.mark.asyncio
     async def test_desktop_bundled_interpreter_never_runs_pip(self, tmp_path, monkeypatch):
@@ -1471,21 +1467,19 @@ class TestRunAppBuild:
         assert gateway_import["error"] == no_consumer["error"]
 
     @pytest.mark.asyncio
-    async def test_a_source_install_leaves_runtime_requirements_to_the_runtime(
+    async def test_a_source_install_still_pip_installs_the_requirements(
         self, tmp_path, monkeypatch, pip_importable
     ):
-        """On an ordinary source install a requirements.txt the runtime provisions
-        (here for a backend entry point) passes with no install-time pip step, the
-        same waiver the desktop gate grants."""
+        """The gate change is scoped to the BUNDLED interpreter: an ordinary
+        source install keeps installing requirements.txt at install time, so a
+        hooks-only app on a normal host is unaffected."""
         (tmp_path / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
-        spawned = _fake_sandbox(monkeypatch, [])
-        log: list[str] = []
+        spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         result = await registry._run_app_build(
-            tmp_path, "demo", log, manifest=_asgi_backend(), self_managed=False
+            tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert result == {"ok": True}
-        assert spawned == []
-        assert any("provisioned at runtime" in line for line in log)
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-r", "requirements.txt"]]
 
     @pytest.mark.asyncio
     async def test_build_output_is_streamed_into_the_log(self, tmp_path, monkeypatch):

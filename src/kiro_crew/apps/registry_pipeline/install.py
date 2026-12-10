@@ -1366,9 +1366,7 @@ async def install_from_registry(
                 self_managed=is_self_managed,
                 final=True,
             )
-            refusal_code = (
-                DESKTOP_BUILD_STEP_UNSUPPORTED if platform_compat.is_bundled_interpreter() else ""
-            )
+            refusal_code = DESKTOP_BUILD_STEP_UNSUPPORTED
         except InstalledTreeRefused as exc:
             # The preview copy produced a tree `install_app` would refuse (a root
             # `data` that is not a directory): the install's own refusal, before

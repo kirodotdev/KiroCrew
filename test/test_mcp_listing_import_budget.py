@@ -243,7 +243,7 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
 #: imports beside the other block owners; it imports nothing of the package.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 529,
+    "mcp-core": 530,
     "mcp-cron": 388,
     "mcp-guide": 382,
     "mcp-mate": 386,

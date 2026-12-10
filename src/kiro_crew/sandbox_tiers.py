@@ -97,9 +97,9 @@ def install_root_targets_for(package_dir: str) -> list[str]:
     :mod:`kiro_crew.sandbox_startup_seals`: the whole ``site-packages`` directory,
     ``pyvenv.cfg``, the ``bin`` entry script and the ``~/.local/bin`` launcher.
     Provisioned accelerators are unpacked by the gateway into its own prefix
-    (:mod:`kiro_crew.sandbox_site_prefix`), also read-only to children, and an app's
-    Python build step is refused, so no sandboxed step needs to write a directory the
-    interpreter reads at start. This seal covers the package directory only.
+    (:mod:`kiro_crew.sandbox_site_prefix`), also read-only to children. An app's Python
+    build step that installs into the gateway's own ``site-packages`` therefore fails
+    at pip's first write. This seal covers the package directory only.
 
     An editable or from-source checkout (``pip install -e``, ``install.sh``, a Dev Fleet
     worktree) imports from a source tree, never directly from such a directory, and returns
