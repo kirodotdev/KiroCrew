@@ -64,7 +64,7 @@ def service_runs_pid(pid: int) -> bool:
         if plat == common.Platform.SYSTEMD:
             pids = _systemd_main_pids()
         elif plat == common.Platform.LAUNCHD:
-            pids = _launchd_pids()
+            pids = _launchd_all_pids()
         else:
             return False
     except (OSError, subprocess.SubprocessError):
@@ -159,6 +159,44 @@ def _launchd_pids() -> list[int]:
         pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
         return [pid] if pid else []
     return []
+
+
+def _launchd_all_pids() -> list[int]:
+    """``pid`` of the agent in EVERY domain ``service disable`` boots out.
+
+    Unlike :func:`_launchd_pids`, a loaded job with no ``pid`` (a ``gui/<uid>``
+    copy that exited beside a running ``user/<uid>`` one) does not end the walk.
+    A domain whose ``print`` fails gives ``[]``, so the proof fails closed.
+    """
+    from kiro_crew.pod import launchd as pod_launchd
+    from kiro_crew.service import macos
+
+    if not macos.PLIST_PATH.exists():
+        return []
+    launchctl = platform_compat.trusted_system_bin("launchctl")
+    if launchctl is None:
+        return []
+    pids: list[int] = []
+    for domain in macos._legacy_domains():
+        try:
+            res = subprocess.run(
+                [launchctl, "print", f"{domain}/{macos.LAUNCHD_LABEL}"],
+                capture_output=True,
+                check=False,
+                timeout=_LAUNCHCTL_TIMEOUT_SECS,
+                **UTF8_TEXT,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.info("Service identity: launchd domain %s did not answer (%s)", domain, exc)
+            return []
+        if pod_launchd._service_absent(res) or macos._domain_unavailable(res):
+            continue
+        if res.returncode != 0:
+            return []
+        pid = _as_pid(macos._launchctl_print_value(res.stdout or "", "pid") or "")
+        if pid:
+            pids.append(pid)
+    return pids
 
 
 def _as_pid(raw: str) -> int:
