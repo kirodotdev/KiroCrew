@@ -317,11 +317,13 @@ families — a different model routinely accepts what another's filter declined
   completion: dispatched as one, or a recovery entry `_queue_recovery`
   marked as its verbatim requeue (`_replays_completion`). It is a result the
   parent is still owed, so a
-  model-access or image-history requeue queues it as the completion it is
+  model-access, image-history, thinking-binding or lost-session requeue
+  queues it as the completion it is
   (`SUBAGENT_COMPLETION_KIND`, as the sign-in retry does), with no family
   record, and a soft Stop in flight does not skip the model-access swap
-  for it; a hard kill (`_stop_state == "killing"`) discards it like the rest
-  of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
+  for it. The lost-session arm keeps its Stop gate for it, because it cannot
+  tell a hard kill that already settled from a soft Stop; a hard kill
+  (`_stop_state == "killing"`) discards it like the rest of the queue. Nothing else revokes it, the admission sweep exempts it like any queued
   completion, and a newer user message runs after it. Without a family
   record its turn refreshes the model-access one-shot like any completion
   turn; the bound on a second swap is then the candidate selector itself,

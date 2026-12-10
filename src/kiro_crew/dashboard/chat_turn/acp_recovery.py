@@ -584,7 +584,11 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     )
     # A Stop that already resolved to idle is invisible to the suppress
     # check; the replay snapshots below are post-Stop, so only this gate
-    # can see it.
+    # can see it. It also keeps an owed completion's discard: no signal here
+    # tells a hard kill that settled back to idle from a soft Stop, and a kill
+    # discards it with the rest of the queue.
+    # shortcut: a soft Stop on the turn drops an owed completion too; upgrade if
+    # the stop machine gains a kill-only counter.
     if _should_suppress_requeue(slot) or _stop_pressed(turn):
         pass
     elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
@@ -602,6 +606,12 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
                 ),
             },
         )
+        # A sub-agent completion the model never read is still owed to the
+        # parent: as in the binding and image-history arms, it is queued as the
+        # completion it is, with no replay record a newer message could revoke.
+        if not _turn_emitted and _replay_owes_delivery(turn):
+            _requeue_owed_completion(turn)
+            return
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
             _turn_emitted,
