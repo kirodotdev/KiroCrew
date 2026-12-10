@@ -357,8 +357,9 @@ class _ProviderBgSession:
         finally:
             self._release()
 
-    async def reject_tool(self, request_id: str | int) -> None:
-        await self._sess.provider.reject_tool(request_id)
+    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
+        # *reason* only when given: a provider without the keyword takes the bare reject.
+        await self._sess.provider.reject_tool(request_id, **({"reason": reason} if reason else {}))
 
     async def destroy(self) -> None:
         # The background _Session is persistent and shared — never tear it down

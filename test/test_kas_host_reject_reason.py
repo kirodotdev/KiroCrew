@@ -12,13 +12,26 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from acp_runtime_helpers import _make_runtime, _register
+from dashboard_approval_helpers import (
+    _complete_event,
+    _context_builder,
+    _make_slot,
+    _make_state,
+    _patch_stats,
+    _permission_event,
+    _set_stream,
+)
+from test_slack_handler_more_coverage import FakeSessions, _Builder
 from turn_harness import REJECTED_ONCE, ScriptedProvider, TurnScript, run_turn
 
-from kiro_crew import deny_notice
+import kiro_crew.slack.handler as slack_handler
+from conftest import MockSlackClient
+from kiro_crew import deny_notice, llm_helpers
 from kiro_crew.acp.runtime import AcpSessionHandle
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
@@ -33,8 +46,19 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_POLICY
+from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn import deny_chokepoints
+from kiro_crew.hooks import TOOL_DENY, ToolHookResult
+from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
+from kiro_crew.messaging import (
+    APPROVAL_AUTO,
+    APPROVAL_INTERACTIVE,
+    TransportCapabilities,
+    TurnDriver,
+)
+from kiro_crew.messaging.renderer import Renderer
 from kiro_crew.rejection_reason import REJECTION_REASON_MAX_CHARS, rejection_reason_text
+from kiro_crew.session_background import _ProviderBgSession
 from kiro_crew.testing.synthetic_credentials import aws_secret
 
 #: The words the reason opens with (``deny_notice.HOST_REJECT_REASON_OPENER``), spelled
@@ -298,4 +322,250 @@ async def test_a_host_steer_passes_on_that_the_reason_went_out(monkeypatch):
         client, _event(takes=True), _RULE_LINE, cause=DENY_CAUSE_POLICY, reason_sent=True
     )
     [notice] = client.steers
+    assert _GENERIC_CLAIM not in notice
+
+
+# ── Every other surface that refuses on Crew's behalf ──
+
+
+class _Recorder:
+    """A provider double recording each steer and each reject's keyword arguments."""
+
+    supports_steer = True
+    supports_refusal_steer = True
+
+    def __init__(self, events=()) -> None:
+        self._events = list(events)
+        self.steers: list[str] = []
+        self.rejects: list[tuple[object, dict]] = []
+
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
+        self.steers.append(message)
+        return True
+
+    async def approve_tool(self, request_id, *args, **kwargs) -> None:
+        pass
+
+    async def reject_tool(self, request_id, **kwargs) -> None:
+        self.rejects.append((request_id, kwargs))
+
+    async def _events_then_done(self):
+        for event in self._events:
+            yield event
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+    def stream(self, message, timeout=120.0):
+        return self._events_then_done()
+
+    def prompt(self, message, *, allow_image=True):
+        return self._events_then_done()
+
+    async def destroy(self) -> None:
+        pass
+
+    async def start(self) -> None:
+        pass
+
+    async def shutdown(self) -> None:
+        pass
+
+    def context_usage_pct(self) -> float:
+        return 0.0
+
+
+def _assert_reason_agrees_with_notice(provider: _Recorder, takes: bool) -> str:
+    [notice] = provider.steers
+    [(_, kwargs)] = provider.rejects
+    if takes:
+        assert kwargs["reason"].startswith(HOST_REJECT_REASON_OPENER)
+        assert _GENERIC_CLAIM not in notice
+        return kwargs["reason"]
+    assert kwargs == {}
+    assert _GENERIC_CLAIM in notice
+    return ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", [True, False])
+async def test_a_headless_policy_refusal_sends_the_host_reason(takes):
+    provider = _Recorder()
+    ok = await _resolve_permission(
+        provider, _event(takes=takes), ToolApprovalPolicy.REJECT_ALL, None
+    )
+    assert ok is False
+    reason = _assert_reason_agrees_with_notice(provider, takes)
+    assert not takes or "reject-all tool policy" in reason
+
+
+@pytest.mark.asyncio
+async def test_a_headless_persons_own_reject_stays_bare():
+    async def _say_no(event) -> bool:
+        return False
+
+    provider = _Recorder()
+    ok = await _resolve_permission(
+        provider,
+        _event(takes=True),
+        ToolApprovalPolicy.HOOK_BASED,
+        None,
+        on_tool_approval=_say_no,
+    )
+    assert ok is False
+    assert provider.rejects == [("req-1", {})]
+    assert provider.steers == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ample_host_free_memory")
+@pytest.mark.parametrize("takes", [True, False])
+async def test_a_background_one_liner_refusal_sends_the_host_reason(takes):
+    class _Sessions:
+        def __init__(self, session) -> None:
+            self._session = session
+
+        async def get_bg_session(self, start_priority=None):
+            return self._session
+
+    session = _Recorder([_event(takes=takes)])
+    await llm_helpers.run_bg_oneliner(_Sessions(session), "summarise", sel_source="test")
+    reason = _assert_reason_agrees_with_notice(session, takes)
+    assert not takes or "tool-free by contract" in reason
+
+
+@pytest.mark.asyncio
+async def test_the_background_handle_passes_a_reason_on_only_when_given():
+    class _BareProvider:
+        """A provider whose ``reject_tool`` takes no reason keyword at all."""
+
+        def __init__(self) -> None:
+            self.rejects: list[object] = []
+
+        async def reject_tool(self, request_id) -> None:
+            self.rejects.append(request_id)
+
+    bare = _BareProvider()
+    await _ProviderBgSession(SimpleNamespace(provider=bare)).reject_tool("r1")
+    assert bare.rejects == ["r1"]
+    recorder = _Recorder()
+    await _ProviderBgSession(SimpleNamespace(provider=recorder)).reject_tool("r2", reason="why")
+    assert recorder.rejects == [("r2", {"reason": "why"})]
+
+
+@pytest.fixture()
+def _slack_state():
+    registries = (
+        slack_handler._pending_approvals,
+        slack_handler._linked_approvals,
+        slack_handler._trusted_sessions,
+    )
+    for registry in registries:
+        registry.clear()
+    yield
+    for registry in registries:
+        registry.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", [True, False])
+@pytest.mark.usefixtures("_slack_state")
+async def test_a_slack_hook_deny_sends_the_host_reason(takes):
+    provider = _Recorder([_event(takes=takes)])
+    await slack_handler.handle_message(
+        MockSlackClient(),
+        FakeSessions(provider),
+        "C1",
+        "go",
+        None,
+        "m1",
+        "U1",
+        approval_mode=slack_handler.APPROVAL_INTERACTIVE,
+        context_builder=_Builder(ToolHookResult(action=TOOL_DENY, reason=_RULE_LINE)),
+    )
+    reason = _assert_reason_agrees_with_notice(provider, takes)
+    assert not takes or reason.endswith(_RULE_LINE)
+
+
+class _QuietRenderer(Renderer):
+    """The renderer surface ``TurnDriver`` calls, doing nothing."""
+
+    def __init__(self) -> None:
+        super().__init__(TransportCapabilities())
+
+    async def on_text_chunk(self, text):
+        pass
+
+    async def on_thinking(self, text):
+        pass
+
+    async def on_tool_call(self, tool_call_id, title, tool_kind="", tool_purpose=""):
+        pass
+
+    async def on_prompt_choice(
+        self, options, request_id, tool_title="", tool_purpose="", tool_input=""
+    ):
+        pass
+
+    async def on_compaction(self, pct):
+        pass
+
+    async def on_done(self, stop_reason=""):
+        pass
+
+    async def on_steer_consumed(self, summary=""):
+        pass
+
+
+async def _drive(provider, **kw):
+    return await TurnDriver(provider, _QuietRenderer(), **kw).run("hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", [True, False])
+async def test_a_messaging_deny_all_refusal_sends_the_host_reason(takes):
+    provider = _Recorder([_event(takes=takes)])
+    await _drive(provider, approval_mode=APPROVAL_AUTO, deny_all_tools=True)
+    _assert_reason_agrees_with_notice(provider, takes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", [DENY_CAUSE_APPROVAL_TIMEOUT, ""])
+async def test_a_messaging_expired_prompt_sends_the_host_reason_and_a_persons_no_does_not(cause):
+    async def _decider(event) -> bool:
+        return False
+
+    _decider.last_deny_cause = cause  # type: ignore[attr-defined]
+    provider = _Recorder([_event(takes=True)])
+    await _drive(provider, approval_mode=APPROVAL_INTERACTIVE, decider=_decider)
+    if cause:
+        reason = _assert_reason_agrees_with_notice(provider, True)
+        assert "its approval prompt expired unanswered" in reason
+    else:
+        assert provider.rejects == [("req-1", {})]
+        assert provider.steers == []
+
+
+@pytest.mark.asyncio
+async def test_a_host_caused_batch_cascade_sends_the_host_reason(tmp_path):
+    state, client = _make_state(tmp_path, context_builder=_context_builder())
+    slot = _make_slot()
+    # Nobody answers tool_a: the host declines it, and the cascade declines tool_b.
+    state.approval_timeout_for = MagicMock(return_value=0.05)
+    first, second = _permission_event(title="tool_a"), _permission_event(title="tool_b")
+    for event, n in ((first, 1), (second, 2)):
+        event.request_id, event.tool_call_id = f"req-{n}", f"tc-{n}"
+        event.takes_rejection_reason = True
+    _set_stream(client, [first, second, _complete_event()])
+
+    with _patch_stats():
+        await _run_chat(state, slot, "hello")
+
+    [cascaded] = [c for c in client.reject_tool.call_args_list if c.args[0] == "req-2"]
+    reason = cascaded.kwargs["reason"]
+    assert reason.startswith(HOST_REJECT_REASON_OPENER)
+    assert "every remaining call in its batch" in reason
+    [notice] = [
+        c.args[0]
+        for c in client.steer.call_args_list
+        if "every remaining call in its batch" in c.args[0]
+    ]
     assert _GENERIC_CLAIM not in notice
