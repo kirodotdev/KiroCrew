@@ -7846,10 +7846,13 @@ Unicode and punctuation in project and repository names, rejects Azure's
 forbidden name characters, and emits one percent-encoded canonical URL. An absent or explicit-null
 Azure source commit, GitLab head revision, or Bitbucket source commit remains a
 pending unknown revision while the provider settles; it is not a malformed provider
-response. Bitbucket review readiness considers
+response. Bitbucket review approval considers
 only participants whose
 role is `REVIEWER`; authors and other participants cannot create a phantom review
-requirement. A paginated Bitbucket status response retains `checks_complete=false`
+requirement, and a participant's approval does not stand in for a reviewer's. A
+`changes_requested` state from any participant, whatever its role, blocks review
+readiness like a reviewer's. A paginated Bitbucket status response retains
+`checks_complete=false`
 in its canonical evidence, independently of task pagination; partial status
 evidence cannot report review-ready. Async dashboard and MCP mutation paths await
 the shared, asynchronously
