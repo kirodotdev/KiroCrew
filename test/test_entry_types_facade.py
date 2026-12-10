@@ -70,7 +70,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "crew/report": "46b293a4663ad9dc56da3afe016b8844",
     "session/opened": "708f4078e71453eda60a04ec05f1be3c",
     "session/class": "7524b2522063f07a57b88f8e09af6293",
-    "session/closed": "784f51f52c17e90dfc2fb0ca24a14a55",
+    "session/closed": "413eceeb4baf3afcc664657990938eb0",
     "session/carried": "0e5c97335c12505d7a95181635222b62",
     "session/unrestored": "8e9b3dfe651250654e3a55429d30c595",
     "session/adopted": "525b48ab9bf5d674f4398dcf207417b1",

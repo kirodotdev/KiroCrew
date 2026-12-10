@@ -470,6 +470,7 @@ async def close_slot(
     pre_pop_check: Callable[[], None] | None = None,
     hand_back: bool = True,
     release_worktrees: bool = True,
+    closed_by_self: bool = False,
 ) -> None:
     """Close a slot while releasing its admission fence on every aborted path.
 
@@ -503,7 +504,13 @@ async def close_slot(
         # delete must be able to strip this object while it is out of ``_slots``.
         with close_in_flight(state, name, slot):
             try:
-                await _close_slot(state, slot, name, pre_pop_check=check_then_reserve_cleanup)
+                await _close_slot(
+                    state,
+                    slot,
+                    name,
+                    pre_pop_check=check_then_reserve_cleanup,
+                    closed_by_self=closed_by_self,
+                )
             finally:
                 if state.get_slot(name) is slot:
                     slot.cancel_close()
@@ -624,6 +631,7 @@ async def _close_slot(
     name: str,
     *,
     pre_pop_check: Callable[[], None] | None = None,
+    closed_by_self: bool = False,
 ) -> None:
     """Close (archive) one live slot the way the tab ✕ does: tombstone it, retire
     its auto-nudge loop, notify its owning app, persist it as closed, and tear
@@ -663,6 +671,10 @@ async def _close_slot(
     retired nudge loop is restored, an app notification is taken back) and
     re-raises, exactly like the persist-failure path. The human ✕ path passes
     ``None`` — the person owns the tab and closes it unconditionally.
+
+    ``closed_by_self`` (``close_target`` only, when the caller closes its own
+    slot) adds ``by: self`` to the ``session/closed`` edge, so the turn this close
+    cancels reads as the one that asked for it, not as cut-off work.
     """
     from kiro_crew.dashboard.warm_task_brief import cancel_warm_task_brief
 
@@ -1276,7 +1288,10 @@ async def _close_slot(
 
                     await crew_log_emit.awaiting_commit(
                         lambda on_settled: crew_log_emit.on_session_closed(
-                            close_sid, END_REASON_REMOVED, on_settled=on_settled
+                            close_sid,
+                            END_REASON_REMOVED,
+                            on_settled=on_settled,
+                            by_self=closed_by_self,
                         ),
                         what=f"session/closed(removed) for {close_sid}",
                     )

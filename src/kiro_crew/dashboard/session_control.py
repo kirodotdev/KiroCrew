@@ -377,6 +377,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     )
     from kiro_crew.dashboard.session_control_parts.session_status import (  # noqa: F401
         _FINISHED_CLOSE_REASONS,
+        _SELF_CLOSE_CANCELLED_TURNS,
         DEFAULT_READ_MESSAGES,
         MAX_PENDING_APPROVAL_TOOL_CHARS,
         MAX_READ_CONTENT_CHARS,

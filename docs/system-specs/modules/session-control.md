@@ -296,13 +296,17 @@ the DELIBERATE tab close -- the worker finished and its tab was closed
 (`session/closed` with reason `removed`, written by `_close_slot`); nothing is there to re-dispatch. `lost` is
 the fail-safe default: a session gone with a turn still open, or whose newest completed turn did not end
 cleanly (a deliberate mid-turn close cancels the running turn, whose `turn/completed`
-carries an abnormal `stop_reason` and clears `turn_open`), or whose only close
+carries an abnormal `stop_reason` and clears `turn_open`), unless the session closed
+itself (`session/closed` carries `by: self`) and that turn ended by the close's own
+cancel (`failed` with `CancelledError`, or `cancelled`): that turn is the one that asked
+for the close, so the row reads `closed`; any other failed or errored last turn still
+reads `lost`. A row is also `lost` whose only close
 edge came from a process recycle (`reset`) or a `destroy`, or whose fold could
 not be read -- the state a patrol re-dispatches. A history-only row is `unknown`:
 its metadata proves the session was created, but does not claim whether it
 finished or was lost. Splitting `closed` from `lost` is what resolves the
 completed-versus-lost conflation; the split reads the lifecycle the
-status fold already projects, adding no new crew-log vocabulary. The persisted
+status fold already projects, adding only the optional `by` field. The persisted
 field is already read by the member ownership boundary in
 session-control authorization, so using it for an informational roster row asks
 no more trust of it than the existing fence. It does not become crew-log lineage,
@@ -3080,7 +3084,10 @@ session before closing it. Close waives the self-target refusal
 (`allow_self=True`, as release does) on both its admission gate and its pre-pop
 re-check, so a session that has finished its one job can archive its own tab; the
 self-close cancels the caller's own running turn, which is the turn that asked
-for it, and every other caller and target rule still applies. A Bot's own
+for it, and every other caller and target rule still applies. `close_target` passes
+`closed_by_self` (the slot it authorized is the caller's own, derived server-side,
+never from the request) down to `_close_slot`, which writes `by: self` on the
+`session/closed` edge so `session_status` reads that worker `closed`, not `lost`. A Bot's own
 DM thread (`mode == DM_SLOT_MODE`) is the exception and is refused
 `member_thread_self_close`: only the person dismisses it. It reuses the dashboard's own close path
 (`close_slot`), the same sequence the ✕ button runs: a synchronous tombstone,
