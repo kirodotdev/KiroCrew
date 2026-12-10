@@ -244,3 +244,20 @@ def test_service_runs_pid(monkeypatch, unit_pids, ppid, proven):
     monkeypatch.setattr(gateway_identity, "_systemd_main_pids", lambda: unit_pids)
     monkeypatch.setattr(gateway_identity.platform_compat, "get_ppid", lambda pid: ppid)
     assert gateway_identity.service_runs_pid(4242) is proven
+
+
+@pytest.mark.parametrize(
+    ("gui", "user", "proven"),
+    [
+        # SSH install, then a desktop login: a pid-less gui copy beside the gateway.
+        (_printed(None), _printed("4242"), True),
+        (_printed(None), _printed("999"), False),
+        (_printed("4242"), _printed("999"), False),  # disable stops both domains
+        (_printed(None, 125), _printed("4242"), True),
+        (_printed(None, 5), _printed("4242"), False),  # an unreadable domain fails closed
+    ],
+)
+def test_the_disable_proof_reads_every_launchd_domain(monkeypatch, tmp_path, gui, user, proven):
+    _launchd(monkeypatch, {"gui": gui, "user": user}, tmp_path)
+    monkeypatch.setattr(gateway_identity.platform_compat, "get_ppid", lambda pid: 1)
+    assert gateway_identity.service_runs_pid(4242) is proven

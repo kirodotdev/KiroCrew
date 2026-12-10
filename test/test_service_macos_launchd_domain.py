@@ -44,6 +44,8 @@ class FakeLaunchctl:
         self.leaving: dict[str, int] = {}
         self.refuse_bootout = False
         self.crashing = False
+        # Domains whose loaded job prints no pid (a copy that exited at once).
+        self.pidless: set[str] = set()
         # How many `print` probes after a bootstrap still show no pid: launchd
         # spawns a job it has just bootstrapped asynchronously.
         self.spawn_after = 0
@@ -131,7 +133,7 @@ class FakeLaunchctl:
                 return missing
             # A running job's print names its pid; one whose program exits at
             # once (`crashing`) or that is on its way out names none.
-            running = domain in self.loaded and not self.crashing
+            running = domain in self.loaded and not self.crashing and domain not in self.pidless
             if running and self.unspawned.get(domain, 0) > 0:
                 self.unspawned[domain] -= 1
                 running = False
@@ -440,6 +442,27 @@ def test_disable_boots_the_job_out_and_keeps_it_from_loading_at_login(mac):
     assert mac.PLIST_PATH.exists()
     assert "Starts at the next login: no (disabled)" in status
     assert "kirocrew service enable" in status
+
+
+def test_disable_boots_out_the_job_in_every_domain_that_holds_it(mac):
+    """SSH install, then a desktop login: a pid-less gui/<uid> copy beside the
+    running user/<uid> gateway. Booting out only the first would leave it."""
+    fake = FakeLaunchctl()
+    _with_plist(mac)
+    fake.loaded = {GUI, USER}
+    fake.pidless = {GUI}
+    with _run(fake):
+        assert mac.disable() == (True, [], True)
+    assert fake.loaded == set()
+
+
+def test_enable_reads_a_running_job_past_a_pid_less_gui_copy(mac):
+    fake = FakeLaunchctl()
+    _with_plist(mac)
+    fake.loaded = {GUI, USER}
+    fake.pidless = {GUI}
+    with _run(fake):
+        assert mac.enable() == (True, [])
 
 
 def test_install_after_disable_re_enables_every_domain_before_bootstrap(mac):

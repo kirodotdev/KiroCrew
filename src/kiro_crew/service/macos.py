@@ -444,13 +444,17 @@ def _legacy_domains() -> tuple[str, ...]:
 
 
 def _bootout(*, wait: bool) -> bool:
-    """``bootout`` the agent from whichever domain holds it.
+    """``bootout`` the agent from every domain that holds it.
 
-    Returns True when launchd accepted the bootout, False when the agent was
+    Returns True when launchd accepted a bootout, False when the agent was
     not loaded in any searched domain or launchd refused (the refusal is
     logged). With ``wait``, polls until the label has left the domain, because
     ``bootout`` is asynchronous.
     """
+    # Every domain that holds the job, not only the first: after an SSH install
+    # and a later desktop login, ``gui/<uid>`` can hold a pid-less copy while
+    # ``user/<uid>`` runs the gateway.
+    booted = False
     for domain in _legacy_domains():
         target = f"{domain}/{LAUNCHD_LABEL}"
         res = _launchctl("bootout", target)
@@ -461,7 +465,8 @@ def _bootout(*, wait: bool) -> bool:
                     if _pod_launchd._service_absent(_launchctl("print", target)):
                         break
                     time.sleep(_BOOTOUT_POLL_SECS)
-            return True
+            booted = True
+            continue
         # A missing domain (gui/<uid> with nobody at the desktop) holds no job:
         # move on to the next one rather than calling it a refusal.
         if not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
@@ -470,7 +475,7 @@ def _bootout(*, wait: bool) -> bool:
                 target, res.returncode, (res.stderr or res.stdout).strip(),
             )
             return False
-    return False
+    return booted
 
 
 def install(*, headless: bool = False) -> None:
@@ -735,12 +740,19 @@ def enable() -> tuple[bool, list[str]] | None:
     # A strict probe, unlike is_loaded(): only a definite answer counts either
     # way, so an indeterminate one is a failure rather than a start nobody ran.
     indeterminate = False
+    loaded: list[tuple[str, subprocess.CompletedProcess[str]]] = []
     for domain in _legacy_domains():
         res = _launchctl("print", f"{domain}/{LAUNCHD_LABEL}")
         if res.returncode == 0:
-            return _running_in(domain, res), skipped
-        if not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
+            loaded.append((domain, res))
+        elif not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
             indeterminate = True
+    if loaded:
+        # A pid-less gui/<uid> copy beside a running user/<uid> job is running.
+        for domain, res in loaded:
+            if (_launchctl_print_value(res.stdout or "", "pid") or "").isdigit():
+                return True, skipped
+        return _running_in(*loaded[0]), skipped
     if indeterminate:
         return False, skipped
     domain, load_res = _bootstrap()
