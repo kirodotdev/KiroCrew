@@ -331,11 +331,9 @@ export interface KasLoginStatus {
 export interface KasLoginSourceAccount {
   /** Whether a sign-in is stored; `null` when the store could not be read. */
   stored: boolean | null
-  /** kiro-cli only: a session could run on the stored sign-in (LTS: its access token has not expired). */
-  usable?: boolean
-  /** The kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
+  /** kiro-cli only: the kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
   account_type?: string
-  /** Host of the sign-in portal, for an organisation sign-in that recorded one. */
+  /** kiro-cli only: host of the sign-in portal, for an organisation sign-in that recorded one. */
   portal_host?: string
   /** kiro-cli only, and only for the dashboard owner. */
   email?: string
@@ -351,10 +349,6 @@ export interface KasLoginSources {
   name_pending: boolean
   /** The read of kiro-cli's account name failed: the name is unknown, the sign-in is not. */
   name_unreadable: boolean
-  /** Whether the two stored sign-ins are one account; `null` when that cannot be told. */
-  same_account: boolean | null
-  /** Removing this app's own sign-in would put sessions on kiro-cli's. */
-  can_use_kiro_cli: boolean
   /**
    * The main harness is Kiro CLI (kiro-cli's own launch), which runs only on
    * kiro-cli's sign-in: this app's own is used by Kiro Agent alone. Absent from

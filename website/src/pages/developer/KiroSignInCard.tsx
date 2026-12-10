@@ -37,7 +37,6 @@ import {
   ApiKeyStopText,
   SignInStoreUnreadableErrors,
   KiroSignInSourcesNotice,
-  noticeLeadsCard,
   SOURCES_QUERY_KEY,
   sourcesNotice,
   useKiroSignInSources,
@@ -470,10 +469,8 @@ export function KiroSignInCard() {
           </p>
         </div>
       ) : null}
-      {noticeLeadsCard(notice) ? (
-        // The header already says "Using your Kiro CLI sign-in" when it has no name.
-        <KiroSignInSourcesNotice sources={sources} identity="" hideTitle={cliHeader && !cliAccount.name} />
-      ) : null}
+      {/* The header already says "Using your Kiro CLI sign-in" when it has no name. */}
+      <KiroSignInSourcesNotice sources={sources} hideTitle={cliHeader && !cliAccount.name} />
       {signedOut ? keyIgnoredLine('mb-3', false) : null}
       {/* No hand-off: the embedded Company SSO form can hold an unsaved portal URL and region. */}
       <ErrorNotice
@@ -503,9 +500,6 @@ export function KiroSignInCard() {
           <SignInBody
             renderSignedIn={(status, reauth) => (
               <>
-                {!noticeLeadsCard(notice) ? (
-                  <KiroSignInSourcesNotice sources={sources} identity={status.identity ?? ''} />
-                ) : null}
                 <SignedInSummary status={status} onReauth={reauth} secondary={sources?.kiro_cli_harness === true} />
                 {keyIgnoredLine('mt-4', true)}
               </>
