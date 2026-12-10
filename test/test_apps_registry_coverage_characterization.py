@@ -485,7 +485,7 @@ class TestGitFetchAndPullFailClosed:
         assert (dest / "keep.txt").read_text(encoding="utf-8") == "user state"
 
     @pytest.mark.asyncio
-    async def test_a_failed_pull_refuses_to_install_what_the_checkout_holds(
+    async def test_a_failed_reclone_refuses_to_install_what_the_checkout_held(
         self, tmp_path, monkeypatch
     ):
         dest = tmp_path / "slot" / "demo-app"
@@ -499,9 +499,9 @@ class TestGitFetchAndPullFailClosed:
         monkeypatch.setattr(registry, "_clone_origin_url", _origin)
         monkeypatch.setattr(registry, "_read_clone_branch", lambda path: "main")
 
-        # A reused checkout updates through a temp-repo transfer + local fetch +
-        # ff-merge (never a single `pull`). A failing git step fails the update
-        # closed and leaves the checkout in place; no `pull` subcommand is run.
+        # A reused checkout updates by moving it aside and cloning the checked URL
+        # afresh (never a `pull` or a local fetch). A failing clone fails the update
+        # closed and puts the old checkout back in place.
         spawned = self._spawns(
             monkeypatch,
             [(("git",), lambda a, k: self._Proc(returncode=1, output=b"no"))],
@@ -509,12 +509,12 @@ class TestGitFetchAndPullFailClosed:
         log: list[str] = []
         result = await registry._git_clone_or_pull(url, "main", dest, log)
         assert result["ok"] is False
-        assert "not installing stale code" in result["error"]
+        assert "clone failed" in result["error"]
         assert not any("pull" in argv for argv in spawned), spawned
         assert (dest / ".git").is_dir(), "a failed update leaves the checkout in place"
 
     @pytest.mark.asyncio
-    async def test_a_pull_that_outlives_its_budget_is_killed_and_refused(
+    async def test_a_clone_that_outlives_its_budget_is_killed_and_refused(
         self, tmp_path, monkeypatch
     ):
         dest = tmp_path / "slot" / "demo-app"
@@ -549,5 +549,5 @@ class TestGitFetchAndPullFailClosed:
         # A git step that outlives its timeout is killed through the patched seam
         # and the update is refused closed rather than installing stale code.
         assert result["ok"] is False
-        assert "not installing stale code" in result["error"]
+        assert "timed out" in result["error"]
         assert len(killed) >= 1

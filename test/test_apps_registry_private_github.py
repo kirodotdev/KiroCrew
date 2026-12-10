@@ -156,9 +156,8 @@ async def test_first_network_attempt_pins_the_classifier_locale(
     else:
         await registry._fetch_app_manifest(_URL, "main", owner_designated=True)
     first = fake_git.network_calls()[0]
-    # A reused checkout updates through a temp-repo ``fetch`` transfer, not ``pull``.
-    expected_verb = "fetch" if operation == "pull" else "clone"
-    assert expected_verb in first["argv"]
+    # A reused checkout updates through a fresh ``clone`` of the checked URL.
+    assert "clone" in first["argv"]
     assert first["env"]["LC_ALL"] == registry._GIT_CLONE_LOCALE
 
 
@@ -529,8 +528,8 @@ async def test_an_existing_private_app_updates_through_an_isolated_gh_fetch(
     assert err is None
     access.assert_awaited_once_with("acme/private-apps")
     calls = fake_git.network_calls()
-    # No single ``pull`` anywhere: the first attempt is the temp-repo transfer
-    # ``fetch``; on its private failure the checkout is moved aside and the gh
+    # No single ``pull`` anywhere: the first attempt is the fresh
+    # ``clone``; on its private failure the checkout is moved aside and the gh
     # retry fetches through the isolated split (``_git_fetch_branch``).
     assert not any("pull" in c["argv"] for c in calls), calls
     gh_calls = [c for c in calls if _helper_of(c["env"]) == ["", _GH_HELPER]]

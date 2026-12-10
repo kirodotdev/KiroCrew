@@ -134,7 +134,7 @@ class TestStaleCloneOriginVerification:
         ), argvs
 
     @pytest.mark.asyncio
-    async def test_matching_origin_pulls_in_place(self, tmp_path):
+    async def test_matching_origin_reclones_the_checked_url(self, tmp_path):
         import asyncio as _asyncio
 
         from kiro_crew.apps import registry as reg
@@ -162,19 +162,16 @@ class TestStaleCloneOriginVerification:
             err = await reg._git_clone_or_pull(vetted_url, "main", dest, [], index_originated=False)
 
         assert err is None
-        assert dest.exists()
         argvs = [_real_argv(c) for c in captured["calls"]]
-        # The in-place update is a single ``git pull --ff-only`` against the vetted
-        # URL, with the hooks/fsmonitor neutralizer spliced in after ``git`` -- read
-        # the subcommand slot past the variable ``-c`` pairs.
+        # A reused checkout is never fetched into or pulled: the update clones the
+        # exact checked URL into a fresh directory (the hooks/fsmonitor neutralizer
+        # is spliced in after ``git``, so read the subcommand slot past the ``-c``
+        # pairs). No temp-repo transfer and no local fetch or merge runs.
         subcommands = [a[_git_subcommand_index(a)] for a in argvs if a and a[0] == "git"]
-        # The in-place update is a temp-repo transfer + a LOCAL fetch + a LOCAL
-        # ff-merge, not a single ``pull`` and not a fresh ``clone``.
-        assert "pull" not in subcommands, argvs
-        assert "clone" not in subcommands, argvs
-        assert "merge" in subcommands, argvs
+        for banned in ("pull", "fetch", "merge", "update-ref", "repack"):
+            assert banned not in subcommands, argvs
         assert any(
-            a[0] == "git" and a[_git_subcommand_index(a)] == "fetch" and vetted_url in a
+            a[0] == "git" and a[_git_subcommand_index(a)] == "clone" and vetted_url in a
             for a in argvs
         ), argvs
 

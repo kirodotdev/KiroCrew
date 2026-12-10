@@ -1047,14 +1047,13 @@ async def test_install_pull_is_handed_a_live_agent_socket_only_when_its_wrap_kee
     (dest / ".git").mkdir(parents=True)
     result = await checkout._git_clone_or_pull(_SSH_REGISTRY_URL, "main", dest, [])
     assert result is not None and result["ok"] is False
-    # The reused-checkout update replaces ``git pull`` with a network ``fetch`` into
-    # a throwaway temp repo (then a local fetch + ff-merge); the network fetch is
-    # the one carrying the remote URL and the only step handed the agent socket.
-    network = [c for c in _ssh_calls_with(calls, "fetch") if _SSH_REGISTRY_URL in c["argv"]]
+    # The reused-checkout update moves the old tree aside and re-clones the checked
+    # URL; that clone is the network step and the only one handed the agent socket.
+    network = [c for c in _ssh_calls_with(calls, "clone") if _SSH_REGISTRY_URL in c["argv"]]
     assert len(network) == 1, calls
-    (fetch,) = network
-    assert _agent_sockets([fetch]) == [_LIVE_AGENT_SOCK if keeps_agent else None]
-    assert _handed_live_agent(calls) == ([fetch] if keeps_agent else [])
+    (clone,) = network
+    assert _agent_sockets([clone]) == [_LIVE_AGENT_SOCK if keeps_agent else None]
+    assert _handed_live_agent(calls) == ([clone] if keeps_agent else [])
     assert len(met) == (1 if keeps_agent else 0)
 
 

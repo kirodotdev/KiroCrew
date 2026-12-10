@@ -1502,160 +1502,30 @@ async def _git_clone_or_pull(
             # Fall through: `dest` is gone, so the pinned fetch below
             # creates it fresh inside the try/finally that owns restoration.
         else:
-            # Already cloned from the verified origin AND branch (or the branch
-            # state was unknown and re-convergence was skipped) — fetch and
-            # fast-forward. (The origin-mismatch gate above guarantees this
-            # checkout's origin is the same URL as git_url apart from userinfo: a
-            # mismatched checkout was moved aside and never reused. Pull from the
-            # current registry URL through the command-scoped rewrite, so rotated
-            # credentials take effect without ever being persisted in origin.)
-            git_bin = await asyncio.to_thread(_trusted_git)
-            if not git_bin:
+            # A same-origin checkout on its branch (or one whose branch could not be
+            # read) is never fetched into or pulled. Its own ``.git/config``
+            # (``url.<x>.insteadOf``, a helper, a filter driver) and any object it
+            # holds are not part of what was checked, and a scratch repository
+            # imported into it would bring unchecked objects in. Move it aside
+            # (restorable on a failed install) and fall through to a fresh clone of
+            # the exact checked URL, which is the only URL the update uses.
+            log_lines.append(
+                "Updating from the checked URL requires a fresh clone; moving "
+                "the existing checkout aside for a restorable replacement"
+            )
+            moved_aside = await _move_checkout_aside(dest, log_lines)
+            if moved_aside is None:
                 return {
                     "ok": False,
                     "name": dest.name,
-                    "error": "no trusted git executable for the registry update",
+                    "code": "existing_checkout_not_moved_aside",
+                    "error": (
+                        "The existing app checkout could not be moved aside, so an "
+                        "update cannot be performed safely. Remove or move it "
+                        "manually and retry the install."
+                    ),
                 }
-            log_lines.append(
-                f"Updating {_strip_git_target_userinfo(git_url)} (branch: {branch})..."
-            )
-            local_env = {**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}
-            # Update a REUSED checkout without its own ``.git/config`` ever reaching
-            # the network AND without any step that resolves a URL through that
-            # config. The network TRANSFER runs in a FRESH temp repo the gateway
-            # just created (only gateway-written config in scope); the objects then
-            # move into the checkout with NO URL at all (borrowed through
-            # ``GIT_ALTERNATE_OBJECT_DIRECTORIES`` + ``update-ref`` + ``merge
-            # --ff-only``, see below), so the checkout's ``url.<x>.insteadOf``
-            # cannot turn a local path into a network fetch. The temp repo copies
-            # the checkout's OBJECT FORMAT so a SHA-256 repo updates, and the
-            # checkout's ``core.*`` (filemode, symlinks, ignorecase) is left
-            # untouched. The temp fetch is full (not shallow) so the ff-merge can
-            # connect the new tip to the checkout's current commit.
-            fmt_code, fmt_out = await _run_registry_git(
-                git_bin,
-                ["rev-parse", "--show-object-format"],
-                cwd=dest,
-                env=local_env,
-                sandbox_mode=sandbox_mode,
-                timeout=15,
-            )
-            refspec_remote = f"+refs/heads/{branch}:refs/heads/{branch}"
-            tmp_transfer = await _mkdtemp_settled("kirocrew-xfer-")
-            try:
-                init_argv = ["init", "--quiet", "--template="]
-                if fmt_code == 0 and fmt_out.strip():
-                    init_argv.append(f"--object-format={fmt_out.strip()}")
-                init_argv.append(tmp_transfer)
-                code, _out = await _run_registry_git(
-                    git_bin,
-                    init_argv,
-                    cwd=None,
-                    env=local_env,
-                    sandbox_mode=sandbox_mode,
-                    timeout=15,
-                )
-                if code != 0:
-                    log_lines.append(f"update temp-repo init failed (exit {code}) — aborting")
-                    return {"ok": False, "error": "git update failed; not installing stale code"}
-                transfer_env = await _transfer_env(
-                    clone_env, git_url, credential_target, owner_designated=not index_originated
-                )
-                code, out = await _run_registry_git(
-                    git_bin,
-                    ["fetch", "--no-tags", git_url, refspec_remote],
-                    cwd=Path(tmp_transfer),
-                    env=transfer_env,
-                    sandbox_mode=sandbox_mode,
-                    forward_ssh_auth_sock=forward_sock,
-                    timeout=_CLONE_TIMEOUT,
-                    isolate_home=True,
-                    git_url=git_url,
-                    owner_designated=not index_originated,
-                )
-                out = _loggable_git_transport_output(out, credentialed=credentialed_transport)
-                log_lines.append(out)
-                if code != 0:
-                    # Fail closed: installing whatever the checkout holds while
-                    # persisting the catalog URL as its provenance would record a
-                    # source the installed code was never fetched from.
-                    log_lines.append(f"git fetch failed (exit {code}) — aborting")
-                    if index_originated:
-                        refusal = _strict_ssh_route_failure(git_url, out, dest.name)
-                        if refusal is not None:
-                            return refusal
-                    return {
-                        "ok": False,
-                        "error": _with_redirect_hint(
-                            _with_network_hint(
-                                f"git update failed (exit {code}); not installing stale code",
-                                out,
-                            ),
-                            out,
-                        ),
-                    }
-                # Import the fetched objects into the checkout with NO URL, so the
-                # checkout's own ``url.<x>.insteadOf`` cannot rewrite a path into a
-                # network address: borrow the temp repo's object store through
-                # ``GIT_ALTERNATE_OBJECT_DIRECTORIES`` (a plain path, never resolved
-                # as a remote), point the tracking ref at the sha the isolated
-                # transfer got with ``update-ref``, ``merge --ff-only`` under the
-                # normal env (the LFS smudge resolves there), then ``repack`` so the
-                # borrowed objects become local before the temp repo is removed.
-                sha_code, sha_out = await _run_registry_git(
-                    git_bin,
-                    ["rev-parse", "--verify", f"refs/heads/{branch}"],
-                    cwd=Path(tmp_transfer),
-                    env=local_env,
-                    sandbox_mode=sandbox_mode,
-                    timeout=15,
-                )
-                fetched_sha = sha_out.strip()
-                if sha_code != 0 or not fetched_sha:
-                    log_lines.append("could not read the transferred tip — aborting")
-                    return {"ok": False, "error": "git update failed; not installing stale code"}
-                alt_objects = os.path.join(tmp_transfer, ".git", "objects")
-                borrow_env = {**local_env, "GIT_ALTERNATE_OBJECT_DIRECTORIES": alt_objects}
-                tracking_ref = f"refs/remotes/origin/{branch}"
-                code, _out = await _run_registry_git(
-                    git_bin,
-                    ["update-ref", tracking_ref, fetched_sha],
-                    cwd=dest,
-                    env=borrow_env,
-                    sandbox_mode=sandbox_mode,
-                    timeout=15,
-                )
-                if code != 0:
-                    log_lines.append(f"update-ref failed (exit {code}) — aborting")
-                    return {"ok": False, "error": "git update failed; not installing stale code"}
-                code, _out = await _run_registry_git(
-                    git_bin,
-                    [*_lfs_endpoint_pin_argv(git_url), "merge", "--ff-only", tracking_ref],
-                    cwd=dest,
-                    env=borrow_env,
-                    sandbox_mode=sandbox_mode,
-                    timeout=30,
-                )
-                if code != 0:
-                    log_lines.append(f"git merge --ff-only failed (exit {code}) — aborting")
-                    return {
-                        "ok": False,
-                        "error": "git update failed (not a fast-forward); not installing stale code",
-                    }
-                # Copy the borrowed objects into the checkout's own store so dropping
-                # the temp repo below leaves nothing dangling. ``repack`` without
-                # ``--local`` includes objects reached through the alternate.
-                await _run_registry_git(
-                    git_bin,
-                    ["repack", "-a", "-d", "-q"],
-                    cwd=dest,
-                    env=borrow_env,
-                    sandbox_mode=sandbox_mode,
-                    timeout=_CLONE_TIMEOUT,
-                )
-            finally:
-                await _rmtree_force_settled(Path(tmp_transfer))
-            return None
+            moved_aside_is_restorable = True
 
     # Fresh checkout.
     #

@@ -7,8 +7,9 @@ so a user ``http.<url>.followRedirects``, ``url.<x>.insteadOf``, ``includeIf`` o
 ``credential.helper`` cannot redirect or re-authenticate the transfer. The LOCAL
 step (checkout, ``merge --ff-only``, the LFS/filter smudge) runs under the normal
 env, so an owner's LFS and filter drivers still materialise real content. A reused
-checkout is updated through a fresh temp repo + a local fetch, so its own
-``.git/config`` never reaches the network and its ``core.*`` is left untouched. An
+checkout is never fetched into: the update moves it aside and clones the exact
+checked URL into a fresh directory, so its own ``.git/config`` never reaches the
+network and no object from any scratch repository enters the app checkout. An
 OWNER-designated transfer re-injects a vetted subset of the user's config
 (credential helpers + TLS CA), never followRedirects/insteadOf; an index-originated
 transfer gets no subset.
@@ -23,9 +24,10 @@ from __future__ import annotations
 import http.server
 import os
 import shutil
+import socketserver
 import subprocess
-import tempfile
 import threading
+from urllib.parse import quote
 
 import pytest
 from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
@@ -47,6 +49,17 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 _GIT = shutil.which("git") or ""
 
 
+class _LoopbackServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # ``HTTPServer.server_bind`` looks the host name up, which can stall on macOS
+        # while the socket is bound but not listening; these tests reach the server
+        # by address only.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
+
 class _Recorder(http.server.BaseHTTPRequestHandler):
     status = 404
     location = ""
@@ -56,7 +69,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
         self.paths.append(self.path)
         self.send_response(self.status)
         if self.location:
-            self.send_header("Location", self.location + self.path)
+            self.send_header("Location", self.location + quote(self.path, safe="/?=&:@%"))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -73,7 +86,7 @@ def redirecting(monkeypatch):
 
     def serve(status, location=""):
         handler = type("_H", (_Recorder,), {"status": status, "location": location, "paths": []})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = _LoopbackServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
         return f"http://127.0.0.1:{server.server_address[1]}", handler.paths
@@ -247,27 +260,33 @@ async def test_the_reused_checkout_pull_reads_no_config_it_did_not_write(
 
 
 @pytest.mark.asyncio
-async def test_a_reused_update_imports_objects_with_no_url(redirecting, monkeypatch, tmp_path):
-    """The reused-checkout update brings the fetched objects into the checkout with
-    NO URL, so a ``url.<x>.insteadOf`` in the checkout's own config that targets the
-    throwaway transfer path cannot turn the import into a network fetch: the planted
-    target gets zero requests, and the update still lands."""
+async def test_a_reused_update_reclones_the_checked_url_only(redirecting, monkeypatch, tmp_path):
+    """The reused-checkout update clones the exact checked URL into a fresh
+    directory. A ``url.<x>.insteadOf`` planted in the old checkout's own config,
+    aimed at the checked URL, is never read, so the planted target gets zero
+    requests; the update lands, the old tree is kept aside for the caller, and the
+    new checkout borrows no objects from any other repository."""
     _first, _fp, second_url, second_paths = redirecting
     monkeypatch.setattr(checkout, "is_clone_host_trusted", lambda u: True, raising=False)
     up, env = _seed_upstream(tmp_path)
     url = f"file://{up}"
     dest = tmp_path / "demo"
     assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
-    # Plant the attack in the CHECKOUT's local config: rewrite the transfer temp-dir
-    # prefix to the recording loopback server.
-    tmp_prefix = os.path.join(tempfile.gettempdir(), "kirocrew-xfer-")
-    _git("-C", str(dest), "config", f"url.{second_url}/.insteadOf", tmp_prefix, env=_bare_env())
+    _git("-C", str(dest), "config", f"url.{second_url}/.insteadOf", url, env=_bare_env())
     (up / "app.json").write_text('{"name":"demo","version":"2"}', encoding="utf-8")
     _git("-C", str(up), "add", ".", env=env)
     _git("-C", str(up), "commit", "-qm", "c2", env=env)
-    assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
+    aside: list = []
+    assert (
+        await registry._git_clone_or_pull(
+            url, "main", dest, [], index_originated=False, pending_cleanup=aside
+        )
+        is None
+    )
     assert second_paths == [], "the insteadOf target received a request"
     assert '"version":"2"' in (dest / "app.json").read_text(encoding="utf-8")
+    assert not (dest / ".git" / "objects" / "info" / "alternates").exists()
+    assert len(aside) == 1 and aside[0].is_dir()
 
 
 @pytest.mark.asyncio
@@ -342,7 +361,7 @@ async def test_a_filter_driven_file_is_smudged_on_fresh_clone_and_update(monkeyp
     dest = tmp_path / "demo"
     assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
     assert (dest / "f.dat").read_text(encoding="utf-8").strip() == "REALCONTENT"
-    # update: new filtered content upstream, reused-checkout update smudges too.
+    # update: new filtered content upstream, re-cloned update smudges too.
     (up / "f.dat").write_text("pointer-two\n", encoding="utf-8")
     _git("-C", str(up), "commit", "-qam", "c3", env=env)
     assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
@@ -351,8 +370,7 @@ async def test_a_filter_driven_file_is_smudged_on_fresh_clone_and_update(monkeyp
 
 @pytest.mark.asyncio
 async def test_a_sha256_checkout_updates(monkeypatch, tmp_path):
-    """A SHA-256 object-format checkout updates: the temp transfer repo is created
-    with the checkout's own object format."""
+    """A SHA-256 object-format checkout updates through the fresh re-clone."""
     up = tmp_path / "up"
     up.mkdir()
     env = {
@@ -375,25 +393,6 @@ async def test_a_sha256_checkout_updates(monkeypatch, tmp_path):
     _git("-C", str(up), "commit", "-qam", "c2", env=env)
     assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
     assert (dest / "app.json").read_text(encoding="utf-8") == "2"
-
-
-@pytest.mark.asyncio
-async def test_a_windows_style_reused_checkout_keeps_core_filemode(monkeypatch, tmp_path):
-    """The reused-checkout update leaves the checkout's ``core.*`` untouched, so a
-    Windows-style ``core.filemode=false`` survives (the old config-reset would have
-    overwritten it)."""
-    up, env = _seed_upstream(tmp_path)
-    monkeypatch.setattr(checkout, "is_clone_host_trusted", lambda url: True, raising=False)
-    url = f"file://{up}"
-    dest = tmp_path / "demo"
-    assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
-    _git("-C", str(dest), "config", "core.filemode", "false", env=_bare_env())
-    _git("-C", str(dest), "config", "core.symlinks", "false", env=_bare_env())
-    (up / "app.json").write_text('{"name":"demo","version":"2"}', encoding="utf-8")
-    _git("-C", str(up), "commit", "-qam", "c2", env=env)
-    assert await registry._git_clone_or_pull(url, "main", dest, [], index_originated=False) is None
-    assert _run(dest, "config", "--local", "core.filemode") == "false"
-    assert _run(dest, "config", "--local", "core.symlinks") == "false"
 
 
 def _run(repo, *args):
@@ -428,7 +427,7 @@ def auth_demand(monkeypatch):
         def log_message(self, *a):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    server = _LoopbackServer(("127.0.0.1", 0), _H)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/owner/demo.git"
     yield url
@@ -494,7 +493,7 @@ def auth_recorder(monkeypatch):
         def log_message(self, *a):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    server = _LoopbackServer(("127.0.0.1", 0), _H)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/owner/demo.git"
     yield url, _H.auths

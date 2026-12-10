@@ -531,10 +531,11 @@ async def test_cloned_manifest_admission_is_revalidated_before_build(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path):
+async def test_reused_checkout_update_reclones_without_repointing_origin(monkeypatch, tmp_path):
     """The reuse path only runs after the origin-mismatch gate has verified the
     checkout's origin is byte-identical to the catalog URL (a mismatch is moved
-    aside and re-cloned). It must therefore pull directly — never rewrite the
+    aside and re-cloned). The update then clones the checked URL into a fresh
+    directory — it never pulls or fetches into the old tree and never rewrites the
     origin remote — so the fetched code and the persisted provenance URL name
     the same repository by construction, not by mutation."""
     dest = tmp_path / "demoapp"
@@ -562,12 +563,6 @@ async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path)
 
     async def _fake_spawn(*argv, **kwargs):
         spawned.append(list(argv))
-        # The reuse path reads the checkout's object format and the transferred tip
-        # with ``rev-parse``; give each the shape it expects so the import proceeds.
-        if "--show-object-format" in argv:
-            return _Proc(b"sha1")
-        if "rev-parse" in argv:
-            return _Proc(b"a" * 40)
         return _Proc()
 
     monkeypatch.setattr(registry, "create_subprocess_limited", _fake_spawn)
@@ -586,18 +581,16 @@ async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path)
             i += 2
         return argv[i] if i < len(argv) else ""
 
-    # ``git`` is argv[0]; the hooks/fsmonitor neutralizer ``-c`` pairs follow it,
-    # then the ``pull --ff-only`` the reuse path has always run.
     def _is_git(cmd):
         return bool(cmd) and os.path.basename(cmd[0]) == "git"
 
     git_subs = [_subcommand(cmd) for cmd in spawned if _is_git(cmd)]
-    # The reuse path updates through a temp-repo transfer + a LOCAL fetch + a LOCAL
-    # ff-merge; it never runs a single `pull`, and it never repoints origin (no
-    # `remote` subcommand runs at all), so the fetched code and the persisted
-    # provenance URL name the same repository by construction.
-    assert "pull" not in git_subs, spawned
-    assert "merge" in git_subs, spawned
+    # The reuse path moves the checkout aside and clones the checked URL afresh: no
+    # `pull`, no local `fetch`/`merge`/`update-ref` import, and no `remote`
+    # subcommand, so origin is never repointed.
+    for banned in ("pull", "fetch", "merge", "update-ref", "repack"):
+        assert banned not in git_subs, spawned
+    assert "clone" in git_subs, spawned
     assert not any(_subcommand(cmd) == "remote" for cmd in spawned), spawned
     for cmd in spawned:
         if _is_git(cmd):
@@ -661,10 +654,10 @@ async def test_a_bom_manifest_passes_the_post_build_and_post_script_passes(monke
 
 
 @pytest.mark.asyncio
-async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, tmp_path):
-    """A failed fast-forward pull must abort the operation: installing the
-    checkout's stale contents while recording the catalog URL as provenance
-    would persist a source the code was never fetched from."""
+async def test_failed_reclone_aborts_and_restores_the_old_checkout(monkeypatch, tmp_path):
+    """A failed re-clone must abort the operation: installing the old checkout's
+    contents while recording the catalog URL as provenance would persist a source
+    the code was never fetched from. The old checkout is put back for the owner."""
     dest = tmp_path / "demoapp"
     (dest / ".git").mkdir(parents=True)
     monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
@@ -686,7 +679,7 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
             return b"", b""
 
     async def _fake_spawn(*argv, **kwargs):
-        # Every git step of the temp-repo update fails; the update must abort.
+        # Every git step of the re-clone fails; the update must abort.
         return _Proc(1)
 
     monkeypatch.setattr(registry, "create_subprocess_limited", _fake_spawn)
@@ -696,7 +689,8 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
     err = await registry._git_clone_or_pull("https://example.com/demo.git", "main", dest, [])
 
     assert err is not None and err["ok"] is False
-    assert "stale" in err["error"]
+    assert "clone failed" in err["error"]
+    assert (dest / ".git").is_dir()  # the moved-aside checkout was restored
 
 
 @pytest.mark.asyncio
