@@ -77,7 +77,7 @@ def _is_kas_and_alive(runtime: Any) -> bool:
 
 
 def _spawned_under_live(holder: Any, live: str) -> bool:
-    from kiro_crew.kiro_prerequisite_spawn_identity import spawned_under
+    from kiro_crew.kiro_prerequisite import spawned_under
 
     try:
         return spawned_under(holder, live) is True
@@ -109,7 +109,7 @@ def _activity(provider: Any) -> float:
 def _personal_chat_candidates(sessions: Any, live: str) -> list[Borrowed]:
     """Live runtimes of the owner's own personal chats, best first."""
     from kiro_crew.constants import is_owner_minted_session_key
-    from kiro_crew.members_parts.member_sessions import is_member_session_key
+    from kiro_crew.members import is_member_session_key
 
     try:
         keys = sorted(sessions.session_keys())

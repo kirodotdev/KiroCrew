@@ -300,6 +300,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "open_task_session": ("function", True, "b6982a2383ce", "runtimes"),
     "parent_work_scratch_dir": ("function", False, "b0a47dac7d8f", "claims"),
     "pause_turn_admission_for_update": ("function", True, "a6632a57e602", "claims"),
+    "peek_background_runtime": ("function", False, "4a493fe5dab9", "runtimes"),
     "pending_identity_sweep_fingerprint": ("property", False, "bb418bb7ece8", "state_views"),
     "project_aws_profile": ("function", False, "cb2074e9df23", "claims"),
     "provider_switch_replay_delivered": ("function", False, "721800ecea8c", "turn_context"),

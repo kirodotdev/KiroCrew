@@ -22,6 +22,7 @@ from kiro_crew.acp.session_handle_runtime_contract import (
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.dashboard import kiro_memory_engine as engine
+from kiro_crew.testing.wait import await_until
 
 LIVE = "acct-live"
 
@@ -123,14 +124,13 @@ class FakeSessions:
 @pytest.fixture
 def keys(monkeypatch):
     """Owner-minted and member keys as the gateway judges them, without real key formats."""
-    from kiro_crew import constants
-    from kiro_crew.members_parts import member_sessions
+    from kiro_crew import constants, members
 
     monkeypatch.setattr(
         constants, "is_owner_minted_session_key", lambda key: key.startswith("dashboard:")
     )
     monkeypatch.setattr(
-        member_sessions, "is_member_session_key", lambda key: key.startswith("dashboard:member-")
+        members, "is_member_session_key", lambda key: key.startswith("dashboard:member-")
     )
 
 
@@ -377,10 +377,10 @@ async def test_a_cancelled_read_still_releases_its_claim(monkeypatch) -> None:
     task = asyncio.ensure_future(
         engine.send(engine.Borrowed(runtime, engine.SOURCE_CHAT), "_kiro/memory/list", {})
     )
-    await asyncio.wait_for(entered.wait(), timeout=10)
+    await await_until(entered, what="the read to be sent")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=10)
+        await await_until(task, what="the cancelled read to end")
     assert released == ["h1"]
     assert runtime._pending_requests == {}
 
