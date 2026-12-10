@@ -8264,7 +8264,12 @@ URL to the browser's own download. Every request passes the owner-only gate,
 the `O_NOFOLLOW` open, at any size: a `.env` or credential path is refused
 whatever the file weighs and whatever the query says. The route does not scan
 content: it is owner-only, so the reader is the person whose machine holds the
-file.
+file. Dashboard path validation (`file_api/path_probe._validate_dashboard_path`,
+shared by every dashboard file route) refuses a canonical path at or under
+`/proc`: `/proc/self/environ` and `/proc/self/cmdline` are the gateway's own
+environment and argv, and `realpath` leaves a pseudo-file in place, so the
+sensitive-path floor alone would serve them (#50565). Pinned by
+`test_the_gateway_process_pseudo_files_are_refused` in `test_file_download.py`.
 
 - **Up to `_DOWNLOAD_SCAN_MAX_BYTES` (50 MB, the upload cap):** the file is read
   whole from the open descriptor and sent. A file that grows past the threshold
