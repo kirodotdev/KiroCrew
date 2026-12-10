@@ -454,20 +454,6 @@ class WatchdogConfig:
             "deltas in the liveness oracle.",
         ),
     )
-    client_stale_turn_timeouts: dict[str, float] = field(
-        default_factory=dict,
-        metadata=_meta(
-            "Direct-client stale-turn timeouts (s)",
-            "Per-backend override for the direct ACP client's stale-turn silence "
-            "cutoff (acp/client_timeouts.py), keyed by backend name (for example "
-            "antigravity, kiro, claude). Unset backends keep their built-in "
-            "default: 600 s for Antigravity (which emits no ACP frame until a "
-            "model step finishes) and 90 s for every other backend. Values must "
-            "be positive finite numbers and are capped at 90% of the resolved "
-            "prompt timeout so a genuinely hung turn is still reaped. Read at "
-            "prompt start with no restart needed.",
-        ),
-    )
 
 
 @dataclass

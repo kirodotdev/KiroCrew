@@ -59,9 +59,10 @@ from kiro_crew.acp.client_timeouts import (
     _MAX_CONSECUTIVE_EMPTY,
     _MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT,
     _READ_TIMEOUT,
+    _STALE_TURN_TIMEOUT,
     _TOOL_STALL_TIMEOUT,
     _effective_prompt_timeout_async,
-    _resolve_stale_turn_timeout_async,
+    _model_silent_probe_secs_async,
 )
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
@@ -69,7 +70,12 @@ from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
 from kiro_crew.acp.failure_text_hold import hold_failure_text
-from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
+from kiro_crew.acp.liveness import (
+    EVIDENCE_PLATFORM_LIMITED,
+    EVIDENCE_SAMPLING,
+    VERDICT_WORKING,
+    consult_offloaded,
+)
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
@@ -411,7 +417,8 @@ async def _prompt_loop(
         # clear the active turn's tracked consult and so allow a second walk
         # while the first is still pending.
         self._retire_liveness_state()
-        stale_turn_timeout = await _resolve_stale_turn_timeout_async(self.backend)
+        stale_turn_timeout = _STALE_TURN_TIMEOUT
+        model_silent_probe_secs: float | None = None
         # A goose run id and the steers awaiting their echo belong to one
         # turn: the new prompt's run id is announced by a frame this loop
         # has not read yet, and a steer the last turn never echoed was
@@ -551,6 +558,21 @@ async def _prompt_loop(
                     _idle_secs = time.monotonic() - last_seen
                     verdict, evidence = await self._consult_liveness_model_wait()
                     if _idle_secs > stale_turn_timeout:
+                        active_window = stale_turn_timeout
+                        if evidence.startswith(EVIDENCE_PLATFORM_LIMITED):
+                            if model_silent_probe_secs is None:
+                                model_silent_probe_secs = await _model_silent_probe_secs_async()
+                            active_window = model_silent_probe_secs
+                            if _idle_secs <= active_window:
+                                logger.debug(
+                                    "Stale-turn deferral for req %d — idle %.0fs but "
+                                    "the platform-limited model wait gets %.0fs (%s)",
+                                    req_id,
+                                    _idle_secs,
+                                    active_window,
+                                    evidence,
+                                )
+                                continue
                         # Past the cutoff: a backend still doing work (CPU/IO
                         # movement in its subtree — a long model generation or
                         # a spawned build) reads WORKING and we keep waiting.
@@ -640,7 +662,7 @@ async def _prompt_loop(
                                 req_id,
                                 self._session_key,
                                 _idle_secs,
-                                stale_turn_timeout,
+                                active_window,
                                 verdict,
                                 evidence,
                             )

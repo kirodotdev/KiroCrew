@@ -4230,8 +4230,6 @@ class TelegramConfig:
 
 # Additional top-level DTOs (not fully expanded here — see the owner modules in the Overview):
 # CronHistoryConfig, TunnelConfig, InstancesConfig, HeartbeatConfig,
-# WatchdogConfig (config/service_sections.py; includes client_stale_turn_timeouts,
-# per-backend AcpClient stale-turn overrides — see modules/acp-client.md),
 # WorkspaceConfig, MemoryStoreConfig, ExternalRegistryConfig,
 # KiroCrewAgentConfig, SlackConfig.
 

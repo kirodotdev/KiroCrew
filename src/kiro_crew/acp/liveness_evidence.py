@@ -86,6 +86,8 @@ EVIDENCE_SAMPLING = "sampling"
 # missing evidence would have answered. A tag, not a verdict: the declared
 # degradation must be visible in the evidence, the metric bucket and the spec —
 # a silent plain UNKNOWN would hide which platform limit produced it.
+# A model wait on this tag gets the caller's ``model_silent_probe_secs``
+# window, just as ``established_flat`` does on platforms with socket evidence.
 EVIDENCE_PLATFORM_LIMITED = "platform_limited"
 
 # Evidence prefix for an opaque MCP tool whose subtree is genuinely flat (a
