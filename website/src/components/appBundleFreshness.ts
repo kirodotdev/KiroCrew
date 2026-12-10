@@ -13,12 +13,13 @@
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const imported = new Set<string>()
-const replaced = new Set<string>()
+/** How many times the gateway replaced each imported app's files. */
+const replaced = new Map<string, number>()
 let listening = false
 
 function onAppReload(e: Event): void {
   const app = (e as CustomEvent<{ app?: unknown } | undefined>).detail?.app
-  if (typeof app === 'string' && imported.has(app)) replaced.add(app)
+  if (typeof app === 'string' && imported.has(app)) replaced.set(app, (replaced.get(app) ?? 0) + 1)
 }
 
 /** Record that this document is importing `app`'s UI bundle. */
@@ -32,6 +33,12 @@ export function noteAppBundleImport(app: string): void {
 /** Whether the gateway replaced `app`'s files after this document imported its bundle. */
 export function appBundleReplacedSinceImport(app: string): boolean {
   return replaced.has(app)
+}
+
+/** How many times the gateway replaced `app`'s files since this document imported its
+ *  bundle, so a host can tell a replacement it already showed from a later one. */
+export function appBundleReplacementCount(app: string): number {
+  return replaced.get(app) ?? 0
 }
 
 export function __resetAppBundleFreshnessForTests(): void {
