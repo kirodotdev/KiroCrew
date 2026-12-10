@@ -1,0 +1,449 @@
+/**
+ * Data hooks for KAS-native workflows: the engine probe that gates every KAS
+ * surface, the router's live state, a project's recipes and run history, and
+ * the run/approval mutations.
+ *
+ * The live state (`KAS_STATE_KEY`) and each step's transcript are re-read when
+ * the gateway says they moved: the socket's `kas_workflow_revision` and
+ * `kas_step_transcript_changed` frames and every socket open invalidate them
+ * (`hooks/websocket/kasWorkflows.ts`), and so does every mutation here. No hook
+ * re-reads either on a timer.
+ */
+import { useSyncExternalStore } from 'react'
+import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+
+import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
+import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
+import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
+
+/**
+ * The prefix of every Kiro Workflows query but the engine probe. No app owns
+ * it: a host query under a builtin app's prefix (`['workflows', ...]`) would
+ * take that app's cache retention whenever the app's page renders
+ * (`test/appPrefixOwnership.test.ts`). Invalidating it re-reads every KAS read.
+ */
+export const KAS_QUERY_PREFIX = ['kas-workflows'] as const
+/** `GET /api/workflows/engine`: which engine owns workflows on this gateway. */
+export const KAS_ENGINE_KEY = ['workflow-engine'] as const
+export const KAS_STATE_KEY = [...KAS_QUERY_PREFIX, 'state'] as const
+/** The prefix of every project's recipe list and the recipe steps kept under it;
+ *  invalidating it re-reads them all. */
+export const KAS_RECIPES_PREFIX = [...KAS_QUERY_PREFIX, 'recipes'] as const
+export const kasRecipesKey = (cwd: string) => [...KAS_RECIPES_PREFIX, cwd] as const
+export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as const
+
+/**
+ * True when the KAS surfaces should render: the gateway says KAS owns workflows.
+ *
+ * One gateway-wide opt-in now (`agent.kas_workflows`), folded into the engine
+ * answer server-side, so `engine === 'kas'` already means "the backend is Kiro
+ * Agent AND the operator opted in". There is no per-device preview flag to read
+ * and no localStorage: every tab reads the same gateway answer (one cached
+ * request, `staleTime` 60s). A failed probe reads as "not KAS": the Crew
+ * surfaces stay exactly as they are.
+ */
+export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean } {
+  const engine = useQuery({
+    queryKey: KAS_ENGINE_KEY,
+    queryFn: () => api.workflowEngine(),
+    staleTime: 60_000,
+    retry: false,
+  })
+  return {
+    enabled: engine.data?.engine === 'kas',
+    loading: engine.isLoading,
+  }
+}
+
+/**
+ * The router's live runs and approvals, re-read on each revision frame.
+ *
+ * Every read of `KAS_STATE_KEY` keeps React Query's default structural
+ * sharing, which hands back the previous objects when a re-read brings equal
+ * data, so a socket reconnect that changed nothing re-renders nothing. The
+ * revision is never compared: each gateway process starts it at 0, so after a
+ * restart an equal number can carry other runs and approvals.
+ */
+export function useKasState(enabled: boolean) {
+  return useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled,
+  })
+}
+
+/** The recipes KAS can launch in `cwd`. */
+export function useKasRecipes(cwd: string, enabled: boolean) {
+  return useQuery({
+    queryKey: kasRecipesKey(cwd),
+    queryFn: () => api.kasRecipes(cwd),
+    enabled: enabled && !!cwd,
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * The project's run history from disk. Re-read whenever the live state learns
+ * of a run it did not know (`knownIds` changes), so a run launched from here
+ * joins the project list without a disk scan on every state read.
+ */
+export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: string) {
+  return useQuery({
+    queryKey: [...kasRunsKey(cwd), knownIds],
+    queryFn: () => api.kasRuns(cwd),
+    enabled: enabled && !!cwd,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Run controls, approval answers and reconnect, each re-reading the live state. */
+export function useKasRunActions() {
+  const queryClient = useQueryClient()
+  const refresh = () => queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
+  const control = useMutation({
+    mutationFn: ({ workflowId, action }: { workflowId: string; action: KasRunAction }) =>
+      api.kasRunControl(workflowId, action),
+    onSettled: refresh,
+  })
+  const answer = useMutation({
+    mutationFn: ({ key, optionId }: { key: string; optionId: string }) => api.kasAnswerApproval(key, optionId),
+    onSettled: refresh,
+  })
+  const reconnect = useMutation({
+    mutationFn: (slot: string) => api.kasReconnectSlot(slot),
+    onSettled: refresh,
+  })
+  return { control, answer, reconnect }
+}
+
+/**
+ * Retry / Run again, the per-step writes (grant a loop more passes, mark a step
+ * done or failed) and a step question's answer. The step route also takes
+ * `cancel`, which no view sends: a run has one Stop, through `useKasRunActions`.
+ */
+export function useKasParityActions() {
+  const queryClient = useQueryClient()
+  const refresh = () => queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
+  const retry = useMutation({
+    mutationFn: ({ workflowId, nodeId, path }: { workflowId: string; nodeId?: string; path?: string | null }) =>
+      api.kasRetryRun(workflowId, nodeId ? { nodeId, path } : undefined),
+    onSettled: refresh,
+  })
+  const restart = useMutation({
+    mutationFn: ({ workflowId }: { workflowId: string }) => api.kasRestartRun(workflowId),
+    onSettled: refresh,
+  })
+  const step = useMutation({
+    mutationFn: ({
+      workflowId,
+      nodeId,
+      verb,
+      path,
+      iterations,
+      status,
+      reason,
+    }: {
+      workflowId: string
+      nodeId: string
+      verb: 'grant' | 'complete' | 'cancel'
+      path?: string | null
+      iterations?: number
+      status?: 'completed' | 'failed'
+      reason?: string
+    }) =>
+      api.kasStepAction(workflowId, nodeId, verb, {
+        path,
+        ...(iterations != null ? { iterations } : {}),
+        ...(status ? { status } : {}),
+        ...(reason ? { reason } : {}),
+      }),
+    onSettled: refresh,
+  })
+  const question = useMutation({
+    mutationFn: ({ key, answers, dismiss }: { key: string; answers?: KasQuestionAnswers; dismiss?: boolean }) =>
+      api.kasAnswerQuestion(key, dismiss ? { dismiss: true } : { answers: answers ?? {} }),
+    onSettled: refresh,
+  })
+  return { retry, restart, step, question }
+}
+
+// ── Workflow dock layout: a device-local display preference ──
+
+/** How several live workflows in one chat collapse: stacked cards, or one combined card. */
+export type KasDockMode = 'stack' | 'combined'
+export const KAS_DOCK_MODE_KEY = 'mc-kas-workflow-dock'
+const KAS_DOCK_MODE_EVENT = 'mc-kas-workflow-dock-changed'
+
+export function readKasDockMode(): KasDockMode {
+  return safeGetItem(KAS_DOCK_MODE_KEY) === 'combined' ? 'combined' : 'stack'
+}
+
+export function writeKasDockMode(mode: KasDockMode): void {
+  safeSetItem(KAS_DOCK_MODE_KEY, mode)
+  window.dispatchEvent(new Event(KAS_DOCK_MODE_EVENT))
+}
+
+const subscribeDockMode = (cb: () => void) => {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === KAS_DOCK_MODE_KEY) cb()
+  }
+  window.addEventListener(KAS_DOCK_MODE_EVENT, cb)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener(KAS_DOCK_MODE_EVENT, cb)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+/** The dock layout, live across the Settings switch and other tabs. */
+export function useKasDockMode(): [KasDockMode, (mode: KasDockMode) => void] {
+  const mode = useSyncExternalStore(subscribeDockMode, readKasDockMode, () => 'stack' as KasDockMode)
+  return [mode, writeKasDockMode]
+}
+
+/** The one gateway setting that opts into Kiro Agent's native workflows. */
+export const KAS_WORKFLOWS_CONFIG_KEY = 'agent.kas_workflows'
+
+/**
+ * The single opt-in's state and a setter, read from the engine probe.
+ *
+ * `on` is the stored `agent.kas_workflows` value (reflected even off a Kiro
+ * Agent backend, so the toggle shows what is saved); `kasBackend` is whether the
+ * backend could serve KAS workflows at all, so the UI can say the switch has no
+ * effect until the backend is Kiro Agent. Written through the ordinary config
+ * PATCH, which re-reads the probe after.
+ */
+export function useKasWorkflowsSetting() {
+  const queryClient = useQueryClient()
+  const engine = useQuery({
+    queryKey: KAS_ENGINE_KEY,
+    queryFn: () => api.workflowEngine(),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const save = useMutation({
+    mutationFn: (on: boolean) => api.patchConfig(KAS_WORKFLOWS_CONFIG_KEY, on),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: KAS_ENGINE_KEY }),
+  })
+  return {
+    on: save.isPending ? !!save.variables : !!engine.data?.kas_workflows,
+    kasBackend: !!engine.data?.kas_backend,
+    loaded: engine.isSuccess,
+    save,
+  }
+}
+
+export const kasStepTranscriptKey = (workflowId: string, nodeId: string, path?: string | null) =>
+  [...KAS_QUERY_PREFIX, 'transcript', workflowId, nodeId, path ?? ''] as const
+
+/**
+ * The key prefix of step transcripts: every step's with no argument, one run's
+ * with `workflowId`, every loop iteration of one step with both.
+ */
+export function kasStepTranscriptPrefix(workflowId?: string, nodeId?: string): readonly string[] {
+  const prefix: string[] = [...KAS_QUERY_PREFIX, 'transcript']
+  if (workflowId === undefined) return prefix
+  prefix.push(workflowId)
+  if (nodeId !== undefined) prefix.push(nodeId)
+  return prefix
+}
+
+/**
+ * One step's own chat, re-read each time the gateway reports the step's
+ * transcript changed (`kas_step_transcript_changed`) and never on a timer. A
+ * 404 (`step_unknown`) is an answer, not a failure, so it is not retried.
+ * `path` names one loop iteration when the step is inside one; different
+ * iterations are cached (and fetched) apart.
+ */
+export function useKasStepTranscript(workflowId: string, nodeId: string | null, path?: string | null) {
+  return useQuery({
+    queryKey: kasStepTranscriptKey(workflowId, nodeId ?? '', path),
+    queryFn: () => api.kasStepTranscript(workflowId, nodeId as string, path),
+    enabled: !!nodeId,
+    retry: false,
+  })
+}
+
+/**
+ * Send the person's reply to a step parked for their next message. On success
+ * the step's transcript is refetched, so the reply shows before the step's
+ * first frame arrives.
+ */
+export function useKasReplyToStep(workflowId: string, nodeId: string | null, path?: string | null) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (text: string) => api.kasReplyToStep(workflowId, nodeId as string, text, path),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: kasStepTranscriptKey(workflowId, nodeId ?? '', path) }),
+  })
+}
+
+/**
+ * Change the model or the effort level of a running or parked step's next turn.
+ * Settled either way, the step's transcript is read again, so the composer's
+ * chip names what the step runs on now.
+ */
+export function useKasSetStepModel(workflowId: string, nodeId: string | null, path?: string | null) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (change: { model?: string; effort?: string }) =>
+      api.kasSetStepModel(workflowId, nodeId as string, { ...change, path }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: kasStepTranscriptKey(workflowId, nodeId ?? '', path) }),
+  })
+}
+
+/** One chat's run listing, which {@link useKasChatRuns} and
+ *  {@link useKasChatRunTrees} share, so a chat is read once for both.
+ *
+ *  The tree reads keep the 60 s `staleTime` and the query client's refetch on
+ *  window focus: a chat whose read brought no tree (an older run of a busy
+ *  chat, a chat Kiro Agent cannot list, a read that failed) is read again on a
+ *  focus a minute or more after its last read, while a surface that reads the
+ *  trees is open. That refetch is the only retry such a read gets
+ *  (`retry: false`), and it costs at most one chat read a minute for each chat
+ *  the caller names, a set the caller bounds and that drops a chat once its
+ *  runs have their trees. */
+function chatRunsQuery(slotKey: string, enabled: boolean) {
+  return {
+    queryKey: [...KAS_QUERY_PREFIX, 'chat', slotKey] as const,
+    queryFn: () => api.kasChatRuns(slotKey),
+    enabled: enabled && !!slotKey,
+    staleTime: 60_000,
+    retry: false,
+  }
+}
+
+/**
+ * One chat's runs as Kiro Agent lists them for the chat's sessions, earlier
+ * ones included: the live state holds only the runs this gateway has seen since
+ * it started, so a chat reads its own once (read-only on the server) and merges
+ * them under the live rows.
+ */
+export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
+  return useQuery(chatRunsQuery(slotKey ?? '', enabled))
+}
+
+/**
+ * Read the run listing of each chat in `slotKeys`, as {@link useKasChatRuns}
+ * reads one chat's and from the same cache, for a surface that draws the step
+ * trees of runs it lists by project. A project's run list reads no tree, so a
+ * run the gateway has not watched since it started has none there; the chat
+ * read has the gateway read the tree of each of the chat's newest runs it does
+ * not hold (`chat_runs`), and the revision frame that follows brings the trees
+ * into the shared live state.
+ */
+export function useKasChatRunTrees(slotKeys: readonly string[], enabled: boolean): void {
+  useQueries({ queries: slotKeys.map(slotKey => chatRunsQuery(slotKey, enabled)) })
+}
+
+/** The live state's rows, plus any listed rows it does not hold (the live row wins). */
+export function mergeRuns(live: readonly KasRunRow[], listed: readonly KasRunRow[] | undefined): KasRunRow[] {
+  if (!listed || listed.length === 0) return [...live]
+  const known = new Set(live.map(r => r.workflowId))
+  return [...live, ...listed.filter(r => !known.has(r.workflowId))]
+}
+
+/** What a session-sidebar row shows for its chat's live KAS runs. */
+export interface KasSidebarActivity {
+  /** How many of the chat's runs are live. */
+  count: number
+  name: string
+  phase: string
+  attention: boolean
+  /** How many of those live runs need the person; the row's "needs you" line names it. */
+  attentionCount: number
+}
+
+/** The chat's unfinished runs, summarized for one sidebar row; undefined when none. */
+export function summarizeSidebarActivity(runs: readonly KasRunRow[], slotKey: string): KasSidebarActivity | undefined {
+  const live = runs.filter(r => r.slotKey === slotKey && !isTerminalRun(r))
+  if (live.length === 0) return undefined
+  const first = live.find(needsAttention) ?? live[0]
+  const line = liveStatusLine(first)
+  const attentionCount = live.filter(needsAttention).length
+  return {
+    count: live.length,
+    name: runTitle(first),
+    phase: line?.text ?? '',
+    attention: attentionCount > 0,
+    attentionCount,
+  }
+}
+
+/**
+ * One session row's KAS run activity, from the shared live state. `select`
+ * narrows the snapshot to this row's primitives, so a re-read that changes some
+ * other chat's run re-renders no row but that chat's (the sidebar's per-row
+ * render budget). Inert, with no request, until the preview is on and the
+ * gateway answers `kas`.
+ */
+export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | undefined {
+  const { enabled } = useKasWorkflowsEnabled()
+  const { data } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled: enabled && !!slotKey,
+    select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
+  })
+  return enabled ? data : undefined
+}
+
+/**
+ * The held approvals (step tool approvals and plan approvals) of the runs that
+ * report into ONE chat slot. An approval is tied to its run by `workflowId`;
+ * the snapshot's runs carry the `slotKey`, so this joins the two. Pure, so the
+ * `select` below and the composer card are both tested without a client.
+ */
+export function approvalsForSlot(snap: KasRunsSnapshot, slotKey: string): KasApproval[] {
+  const ids = new Set((snap.runs ?? []).filter(r => r.slotKey === slotKey).map(r => r.workflowId))
+  return (snap.approvals ?? []).filter(a => ids.has(a.workflowId))
+}
+
+/**
+ * Gap 9: this chat's held KAS approvals, for a nested card ABOVE the composer,
+ * so a step waiting on a person can be answered without hunting for the run
+ * card (which scrolls away). Uses the ONE shared live state (react-query dedupes
+ * on `KAS_STATE_KEY`), narrowed to this slot's runs, plus the same answer
+ * mutation the run cards use. Inert — no request, no approvals — unless the KAS
+ * preview is on and this chat has a slot key.
+ */
+export function useKasComposerApprovals(slotKey: string | null | undefined): {
+  approvals: KasApproval[]
+  answer: ReturnType<typeof useKasRunActions>['answer']
+} {
+  const { enabled } = useKasWorkflowsEnabled()
+  const { answer } = useKasRunActions()
+  const { data } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled: enabled && !!slotKey,
+    select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
+  })
+  return { approvals: enabled ? (data ?? []) : [], answer }
+}
+
+/**
+ * The status of one step of one of a chat's runs, for that step's note rows in
+ * the chat: from the shared live state while it holds the run, else from the
+ * chat's own run listing (`useKasChatRuns`, read once), so a finished run's
+ * notes still show how the step ended. `select` narrows the state to this one
+ * string, so a re-read that leaves the step as it was re-renders no row. Null,
+ * with no request, until the gateway answers `kas`, and when neither read lists
+ * the step.
+ */
+export function useKasStepStatus(
+  slotKey: string | null | undefined,
+  workflowId: string | null | undefined,
+  nodeId: string | null | undefined,
+): string | null {
+  const { enabled } = useKasWorkflowsEnabled()
+  const on = enabled && !!workflowId && !!nodeId
+  const { data: live } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled: on,
+    select: (snap: KasRunsSnapshot) => stepStatusIn(snap.runs ?? [], workflowId as string, nodeId as string),
+  })
+  const listed = useKasChatRuns(slotKey, on)
+  if (!on) return null
+  return live ?? stepStatusIn(listed.data?.runs ?? [], workflowId as string, nodeId as string)
+}

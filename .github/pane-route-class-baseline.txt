@@ -431,6 +431,7 @@ POST /api/chat/slots/{slot}/question/answer
 POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
+POST /api/chat/slots/{slot}/workflow-launch
 POST /api/chat/work-items/pull
 POST /api/computer-use/frame
 POST /api/computer-use/invoke

@@ -170,6 +170,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Dashboard or app owning the slot (chat_api/slot_effort.py); moves the live claude
     # session out of Claude's auto mode, never into it.
     ("POST", "/api/chat/slots/{slot}/auto-mode"): RouteAccess("chat.auto_mode.leave", UNSTABLE),
+    # The owner gate, which a Shared Crew teammate passes too; 403 for an app token and an
+    # internal caller (handlers/chat_workflow_launch.py). Sets the chat's Use workflows
+    # value on its live Kiro Agent session, or keeps it for the chat's first session, and
+    # once the value holds saves it as the value new chats start on.
+    ("POST", "/api/chat/slots/{slot}/workflow-launch"): RouteAccess(
+        "chat.workflow_launch.change", UNSTABLE
+    ),
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
