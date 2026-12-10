@@ -404,6 +404,26 @@ can serve a core feature. It registers under the context's own app id alone, nev
 another holder (another app, or the app's own wheel copy or adopted tree), and only for
 the load the context was built for: the unload of a disable, an update or an uninstall
 removes it. It adds no permission, route or backend SDK name.
+
+Level 67 adds the ``permissions.hostData`` entry ``export.sessions.attachments`` (shown at
+install on its own line, held on an update that adds it, declarable only beside
+``export.sessions``) and ``attachments=True`` on ``ctx.host_exports.sessions``: the pictures
+under each ``sessions/<stem>.attachments/`` folder: a PNG, JPEG, GIF, WebP or BMP image
+byte for byte (left out when its bytes also read as text the redactor would change), a
+file that decodes as UTF-8 text (such as an SVG) redacted like a transcript, and anything
+else left out and counted as not an image, for
+exactly the sessions whose transcript the same call archived and whose header the person's
+own export lets travel, each read no-follow and within a per-picture and a per-archive
+bound. A call that asks without the grant is refused with a denial row and writes nothing;
+without it the pictures are left out and counted. It adds no backend SDK name.
+
+Level 68 adds one backend SDK name, not gated: ``blocking_pool(max_workers,
+thread_name_prefix)``, a new thread pool of the caller's own of the class behind the
+gateway's shared pools, ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues and
+never waits on the stdlib's process-wide shutdown lock or a thread start, so an app that
+hands blocking calls to it from the gateway's event loop cannot stall the loop on a slow
+worker start. Each call builds a new pool, never one of the gateway's shared pools, and
+the caller shuts it down. It runs only the caller's own callables.
 """
 
-APP_SDK_LEVEL = 66
+APP_SDK_LEVEL = 68

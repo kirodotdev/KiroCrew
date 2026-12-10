@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 import pytest
 
+from kiro_crew import atomic_write as aw
+from kiro_crew import platform_compat
 from kiro_crew import subagent_persistence as sp
 from kiro_crew import subagent_persistence_tombstones as st
 
@@ -98,3 +101,69 @@ def test_a_rewrite_over_an_unreadable_tombstone_warns_once(caplog):
         "tombstone replaced without its prior outcome"
     ]
     assert "outcome" not in json.loads((d / "tombstone.json").read_text())
+
+
+def _hold_tombstone(monkeypatch, path, denied_reads: int) -> list[int]:
+    """Deny the first *denied_reads* reads of *path* as a Windows sharing violation."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+    real = Path.read_bytes
+    reads = [0]
+
+    def read_bytes(self):
+        if self == path:
+            reads[0] += 1
+            if reads[0] <= denied_reads:
+                raise PermissionError(32, "The process cannot access the file")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    return reads
+
+
+def test_a_delivery_over_a_briefly_held_tombstone_keeps_its_ending(monkeypatch, caplog):
+    d = _run("hold0001")
+    st.write_tombstone(
+        "hold0001",
+        cause="stopped",
+        recovery_action="none",
+        outcome="stopped",
+        leaked_process=True,
+        taskq_attempt=3,
+    )
+    died = json.loads((d / "tombstone.json").read_text())["died"]
+    reads = _hold_tombstone(monkeypatch, d / "tombstone.json", denied_reads=2)
+
+    with caplog.at_level(logging.WARNING, logger=st.logger.name):
+        st.mark_delivered("hold0001")
+    assert reads[0] == 3
+    tombstone = json.loads((d / "tombstone.json").read_text())
+    assert tombstone["cause"] == "delivered"
+    assert tombstone["outcome"] == "stopped"
+    assert tombstone["leaked_process"] is True
+    assert tombstone["taskq_attempt"] == 3
+    assert tombstone["died"] == died
+    assert not [r for r in caplog.records if r.name == st.logger.name]
+
+
+def test_a_hold_outlasting_the_retry_window_still_warns(monkeypatch, caplog):
+    d = _run("hold0002")
+    st.write_tombstone("hold0002", cause="stopped", recovery_action="none", outcome="stopped")
+    reads = _hold_tombstone(monkeypatch, d / "tombstone.json", denied_reads=10**6)
+
+    with caplog.at_level(logging.WARNING, logger=st.logger.name):
+        st.mark_delivered("hold0002")
+    assert reads[0] == aw._REPLACE_MAX_ATTEMPTS
+    assert [r.getMessage() for r in caplog.records if r.name == st.logger.name] == [
+        "tombstone replaced without its prior outcome"
+    ]
+
+
+def test_a_write_with_its_own_outcome_reads_no_prior_tombstone(monkeypatch):
+    d = _run("hold0003")
+    st.write_tombstone("hold0003", cause="stopped", recovery_action="none", outcome="stopped")
+    reads = _hold_tombstone(monkeypatch, d / "tombstone.json", denied_reads=0)
+
+    st.mark_delivered("hold0003", outcome="completed")
+    assert reads[0] == 0
+    assert json.loads((d / "tombstone.json").read_text())["outcome"] == "completed"

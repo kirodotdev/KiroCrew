@@ -116,6 +116,7 @@ from kiro_crew.acp.types import (
     UPDATE_SESSION_INFO,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.metrics.chat_runtime_share import (
@@ -642,6 +643,7 @@ async def _run_turn(
     self._turn_steering_denied = False
     self._steers_proven = []
     self._steers_accepted = []
+    claude_steer_runs(self).reset()
     self._held_steers_unanswered = set()
     # A goose steer still unechoed was discarded with its run; its caller already
     # queued the text on the turn's teardown (``steer_needs_loss_recovery``).

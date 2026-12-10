@@ -295,7 +295,7 @@ def _scan_artifacts(
 
 
 async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
-    """Slot names of every session filed in chat folder *folder_id* or under it.
+    """Slot names and session keys of every session filed in chat folder *folder_id* or under it.
 
     Empty for no dashboard state, an unknown id, or a folder subtree with no
     sessions. The open slots are read on the loop that owns the slot table;

@@ -1084,7 +1084,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             not approve_for_me_permitted()
             or approve_for_me_profile_binds(session_key, getattr(slot, "agent", "") or "")
         ):
-            # The policy does not list the mode, or a governance profile binds the
+            # The policy does not permit the mode, or a governance profile binds the
             # session and may narrow it: the owner check would hold it off anyway.
             return _deny_approval_mode(
                 caller="dashboard:approve_for_me",
