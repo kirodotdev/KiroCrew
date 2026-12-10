@@ -1,0 +1,85 @@
+"""A dashboard file read refuses a second hard-link name for a crew credential leaf.
+
+The sensitive-path gate matches names. A hard link gives ``token_signing.key`` an
+ordinary name with the same inode, so the name check passes it. The shared open
+prefix (``_open_checked_file``) compares the opened file's identity with the masked
+credential leaves and refuses a match.
+"""
+
+from __future__ import annotations
+
+import os
+from unittest.mock import MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
+
+from kiro_crew import sandbox
+from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.handlers import api_file_read
+
+pytestmark = pytest.mark.skipif(not hasattr(os, "link"), reason="needs os.link")
+
+
+def _make_app() -> web.Application:
+    app = web.Application()
+    app.router.add_get("/api/file-read", api_file_read)
+    return as_owner(app)
+
+
+@pytest.fixture
+def mock_sel():
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        yield m.return_value
+
+
+@pytest.fixture
+def signing_key():
+    home = config_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    key = home / "token_signing.key"
+    key.write_bytes(b"inert-placeholder-signing-key-00")
+    return key
+
+
+@pytest.mark.asyncio
+async def test_a_hard_link_to_the_signing_key_is_refused(tmp_path, mock_sel, signing_key):
+    alias = tmp_path / "workplace" / "hl_key"
+    alias.parent.mkdir()
+    os.link(signing_key, alias)
+
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/file-read", params={"path": str(alias)})
+        body = await resp.text()
+
+    assert resp.status == 400, body
+    assert "inert-placeholder" not in body
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_hard_linked_file_is_still_served(tmp_path, mock_sel, signing_key):
+    # A second name alone is not the signal: git, pnpm and snapshot tools make them.
+    original = tmp_path / "notes.md"
+    original.write_text("hello")
+    os.link(original, tmp_path / "notes-link.md")
+
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.get("/api/file-read", params={"path": str(tmp_path / "notes-link.md")})
+        body = await resp.text()
+
+    assert resp.status == 200, body
+    assert "hello" in body
+
+
+def test_identities_name_only_multilinked_credential_leaves(tmp_path, signing_key):
+    assert sandbox.multilinked_credential_leaf_identities() == frozenset()
+
+    os.link(signing_key, tmp_path / "alias")
+    info = os.stat(signing_key)
+
+    assert sandbox.multilinked_credential_leaf_identities() == frozenset(
+        {(info.st_dev, info.st_ino)}
+    )
