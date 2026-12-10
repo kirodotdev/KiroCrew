@@ -741,6 +741,22 @@ def _background_spawn_backend(sessions: Any) -> str | None:
     return backend if isinstance(backend, str) else None
 
 
+def _background_backend_override(sessions: Any) -> str | None:
+    """The ``backend_override`` a background session on *sessions* is created with, or ``None``.
+
+    ``SessionManager._bg_backend_override``; ``None`` when *sessions* has none or it
+    raises, which keeps the factory's own selection.
+    """
+    read = getattr(sessions, "_bg_backend_override", None)
+    if not callable(read):
+        return None
+    try:
+        override = read()
+    except Exception:
+        return None
+    return override if isinstance(override, str) else None
+
+
 async def _lite_spec_unconfirmed(
     sessions: Any,
     key: str,
@@ -887,6 +903,9 @@ async def background_turn(
     lite_before_spawn = False
     rewrites_begun = _lite_rewrites["begun"]
     spawn_backend = _background_spawn_backend(sessions)
+    spawn_override = (
+        _background_backend_override(sessions) if resolved_agent == BACKGROUND_AGENT else None
+    )
     if resolved_agent == BACKGROUND_AGENT:
         from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
 
@@ -918,11 +937,14 @@ async def background_turn(
             if memory_store:
                 await _retire_member_call(sessions, key, memory_store, log)
             raise _lite_spec_refusal(key)
+    # A stored Kiro CLI pick runs the background agent on KAS where kiro-cli's v3
+    # engine runs (``background_backend``); the factory starts this session there.
+    # Read beside ``spawn_backend`` above, so both answer from the same facts.
+    create_kwargs: dict[str, Any] = {} if agent is None else {"agent": agent}
+    if spawn_override is not None:
+        create_kwargs["backend_override"] = spawn_override
     try:
-        if agent is None:
-            client, _new, _resumed = await sessions.get_or_create(key)
-        else:
-            client, _new, _resumed = await sessions.get_or_create(key, agent=agent)
+        client, _new, _resumed = await sessions.get_or_create(key, **create_kwargs)
     except BaseException:
         if memory_store:
             await _retire_member_call(sessions, key, memory_store, log)

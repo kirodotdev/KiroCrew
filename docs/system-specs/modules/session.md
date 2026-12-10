@@ -1094,8 +1094,36 @@ that cannot swap in place recycles here as before.
 
 ### Multiplexed _bg runtime
 
-`get_bg_session()` acquires a `_bg` handle, dispatching by `agent.acp_backend`
-and returning `AcpSessionHandle | _ProviderBgSession`. Dispatch is via
+`get_bg_session()` acquires a `_bg` handle, dispatching by the background
+backend (`_configured_bg_backend_raw()`) and returning
+`AcpSessionHandle | _ProviderBgSession`.
+
+**The background backend.** It is `agent.acp_backend` as background turns run it
+(`background_backend.background_backend_for`). A Kiro CLI pick stored in
+`config.json` (`KIRO_CLI_PICK_STORED_ATTR`) runs its `kirocrew-lite` background
+turns on KAS once this host's kiro-cli has run its v3 engine without refusing it
+(`agent_sdk.backends.kiro_cli_kas_started`, recorded by the gateway's KAS floor, or
+by `ensure_kiro_cli_kas_verdict` outside the gateway), while KAS is selectable and
+`agent.kas_bundle` is off. The Kiro CLI id that an unusable choice degrades to (H3)
+is not a pick and stays on Kiro CLI. On Kiro CLI, `kiro-cli --agent`
+loads `~/.kiro/agents/kirocrew-lite.json` as it finds it, so another program's
+server written there would mount and the zero-tool check refuses the turn; on KAS
+Crew sends the spec itself. That KAS spawn takes kiro-cli's own relay and sign-in
+(`acp/kas_route.py` rule 2). The fact is read directly, never through
+`kiro_cli_pick_backend()`, which an edition may point at Kiro CLI to keep chats
+there. Chats keep the pick; every other harness keeps its own background turns. The
+shared `_bg` runtime, the pre-spawn spec read and the stale-backend retire read it
+through `_configured_bg_backend_raw()`; a factory-built background session
+(`_consolidate`, a member consolidation key, the provider-backed `_bg` entry) gets
+it as `backend_override` (`_bg_backend_override()`, `None` when it equals the
+setting). Where KAS cannot run, the background stays on Kiro CLI and one log line
+names why (logged once per change). A refusal recorded after boot
+(`revoke_kiro_cli_offers_kas`) moves the next background spawn back to Kiro CLI.
+Known limit: a factory-built background session keeps the `backend_override` it
+was created with for a successor the allocation builds from it (a sandbox-tier
+re-claim, a compaction restart, a rescued respawn), until the next
+`background_turn` creates the session afresh. The post-start zero-tool check runs
+on that successor as on any other. Dispatch is via
 `_bg_backend_supports_runtime()` — positive membership in
 `_bg_runtime_backends()` — the intersection of `ACP_BACKENDS_ACP_RUNTIME`,
 `ACP_BACKENDS_SESSION_EVICTION` and `selectable_backends()` — never an

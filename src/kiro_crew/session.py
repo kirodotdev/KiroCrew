@@ -673,6 +673,7 @@ class SessionManager:
     start_pool = _runtimes.start_pool
     _ensure_background = _runtimes._ensure_background
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
+    _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked

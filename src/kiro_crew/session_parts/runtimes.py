@@ -62,6 +62,11 @@ def _configured_bg_backend_raw(self: SessionManager) -> str | None:
     return self._background_runtime._configured_bg_backend_raw()
 
 
+def _bg_backend_override(self: SessionManager) -> str | None:
+    """Return the ``backend_override`` a factory-built background session carries."""
+    return self._background_runtime._bg_backend_override()
+
+
 def _configured_bg_backend(self: SessionManager) -> str:
     """Return the backend background runtimes should use."""
     return self._background_runtime._configured_bg_backend()

@@ -790,6 +790,12 @@ def _fresh_host_unservable_backends(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         kas_floor_wait, "KIRO_PICK_VERDICT_RETRY_SECS", ()  # flake-ok: no ask, no wait
     )
+    # The background backend logs each answer once per change, as process state too.
+    # Read from ``sys.modules``: a module not yet imported holds no state, and a tree
+    # with the production change reverted (prove.py) has no such module.
+    background_backend = sys.modules.get("kiro_crew.background_backend")
+    if background_backend is not None:
+        _floor_monkeypatch.setattr(background_backend, "_last_logged", "")
 
 
 @per_test_guard

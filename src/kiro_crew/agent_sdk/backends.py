@@ -1074,6 +1074,15 @@ def kiro_cli_offers_kas() -> bool:
     return _kiro_cli_offers_kas
 
 
+def kiro_cli_kas_started() -> bool:
+    """Whether this process recorded one v3 start this host's kiro-cli did not refuse.
+
+    The fact itself, read apart from :data:`KIRO_SELECTION_BACKEND`, which an edition
+    may point elsewhere (``kiro_crew.background_backend`` reads it this way).
+    """
+    return _kiro_cli_kas_started
+
+
 def kiro_cli_pick_verdict_open() -> bool:
     """Whether a Kiro CLI pick could still move onto KAS: no v3 start confirmed, KAS still selectable.
 
