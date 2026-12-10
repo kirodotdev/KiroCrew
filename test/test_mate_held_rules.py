@@ -38,6 +38,9 @@ _FILE = {"name": "zxc", "mcpServers": {}, "tools": [], "allowedTools": []}
 #: A ``toolsSettings`` key outside what the worker carries.
 _ODD = {"toolsSettings": {"execute_bash": {"fallbackAction": "deny"}}}
 _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}]}}
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 @pytest.fixture
@@ -117,7 +120,7 @@ class _Provider:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         return True
 
     async def approve_tool(self, request_id) -> None:
@@ -260,11 +263,12 @@ def test_a_bot_moved_now_is_not_told_earlier_work_ran_without_its_limits():
 
 
 def test_an_unreadable_ledger_holds_every_call_of_the_bots_it_still_names(ledger, monkeypatch):
-    """A damaged ``migrated.json`` cannot say which limits a Bot has, so every call of
-    a Bot it still names is held; a Bot its text does not name runs as before."""
+    """A damaged ``migrated.json``, complete but not JSON, cannot say which limits a Bot
+    has, so every call of a Bot it still names is held; a Bot its text does not name
+    runs as before."""
     from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 
-    ledger.write_text('{"held_rules": {"zxc": {"member_id": "zxc", "rul', encoding="utf-8")
+    ledger.write_text('{"held_rules": {"zxc": {"member_id": "zxc", "rul\n}', encoding="utf-8")
     cfg = KiroCrewConfig()
     cfg.agents = {
         "zxc": KiroCrewAgentConfig(member_id="zxc", kiro_agent="zxc"),
@@ -278,11 +282,68 @@ def test_an_unreadable_ledger_holds_every_call_of_the_bots_it_still_names(ledger
     assert mate_held_rules.held_for(_event("read"), agent="kirocrew") == []
 
     # An entry recorded with no member id is matched by its Bot's name.
-    ledger.write_text('{"held_rules": {"kirocrew": {"member_id": "", "rul', encoding="utf-8")
+    ledger.write_text('{"held_rules": {"kirocrew": {"member_id": "", "rul\n}', encoding="utf-8")
     assert mate_held_rules.held_for(_event("read"), agent="kirocrew") == [
         mate_held_rules.UNREADABLE
     ]
     assert mate_held_rules.held_for(_event("read"), agent="zxc") == []
+
+
+def test_a_ledger_save_keeps_the_inode_a_sandbox_sealed(ledger):
+    """A running Linux sandbox bind-mounts ``migrated.json`` read-only, and a rename
+    over it would detach that seal there, so a gateway save rewrites it in place."""
+    _hold(ledger, "shell")
+    inode = ledger.stat().st_ino
+
+    mate_held_rules.record_held("abc", "", [{"text": "deny shell", "capability": "shell"}])
+
+    assert ledger.stat().st_ino == inode
+    assert mate_held_rules.held_for(_event("execute"), agent="abc") == ["deny shell"]
+
+
+def test_a_read_racing_a_ledger_save_is_read_again_under_its_lock(ledger, monkeypatch):
+    """A save rewrites ``migrated.json`` in place under the ledger lock, so a read
+    racing it sees the record cut off; read again under that lock, a Bot the cut-off
+    text does not name keeps its limits."""
+    import contextlib
+
+    from kiro_crew import mate_ledger_lock
+
+    _hold(ledger, "shell")
+    whole = ledger.read_text(encoding="utf-8")
+    ledger.write_text('{"migrated": ["a', encoding="utf-8")  # the save, mid-write
+    real_lock = mate_ledger_lock.ledger_lock
+
+    @contextlib.contextmanager
+    def save_finishes_first():
+        with real_lock():
+            ledger.write_text(whole, encoding="utf-8")
+            yield
+
+    monkeypatch.setattr(mate_ledger_lock, "ledger_lock", save_finishes_first)
+
+    assert mate_held_rules.held_for(_event("execute"), agent="zxc") == [
+        "its permissions rule to deny shell"
+    ]
+
+
+@pytest.mark.parametrize(
+    "record",
+    ["", '{\n  "held_rules": {\n    "zxc": {\n      "member_id": "zxc"'],
+    ids=["empty", "cut-off"],
+)
+def test_a_cut_off_ledger_holds_every_call_of_every_bot(ledger, monkeypatch, record):
+    """A save rewrites ``migrated.json`` in place, so one cut short leaves the record
+    empty or cut off before the closing brace every save ends with. The Bots its
+    entries after the cut held are not in its text, so every Bot is held."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    ledger.write_text(record, encoding="utf-8")
+    cfg = KiroCrewConfig()
+    cfg.agents = {"abc": KiroCrewAgentConfig(member_id="abc", kiro_agent="abc")}
+    monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    assert mate_held_rules.held_for(_event("read"), agent="abc") == [mate_held_rules.UNREADABLE]
 
 
 def test_a_call_that_cannot_be_matched_against_read_rules_is_held(ledger, monkeypatch):
@@ -348,6 +409,8 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
             memory_mode="persistent",
             _session_key="k",
             _session_mcp_cache=[{"name": "gh"}, {"name": "dot.probe"}],
+            _agent=None,
+            _work_dir=None,
         )
         # The ledger is read off the loop before the envelope is built.
         asyncio.run(_prepare_claude_held_asks(client))
@@ -359,9 +422,9 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert "settings" not in options("other")
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -375,8 +438,13 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: False)
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
-    assert options("m1")["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
-    assert "settings" not in options("other")
+    assert options("m1")["settings"]["permissions"]["ask"] == [
+        *_SCHEDULER_ASKS,
+        "Read",
+        "Grep",
+        "Glob",
+    ]
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 
@@ -482,6 +550,31 @@ def test_a_bot_off_kas_whose_old_agent_only_granted_tools_gets_no_hold():
     assert [h["capability"] for h in held] == ["fs_write"]
 
 
+def test_a_bot_whose_old_agent_only_granted_aws_services_gets_no_hold():
+    """``use_aws.allowedServices`` only lists services kiro-cli runs unasked: a grant,
+    left out of the move as every grant is, and not counted as a restriction."""
+    from kiro_crew.mate_config_migration import _restrictions, carried_policy
+
+    aws = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
+    source = {**_FILE, "toolsSettings": aws}
+
+    assert "toolsSettings" not in carried_policy(BASE, source)
+    assert _restrictions(source) == set()
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert held == []
+
+
+def test_an_aws_entry_that_also_denies_services_is_still_held():
+    from kiro_crew.mate_config_migration import carried_policy
+
+    entry = {"allowedServices": ["s3"], "deniedServices": ["iam"]}
+    source = {**_FILE, "toolsSettings": {"use_aws": entry}}
+
+    assert carried_policy(BASE, source)["toolsSettings"] == {"use_aws": entry}
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert len(held) == 1
+
+
 def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     """``denyByDefault`` with ``allowedCommands`` is one rule: the commands are what
     it still allows, so dropping them would refuse calls the old agent ran."""
@@ -498,6 +591,7 @@ def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     [
         {"agentSpawn": [{"command": "x"}], "userPromptSubmit": [{"command": "y"}]},
         [{"event": "stop", "command": "x"}, {"event": "postToolUse", "command": "y"}],
+        [{"trigger": "SubagentStop", "action": {"type": "command", "command": "x"}}],
     ],
 )
 def test_a_held_hook_that_sees_no_call_before_it_runs_holds_no_call(ledger, hooks):
@@ -660,6 +754,76 @@ def test_undoing_a_hold_clears_only_the_identity_it_was_recorded_for(ledger):
     assert "zxc" not in json.loads(ledger.read_text())["held_rules"]
 
 
+_SHELL = [{"text": "deny shell", "capability": "shell"}]
+
+
+def test_a_release_clears_only_the_bots_own_entry_and_its_hold_ends(ledger):
+    other = {"member_id": "abc", "rules": _SHELL}
+    ledger.write_text(
+        json.dumps({"held_rules": {"zxc": {"member_id": "zxc", "rules": _SHELL}, "abc": other}})
+    )
+    spec = {"allowedTools": ["execute_bash"], "tools": ["execute_bash"]}
+    assert mate_held_rules.strip_held_approvals(dict(spec), "zxc", "zxc")["allowedTools"] == []
+
+    assert mate_held_rules.held_rules_of("zxc", "zxc") == _SHELL
+    assert mate_held_rules.release_held("zxc", "zxc", _SHELL) is True
+
+    assert json.loads(ledger.read_text())["held_rules"] == {"abc": other}
+    assert mate_held_rules.strip_held_approvals(dict(spec), "zxc", "zxc") == spec
+    assert mate_held_rules.held_rules_of("zxc", "zxc") == []
+
+
+def test_a_release_of_a_list_that_changed_writes_nothing(ledger):
+    entry = {"member_id": "zxc", "rules": [*_SHELL, {"text": "t", "capability": "fs_read"}]}
+    ledger.write_text(json.dumps({"held_rules": {"zxc": entry}}))
+    before = ledger.read_bytes()
+
+    assert mate_held_rules.release_held("zxc", "zxc", _SHELL) is False
+    assert mate_held_rules.release_held("zxc", "other", entry["rules"]) is False
+    assert mate_held_rules.release_held("zxc", "zxc", []) is False
+    assert ledger.read_bytes() == before
+
+
+def test_an_entry_recorded_with_no_member_id_is_listed_and_released(ledger):
+    _hold(ledger, "shell")
+    rules = mate_held_rules.held_rules_of("zxc", "zxc")
+    assert mate_held_rules.held_for(_event("execute"), agent="zxc")
+
+    assert rules == json.loads(ledger.read_text())["held_rules"]["zxc"]["rules"]
+    assert mate_held_rules.release_held("zxc", "zxc", rules) is True
+    assert mate_held_rules.held_for(_event("execute"), agent="zxc") == []
+
+
+def test_a_release_removes_only_the_asks_its_hold_wrote(ledger, monkeypatch):
+    """The hold's asks outrank an allow, so a Bot that kept them would still ask."""
+    shell_ask = {"capability": "shell", "effect": "ask"}
+    write_ask = {"capability": "fs_write", "effect": "ask"}
+    read_ask = {"capability": "fs_read", "effect": "ask"}
+    deny = {"capability": "shell", "effect": "deny", "match": ["rm *"]}
+    rules = [{"text": "deny shell", "capability": "shell"}, {"text": "t", "capability": "fs_write"}]
+    held = {"zxc": {"member_id": "zxc", "rules": rules}}
+    ledger.write_text(json.dumps({"threads": {"zxc": {"from": "old"}}, "held_rules": held}))
+    monkeypatch.setattr(
+        "kiro_crew.mate_mount_repair._old_agent",
+        lambda source: {"permissions": {"rules": [write_ask]}},
+    )
+    bot = ledger.parent / "agents" / "zxc.json"
+    bot.write_text(json.dumps({"permissions": {"rules": [shell_ask, write_ask, deny, read_ask]}}))
+
+    assert mate_held_rules.release_held("zxc", "zxc", rules) is True
+
+    assert json.loads(bot.read_text())["permissions"]["rules"] == [write_ask, deny, read_ask]
+    assert "zxc" not in json.loads(ledger.read_text())["held_rules"]
+
+
+def test_held_rules_of_an_unreadable_record_is_none(ledger):
+    ledger.write_text('{"held_rules": {"zxc"', encoding="utf-8")
+
+    assert mate_held_rules.held_rules_of("zxc", "zxc") is None
+    with pytest.raises(Exception, match="unreadable"):
+        mate_held_rules.release_held("zxc", "zxc", _SHELL)
+
+
 def test_a_repair_records_no_hold_for_a_bot_file_another_gateway_keeps(ledger):
     """The other gateway's Bot of the same name keeps the hold it has."""
     from kiro_crew import mate_restriction_carry
@@ -769,7 +933,14 @@ def test_clearing_one_bots_hold_does_not_erase_a_write_made_meanwhile(ledger, ot
 
 
 @pytest.mark.parametrize(
-    "write", [_hold_b, _check_b, _move_b, lambda: mate_held_rules.drop_held("a", "")]
+    "write",
+    [
+        _hold_b,
+        _check_b,
+        _move_b,
+        lambda: mate_held_rules.drop_held("a", ""),
+        lambda: mate_held_rules.release_held("a", "", _SHELL),
+    ],
 )
 def test_every_ledger_write_holds_the_file_lock_another_gateway_takes(ledger, monkeypatch, write):
     """Two gateways with their own data homes can share one Kiro home and its ledger,
@@ -869,6 +1040,21 @@ def test_a_kiro_cli_helper_of_a_bot_with_held_limits_is_refused_and_nothing_else
             start("plain", "subagent:abc")
 
 
+@pytest.mark.parametrize(
+    "grant",
+    [{"allowedServices": ["s3"]}, {"autoAllowReadonly": True}],
+    ids=["services", "readonly"],
+)
+def test_a_helpers_aws_grant_pre_approves_a_held_aws_limit(grant):
+    """Kiro CLI runs the services ``use_aws.allowedServices`` lists with no permission
+    request, as it runs read-only AWS calls under ``autoAllowReadonly``, so a helper
+    whose own spec sets either pre-approves what a held AWS limit covers, and nothing else."""
+    spec = {"name": "helper", "toolsSettings": {"use_aws": grant}}
+
+    assert mate_held_rules._pre_approves_held(spec, {mate_held_rules._tool_capability("use_aws")})
+    assert not mate_held_rules._pre_approves_held(spec, {"web_fetch"})
+
+
 def test_an_unreadable_workspace_helper_spec_is_not_replaced_by_the_users(
     ledger, monkeypatch, tmp_path
 ):
@@ -919,24 +1105,28 @@ def test_the_kiro_cli_helper_check_reads_disk_off_the_event_loop(monkeypatch):
     assert seen == [False]
 
 
-def _web_event() -> LLMEvent:
+def _web_event(tool_id: str = "web_fetch") -> LLMEvent:
     return LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
         title="Fetching https://example.com",
         request_id="r1",
         tool_kind="fetch",
-        harness_tool_id="web_fetch",
+        harness_tool_id=tool_id,
         kas_builtin_ids=True,
         kas_managed_ask=True,
     )
 
 
-async def _resolve_web(approver=None) -> list[str]:
+#: A web id and a non-web one: KAS's org-ask marker holds both (``web_ask_rule``).
+_ASKED_TOOL_IDS = ["web_fetch", "disclose_context"]
+
+
+async def _resolve_web(approver=None, tool_id: str = "web_fetch") -> list[str]:
     provider = _Provider()
     with patch("kiro_crew.permission_floor.refusal_for", return_value=None):
         await _resolve_permission(
             provider,
-            _web_event(),
+            _web_event(tool_id),
             ToolApprovalPolicy.AUTO_APPROVE,
             None,
             on_tool_approval=approver,
@@ -962,21 +1152,28 @@ def web_ask_edition(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-async def test_a_surface_with_no_approver_refuses_an_org_web_ask(ledger, web_ask_edition, edition):
+@pytest.mark.parametrize("tool_id", _ASKED_TOOL_IDS)
+async def test_a_surface_with_no_approver_refuses_an_org_web_ask(
+    ledger, web_ask_edition, edition, tool_id
+):
     """``web_ask_rule``: an ``AUTO_APPROVE`` turn with nobody to ask refuses KAS's ask
-    on an organisation's web rule in LTS, and approves it in ``oss`` as before."""
+    on an organisation's rule in LTS, and approves it in ``oss`` as before."""
     web_ask_edition(edition)
-    assert await _resolve_web() == (["reject"] if edition == "lts" else ["approve"])
+    calls = await _resolve_web(tool_id=tool_id)
+    assert calls == (["reject"] if edition == "lts" else ["approve"])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-async def test_an_auto_cron_asks_a_person_for_an_org_web_ask(ledger, web_ask_edition, edition):
+@pytest.mark.parametrize("tool_id", _ASKED_TOOL_IDS)
+async def test_an_auto_cron_asks_a_person_for_an_org_web_ask(
+    ledger, web_ask_edition, edition, tool_id
+):
     """``web_ask_rule``: an ``auto`` cron job's approver does not answer KAS's ask on an
-    organisation's web rule in LTS; its interactive fallback is asked instead."""
+    organisation's rule in LTS; its interactive fallback is asked instead."""
     web_ask_edition(edition)
     card = AsyncMock(return_value=False)
-    calls = await _resolve_web(auto_job_approver(card))
+    calls = await _resolve_web(auto_job_approver(card), tool_id=tool_id)
     if edition == "lts":
         assert calls == ["reject"]
         card.assert_awaited_once()

@@ -18,9 +18,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from kiro_crew import cli_models
 from kiro_crew.cli_commands import _cron, _format_schedule
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.validation import MODEL_NAME_HINT
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
@@ -33,8 +35,18 @@ def test_at_schedule_uses_configured_timezone_when_job_timezone_is_unset(monkeyp
         lambda: ("Asia/Tokyo", ZoneInfo("Asia/Tokyo")),
     )
 
-    assert _format_schedule(schedule) == "at 2026-01-01 09:00 JST"
-    assert _format_schedule(schedule, tz_name="America/New_York") == "at 2025-12-31 19:00 EST"
+    assert _format_schedule(schedule) == "at 2026-01-01 09:00 Asia/Tokyo"
+    assert (
+        _format_schedule(schedule, tz_name="America/New_York")
+        == "at 2025-12-31 19:00 America/New_York"
+    )
+
+
+def test_cron_schedule_names_the_zone_as_the_schedule_page_does():
+    # The Schedule page captions a job with its IANA zone; `cron list` names the same one.
+    schedule = CronSchedule(kind="cron", cron_expr="0 9 * * *")
+
+    assert _format_schedule(schedule, tz_name="Asia/Seoul") == "At 9:00 AM Asia/Seoul"
 
 
 def _ns(**overrides) -> argparse.Namespace:
@@ -83,6 +95,8 @@ def home(tmp_path, monkeypatch):
     root = tmp_path / "home"
     monkeypatch.setenv("KIROCREW_HOME", str(root))
     (config_dir() / "crons").mkdir(parents=True)
+    # No gateway in these tests: a --model is not judged against a model list.
+    monkeypatch.setattr(cli_models, "_fetch", lambda port: (None, "no gateway in this test"))
     return root
 
 
@@ -438,9 +452,12 @@ class TestRefusals:
             ),
             (
                 {"every": 300, "shell_command": "ls", "timeout": 3000},
-                "--timeout 3000 plus cleanup exceeds the 1800s wake budget",
+                "timeout_secs (wake budget) must cover the command/script subprocess timeout",
             ),
-            ({"every": 300, "channel": "not a channel"}, "invalid channel ID format"),
+            (
+                {"every": 300, "channel": "not a channel"},
+                "invalid channel ID format: a Slack channel ID starts with C, D, G or W",
+            ),
             ({"every": 300, "model": "bad model!"}, f"invalid model format ({MODEL_NAME_HINT})"),
             (
                 {"every": 300, "model": "x" * 501},
@@ -854,7 +871,7 @@ class TestRealStore:
         out = capsys.readouterr().out
         assert out.startswith("Added job: ")
         job_id = out.split()[2]
-        records = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+        records = json.loads((config_dir() / _CRONS_FILE).read_text(encoding="utf-8"))
         jobs = records["jobs"] if isinstance(records, dict) else records
         (row,) = [j for j in jobs if j["id"] == job_id]
         assert row["script"] == f"{str(Path(script).resolve())}:run"
@@ -1013,3 +1030,49 @@ class TestEveryBelowTheMinimum:
         job = _stored_after_add(_ns(every=60))
         assert job.schedule.every_secs == 60
         assert "minimum" not in capsys.readouterr().err
+
+
+_OFFERED = [{"model_name": "auto"}, {"model_name": "fake-model-fast"}]
+
+
+class TestModelTheBackendOffers:
+    """An agent job's ``--model`` is judged against the running gateway's list."""
+
+    def test_an_unoffered_model_exits_1_with_nothing_stored(self, home, capsys, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        err = _refused(_ns(every=300, model="fake-model-fats"), capsys)
+        assert "fake-model-fats is not a model this backend offers" in err
+        assert "fake-model-fast" in err
+        assert CronService(base_dir=config_dir()).list_jobs(include_disabled=True) == []
+
+    def test_an_offered_model_is_stored(self, home, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        assert _stored_after_add(_ns(every=300, model="fake-model-fast")).model == "fake-model-fast"
+
+    def test_a_member_job_model_is_not_judged(self, home, monkeypatch):
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+        from kiro_crew.memory_stores import provision_member_memory
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["Mira"] = KiroCrewAgentConfig(kiro_agent="mira-template", triggers="mira")
+        provision_member_memory(cfg, "Mira")
+        cfg.save()
+        job = _stored_after_add(_ns(every=300, agent="Mira", model="no-such-model"))
+        assert job.member_id and job.model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_a_script_job_model_is_not_judged(self, home, monkeypatch):
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        script = _write_script()
+        job = _stored_after_add(
+            _ns(message="", every=3600, script=f"{script}:run", model="no-such-model")
+        )
+        assert job.model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_with_no_readable_list_the_job_is_stored_as_before(self, home):
+        assert _stored_after_add(_ns(every=300, model="no-such-model")).model == "no-such-model"

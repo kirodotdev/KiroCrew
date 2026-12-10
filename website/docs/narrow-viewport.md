@@ -168,7 +168,7 @@ the desktop form from 768px and keeps the phone form below it: the desktop top b
 collapse ladder (`.tb-measured`) only has rungs from 768px, so an iPad Split View or
 Slide Over window must not get the desktop form. Every other device, touch laptops
 included, keeps the 768px breakpoint. A home-screen web app or an in-app browser has no
-desktop-site toggle, so Settings > Display > View > Touch screen layout
+desktop-site toggle, so Settings > General > Controls > Touch screen layout
 (`TouchLayoutSetting.tsx`) overrides the browser's mode on a touch-first device:
 Automatic (the default) is the rule above, Phone layout is the phone form at any width,
 and Desktop layout on wide screens is the desktop-mode result (desktop form from 768px,
@@ -334,7 +334,7 @@ gesture:
 | cell | who renders it | what is in it |
 |---|---|---|
 | leading (`auto`) | `shell/topbar/shellHeader.tsx` | the crew switcher (when a remote crew exists) and downstream widgets (while they exist); usually empty. Not the update pill: beside a remote crew's chip + dropdown it was a third action, so on this page a pending update is the first item of the overflow menu (`UpdatePill variant="menu-item"`, same lifecycle label) |
-| centre (`minmax(0,1fr)`) | `pages/chat/page/SessionsSidebarChrome.tsx` through `pages/chat/page/MobileTopBar.tsx`, by `createPortal` into `#mobile-topbar-slot` | sessions toggle, then ONE control that is the menu chevron with the session title after it, the same order as the desktop header (`ChatHeaderMenu` `triggerLabel`); Rename and Regenerate title are items of that menu (`SessionActionsMenu` `onRename` / `onAutoTitle`), and it leads with "New chat in {folder}" (`ChatHeaderMenu` `newSessionHere`), which opens a sibling session in the on-screen session's folder with that folder's agent and project, and Rename swaps in the shared title editor. That menu leaves out its pop-out / focus-popped-out rows here (`omitPopout`): the trailing ⋯ menu is the phone's window menu and carries them, and the same row in two adjacent menus read as two different actions. Nothing else: the inline row's `InboundLinkChip` would be a third control, so a two-way link's actions are read from the session menu's Linked surfaces section |
+| centre (`minmax(0,1fr)`) | `pages/chat/page/SessionsSidebarChrome.tsx` through `pages/chat/page/MobileTopBar.tsx`, by `createPortal` into `#mobile-topbar-slot` | sessions toggle, then ONE control that is the menu chevron with the session title after it, the same order as the desktop header (`ChatHeaderMenu` `triggerLabel`); Rename and Regenerate title are items of that menu (`SessionActionsMenu` `onRename` / `onAutoTitle`), and it leads with "New chat in {folder}" (`ChatHeaderMenu` `newSessionHere`), which opens a sibling session in the on-screen session's folder with that folder's agent and project, and Rename swaps in the shared title editor. Its Reveal in sidebar is offered only for a session that is a row of the Sessions list (`personSlots`): a Bot's session that list leaves out, or a crew member under its listed conductor, has no row to land on, and the wide header gives those a breadcrumb and no session menu. That menu leaves out its pop-out / focus-popped-out rows here (`omitPopout`): the trailing ⋯ menu is the phone's window menu and carries them, and the same row in two adjacent menus read as two different actions. Nothing else: the inline row's `InboundLinkChip` would be a third control, so a two-way link's actions are read from the session menu's Linked surfaces section |
 | trailing (`auto`, `.tb-trail`) | `shell/topbar/shellHeader.tsx`, plus the same `MobileTopBar`'s portal into `#mobile-topbar-trail-slot` | exactly two: the bell, then the page's overflow menu (update when pending, pop out or focus the popped-out window, activity panel, split view). The update row reads `<status> — Open update settings`: a menu row is read as an action, and the row only navigates to Settings › About, so it names that outcome instead of implying a download or restart. The update row is a lazy chunk inside its own `ErrorBoundary`, so a chunk that fails to load costs the row, not the page (a rejection would otherwise reach the route boundary); the fallback is an inline `ErrorNotice` plus its `ErrorNoticeMenuItem` hand-off (`errors-use-error-notice`), never `null`, because this menu is the update's only phone home and a silent gap would hide the failure |
 
 That is the `topbar-single` header variant (`src/styles/shell-chrome.css`), applied only while
@@ -379,8 +379,10 @@ still reaches it. The capsule's credits segment is also the desktop's door to th
 account modal (balance, sign-in state, `KiroAccountModal`). The phone has no such
 door and no account row: its Settings row, captioned **Account & Settings** and
 drawn as the account's initials (`AccountAvatar`; an empty person circle with no
-reading), leads to **Settings -> Kiro account**, whose **Credits** section
-(`KiroCreditsCard`) renders the modal's body. On a Kiro harness (kiro-cli or KAS)
+reading; a Shared Crew teammate's own initials, see
+[shared-crew](../../docs/system-specs/modules/shared-crew.md)), leads to
+**Settings -> Kiro account**, whose **Credits** section (`KiroCreditsCard`) renders
+the modal's body. On a Kiro harness (kiro-cli or KAS)
 that section is always there (its Refresh fills an empty reading); on any other
 harness only for a reading the desktop segment would show --
 `kiroAccountEntry = kiroCreditSurface || (kiroUsageState !== null && !pillHidden)`, the
@@ -485,8 +487,8 @@ missing attribute kill the gesture dashboard-wide with nothing to see.
 **Which is why the claim must track what is actually BOUND, not the page.** A claim
 that outlives its ownership defeats that default from the one place that declares.
 The chat page binds nothing when `embedded` — and an embedded chat renders *inside*
-the shell at full width on mobile (the artifact companion, the Papyrus co-author
-panel, an app SDK panel), so an unconditional claim there suppressed the nav swipe
+the shell at full width on mobile (the artifact companion, an app SDK panel), so
+an unconditional claim there suppressed the nav swipe
 while serving nothing: a dead gesture across the whole screen, on the chat-shaped
 surface where a user is most likely to try it. Gate the attribute on the same
 condition as the bindings:
@@ -582,10 +584,9 @@ framer's `onStop` (it runs inside `stop()`, before that late `onComplete`) and d
 arrival that comes after it.
 
 **A MODAL LAYER owns every touch inside it, read from its `role`.** A dialog is not
-necessarily portaled out of the shell: the changelog and update-error overlays are plain
-`fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
-renders, and both the update-error overlay and `ChangelogModal` from
-`shell/updates/updateFlow.tsx` mount inside it), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
+necessarily portaled out of the shell: an App-root dialog such as the shortcuts dialog is
+plain `fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
+renders), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
 The hook therefore stands down for any `role="dialog"` / `role="alertdialog"` in the
 chain. Read as a rule rather than a list of overlays, because `src/` declares dozens of
 dialogs and a list means the next one silently fights the drawer — the same reasoning as
@@ -603,7 +604,7 @@ sets `pan-x pan-y` under a coarse pointer to switch page zoom off, and treating 
 ownership would kill the gesture everywhere.
 
 Reading the property is what keeps this from being a list that goes stale. There are
-around a dozen such widget families in `src/` today (`ResizeHandle`, `ColumnSplitter`,
+around a dozen such widget families in `src/` today (`ResizeHandle`,
 `BottomTerminalPanel`, `SessionGridLayout`, `DiagramLightbox`, the `Slider` in
 `components/ui.tsx`, …); asking each to remember an attribute means the next one
 silently fights the nav drawer instead.
@@ -660,7 +661,10 @@ keeps its compositor settle. Once it settles, the resting state is published thr
 `togglePanel` / the strip's focus (only for a run that revealed the panel) / the strip's
 close, and the placement takes it back with no width transition, since the spacer
 already stands at the column's width. A run's owner is fixed by its first event: a vertical
-start, a pinch (`ctrlKey`), a run over content that can still scroll that way, and a
+start, a pinch (`ctrlKey`), a run over content that can still scroll that way, a run
+over a region marked `data-owns-scroll-x` (the follow-up options row, arrows included,
+and the session, embed and terminal tab strips; a run there with no room left that way
+is cancelled so the browser's history swipe does not start), and a
 direction with nothing to do are all left alone; a new run during a settle grabs the
 panel where it is presenting it and follows from there, as a phone's drag can; anything else is cancelled event by event, with
 `overscroll-behavior-x: contain` on the document root while it runs, so macOS's
@@ -735,8 +739,8 @@ from the column's own docked width, measured before the swap, and the panel is
 the same element throughout (its terminals and frames live on). The settle runs
 on the main thread so the column reads every frame. The swipe is bound on the
 shell grid, which holds both the chat and the column, so a run keeps going when
-the panel arrives under the pointer. It is off for a bottom-docked panel, while
-the find pane holds the dock, and in embed frames. The exact lift-off from the desktop app reaches it
+the panel arrives under the pointer. It is off for a bottom-docked panel and in
+embed frames. The exact lift-off from the desktop app reaches it
 through the same reader, and so does the start distance: a closed panel moves only once a
 leftward run has travelled 80px. An artifact frame in the panel (`ArtifactBodyIframe`
 with `relayWheel`, set only for the side panel) relays the runs its own content
@@ -794,6 +798,23 @@ adopts and cancels whatever is running before either writes. A scrim has the sam
 requirement in its other half: derive its opacity from the offset (over the drawer's
 OWN travel, so the dim reaches 0 exactly as the panel clears the edge) rather than
 holding a literal, or it cannot dim with the finger.
+
+While the finger drives a registered panel (`registerDrawerTargets`), `useDrawerSwipe`
+sets `will-change: transform` on the panel and `will-change: opacity` on its scrim, and
+the settle's arrival clears both. The drag writes those two properties from the main
+thread on every touchmove; without a layer of its own the panel is painted into the
+page's layer, so each write repaints the panel and the chat under it (about three paints
+and 1.5M CSS px per frame in Chromium), and a phone rasterizes that on the main thread.
+The settle needs no help: a WAAPI transform animation gets its layer from the browser.
+The layer is dropped at rest because the shell's nav drawer stays mounted.
+
+Nothing the drag does may re-render the page under it. `useDrawerSwipe` reports the
+drag through a ref (`dragging.current`), read where it matters (the scrim's click
+guard), not through state: as state, the lock and the release each re-rendered the
+whole chat page. The opening lock still renders once, because it mounts the panel. On
+the phone the chat page also builds the drawer's kept session list at the first idle
+moment after it mounts (`SessionsSidebarChrome`), so the first pull adopts a list that
+already exists rather than building it inside the gesture.
 
 ## Horizontal insets below the breakpoint
 
@@ -875,17 +896,17 @@ a visually hidden `h2` so a screen reader still meets the tab's title first. Unl
 `paneOwnsHeader`, the phone keeps its back bar to the root list, because the pane
 has no back action of its own.
 
-### Member memory drill-in
+### Member memory view
 
-A named member Memory view owns its compact identity header and one back action.
-`SettingsPage` opts into `SidePanelLayout.paneOwnsHeader` only for
-`/settings/overview?view=memory&store=<named-store>`. The shell yields its duplicate
-title, description and mobile back bar to that pane; Global V1 and other settings
-retain their existing chrome. The picker updates router search parameters, so
-this ownership follows selection and reload. The member workspace uses separate
-Memories, Profile and Recovery sections; profile drafts remain mounted while
-hidden. `MemoryTab` publishes unsaved state through `useSidePanelLeaveGuard` and
-`beforeunload`, and the Overview back action uses `useGuardedLeave`.
+A named member's Memory view is Settings → Memory with its store in the URL
+(`/settings/memory?store=<named-store>`). Settings draws its back row and the
+Memory title as it does for any other tab: `SettingsPage` sets
+`SidePanelLayout.paneOwnsHeader` only for the Usage tab's Usage and WakaTime drill-ins.
+The picker updates router search parameters, so the view follows selection and
+reload. The member workspace uses separate Memories, Profile and Recovery
+sections; profile drafts remain mounted while hidden. `MemoryTab` publishes
+unsaved state through `useSidePanelLeaveGuard` and `beforeunload`, and its
+links out of the page use `useGuardedLeave`.
 
 
 Member memory identity uses the same `CrewAvatar` as the member roster, including

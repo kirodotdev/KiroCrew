@@ -16,7 +16,8 @@ import pytest
 from kiro_crew import autonudge as _an
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
 from kiro_crew.autonudge_service import gate as _gate
-from kiro_crew.monitoring.models import MonitorState
+from kiro_crew.monitoring.models import MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET, MonitorState
+from kiro_crew.probes import gh_pr
 
 _SLOT = "chat-1-123"
 _FLOOR = _an._MAX_QUIET_STREAK
@@ -351,6 +352,39 @@ def test_a_pull_request_waiting_only_on_review_gets_the_review_wait_floor():
     assert _gate._quiet_floor(_plain_loop(), _pr_monitor(_review_wait_facts())) == _REVIEW_FLOOR
 
 
+def test_an_empty_review_decision_on_a_blocked_merge_gets_the_review_wait_floor():
+    # A branch rule requiring no approving review count reports no review decision
+    # while the merge is blocked on a maintainer.
+    facts = _review_wait_facts(review_decision="", merge_state="BLOCKED")
+    assert _gate._quiet_floor(_plain_loop(), _pr_monitor(facts)) == _REVIEW_FLOOR
+
+
+def test_a_whole_board_with_more_passed_checks_than_it_keeps_gets_the_review_wait_floor():
+    # A pull request with over a hundred passed check runs: the probe keeps the first
+    # hundred and says so with its marker in ``unknown``, though every row was read.
+    rows = tuple(
+        gh_pr.CheckRow(f"CI / lane{i:04d}", f"lane{i:04d}", "passing", "")
+        for i in range(MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET + 1)
+    )
+    observation = gh_pr.PrObservation(
+        repo="acme/widgets",
+        pr=42,
+        host="github.com",
+        status=gh_pr.STATUS_OK,
+        observed_at=1_000.0,
+        state="OPEN",
+        draft=False,
+        mergeability="MERGEABLE",
+        merge_state="BLOCKED",
+        checks=rows,
+        checks_declared=len(rows),
+        checks_read=len(rows),
+    )
+    facts = observation.as_facts()
+    assert facts["checks"]["unknown"] == [_gate._CLIPPED_CHECKS_MARK]
+    assert _gate._quiet_floor(_plain_loop(), _pr_monitor(facts)) == _REVIEW_FLOOR
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -363,11 +397,35 @@ def test_a_pull_request_waiting_only_on_review_gets_the_review_wait_floor():
         {"mergeability": "CONFLICTING"},
         {"draft": True},
         {"observation_status": "partial"},
+        {"review_decision": ""},
+        {"review_decision": "", "merge_state": "CLEAN"},
+        {
+            "review_decision": "",
+            "merge_state": "BLOCKED",
+            "checks": {"passed": ["lint"], "failed": ["tests"]},
+        },
+        {"review_decision": "APPROVED", "merge_state": "BLOCKED"},
+        {"checks": {"passed": ["lint"], "unknown": ["mystery", "checks:incomplete"]}},
     ],
 )
 def test_a_pull_request_with_anything_else_to_do_keeps_the_shipped_floor(overrides):
     monitor = _pr_monitor(_review_wait_facts(**overrides))
     assert _gate._quiet_floor(_plain_loop(), monitor) == _FLOOR
+
+
+def test_a_mergeability_github_is_still_computing_keeps_the_review_wait_floor():
+    """GitHub recomputing mergeability after the base moves must not cut the wait short."""
+    computing = _pr_monitor(_review_wait_facts(mergeability="UNKNOWN"))
+    settled_mergeable = _plain_loop()
+    settled_mergeable.judge_pr_seen = {"digest": "d" * 16, "settled": {"mergeability": "MERGEABLE"}}
+    assert _gate._quiet_floor(settled_mergeable, computing) == _REVIEW_FLOOR
+    settled_conflicting = _plain_loop()
+    settled_conflicting.judge_pr_seen = {
+        "digest": "d" * 16,
+        "settled": {"mergeability": "CONFLICTING"},
+    }
+    assert _gate._quiet_floor(settled_conflicting, computing) == _FLOOR, "it settled conflicting"
+    assert _gate._quiet_floor(_plain_loop(), computing) == _FLOOR, "nothing settled reads as read"
 
 
 def test_an_unchanged_review_wait_still_skips_the_judge(monkeypatch):

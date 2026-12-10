@@ -1,41 +1,9 @@
 {
   "_comment": "Error responses without a machine-readable `code`, per file. Generated - regenerate with `python test/test_error_code_contract.py --update`. This is both the CI ratchet and the Track B worklist: drive `missing_code` to zero, one PR per file or per directory, moving each frontend consumer in the same PR. Never raise a number to make CI pass. See test/test_error_code_contract.py for what each bucket means and which false negatives it accepts.",
   "files": {
-    "apps/builtins/auto_research/handlers.py": {
-      "dynamic_status": 1,
-      "missing_code": 39,
-      "opaque_body": 3
-    },
-    "apps/builtins/code_review_sage/backend/routes_parts/namespaces.py": {
-      "dynamic_status": 2
-    },
     "apps/builtins/dev_fleet/http_api.py": {
       "dynamic_status": 1,
       "missing_code": 13
-    },
-    "apps/builtins/issue_radar/backend/http_routes/ai.py": {
-      "missing_code": 8
-    },
-    "apps/builtins/issue_radar/backend/http_routes/investigation.py": {
-      "missing_code": 7
-    },
-    "apps/builtins/issue_radar/backend/http_routes/issue_writes.py": {
-      "missing_code": 18
-    },
-    "apps/builtins/issue_radar/backend/http_routes/items.py": {
-      "missing_code": 21
-    },
-    "apps/builtins/issue_radar/backend/http_routes/recommendations.py": {
-      "missing_code": 12
-    },
-    "apps/builtins/issue_radar/backend/http_routes/repositories.py": {
-      "missing_code": 23
-    },
-    "apps/builtins/issue_radar/backend/http_routes/tagging.py": {
-      "missing_code": 20
-    },
-    "apps/builtins/issue_radar/backend/routes.py": {
-      "missing_code": 7
     },
     "apps/route_registry.py": {
       "missing_code": 3
@@ -48,8 +16,9 @@
       "opaque_body": 2
     },
     "apps/routes_install.py": {
-      "missing_code": 5,
-      "opaque_body": 4
+      "dynamic_status": 1,
+      "missing_code": 2,
+      "opaque_body": 2
     },
     "apps/routes_listing.py": {
       "missing_code": 5
@@ -194,7 +163,7 @@
     },
     "dashboard/handlers/core_config_patch.py": {
       "dynamic_status": 1,
-      "missing_code": 3
+      "missing_code": 2
     },
     "dashboard/handlers/core_config_view.py": {
       "dynamic_status": 1
@@ -327,7 +296,7 @@
       "missing_code": 15
     },
     "dashboard/handlers_instances.py": {
-      "missing_code": 5,
+      "missing_code": 4,
       "opaque_body": 3
     },
     "dashboard/handlers_instances_gate.py": {

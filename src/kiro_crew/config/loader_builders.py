@@ -222,6 +222,11 @@ def _default_memory_mode_from(raw: object) -> str:
     return raw if isinstance(raw, str) and raw in _DEFAULT_MEMORY_MODES else "temporary"
 
 
+def _default_approval_mode_from(raw: object) -> str:
+    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
+    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
+
+
 def _folder_sort_from(raw: object, default: str) -> str:
     """Normalize the sidebar folder sort mode; anything unknown is *default*, ``custom``.
 
@@ -801,6 +806,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         model=section.get("model"),
         role_models=coerce_role_models(section.get("role_models")),
         role_efforts=coerce_role_efforts(section.get("role_efforts")),
+        optimizer_instructions=section.get("optimizer_instructions"),
         model_context_tokens=section.get("model_context_tokens"),
         spec_pins=coerce_spec_pins(section.get("spec_pins")),
         fallback_model=coerce_fallback_model(section.get("fallback_model")),
@@ -817,6 +823,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         ),
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
         kas_bundle=_resolved_kas_bundle(agent_data),
+        kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
         kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
         kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
         kas_refuse_plain_http_mcp_headers=section.read(
@@ -851,6 +858,9 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         strands_model=_strands_str_or_empty(section.get("strands_model")),
         sweep_agents_backups=section.read("sweep_agents_backups", _safe_bool),
         sandbox=section.get("sandbox"),
+        # deepseek_env's type coercion (a str -> str map); the values are judged where
+        # they are read (``tool_gate.harness_sandbox_mode``).
+        harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -980,6 +990,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         windows_background_qos=section.read("windows_background_qos", _safe_bool),
         subagent_light_tier=section.read("subagent_light_tier", _safe_bool),
         subagent_light_lean_context=section.read("subagent_light_lean_context", _safe_bool),
+        subagent_memory=section.get("subagent_memory"),
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
@@ -1201,6 +1212,13 @@ def _build_session_config(session_data: dict) -> SessionConfig:
             lo=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MIN,
             hi=_sections.IDLE_COMPACTION_MIN_CONTEXT_PCT_MAX,
         ),
+        # An unknown tier loads as the declared default.
+        claude_prompt_cache_ttl=(
+            ttl
+            if (ttl := str(section.get("claude_prompt_cache_ttl")).strip().lower())
+            in _sections.CLAUDE_PROMPT_CACHE_TTL_CHOICES
+            else section.default("claude_prompt_cache_ttl")
+        ),
         worker_context_cap=bool(section.get("worker_context_cap")),
         # Clamped on the read, like the sibling floats: 0 is the sentinel for
         # "use the built-in budget" and any positive value is the wait, so a
@@ -1318,6 +1336,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         export_interval_seconds=section.read("export_interval_seconds", _safe_int),
         retention_days=section.read("retention_days", _safe_int),
         max_total_mb=section.read("max_total_mb", _safe_int),
+        personal_app_ids=bool(section.get("personal_app_ids")),
         otlp_endpoint=str(section.get("otlp_endpoint")),
         # Shape only: a list of objects, else the field default. Each entry is
         # checked where destinations are resolved (metrics/otlp_endpoints.py),
@@ -1336,6 +1355,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         beacon_enabled=bool(section.get("beacon_enabled")),
         beacon_endpoint=str(section.get("beacon_endpoint")),
         plan_alert_pcts=section.read("plan_alert_pcts", _percent_list),
+        day_spike_factor=section.read("day_spike_factor", _safe_float, 0.0),
     )
 
 
@@ -1351,6 +1371,17 @@ def _title_refresh_every_turns(value: object, default: int) -> int:
     """
     every = _safe_int(value, default, 0, _sections.TITLE_REFRESH_EVERY_TURNS_MAX)
     return every if every == 0 else max(every, _sections.TITLE_REFRESH_EVERY_TURNS_MIN)
+
+
+def _title_instructions(value: object, default: str) -> str:
+    """Parse ``dashboard.title_instructions``: trimmed text, at most MAX characters.
+
+    A non-string takes *default*, the field's ``""``, which is the built-in
+    instructions. Surrounding whitespace carries nothing, so all-whitespace reads as
+    ``""`` too, and a value over MAX is cut there.
+    """
+    text = value.strip() if isinstance(value, str) else default
+    return text[: _sections.TITLE_INSTRUCTIONS_MAX_CHARS].rstrip()
 
 
 def _session_folder_root_or_empty(value: object) -> str:
@@ -1430,6 +1461,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         feature_previews=section.read("feature_previews", _feature_previews),
         dynamic_dashboard_cards=section.read("dynamic_dashboard_cards", _safe_bool),
         audit_secret_reads=section.read("audit_secret_reads", _safe_bool),
+        sessionless_internal_calls=section.get("sessionless_internal_calls"),
+        unattested_session_keys=section.get("unattested_session_keys"),
         turn_cache_estimate=section.read("turn_cache_estimate", _safe_bool),
         qr_session_until_restart=section.read("qr_session_until_restart", _safe_bool),
         qr_session_persist_across_restart=section.read(
@@ -1441,10 +1474,12 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         bot_name=section.get("bot_name"),
         avatar=section.get("avatar"),
         merge_queued_messages=section.get("merge_queued_messages"),
+        title_refresh_enabled=section.read("title_refresh_enabled", _safe_bool),
         title_refresh_every_turns=section.read(
             "title_refresh_every_turns", _title_refresh_every_turns, unclamped=_safe_int
         ),
         title_ticket_prefix=section.read("title_ticket_prefix", _safe_bool),
+        title_instructions=section.read("title_instructions", _title_instructions),
         upload_max_mb=section.read(
             "upload_max_mb",
             _safe_int,
@@ -1506,6 +1541,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         auto_open_conductor_board=section.read("auto_open_conductor_board", _safe_bool),
         session_card_source_links=section.read("session_card_source_links", _safe_bool),
         default_memory_mode=_default_memory_mode_from(section.get("default_memory_mode")),
+        default_approval_mode=_default_approval_mode_from(section.get("default_approval_mode")),
         new_chat_crew_mode=section.read("new_chat_crew_mode", _safe_bool),
         widget_density=section.get("widget_density"),
         browser_local_origins=_sections.coerce_browser_local_origins(
@@ -1522,6 +1558,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         default_session_folder=_default_session_folder_or_empty(
             section.get("default_session_folder")
         ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
         theme_schedule_light=section.get("theme_schedule_light"),
         theme_schedule_dark=section.get("theme_schedule_dark"),
@@ -1532,7 +1569,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         recent_tint_count=section.read(
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
+        warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
+        expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
         folder_sort=section.read("folder_sort", _folder_sort_from),
@@ -1543,6 +1582,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             if isinstance(nudge := section.get("update_nudge"), dict)
             else section.default("update_nudge")
         ),
+        update_reminders=section.read("update_reminders", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(
@@ -1556,10 +1596,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             dashboard_data.get("import_onboarded"),
             section.read("onboarded", _safe_bool),
         ),
-        # Falls back to `onboarded`: a user who finished first run before
-        # this chapter existed has already reached the product, and
-        # re-gating their heartbeat on a screen they will never be shown
-        # would suppress it forever.
+        # Falls back to `onboarded`: a user who finished first run before this chapter existed has
+        # already reached the product, and re-gating their heartbeat on a screen they will never be
+        # shown would suppress it forever.
         privacy_acked=_safe_bool(
             dashboard_data.get("privacy_acked"),
             section.read("onboarded", _safe_bool),
@@ -1622,11 +1661,41 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
 def _jira_auth_entry(raw: dict) -> JiraAuthEntry:
     """One ``dashboard.jira_auth`` row, read against :class:`JiraAuthEntry`'s defaults."""
     entry = _sections.SectionReader(JiraAuthEntry, raw)
+    custom_fields = raw.get("custom_fields")
     return JiraAuthEntry(
         host=str(entry.get("host")),
         # ``user`` is accepted as an alias; ``email`` wins when both are set.
         email=str(raw.get("email") or raw.get("user") or entry.default("email")),
+        # A list is kept even when empty: ``[]`` asks for no custom field,
+        # while an absent or non-list value loads the default set.
+        custom_fields=(
+            _jira_custom_field_list(custom_fields)
+            if isinstance(custom_fields, list)
+            else entry.default("custom_fields")
+        ),
     )
+
+
+def _jira_custom_field_list(raw: list) -> list[str]:
+    """The custom field ids of one ``jira_auth`` row's ``custom_fields``, de-duplicated.
+
+    Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
+    request's field list as they are, so nothing else can change what it asks
+    for. Any other entry (a display name, say) is dropped with a warning.
+    """
+    ids: list[str] = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        digits = text[len("customfield_") :]
+        if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
+            logger.warning(
+                "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
+                "(customfield_ and digits); it is ignored",
+                item,
+            )
+        elif text not in ids:
+            ids.append(text)
+    return ids
 
 
 def _registry_entry(raw: dict) -> ExternalRegistryConfig:

@@ -40,9 +40,10 @@ def _pinned_replace(
 
     The engine behind :func:`safe_write_file_nolink` (no verification) and
     :func:`verified_replace_file_nolink` (compare-and-swap). Returns an
-    outcome string: ``"ok"``, ``"refused"``, ``"busy"`` (every check passed but
-    the final by-name rename hit another handle on the file, which on Windows
-    blocks a replace), and — only when *base_hash* is given — ``"conflict"``
+    outcome string: ``"ok"``, ``"refused"``, ``"busy"`` (another handle on the
+    file, which on Windows blocks a replace: it failed the first open by sharing
+    nothing, or the final by-name rename after every check passed; nothing was
+    written either way), and — only when *base_hash* is given — ``"conflict"``
     (the file's bytes or identity differ from the edit base) or ``"too_large"``
     (the file outgrew *max_bytes* since the base was read, which by definition
     is not the state the edit was made against).
@@ -92,6 +93,14 @@ def _pinned_replace(
             path,
             os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
         )
+    except PermissionError:
+        # On Windows a handle that shares nothing fails this open itself, and
+        # the CRT's error carries no winerror, so a no-sharing probe confirms
+        # the holder. Nothing was written; every other denial stays "refused".
+        if platform_compat.file_held_open_elsewhere(path):
+            logger.warning("could not open %r: another process has the file open", path)
+            return "busy"
+        return "refused"
     except OSError:
         return "refused"
     # The descriptor must survive validation (the no-dir-fd path below writes
@@ -479,15 +488,19 @@ def _pinned_replace(
             except _ChangedOnDisk as stale:
                 return str(stale)
             except PermissionError as exc:
-                # A Windows sharing or lock violation (ERROR_SHARING_VIOLATION 32,
-                # ERROR_LOCK_VIOLATION 33) that outlasts the retry is another handle
-                # on the file (an editor, an indexer, an AV scan), not a check that
-                # failed: every check above already passed. It answers "busy" so a
-                # caller can say "try again" instead of naming a security refusal.
-                # Any other denial, and every PermissionError on POSIX, is genuine
-                # and stays "refused". The codes are literals because this body runs
-                # on the composed ``kiro_crew.hooks`` namespace.
-                if platform_compat.IS_WINDOWS and getattr(exc, "winerror", None) in (32, 33):
+                # On Windows a handle another program holds on the destination (an
+                # editor, an indexer, an AV scan) fails this replace with WinError 32
+                # or 33, or with 5 (access denied); every check above already passed.
+                # It answers "busy" so a caller can say "try again" instead of naming
+                # a security refusal. A 5 counts only when a no-sharing open of the
+                # file confirms that handle. Every other denial, and every POSIX
+                # PermissionError, stays "refused". The codes are literals because
+                # this body runs on the composed ``kiro_crew.hooks`` namespace.
+                winerror = getattr(exc, "winerror", None)
+                if platform_compat.IS_WINDOWS and (
+                    winerror in (32, 33)
+                    or (winerror == 5 and platform_compat.file_held_open_elsewhere(path))
+                ):
                     logger.warning("could not replace %r: another process has the file open", path)
                     return "busy"
                 raise
@@ -520,8 +533,7 @@ def safe_write_file_nolink(
 
     The no-verification entry point of :func:`_pinned_replace`; see there for
     the full contract. Returns True when the bytes were written, False when
-    nothing was: a rejection, or a file another process held open at the
-    rename.
+    nothing was: a rejection, or a file another process held open.
     """
     return _pinned_replace(raw, content, within_root=within_root) == "ok"
 
@@ -545,8 +557,8 @@ def verified_replace_file_nolink(
     ``"conflict"`` rather than overwriting: the newer file wins, never the
     stale edit. Returns ``"ok"``, ``"conflict"``, ``"too_large"`` (the file
     outgrew *max_bytes* since the base was read), ``"busy"`` (another process
-    held the file open at the final rename; nothing was written), or
-    ``"refused"``.
+    held the file open at the first open or the final rename; nothing was
+    written), or ``"refused"``.
     """
     # Deny-by-default (AUTOSDE backend-security-controls): a verifying
     # primitive that accepts an unverifiable base and proceeds anyway has the

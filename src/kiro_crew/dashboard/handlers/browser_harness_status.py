@@ -337,8 +337,11 @@ def _start_install_job(
 
     A job that installs the harness holds *supervisor*'s (default: this home's)
     browser starts while it rebuilds the venv in place: from the ``creating_venv``
-    stage until the first stage past the harness step. An install that leaves the
-    venv as it is, and the Chromium download after it, hold nothing.
+    stage until the first stage past the harness step. Before that install clears the
+    venv, the job holds starts and ends the browser session, whose daemon and worker
+    run from it (``HarnessSupervisor.stop_for_harness_rebuild``). A repair stops
+    nothing; an install that leaves the venv as it is, and the Chromium download
+    after it, hold and stop nothing.
     """
     loop = asyncio.get_running_loop()
     job = InstallJob.start(components)
@@ -362,7 +365,11 @@ def _start_install_job(
             if replacing is not None:
                 await replacing.stop_for_chromium_replace()
             await harness_install.install(
-                config_dir(), _on_stage, components=components, refresh=refresh
+                config_dir(),
+                _on_stage,
+                components=components,
+                refresh=refresh,
+                before_clear=holding.stop_for_harness_rebuild if holding is not None else None,
             )
         except asyncio.CancelledError:
             job.finish(job.id, STATUS_INTERRUPTED, "interrupted: the gateway stopped this install")
@@ -514,18 +521,6 @@ async def auto_setup_browser_harness(
         return AUTO_INSTALL_FAILED
 
 
-def _broke_after_install(sup: HarnessSupervisor) -> bool:
-    """A finished install whose interpreter is gone: the marker is there, the venv's Python is not.
-
-    The venv links to the interpreter that built it. A packaged runtime that keeps
-    each release in its own directory (an update installs the new one, then prunes
-    an old one) can remove that interpreter while this gateway runs, after the
-    startup check already found the install whole. Blocking (stats): off the loop.
-    """
-    state = harness_install.install_state(sup.home)
-    return state.version is not None and state.python is None
-
-
 async def repair_browser_harness(
     state: Any,
     *,
@@ -548,7 +543,7 @@ async def repair_browser_harness(
         return False
     sup = supervisor if supervisor is not None else get_supervisor(data_home())
     try:
-        if not await asyncio.to_thread(_broke_after_install, sup):
+        if not await asyncio.to_thread(harness_install.broke_after_install, sup.home):
             return False
         if await browse_denied_async(HOST_KEY):
             return False

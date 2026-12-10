@@ -492,6 +492,15 @@ describe('CrewProfileSettings model and effort', () => {
     expect(rowValue('reasoning_effort')).toHaveTextContent('High')
   })
 
+  it('asks every session for its effort answer again after an effort save', async () => {
+    setup(member({ model: 'claude-opus-5' }))
+    lastQc.setQueryData(['slot-selection-capabilities', 'member-oncall'], { known: true, effort_supported: true })
+    lastQc.setQueryData(['slot-selection-capabilities', 'other-thread'], { known: true, effort_supported: true })
+    pick('reasoning_effort', 'High')
+    await waitFor(() => expect(lastQc.getQueryState(['slot-selection-capabilities', 'member-oncall'])?.isInvalidated).toBe(true))
+    expect(lastQc.getQueryState(['slot-selection-capabilities', 'other-thread'])?.isInvalidated).toBe(true)
+  })
+
   it('names the model an inherited pin resolves to, on the Inherited option itself', async () => {
     setup(member())
     const p = open('model')
@@ -734,6 +743,109 @@ describe('CrewProfileSettings Dynamic capabilities preview', () => {
     setup(member({ dynamic_capabilities: true }))
     await screen.findByTestId('crew-profile-dynamic-capabilities')
     expect(sw().getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+/* The owner's Workers can conduct switch (`agents.<name>.worker_conducts`), off by
+ * default: an older gateway sends no field, and a Bot never switched on has false.
+ * Only this card writes it; the server reloads the Bot's workers after a change. */
+describe('CrewProfileSettings Workers can conduct', () => {
+  const SWITCH = "Let oncall's workers hand parts of a task to further workers"
+  const sw = () => within(screen.getByTestId('crew-profile-worker-conducts')).getByRole('switch', { name: SWITCH })
+
+  it.each([
+    ['says nothing', {}],
+    ['says false', { worker_conducts: false }],
+  ])('is off when the roster row %s', async (_label, over) => {
+    setup(member(over))
+    const row = await screen.findByTestId('crew-profile-worker-conducts')
+    expect(row).toHaveTextContent('Workers can conduct')
+    expect(sw()).toHaveAttribute('aria-checked', 'false')
+    // The line under the label says what the switch does: it wraps, never cut off.
+    expect(within(row).getByText(SWITCH)).not.toHaveClass('truncate')
+  })
+
+  it('names the limit of 4 that applies while Workers at once has no limit', async () => {
+    setup(member())
+    await screen.findByTestId('crew-profile-worker-conducts')
+    expect(screen.getByText(
+      "On: each worker oncall opens can split its task into tracked items, open further workers of oncall for them, follow them and check their results. " +
+      "Those workers keep oncall's identity, memory, permissions and limits and count toward Workers at once. " +
+      "While this is on and Workers at once has no limit, at most 4 of oncall's workers are open at once. " +
+      'Off (the default): a worker does its task itself.',
+    )).toBeInTheDocument()
+  })
+
+  it('turns it on for this Bot alone, and keeps it on once saved', async () => {
+    setupRosterBacked(member())
+    await screen.findByTestId('crew-profile-worker-conducts')
+    // A second Bot on the roster, whose row the save must leave alone.
+    act(() => {
+      lastQc.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
+        [...(rows ?? []), member({ name: 'scout', slug: 'scout', slot_key: 'member-scout' })])
+    })
+    fireEvent.click(sw())
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { worker_conducts: true }))
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'true'))
+    const rows = lastQc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY)
+    expect(rows?.find((r) => r.name === 'oncall')?.worker_conducts).toBe(true)
+    expect(rows?.find((r) => r.name === 'scout')?.worker_conducts).toBeUndefined()
+  })
+
+  it('turns an on Bot back off', async () => {
+    setupRosterBacked(member({ worker_conducts: true }))
+    await screen.findByTestId('crew-profile-worker-conducts')
+    expect(sw()).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw())
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { worker_conducts: false }))
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('follows a later change to the stored flag after its own save', async () => {
+    setupRosterBacked(member())
+    await screen.findByTestId('crew-profile-worker-conducts')
+    fireEvent.click(sw())
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'true'))
+    // A save from another tab writes the roster row back to off.
+    act(() => {
+      lastQc.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
+        rows?.map((r) => ({ ...r, worker_conducts: false })))
+    })
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it('holds the switch in the tab order while its write runs, so a second press sends nothing', async () => {
+    let finish: (v: unknown) => void = () => {}
+    setup(member())
+    await screen.findByTestId('crew-profile-worker-conducts')
+    // Queued only once the row is there: `vi.clearAllMocks` keeps a once-answer
+    // nobody took, and the next test's first write would get it.
+    mockApi.updateKirocrewAgent.mockReturnValueOnce(new Promise((r) => { finish = r }))
+    fireEvent.click(sw())
+    // The requested state shows while the write runs, and the switch takes no
+    // press but keeps its tab stop, so a keyboard user stays on it.
+    await waitFor(() => expect(sw()).toHaveAttribute('aria-disabled', 'true'))
+    expect(sw()).toHaveAttribute('aria-busy', 'true')
+    expect(sw()).toHaveAttribute('tabindex', '0')
+    expect(sw()).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(sw())
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(1)
+    act(() => finish({ ok: true }))
+    await waitFor(() => expect(sw()).not.toHaveAttribute('aria-disabled'))
+  })
+
+  it('says the save failed and shows the stored value when the server refuses', async () => {
+    // A refusal the server sends to anyone who may not change the record.
+    mockApi.updateKirocrewAgent.mockRejectedValue(
+      new ApiError(403, 'owner only', JSON.stringify({ error: 'owner only', code: 'owner_only' })),
+    )
+    setup(member())
+    await screen.findByTestId('crew-profile-worker-conducts')
+    fireEvent.click(sw())
+    expect(await screen.findByTestId('crew-profile-worker-conducts-error')).toHaveTextContent('Could not save this setting. Try again.')
+    expect(sw()).toHaveAttribute('aria-checked', 'false')
+    expect(lastQc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY)?.[0].worker_conducts).toBeUndefined()
   })
 })
 
@@ -1065,10 +1177,14 @@ describe('CrewProfileSettings sessions list', () => {
 })
 
 describe('CrewProfileSettings workers at once', () => {
-  it('reads No limit when the record sets none, and says only the owner changes it', () => {
+  it('reads No limit when the record sets none, and says what it counts and that only the owner changes it', () => {
     setup(member())
     expect(rowValue('max_workers')).toHaveTextContent('No limit')
-    expect(open('max_workers')).toHaveTextContent('The most workers oncall can run at the same time. Only you can change this, not oncall.')
+    expect(open('max_workers')).toHaveTextContent(
+      'How many sessions oncall can keep open at once: its workers and every session opened under them. ' +
+      'A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. ' +
+      "Your own chats with oncall and sub-agent runs don't count. Only you can change this, not oncall.",
+    )
     expect(checked('max_workers')).toHaveAccessibleName('No limit')
   })
 

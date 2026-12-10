@@ -145,7 +145,7 @@ class TestWaitLoopEarlyEnd:
         assert result.startswith("Wait ended early by the user after")
         # Ended on the 3rd ping, i.e. after 2 sleeps of WAIT_PING_SECS.
         assert clock.t == 2 * WAIT_PING_SECS
-        assert f"after {int(2 * WAIT_PING_SECS)}s of {MIN_WAIT}s" in result
+        assert f"after {2 * WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s." in result
         assert result.endswith("Resuming: test")
         assert len(_countdown_posts(posts)) == 3
 
@@ -164,10 +164,11 @@ class TestWaitLoopEarlyEnd:
 
         result, _, _ = _run_wait(replies)
 
-        assert result.startswith(
-            "Wait ended early by session `chat-644-1790695288` (session_end_wait) after"
+        # Ended on the 2nd ping, i.e. after one sleep of WAIT_PING_SECS.
+        assert result == (
+            "Wait ended early by session `chat-644-1790695288` (session_end_wait) after "
+            f"{WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s. Resuming: test"
         )
-        assert result.endswith("Resuming: test")
 
     def test_a_requester_on_a_reply_for_another_wait_is_ignored(self):
         """``end_wait_by`` is read only from a reply whose ``end_wait`` names
@@ -178,7 +179,7 @@ class TestWaitLoopEarlyEnd:
 
         result, _, _ = _run_wait(replies)
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
 
     def test_end_wait_for_a_different_id_is_ignored(self):
         """K(ii). Only a request naming this sleep ends it; anything else lets
@@ -189,7 +190,7 @@ class TestWaitLoopEarlyEnd:
 
         result, posts, clock = _run_wait(replies)
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
         assert clock.t == float(MIN_WAIT)
         assert len(_countdown_posts(posts)) == PINGS_TO_TERM
 
@@ -201,7 +202,7 @@ class TestWaitLoopEarlyEnd:
 
         result, _, clock = _run_wait(replies)
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
         assert clock.t == float(MIN_WAIT)
 
     @pytest.mark.parametrize(
@@ -235,7 +236,7 @@ class TestWaitLoopEarlyEnd:
         must not blow up the isinstance guard either."""
         result, _, clock = _run_wait(lambda n, body: reply)
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
         assert clock.t == float(MIN_WAIT)
 
     def test_raising_post_is_best_effort_and_the_wait_still_terminates(self):
@@ -246,7 +247,7 @@ class TestWaitLoopEarlyEnd:
 
         result, posts, clock = _run_wait(replies)
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
         assert clock.t == float(MIN_WAIT)
         # Every ping attempted, including the final wait_done.
         assert len(posts) == PINGS_TO_TERM + 1
@@ -274,7 +275,7 @@ class TestWaitLoopEarlyEnd:
             stop.set()
             bg.join(timeout=2)
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
         assert clock.t == float(MIN_WAIT)
 
     def test_other_thread_never_advances_fake_clock(self):
@@ -323,7 +324,7 @@ class TestUnauthoritativeIdentityGate:
         for path, body, _ts in posts:
             assert path == "/api/session-keepalive"
             assert body == {}, f"leaked metadata under a guessed identity: {body!r}"
-        assert result.startswith("Waited 60s.")
+        assert result.startswith("Waited 60.0s of the requested 60s.")
 
     def test_end_wait_is_ignored_without_authoritative_identity(self):
         # Echo back whatever wait_id the body carried, which is the only reply
@@ -337,7 +338,7 @@ class TestUnauthoritativeIdentityGate:
         result, posts, _ = _run_wait(_echo_end, identified=False)
 
         assert "ended early" not in result
-        assert result.startswith("Waited 60s.")
+        assert result.startswith("Waited 60.0s of the requested 60s.")
         # One ping, not twelve: with no button to keep responsive, the cadence
         # relaxes to the 60s the staleness watchdog needs rather than paying a 12x
         # request multiplier for a latency nobody can observe.
@@ -367,7 +368,7 @@ class TestWaitDonePing:
         """K(iv), normal exit."""
         result, posts, _ = _run_wait(lambda n, body: {"ok": True})
 
-        assert result == f"Waited {MIN_WAIT}s. Resuming: test"
+        assert result == f"Waited {MIN_WAIT}.0s of the requested {MIN_WAIT}s. Resuming: test"
         done = _done_posts(posts)
         assert len(done) == 1
         assert done[0][0] == KEEPALIVE

@@ -45,6 +45,7 @@ class TestConfig:
         assert d["instances"] == {
             "enabled": True,
             "crew_reads_enabled": False,
+            "pane_relay": False,
             "warm_set_cap": 0,
             "tunnel_base_port": 7778,
             "ssh_compression": True,
@@ -57,6 +58,7 @@ class TestConfig:
             "managed_env_endpoint": "",
             "managed_env_start_url": "",
             "managed_env_profile_arn": "",
+            "managed_env_scopes": [],
             "managed_env_ssh_region": "",
             "managed_env_kas_endpoint": "",
             "managed_env_kas_control_plane_endpoint": "",

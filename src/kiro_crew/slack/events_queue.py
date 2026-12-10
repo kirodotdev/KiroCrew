@@ -31,6 +31,7 @@ from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token, tag_
 from kiro_crew.sel import sel
 from kiro_crew.session import unlink_queued_temp_paths
 from kiro_crew.session_lifecycle import hand_queue_to_successor
+from kiro_crew.slack.code_channels.binding import no_reactions as code_channel_no_reactions
 from kiro_crew.slack.handler import (
     APPROVAL_AUTO,
     APPROVAL_INTERACTIVE,
@@ -119,13 +120,31 @@ _stops_in_flight: weakref.WeakKeyDictionary[Any, dict[str, _StopHold]] = weakref
 _router_task_threads: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
 
 
+#: The Slack user whose message each router task was started for. A turn's tool
+#: prompts answer to that person (a shared user may approve, and Trust, their own),
+#: so the mid-turn steer reads this before it adds another person's words.
+_router_task_openers: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+
+
 def _track_router_task(
-    orch: GatewayOrchestrator, session_key: str, task: Any, thread_ts: Any
+    orch: GatewayOrchestrator, session_key: str, task: Any, thread_ts: Any, sender_id: str = ""
 ) -> None:
-    """Register *task* as *session_key*'s router task, noting the thread it serves."""
+    """Register *task* as *session_key*'s router task, noting its thread and its sender."""
     orch._session_tasks[session_key] = task
     if thread_ts:
         _router_task_threads[task] = str(thread_ts)
+    if sender_id:
+        _router_task_openers[task] = sender_id
+
+
+def _track_drained_task(
+    orch: GatewayOrchestrator, session_key: str, task: Any, kwargs: dict[str, Any] | None
+) -> None:
+    """:func:`_track_router_task` for a queued entry, read from the kwargs it was queued with."""
+    kwargs = kwargs or {}
+    _track_router_task(
+        orch, session_key, task, kwargs.get("thread_ts"), str(kwargs.get("sender_id") or "")
+    )
 
 
 def router_task_thread(task: Any) -> str | None:
@@ -134,6 +153,14 @@ def router_task_thread(task: Any) -> str | None:
         return _router_task_threads.get(task)
     except TypeError:  # a test double that cannot be weakly referenced
         return None
+
+
+def router_task_opener(task: Any) -> str:
+    """The Slack user whose message started a router task, or ``""`` when unknown."""
+    try:
+        return _router_task_openers.get(task, "")
+    except TypeError:  # a test double that cannot be weakly referenced
+        return ""
 
 
 def _key_busy(orch: GatewayOrchestrator, session_key: str) -> bool:
@@ -151,8 +178,8 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
 
     The snapshots are merged in press order, which is arrival order, so a co-tenant's
     messages keep their order however the stops finished. Every stopping member's own
-    entries are dropped with their files, the rest go back ahead of anything admitted
-    since: to the session, or to the successor a hard stop respawns.
+    entries are dropped with their files and their ⏳ reaction, the rest go back ahead
+    of anything admitted since: to the session, or to the successor a hard stop respawns.
     """
     sessions = orch.sessions
     if sessions is None:
@@ -171,11 +198,11 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
 
     queued = [(i, entry) for i, (entries, _) in enumerate(hold.held) for entry in entries]
     pending = [(i, entry) for i, (_, entries) in enumerate(hold.held) for entry in entries]
+    dropped: list[Any] = []
     if hold.dropping or hold.dropping_in:
         # Only once a stop went through: a declined one drops nothing.
-        sessions.clear_queue(
-            session_key, only=tuple(entry for i, entry in queued if _dropped(i, entry[2]))
-        )
+        dropped.extend(entry for i, entry in queued if _dropped(i, entry[2]))
+        sessions.clear_queue(session_key, only=tuple(dropped))
     kept = tuple(entry for i, entry in queued if not _dropped(i, entry[2]))
     if kept:
         if sessions.has_session(session_key):
@@ -187,11 +214,56 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
         if _dropped(i, item[2]):
             # Never reaches _dispatch_queued's cleanup, so its temp files go here.
             unlink_queued_temp_paths(item[2])
+            dropped.append(item)
         else:
             kept_pending.append(item)
     if kept_pending:
         later = orch._pending_queue.get(session_key) or []
         orch._pending_queue[session_key] = kept_pending + list(later)
+    _unmark_dropped(orch, dropped)
+
+
+def _unmark_dropped(orch: GatewayOrchestrator, dropped: list[Any]) -> None:
+    """Take the ⏳ off every entry of *dropped*, which never reaches _dispatch_queued.
+
+    Spawned, not awaited: the caller's drain must follow a settle with no await
+    between, or a new message could start ahead of the kept entries. Cosmetic like
+    ``_mark_queued``, whose gate this reverses: a refused removal is logged and the
+    next one still runs.
+    """
+    if not dropped:
+        return
+
+    async def _remove() -> None:
+        for msg_ts, _text, kwargs in dropped:
+            channel = str(kwargs.get("channel") or "")
+            if orch.slack and channel and not code_channel_no_reactions(channel):
+                try:
+                    await orch.slack.remove_reaction(
+                        channel, msg_ts, "hourglass_flowing_sand", raise_on_error=True
+                    )
+                except Exception:
+                    logger.debug("Failed to remove queue reaction", exc_info=True)
+
+    _spawn_tracked(_remove(), owner=orch)
+
+
+def _queued_by(
+    orch: GatewayOrchestrator, session_key: str, owned_by: Callable[[dict], bool] | None
+) -> list[Any]:
+    """The entries of *session_key*'s live queue that *owned_by* selects, all for None.
+
+    What ``stop_turn``'s own pre-cancel clear drops for a Stop button that passes it
+    the same predicate. Read right before the stop, with no await between, so the
+    button can hand them to :func:`_unmark_dropped` once its stop went through. The
+    queue is detached and put straight back, as the manager offers no read of it.
+    """
+    sessions = orch.sessions
+    if sessions is None:
+        return []
+    queued = sessions.detach_queue(session_key)
+    sessions.restore_queue(session_key, queued)
+    return [entry for entry in queued if owned_by is None or owned_by(entry[2])]
 
 
 @contextlib.asynccontextmanager
@@ -272,6 +344,7 @@ async def slack_stop_in_flight(
                     unlink_queued_temp_paths(item[2])
                 except Exception:
                     logger.warning("stop hold: a reset entry's files were kept", exc_info=True)
+            _unmark_dropped(orch, [*gone_q, *gone_p])
         # A reset drops at least what a soft stop would: the presser's entries an
         # earlier overlapping Stop detached too.
         if owner is not None and upto >= 0:
@@ -381,6 +454,20 @@ def resume_held_slack_drains(orch: GatewayOrchestrator) -> None:
     """Start every queue drain held while Slack was down. Call with a client published."""
     for session_key in sorted(_held_while_slack_down.pop(orch, set())):
         _spawn_tracked(_drain_slack_queue(orch, session_key), owner=orch)
+
+
+async def _mark_queued(orch: GatewayOrchestrator, channel: str, msg_ts: str) -> None:
+    """Put the ⏳ reaction on a message that waits behind a running turn.
+
+    Cosmetic: the message is queued either way. ``_dispatch_queued`` takes the
+    reaction off when the message's own turn starts, ``_unmark_dropped`` when a
+    stop drops it.
+    """
+    if orch.slack and not code_channel_no_reactions(channel):
+        try:
+            await orch.slack.add_reaction(channel, msg_ts, "hourglass_flowing_sand")
+        except Exception:
+            logger.debug("Failed to add queue reaction", exc_info=True)
 
 
 def _take_queued(orch: GatewayOrchestrator, session_key: str) -> list[tuple[str, str, dict]]:
@@ -524,7 +611,7 @@ async def _drain_slack_queue(orch: GatewayOrchestrator, session_key: str) -> Non
     # The client is read in the same step as the dequeue, so a reconnect that
     # clears ``orch.slack`` later cannot leave the entry with no client.
     task = asyncio.ensure_future(_dispatch_queued(orch, session_key, *_next, slack=orch.slack))
-    _track_router_task(orch, session_key, task, (_next[2] or {}).get("thread_ts"))
+    _track_drained_task(orch, session_key, task, _next[2])
     orch._handler_tasks.add(task)
 
     def _after(done: asyncio.Task) -> None:  # type: ignore[type-arg]
@@ -632,8 +719,12 @@ async def _dispatch_queued(
         getattr(getattr(slack_cfg(orch), "messaging", None), "use_transport", False) is True
         and _activation != ACTIVATION_REVIEW
     )
-    # This entry's own files, never the ones of the message whose task queued it.
+    # This entry's own files, never the ones of the message whose task queued it,
+    # and no steer: it was queued, and that message's ts is not this entry's.
     set_linked_thread_files(kwargs.get("image_temp_paths") or [])
+    from kiro_crew.slack import midturn  # deferred: no name served through the facade
+
+    midturn.set_inbound(None)
     try:
         if _use_transport:
             await handle_message_transport(
@@ -656,7 +747,7 @@ async def _dispatch_queued(
                 # startup, so reading it here would make settings-UI toggle saves
                 # silently inert until restart.
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 consolidator=orch.consolidator,
                 user_display_name=kwargs.get("user_display_name"),
                 # Live gateway state for the session-directive consumer (a

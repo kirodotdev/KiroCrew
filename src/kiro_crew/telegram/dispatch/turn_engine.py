@@ -4,7 +4,8 @@
 under the PreToolUse tool gate and the conversation's turn ceiling, books the outcome,
 classifies a failure, finalizes the renderer and releases the session, and then drains
 what queued behind the turn. ``_persist_turn`` is its durable transcript write and
-``_maybe_notice`` its soft-threshold context notice, both post-turn steps.
+``_maybe_notice`` its soft-threshold context notice, both post-turn steps;
+``_record_failed_turn`` writes the rows of a turn that raised after it started.
 
 The dispatcher state these read is ``client``, ``approval_mode``, ``sessions``,
 ``ctx_builder``, ``conv_log``, ``dashboard_state``, ``_model_pref`` and ``_conv``; they
@@ -26,7 +27,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import runtime_death
+from kiro_crew import running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
 from kiro_crew.context import build_cancelled_turn_preamble, session_store_for_turn
 from kiro_crew.executors import (
@@ -37,6 +38,7 @@ from kiro_crew.executors import (
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, hook_gate_kwargs
 from kiro_crew.llm_helpers import record_interaction_event
+from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging import auto_title, privacy_mode, turn_ceiling
 from kiro_crew.messaging.attachments import IngestLimits, append_attachment_context
 from kiro_crew.messaging.commands import (
@@ -60,11 +62,12 @@ from kiro_crew.messaging.dispatch import (
     store_predecessor,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.renderer import SilentRenderer
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
-from kiro_crew.messaging.session_resume import persisted_session_agent
+from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.session_trust import is_session_trusted
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import note_turn_landed
@@ -73,6 +76,7 @@ from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.start_priority import person_priority
 from kiro_crew.telegram.attachments import process_telegram_attachments
 from kiro_crew.telegram.client import frame_reply_context_for_message
+from kiro_crew.telegram.renderer import _GENERIC_ERROR_TEXT
 from kiro_crew.telegram.renderer import TelegramApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
 
@@ -82,6 +86,69 @@ if TYPE_CHECKING:
 
 #: The dispatcher's one logger, named for the facade module operators filter on.
 logger = logging.getLogger("kiro_crew.telegram.transport_dispatch")
+
+
+async def _record_failed_turn(
+    self: TelegramDispatcher,
+    session_key: str,
+    user_text: str,
+    partial: str,
+    failure: str,
+    *,
+    agent: str | None,
+    images: list[str],
+) -> None:
+    """Record a turn that raised after it acquired its session.
+
+    Writes the person's row, the *partial* reply they already read when there
+    was one, and an ``error`` row carrying *failure*, the line the chat's
+    bubble closed on. An open dashboard window gets the rows first, and the
+    disk write reuses the ids it minted, as the finished turn's write does. A
+    restricted session writes nothing, decided before either writer.
+    """
+    if await self._session_restricted(session_key):
+        return
+    # Circular import: dashboard boot imports the channel transports.
+    from kiro_crew.dashboard.channel_slots import (
+        project_channel_row_live,
+        project_channel_turn_live,
+    )
+
+    row_text = user_text
+    if images and self.conv_log is not None:
+        try:
+            row_text = await asyncio.to_thread(
+                self.conv_log.store_ingested_images, session_key, user_text, images
+            )
+        except Exception:
+            logger.warning(
+                "Telegram: keeping pictures failed session=%s", session_key, exc_info=True
+            )
+    reply = partial if partial.strip() else ""
+    safe_text, safe_reply = await asyncio.to_thread(
+        lambda: (
+            _redact_at_write_boundary("user", row_text),
+            _redact_at_write_boundary("assistant", reply),
+        )
+    )
+    mirror_mids = project_channel_turn_live(
+        self.dashboard_state, session_key, safe_text, safe_reply, broadcast_user=True
+    )
+    error_mid = (
+        project_channel_row_live(self.dashboard_state, session_key, "error", failure, "msg msg-err")
+        if mirror_mids is not None
+        else None
+    )
+    await asyncio.to_thread(
+        self._persist_turn,
+        session_key,
+        safe_text,
+        safe_reply,
+        False,
+        agent=agent,
+        mirror_mids=mirror_mids,
+        extra_row=("error", failure, "msg msg-err", error_mid),
+    )
 
 
 async def _run_turn(
@@ -99,6 +166,7 @@ async def _run_turn(
     interpret_commands: bool,
     drain: bool,
     agent: str | None = None,
+    quick_prompts: bool = True,
 ) -> bool:
     """Run one model turn for a message ``handle_message`` admitted, then drain.
 
@@ -115,21 +183,32 @@ async def _run_turn(
     *thread* is the message's own Topic id, which the voice leg answers in;
     *reply_thread* is the Topic the route resolved for every other reply.
     *agent* is the agent read with *session_key* before admission; ``None``
-    resolves the route's agent here.
+    resolves the route's agent here. *quick_prompts* off sends a leading
+    quick-prompt token as written: an option press passes it.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
     assert self.client is not None, "TelegramDispatcher.client must be set"
     channel_id = f"telegram:{user_id}"
     agent = agent or self._resolve_agent(route)
+    bot_start: dict[str, str] = {}
     if resumed_key is not None:
         persisted = await asyncio.to_thread(persisted_session_agent, self.conv_log, resumed_key)
         if persisted:
             agent = persisted
+            # A chat that runs a Crew Bot starts on the Bot's template under the Bot's
+            # key, as the dashboard starts it; ``agent`` stays its name.
+            bot_start = await asyncio.to_thread(
+                resumed_bot_allocation, self.conv_log, resumed_key, persisted
+            )
+    session_agent = bot_start.get("agent", agent)
+    crew = {"crew_agent": bot_start["crew_agent"]} if bot_start else {}
 
+    # Only the owner is asked to approve a tool. Anyone else would be answering
+    # their own request, so they get no prompt and the tool is denied.
     decider = (
         facade.TelegramApprovalDecider(session_key=session_key)
-        if self.approval_mode == APPROVAL_INTERACTIVE
+        if self.approval_mode == APPROVAL_INTERACTIVE and self._is_owner(user_id)
         else None
     )
     renderer = facade.TelegramRenderer(
@@ -204,6 +283,7 @@ async def _run_turn(
     # The turn's driver, for the finally: it records whether the backend
     # compacted the session, on every exit path.
     driver: facade.TurnDriver | None = None
+    bot_turn = object()
     try:
         # Ack placeholder first (before the potentially slow cold-start);
         # on_turn_start is idempotent so the driver's later call no-ops.
@@ -230,8 +310,9 @@ async def _run_turn(
             self.sessions,
             session_key,
             start_priority=person_priority(msg.person_origin),
-            agent=agent,
+            agent=session_agent,
             channel_id=channel_id,
+            **crew,
             # "" is the Auto row's stored value; collapse it to None so Auto
             # means "as if never picked". get_or_create gates its own model
             # resolution on `model is None`, so passing "" would skip that
@@ -312,8 +393,9 @@ async def _run_turn(
                 self.sessions,
                 session_key,
                 start_priority=person_priority(msg.person_origin),
-                agent=agent,
+                agent=session_agent,
                 channel_id=channel_id,
+                **crew,
                 model=(None if resumed_key is not None else _pick_before or None),
             )
             turn_chat = (chat_id, got[0])
@@ -336,7 +418,7 @@ async def _run_turn(
         _reprojection = await reproject_unattended_claim(
             self.sessions,
             session_key,
-            running_agent(provider, agent),
+            running_agent(provider, session_agent),
             (provider, is_new, resumed),
             _reclaim,
             _claim_token,
@@ -353,6 +435,7 @@ async def _run_turn(
                 "Telegram: session replaced during re-projection; abandoning %s", session_key
             )
             return False
+        await running_bot_turns.begin_channel(bot_turn, self.sessions, session_key, agent)
         # A Stop during it is read by the driver's pre-stream check (``hook_turn``),
         # which settles the turn before any stream on the old provider.
         # Extraction's approved root is the provider's OWN resolved cwd, so a
@@ -469,6 +552,7 @@ async def _run_turn(
             # no @handle, which ``build_message`` treats as "omit the line".
             user_display_name=getattr(msg, "username", "") or None,
             tab_notices=_tab_notices,
+            quick_prompts=quick_prompts,
             _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             **_typed_span,
         )
@@ -483,7 +567,11 @@ async def _run_turn(
                 agent=agent,
                 **hook_gate_kwargs(event),
             )
-            if result.action == TOOL_DENY:
+            denied = result.action == TOOL_DENY
+            # The gate rule that refused, which the driver's refusal row records.
+            rule = str(getattr(result, "tier", "") or "") if denied else ""
+            _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+            if denied:
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
@@ -500,7 +588,11 @@ async def _run_turn(
             # Preserve the auto_approve_subagent_spawn hook for spawn_run.
             # The shared builder keys on canonical event identity
             # (tool_name/is_shell), never the model-authored title.
-            auto_approve_tool=build_auto_approve(self.ctx_builder),
+            # The grants below are the owner's: another allow-listed sender gets
+            # neither, so with no decider their tool is denied.
+            auto_approve_tool=(
+                build_auto_approve(self.ctx_builder) if self._is_owner(user_id) else None
+            ),
             # /yolo: read the grant per request, not once at boot, so turning
             # it on (or letting it expire) takes effect on the very next tool
             # instead of after a gateway restart. TurnDriver runs the
@@ -509,8 +601,10 @@ async def _run_turn(
             # request, not once at boot, so a Trust press or a YOLO expiry
             # takes effect on the very next tool. TurnDriver runs the
             # PreToolUse gate BEFORE this, so a hard deny still wins.
-            auto_approve_session=lambda: (
-                safety_override().is_active() or is_session_trusted(session_key)
+            auto_approve_session=(
+                (lambda: safety_override().is_active() or is_session_trusted(session_key))
+                if self._is_owner(user_id)
+                else None
             ),
             tool_gate=_tool_gate,
             # Session-directive consumer: monitor_start / autonudge_stop /
@@ -527,7 +621,7 @@ async def _run_turn(
             ),
             undelivered_watch_key=session_key,
             script_hooks=hook_turn,
-            hook_agent=agent or "",
+            hook_agent=session_agent or "",
             is_new_session=is_new,
         )
         accumulated = await driver.run(full_message)
@@ -618,6 +712,15 @@ async def _run_turn(
             # already-named conversation.
             and not auto_title.is_titled(session_key)
         )
+        # The driver followed the partial text (or nothing) with the time-limit
+        # sentence as the turn's last text but leaves it out of what it returns.
+        # The record keeps the text the turn posted; voice, auto-title and
+        # the turn bookkeeping keep reading the returned text.
+        # A whitespace-only partial counts as no text, as the driver reads it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             # Circular import: the dashboard package imports the channel
             # transports on its boot path, so this edge only exists at call
@@ -658,7 +761,7 @@ async def _run_turn(
                 safe_text, safe_reply = await asyncio.to_thread(
                     lambda: (
                         _redact_at_write_boundary("user", row_text),
-                        _redact_at_write_boundary("assistant", accumulated),
+                        _redact_at_write_boundary("assistant", recorded_reply),
                     )
                 )
                 mirror_mids = project_channel_turn_live(
@@ -843,7 +946,29 @@ async def _run_turn(
                 channel_type="telegram",
             )
             facade.Stats().inc_message_failed()
+            if not isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout)) and text:
+                # The post-turn write above never ran, so record the person's
+                # message, the text the chat already showed, and the failure line.
+                # A memory refusal records nothing, as in the shared pipeline.
+                # Guarded so a write failure never masks the turn's own error.
+                try:
+                    await _record_failed_turn(
+                        self,
+                        session_key,
+                        text,
+                        getattr(driver, "partial_text", "") or "",
+                        failure_reason or _GENERIC_ERROR_TEXT,
+                        agent=agent,
+                        images=attachment_images,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Telegram: recording the failed turn failed session=%s",
+                        session_key,
+                        exc_info=True,
+                    )
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         # First, before anything here can await or raise: the turn is over, and a
         # record left behind would steer a later message into a turn it did not start.
         if _acquired and self._turn_chats.get(session_key) is turn_chat:
@@ -932,8 +1057,14 @@ def _persist_turn(
     agent: str | None = None,
     mirror_mids: tuple[str, str] | None = None,
     auto_title_pending: bool = False,
+    extra_row: tuple[str, str, str, str | None] | None = None,
 ) -> None:
     """Persist one atomic turn, deduplicating rows already projected live.
+
+    ``extra_row`` is the turn's outcome row, ``(role, text, cls, mid)``, written
+    after the user's and any assistant row: the ``error`` a raised turn closed
+    on. Its ``mid`` is the id ``project_channel_row_live`` minted for the live
+    window, or ``None`` for a plain append under a fresh id.
 
     ``auto_title_pending`` says a generated name is on its way for this
     conversation, so the deterministic fallback below is skipped: auto-title's
@@ -992,6 +1123,16 @@ def _persist_turn(
                     reply_text,
                     agent=agent,
                     mid=mint_row_mid(),
+                )
+        if extra_row is not None:
+            role, row_text, cls, row_mid = extra_row
+            if row_mid:
+                self.conv_log.append_if_absent(
+                    session_key, role, row_text, agent=agent, cls=cls, mid=row_mid
+                )
+            else:
+                self.conv_log.append(
+                    session_key, role, row_text, agent=agent, cls=cls, mid=mint_row_mid()
                 )
         if is_new and not auto_title_pending and not auto_title.is_titled(session_key):
             title = (user_text or "").strip().replace("\n", " ")[:40] or "Telegram"

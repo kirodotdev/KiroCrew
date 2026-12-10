@@ -4,10 +4,14 @@ line, the delivery record a completion carries, and the per-run credit accountin
 
 from __future__ import annotations
 
+# Real import: ``format_subagent_usage`` also runs before the facade is loaded
+# (``kiro_crew.subagent_standalone.STANDALONE_READS``).
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.llm_helpers import provider_last_turn_usage
+from kiro_crew.subagent_completion_meta import emit_elapsed as _finite_nonnegative_number
 
 if TYPE_CHECKING:
     import time
@@ -17,7 +21,6 @@ if TYPE_CHECKING:
         SubagentInfo,
         _billing_stats,
         _sum_usage,
-        math,
         redact_and_truncate,
         redact_credentials,
         redact_exfiltration_urls,
@@ -113,17 +116,6 @@ def _done_result(text: str) -> str:
     return "…(truncated)\n" + redacted[-_MAX_DONE_RESULT_LEN:]
 
 
-def _finite_nonnegative_number(value: object) -> float | None:
-    """Return a safe numeric telemetry value, excluding booleans and NaN/inf."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) and number >= 0.0 else None
-
-
 def format_subagent_usage(credits: object, elapsed: object) -> str:
     """Format the terminal usage line shared by all subagent delivery surfaces."""
     credit_value = _finite_nonnegative_number(credits)
@@ -164,6 +156,19 @@ class SubagentDelivery:
     settle writes then carries the flag, so the next start ends the survivor
     (``list_leaked_processes``); without it the tombstone ends the run and the
     process is reached by nothing.
+
+    *notice_line* is the member's own line in the wave digest that holds it,
+    captured when the hold is taken. A digest the gateway gives up on names its
+    held members in the failure notice from this line, which carries the result
+    path or, for a run that keeps no result file, its kept answer (partial ones
+    labelled). The run's record may be gone by then, so the line is the copy.
+    It plays no part in identity.
+
+    *notice_only* marks a held member that owes no delivery mark: a stopped or
+    failed run already carries its own tombstone, whose post-mortem window a
+    ``delivered`` write would shorten. It travels with the digest only so a
+    give-up notice names it, and every settle skips it
+    (``_settle_owed_reports``).
     """
 
     agent_id: str
@@ -172,6 +177,8 @@ class SubagentDelivery:
     report_owed: bool = False
     leaked_process: bool = False
     tombstone: dict[str, Any] | None = field(default=None, hash=False)
+    notice_line: str = field(default="", compare=False, hash=False)
+    notice_only: bool = False
 
 
 #: What ``on_orphan_notify`` returns when it queued an orphan's notice for the

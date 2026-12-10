@@ -15,19 +15,29 @@ string), and is auto-approved, so a verify cycle never waits on a click.
 deliberately kept out of `allowedTools`, so every shell call prompts and is
 audit-logged. The evaluator accepts **no command, argv array or shell string
 from a spec**: it builds every argv from a fixed template (`pr_checks` becomes
-`gh pr checks <n> [--repo <owner/name>]`, and behind a `pending` verdict also
+`gh pr checks <n> [--repo <owner/name>]` between two
+`gh pr view <n> [--repo <owner/name>] --json headRefOid -q .headRefOid` reads, and behind a `pending` verdict also
 `gh pr view <n> [--repo <owner/name>] --json isDraft -q .isDraft`, `pr_merged` becomes `gh pr view <n> --repo <owner/name>
---json state`, `edition_check` becomes `kirocrew acceptance-check --json <check>
+--json state,headRefOid,mergeCommit`, `edition_check` becomes `kirocrew acceptance-check --json <check>
 <ref>`, `git_commit` becomes `git -C <repo> rev-parse --verify` and `git -C
-<repo> rev-list --count`), and nothing else runs. A spec that could name a command would make this
+<repo> rev-list --count`, and on a pass `git -C <repo> diff --name-only
+--no-renames --no-ext-diff --no-textconv <base>...refs/heads/<branch> --` and `git -C
+<repo> ls-files --others --exclude-standard --directory`), and nothing else runs. A spec that could name a command would make this
 approved wrapper a general way to run one, which the denied-command floor cannot
 see inside. Widening means a purpose-built kind, never an accepted argv.
+
+Each check is bounded by `TIMEOUT_SECS`, and a check that runs past it is an
+`error` verdict. Inside the gateway the argv runs through
+`platform_compat.run_killing_tree_on_timeout`, so on Windows a timeout also ends
+a launcher's descendants (a `.cmd` shim's child, the real `git.exe` behind
+Git for Windows' launcher) and the verdict arrives on time. Run as a bare file
+with no `kiro_crew` importable, the script falls back to plain `subprocess.run`.
 
 ## What prompts
 
 **What prompts.** Granted by name, so a patrol wake with nobody at the keyboard
 never blocks: `session_create`, `session_read_message`, `session_status`,
-`work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
+`worker_capabilities`, `work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
 `work_ask_record`, `work_brief`, `work_report`, `accept_eval`, and these
 `@kirocrew-core` verbs only: `monitor_start`, `monitor_update`,
 `autonudge_stop`, `wait`, `resource_status`, `list_sessions`,

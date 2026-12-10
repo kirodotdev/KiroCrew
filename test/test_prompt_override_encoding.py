@@ -80,6 +80,15 @@ def _shipped_text() -> str:
     return _shipped_prompt().read_text(encoding="utf-8")
 
 
+def _context_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    # caplog's handler sits on the root logger, so a WARNING any other logger in
+    # the worker emits during the test lands in ``caplog.records`` too; count
+    # only what the context module logged.
+    return [
+        r for r in caplog.records if r.name == ctx_mod.logger.name and r.levelno == logging.WARNING
+    ]
+
+
 class TestUtf16OverrideDegradesToShippedPrompt:
     def test_utf16_override_does_not_raise_and_yields_shipped_prompt(
         self, home: Path, builder: ContextBuilder, caplog: pytest.LogCaptureFixture
@@ -94,7 +103,7 @@ class TestUtf16OverrideDegradesToShippedPrompt:
 
         assert resolved == control
         assert "You are helpful." not in resolved
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _context_warnings(caplog)
         assert len(warnings) == 1, [r.getMessage() for r in warnings]
         message = warnings[0].getMessage()
         assert str(override) in message
@@ -121,7 +130,7 @@ class TestUtf16OverrideDegradesToShippedPrompt:
             resolved = _resolve(builder)
 
         assert resolved == control
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _context_warnings(caplog)
         assert len(warnings) == 1
         assert str(broken) in warnings[0].getMessage()
 
@@ -165,7 +174,7 @@ class TestUtf16OverrideDegradesToShippedPrompt:
             resolved = _resolve(builder)
 
         assert "UTF8-OVERRIDE-MARKER" in resolved
-        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert not _context_warnings(caplog)
 
     def test_claude_code_branch_reads_through_the_same_reader(
         self, home: Path, builder: ContextBuilder, caplog: pytest.LogCaptureFixture
@@ -178,7 +187,28 @@ class TestUtf16OverrideDegradesToShippedPrompt:
             resolved = _resolve(builder, is_cc=True)
 
         assert resolved == control
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert len(_context_warnings(caplog)) == 1
+
+    def test_a_record_from_another_logger_is_not_counted(
+        self, home: Path, builder: ContextBuilder, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Other work on the same xdist worker logs on its own loggers mid-test,
+        # and caplog's root handler takes those records too.
+        foreign = logging.getLogger("kiro_crew.crew_log.session_tree")
+        marker = "FOREIGN-RECORD-MARKER: session tree scan failed"
+        override = home / "prompt.md"
+        override.write_bytes(_UTF16_OVERRIDE)
+        with caplog.at_level(logging.WARNING, logger=ctx_mod.logger.name):
+            with caplog.at_level(logging.INFO, logger=foreign.name):
+                for level in (logging.INFO, logging.WARNING, logging.ERROR):
+                    foreign.log(level, marker)
+            _resolve(builder)
+
+        captured = [r.levelno for r in caplog.records if r.getMessage() == marker]
+        assert captured == [logging.INFO, logging.WARNING, logging.ERROR]
+        warnings = _context_warnings(caplog)
+        assert len(warnings) == 1
+        assert str(override) in warnings[0].getMessage()
 
 
 class TestManagedContractAgent:
@@ -219,7 +249,7 @@ class TestManagedContractAgent:
             loaded = ContextBuilder._load_agent_prompt("fork")
 
         assert loaded == "SHIPPED_CONTRACT"
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _context_warnings(caplog)
         assert len(warnings) == 1
         assert str(override) in warnings[0].getMessage()
 
@@ -236,7 +266,7 @@ class TestManagedContractAgent:
         with caplog.at_level(logging.WARNING, logger=ctx_mod.logger.name):
             assert ContextBuilder._load_agent_prompt("fork") == ""
         # No fall back to the shipped contract; the one WARNING names the agent's own file.
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _context_warnings(caplog)
         assert len(warnings) == 1
         assert repr(str(own)) in warnings[0].getMessage()
 
@@ -264,7 +294,7 @@ class TestReadPromptFile:
         p.write_bytes(payload)
         with caplog.at_level(logging.WARNING, logger=ctx_mod.logger.name):
             assert ctx_mod._read_prompt_file(p) == _shipped_text()
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert len(_context_warnings(caplog)) == 1
 
     def test_symlink_to_a_sensitive_path_is_refused_and_falls_back(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -287,7 +317,7 @@ class TestReadPromptFile:
             resolved = ctx_mod._read_prompt_file(link)
         assert resolved == _shipped_text()
         assert "AKIA-SECRET" not in resolved
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = _context_warnings(caplog)
         assert len(warnings) == 1
         assert str(link) in warnings[0].getMessage()
 
@@ -301,4 +331,4 @@ class TestReadPromptFile:
         monkeypatch.setattr(ctx_mod, "_shipped_prompt", lambda: p)
         with caplog.at_level(logging.WARNING, logger=ctx_mod.logger.name):
             assert ctx_mod._read_prompt_file(p) == ""
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert len(_context_warnings(caplog)) == 1

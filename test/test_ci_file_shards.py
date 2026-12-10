@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from scripts import ci_file_shard_pins
+from scripts.ci import coverage_core
 from scripts.ci_file_shards import (
     DEFAULT_WEIGHTS,
     FileShards,
@@ -122,6 +123,10 @@ class TestFileShards(unittest.TestCase):
         env.pop("COV_CORE_SOURCE", None)
         env.pop("COV_CORE_DATAFILE", None)
         env.pop("COVERAGE_PROCESS_START", None)
+        # Nor the outer lane's core and branch setting: these runs ask for
+        # branch arcs, which the sysmon core cannot record on CPython 3.12.
+        for name in coverage_core.SWITCH_ENV:
+            env.pop(name, None)
         env["COVERAGE_FILE"] = str(self.root / ".coverage")
         env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -161,7 +166,6 @@ class TestFileShards(unittest.TestCase):
         for filename in filenames:
             self.assertIn(filename, recorded)
             self.assertEqual(sorted(data.lines(recorded[filename])), [1, 2, 3, 4])
-        self.assertFalse(any(name.startswith("sage_lib/") for name in recorded))
 
     def seed_suite(self):
         for index in range(18):
@@ -1041,7 +1045,7 @@ class TestFileShards(unittest.TestCase):
                 self.assert_ok(result)
                 self.assertEqual(json.loads(result.stdout), expected)
 
-    def test_ci_coverage_union_includes_exec_variants_and_sage_aliases(self):
+    def test_ci_coverage_union_includes_exec_variants(self):
         from coverage import CoverageData
 
         # Read CI's selectors so reverting the workflow fails on missing exec lines.
@@ -1054,24 +1058,14 @@ class TestFileShards(unittest.TestCase):
         selectors = tuple(word for word in command.split() if word.startswith("--cov="))
         self.assertTrue(selectors)
         self.write("src/kiro_crew/__init__.py", "")
-        sage = "src/kiro_crew/apps/builtins/code_review_sage/sage_lib"
-        for package in ("apps", "apps/builtins", "apps/builtins/code_review_sage"):
-            self.write(f"src/kiro_crew/{package}/__init__.py", "")
-        self.write(f"{sage}/__init__.py", "")
         code = "def choose(value):\n    if value:\n        return 'yes'\n    return 'no'\n"
-        builder_name = "src/kiro_crew/apps/builtins/aws_control/crew/packaging/build.py"
+        builder_name = "src/kiro_crew/crew_packaging/build.py"
         builder = self.write(builder_name, code)
-        self.write(f"{sage}/logic.py", code)
-        fixture_name = "src/kiro_crew/apps/builtins/code_review_sage/tests/fixtures.py"
-        self.write("src/kiro_crew/apps/builtins/code_review_sage/tests/__init__.py", "")
-        self.write(fixture_name, code)
+        logic_name = "src/kiro_crew/logic.py"
+        self.write(logic_name, code)
         outside_name = "src/kiro_crew/builtin_skills/standalone/probe.py"
         outside = self.write(outside_name, "VALUE = 7\n")
-        self.write(
-            "pytest.ini",
-            "[pytest]\ntestpaths = test apps\n"
-            "pythonpath = src src/kiro_crew/apps/builtins/code_review_sage\n",
-        )
+        self.write("pytest.ini", "[pytest]\ntestpaths = test apps\npythonpath = src\n")
         # Keep the real path aliases, relative-file setting and every omit pattern.
         self.write("setup.cfg", (ROOT / "setup.cfg").read_text(encoding="utf-8"))
         targets = []
@@ -1085,9 +1079,7 @@ class TestFileShards(unittest.TestCase):
             self.write(
                 name,
                 "import types\nfrom pathlib import Path\n"
-                "from sage_lib import logic as alias\n"
-                "from kiro_crew.apps.builtins.code_review_sage.sage_lib import logic as canonical\n"
-                "from tests import fixtures\n"
+                "from kiro_crew import logic\n"
                 "def test_value():\n"
                 f"    outside = Path({str(outside)!r})\n"
                 "    script = types.ModuleType('standalone_script')\n"
@@ -1103,8 +1095,7 @@ class TestFileShards(unittest.TestCase):
                 f"        value = {bool(shard % 2)!r}\n"
                 "        expected = ('changed' if mutated else 'yes') if value else 'no'\n"
                 "        assert mod.choose(value) == expected\n"
-                "    assert alias.choose(value) == canonical.choose(value) == ('yes' if value else 'no')\n"
-                "    assert fixtures.choose(value) == ('yes' if value else 'no')\n",
+                "    assert logic.choose(value) == ('yes' if value else 'no')\n",
             )
         args = ("-p", "pytest_cov.plugin", *selectors, "--cov-branch", "--cov-report=")
         self.assert_ok(self.run_pytest(*args))
@@ -1132,7 +1123,7 @@ class TestFileShards(unittest.TestCase):
             self.assertEqual(
                 sorted(combined.arcs(filename)), sorted(baseline.arcs(filename)), filename
             )
-        self.assert_covered_sources(combined, (builder_name, f"{sage}/logic.py", fixture_name))
+        self.assert_covered_sources(combined, (builder_name, logic_name))
         self.assertNotIn(
             outside_name, {key.replace("\\", "/") for key in combined.measured_files()}
         )
@@ -1141,21 +1132,21 @@ class TestFileShards(unittest.TestCase):
         from coverage import CoverageData
 
         builder = "src/kiro_crew/builder.py"
-        sage = "src/kiro_crew/apps/builtins/code_review_sage/sage_lib/logic.py"
-        # A Windows run remaps Sage to POSIX paths but leaves builder keys native.
+        logic = "src/kiro_crew/logic.py"
+        # One combined data file can hold a POSIX key beside a native Windows one.
         data = CoverageData(no_disk=True)
         native_builder = str(PureWindowsPath(builder))
         arcs = [(-1, 1), (1, 2), (2, 3), (3, 4), (4, -1)]
-        data.add_arcs({native_builder: arcs, sage: arcs})
-        self.assert_covered_sources(data, (builder, sage))
+        data.add_arcs({native_builder: arcs, logic: arcs})
+        self.assert_covered_sources(data, (builder, logic))
         self.assertIsNone(data.lines(builder), "the API itself must still query exact keys")
         self.assertEqual(sorted(data.arcs(native_builder)), sorted(arcs))
-        self.assertEqual(sorted(data.arcs(sage)), sorted(arcs))
+        self.assertEqual(sorted(data.arcs(logic)), sorted(arcs))
         with self.assertRaises(AssertionError):
             self.assert_covered_sources(data, ("src/kiro_crew/missing.py",))
         data.add_arcs({builder: arcs})
         with self.assertRaisesRegex(AssertionError, "duplicate source identity"):
-            self.assert_covered_sources(data, (builder, sage))
+            self.assert_covered_sources(data, (builder, logic))
 
     def test_assignment_is_stable_across_checkout_roots_and_path_flavours(self):
         unix_root = PurePosixPath("/checkout")
@@ -1216,9 +1207,7 @@ class TestFileShards(unittest.TestCase):
                     [word for word in command.split() if word.startswith("--cov=")],
                     [
                         "--cov=kiro_crew",
-                        "--cov=sage_lib",
-                        "--cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging",
-                        "--cov=src/kiro_crew/apps/builtins/code_review_sage/tests",
+                        "--cov=src/kiro_crew/crew_packaging",
                     ],
                 )
             else:

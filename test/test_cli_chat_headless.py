@@ -102,6 +102,22 @@ def test_bad_flag_sets_are_usage_errors(argv, why):
         h.options_from_args(_parse(argv))
 
 
+@pytest.mark.parametrize("flag", ["--timeout", "--budget", "--idle-grace"])
+@pytest.mark.parametrize("value", ["nan", "-nan", "NaN", "inf", "-inf", "infinity"])
+def test_a_non_finite_cap_is_a_usage_error(flag, value):
+    # `credits >= nan` is always False, so a NaN cap would never fire.
+    with pytest.raises(h.UsageError, match=f"{flag} must be a finite number"):
+        h.options_from_args(_parse(["--headless", "-m", "x", f"{flag}={value}"]))
+
+
+@pytest.mark.parametrize("flag", ["timeout", "budget", "idle_grace"])
+@pytest.mark.parametrize("value", ["0", "1.5", "3600"])
+def test_a_finite_cap_is_kept_as_given(flag, value):
+    opt = f"--{flag.replace('_', '-')}={value}"
+    o = h.options_from_args(_parse(["--headless", "-m", "x", opt]))
+    assert getattr(o, flag) == float(value)
+
+
 def test_headless_flags_need_headless():
     assert (
         h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--until-done"]))
@@ -275,7 +291,10 @@ class FakeGateway:
             state = self.states[self.i]
             text = state.get("text", "")
             turn = [{"role": state.get("role", "assistant"), "content": text}] if text else []
-            return {"messages": [{"role": "user", "content": "go"}] + turn}
+            return {
+                "messages": [{"role": "user", "content": "go"}] + turn,
+                **state.get("detail", {}),
+            }
         if path == "/api/ask-question/pending":
             return {"pending": self.states[self.i].get("cards", [])}
         return {}
@@ -311,7 +330,7 @@ def _opts(caps=None, **kw):
     return o
 
 
-def _run(opts, gw, monkeypatch, *, items=None, credits=0.0, cfg=None):
+def _run(opts, gw, monkeypatch, *, items=None, credits=0.0, cfg=None, poll_secs=1.0):
     monkeypatch.setattr(
         h, "ledger_items", lambda client, slot: items() if callable(items) else (items or [])
     )
@@ -322,7 +341,7 @@ def _run(opts, gw, monkeypatch, *, items=None, credits=0.0, cfg=None):
         h, "transcript_path", lambda slot: __import__("pathlib").Path(f"/x/dashboard_{slot}.jsonl")
     )
     clock = Clock()
-    return h.run(opts, gw, cfg or _cfg(""), clock=clock, sleep=clock.sleep, poll_secs=1.0)
+    return h.run(opts, gw, cfg or _cfg(""), clock=clock, sleep=clock.sleep, poll_secs=poll_secs)
 
 
 BUSY = {"row": {"running": True}}
@@ -510,6 +529,34 @@ def test_a_worker_approval_is_an_ask(monkeypatch):
     assert stops == {f"/api/chat/slots/{ROOT}/stop", f"/api/chat/slots/{WORKER}/stop"}
 
 
+def test_a_root_chat_approval_is_an_ask(monkeypatch):
+    gw = FakeGateway(
+        [
+            {
+                "row": {
+                    "running": True,
+                    "pending_approval": True,
+                    "pending_approval_info": {"tool": "x"},
+                }
+            }
+        ]
+    )
+    r = _run(_opts(), gw, monkeypatch)
+    assert (r.status, r.ask_events[0]["kind"], r.ask_events[0]["slot"]) == (
+        "asked",
+        "approval",
+        ROOT,
+    )
+
+
+def test_a_run_without_timeout_ends_at_the_default_cap(monkeypatch):
+    assert h.options_from_args(_parse(["--headless", "-m", "x"])).timeout == 6 * 3600
+    assert h.options_from_args(_parse(["--headless", "-m", "x", "--timeout", "0"])).timeout == 0
+    # A run that never ends on its own (a busy turn, no ask) stops at the cap.
+    r = _run(_opts(), FakeGateway([BUSY]), monkeypatch, poll_secs=600.0)
+    assert r.status == "timeout" and r.wall_s >= h.DEFAULT_TIMEOUT_SECS
+
+
 def test_ask_by_options_list_ends_the_run(monkeypatch):
     gw = FakeGateway([{"row": {}, "text": "Pick one [OPTIONS: A | B]"}])
     r = _run(_opts(), gw, monkeypatch)
@@ -541,6 +588,36 @@ def test_an_error_row_is_a_failure_not_done(monkeypatch):
     gw = FakeGateway([{"row": {}, "role": "error", "text": "model unavailable"}])
     r = _run(_opts(), gw, monkeypatch)
     assert (r.status, r.completed, r.to_json()["exit_code"]) == ("error", False, h.EXIT_ERROR)
+
+
+def test_a_run_says_whether_the_agent_ever_answered(monkeypatch):
+    # An error before any reply or spend: the agent never started.
+    gw = FakeGateway([{"row": {}, "role": "error", "text": "agent not found"}])
+    r = _run(_opts(), gw, monkeypatch)
+    assert (r.status, r.started, r.to_json()["started"]) == ("error", False, False)
+    # A conductor chat that did not open in conductor mode never ran a turn either.
+    assert _run(_opts(mode="conductor"), FakeGateway([REPLY]), monkeypatch).started is False
+    # A reply, or spend with no reply, is an agent that ran.
+    assert _run(_opts(), FakeGateway([REPLY]), monkeypatch).started is True
+    # Spend counted only once the stopped turn is saved, after the last poll, still counts.
+    spend = iter([0.0, 0.4])
+    gw = FakeGateway([{"row": {}, "role": "error", "text": "tool crashed"}])
+    assert _run(_opts(), gw, monkeypatch, credits=lambda: next(spend)).started is True
+
+
+def test_a_refused_chat_reports_the_agent_never_started(monkeypatch, capsys):
+    class Refusing(FakeGateway):
+        def call(self, method, path, body=None, timeout=60):
+            if path == "/api/chat/slots" and method == "POST":
+                raise RuntimeError("POST /api/chat/slots: HTTP 409 agent_choice_unavailable")
+            return super().call(method, path, body, timeout)
+
+    monkeypatch.setattr("kiro_crew.port_resolution.resolve_client_port", lambda port=None: 1)
+    monkeypatch.setattr(h, "GatewayClient", lambda port: Refusing([REPLY]))
+    monkeypatch.setattr(h, "run_spend", lambda *a, **k: 0.0)
+    assert h.main(_parse(["--headless", "-m", "go", "--json"])) == h.EXIT_ERROR
+    out = json.loads(capsys.readouterr().out)
+    assert (out["status"], out["started"]) == ("error", False) and "409" in out["error"]
 
 
 def test_not_signed_in_only_from_an_error_row(monkeypatch):
@@ -939,6 +1016,43 @@ def test_queued_subagents_keep_the_run_busy(monkeypatch):
     assert r.status == "done" and gw.i == 3
 
 
+@pytest.mark.parametrize("kinds", [["subagents"], ["subagents_queued"], ["workflow"], ["unknown"]])
+def test_the_slot_reads_activity_keeps_the_run_busy(monkeypatch, kinds):
+    # The list row reads idle, as it does for a finished agent whose report has not
+    # reached the chat yet, but the slot read says the chat still owns work.
+    owns = {"row": {}, "text": "spawned", "detail": {"activity": kinds}}
+    loop_only = dict(REPLY, detail={"activity": ["automation"]})
+    gw = FakeGateway([owns, owns, loop_only])
+    r = _run(_opts(), gw, monkeypatch)
+    # One slot read per poll: the run ended at the third poll, the loop-only one.
+    polls = sum(1 for call in gw.calls if call[:2] == ("GET", f"/api/chat/slots/{ROOT}"))
+    assert (r.status, r.completed, polls) == ("done", True, 3)
+
+
+def test_an_error_row_ends_the_run_while_the_slot_read_names_work(monkeypatch):
+    # The turn failed while a synthesis stays armed: the work holds only the done
+    # exits, so the run ends on the error row at the first poll, as on main.
+    failed = {
+        "row": {},
+        "role": "error",
+        "text": "Not signed in.",
+        "detail": {"activity": ["synthesis"]},
+    }
+    gw = FakeGateway([failed])
+    r = _run(_opts(), gw, monkeypatch)
+    polls = sum(1 for call in gw.calls if call[:2] == ("GET", f"/api/chat/slots/{ROOT}"))
+    assert (r.status, polls) == ("not_signed_in", 1)
+
+
+def test_owns_work_reads_only_the_slot_reads_activity():
+    assert h.owns_work({"activity": ["subagents"]}) is True
+    assert h.owns_work({"activity": ["automation", "turn"]}) is True
+    assert h.owns_work({"activity": ["automation"]}) is False
+    assert h.owns_work({"activity": []}) is False
+    # An older gateway omits the field: the list row and the fixed window still answer.
+    assert h.owns_work({"messages": [], "running": False}) is False
+
+
 def test_stop_reads_the_slot_list_again_for_children_made_since_the_last_poll(monkeypatch):
     # Interrupted before any poll saw the child: the stop re-reads the list and stops it.
     child = {"running": True, "created_by": f"dashboard:{ROOT}", "lineage_minted": True}
@@ -1082,6 +1196,18 @@ def test_a_refused_close_still_cancels_agents_and_is_reported(monkeypatch):
     assert r.to_json()["unclosed"] == [ROOT]
 
 
+def test_a_trust_chat_left_open_is_reported_as_left_in_trust():
+    class Refusing:
+        def call(self, method, path, body=None, timeout=60):
+            if method == "DELETE":
+                raise RuntimeError(f"DELETE {path}: HTTP 500 history_write_running")
+            return {}
+
+    res = h.Result(slot=ROOT, approval_mode="trust")
+    h._stop(Refusing(), {ROOT}, res, "done")
+    assert res.unclosed == [ROOT] and res.error == f"not closed, left in Trust: {ROOT}"
+
+
 def test_an_already_closed_chat_is_not_reported():
     class Gone:
         def call(self, method, path, body=None, timeout=60):
@@ -1124,3 +1250,171 @@ def test_ledger_asks_stops_on_a_wait_or_a_current_record_only():
     }
     checking = {"item_id": "it_3", "state": "open", "awaits_person": False}
     assert [a["text"] for a in h.ledger_asks([asked, approval, checking])] == ["Pick one", "Ship?"]
+
+
+# ---------- a later turn on the same chat (--keep-open, --continue-slot) ----------
+def test_keep_open_and_continue_slot_parse():
+    o = h.options_from_args(_parse(["--headless", "-m", "go", "--keep-open"]))
+    assert (o.keep_open, o.continue_slot) == (True, "")
+    o = h.options_from_args(_parse(["--headless", "-m", "next", "--continue-slot", ROOT]))
+    assert (o.keep_open, o.continue_slot) == (False, ROOT)
+    assert (
+        h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--continue-slot", ROOT]))
+        == "--continue-slot"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra, why",
+    [
+        (["--continue-slot", "../etc"], "must be a slot key"),
+        (["--continue-slot", "a b"], "must be a slot key"),
+        (["--continue-slot", ROOT, "--approval-mode", "trust"], "the chat keeps its own"),
+        (["--continue-slot", ROOT, "--model", "m"], "the chat keeps its own"),
+    ],
+)
+def test_continue_slot_refuses_a_bad_key_or_a_setting_it_would_ignore(extra, why):
+    with pytest.raises(h.UsageError, match=why):
+        h.options_from_args(_parse(["--headless", "-m", "x", *extra]))
+
+
+def test_keep_open_disarms_a_done_chat_without_closing_it(monkeypatch):
+    class Armed(FakeGateway):
+        def call(self, method, path, body=None, timeout=60):
+            if path == f"/api/autonudge/slot/{ROOT}":
+                self.calls.append((method, path, body))
+                return {"loop": {"id": "loop-9"}}
+            return super().call(method, path, body, timeout)
+
+    gw = Armed([BUSY, REPLY])
+    r = _run(_opts(keep_open=True), gw, monkeypatch)
+    assert (r.status, r.completed, r.slot) == ("done", True, ROOT)
+    assert ("DELETE", "/api/autonudge/loop-9", None) in gw.calls
+    assert not any(c[0] == "DELETE" and c[1].startswith("/api/chat/slots/") for c in gw.calls)
+    # Any other ending still closes the chat.
+    gw = FakeGateway([BUSY], slot_extra={})
+    r = _run(_opts(keep_open=True, caps={"timeout": 1}), gw, monkeypatch)
+    assert r.status == "timeout"
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+class Continued(FakeGateway):
+    """An open chat with an earlier answer; this run's turn shows from state ``marked``."""
+
+    def __init__(self, states, *, spawns=None, **kw):
+        super().__init__(states, **kw)
+        self.run_id = ""
+        self.spawns = spawns or []
+
+    def call(self, method, path, body=None, timeout=60):
+        if path == "/api/chat?ws=1":
+            self.run_id = body["run_id"]
+        if path == "/api/spawn":
+            self.calls.append((method, path, body))
+            return {"agents": self.spawns}
+        if path.startswith("/api/spawn/"):
+            self.calls.append((method, path, body))
+            return {"credits": 5.0}
+        if path == f"/api/chat/slots/{ROOT}" and method == "GET":
+            state = self.states[self.i] if self.i >= 0 else {}
+            if state.get("marked"):
+                user = f"[headless run cli:{self.run_id}]\n\nnext"
+                text = state.get("text", "")
+                turn = [{"role": "assistant", "content": text}] if text else []
+                self.calls.append((method, path, body))
+                return {"messages": [{"role": "user", "content": user}] + turn}
+            self.calls.append((method, path, body))
+            return {
+                "messages": [
+                    {"role": "user", "content": "[headless run cli:earlier]\n\ngo"},
+                    {"role": "assistant", "content": "round one done"},
+                ],
+                "agent": "kirocrew",
+            }
+        return super().call(method, path, body, timeout)
+
+
+def test_continue_slot_sends_the_next_turn_and_waits_for_its_own_answer(monkeypatch):
+    gw = Continued([REPLY, REPLY, dict(REPLY, marked=True, text="round two done")])
+    r = _run(_opts(continue_slot=ROOT), gw, monkeypatch)
+    assert (r.status, r.completed, r.slot) == ("done", True, ROOT)
+    # No new chat, and none of the settings an open chat already has.
+    assert not any(c[0] == "POST" and c[1] == "/api/chat/slots" for c in gw.calls)
+    assert not any(c[1] in ("/api/chat/mode",) or c[1].endswith("/project") for c in gw.calls)
+    send = (
+        "POST",
+        "/api/chat?ws=1",
+        {
+            "message": "go",
+            "slot": ROOT,
+            "agent": "",
+            "unattended": True,
+            "run_id": r.run_id,
+        },
+    )
+    assert send in gw.calls
+    # The earlier answer was on screen for two polls; only the marked turn ended the run.
+    assert gw.i == 2
+    assert r.agent["name"] == "kirocrew"
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
+
+
+def test_continue_slot_does_not_count_an_earlier_finished_agent(monkeypatch):
+    earlier = {"id": "sub-1", "done": True, "parent": f"dashboard:{ROOT}"}
+    gw = Continued([dict(REPLY, marked=True, text="ok")], spawns=[earlier])
+    r = _run(_opts(continue_slot=ROOT), gw, monkeypatch)
+    assert r.status == "done" and r.credits == 0.0
+    assert not any(c[1] == "/api/spawn/sub-1" for c in gw.calls)
+
+
+@pytest.mark.parametrize("parent, expected_credits", [(WORKER, 0.0), (ROOT, 3.0)])
+def test_continue_slot_counts_new_children_only_for_its_own_agents(
+    monkeypatch, parent, expected_credits
+):
+    earlier = {"id": "A", "done": True, "parent": f"dashboard:{parent}"}
+    child = {"id": "B", "done": True, "parent": "subagent:A"}
+
+    class Resumed(Continued):
+        def call(self, method, path, body=None, timeout=60):
+            if path == "/api/chat?ws=1":
+                self.spawns = [earlier, child]
+            if path == "/api/spawn/B":
+                self.calls.append((method, path, body))
+                return {"credits": 3.0}
+            return super().call(method, path, body, timeout)
+
+    gw = Resumed([dict(REPLY, marked=True, text="ok")], spawns=[earlier])
+    r = _run(_opts(continue_slot=ROOT, budget=2.0), gw, monkeypatch)
+    assert r.credits == expected_credits
+    assert r.status == ("budget" if expected_credits else "done")
+    assert not any(c[1] == "/api/spawn/A" for c in gw.calls)
+    assert any(c[1] == "/api/spawn/B" for c in gw.calls) == bool(expected_credits)
+
+
+def test_a_continued_conductor_is_done_only_after_this_turns_items(monkeypatch):
+    # One accepted item from the earlier turn; this turn's reply comes before its new item.
+    before = [_item("accepted")]
+    seq = iter(
+        [before]  # read once at the start: the baseline
+        + [before, before]  # answered, no new item yet: not done
+        + [before + [_item("open", item_id="it_2")]] * 2
+        + [before + [_item("accepted", item_id="it_2")]]
+    )
+    last = [before]
+
+    def items():
+        last[0] = next(seq, last[0])
+        return last[0]
+
+    marked = dict(REPLY, marked=True, text="dispatched")
+    gw = Continued([marked] * 6, slot_extra={"crew_mode_agent": "kirocrew-conductor"})
+    r = _run(
+        _opts(mode="conductor", until_done=True, continue_slot=ROOT, caps={"idle_grace": 100}),
+        gw,
+        monkeypatch,
+        items=items,
+    )
+    assert (r.status, r.completed) == ("done", True)
+    assert r.items == {"total": 2, "terminal": 2, "open": 0}
+    # Five polls (the fifth sees it accepted), then the stop's own re-read of the list.
+    assert gw.i == 5

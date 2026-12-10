@@ -186,6 +186,28 @@ async def test_a_save_handler_with_no_own_catch_is_answered_409_by_the_dashboard
 
 
 @pytest.mark.asyncio
+async def test_the_chain_logs_a_refused_save_on_one_line_whatever_its_path_holds(caplog) -> None:
+    """The logged path is URL-decoded, so an encoded line break in it stays escaped."""
+    import logging
+
+    from kiro_crew.config.loader_document import PendingEditBlocksSave
+
+    async def _refuse(request: web.Request) -> web.Response:
+        raise PendingEditBlocksSave(lp.LEAF_CONFIG)
+
+    app = web.Application(middlewares=[dashboard_refusal_layer()])
+    app.router.add_put("/api/projects/{id}", _refuse)
+    caplog.set_level(logging.INFO, logger="kiro_crew.dashboard.server")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.put("/api/projects/a%0D%0Afake%20line%E2%80%A8another")
+
+    assert resp.status == 409
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("save refused")]
+    assert len(lines) == 1
+    assert lines[0].splitlines() == [lines[0]]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("route", "body"),
     [

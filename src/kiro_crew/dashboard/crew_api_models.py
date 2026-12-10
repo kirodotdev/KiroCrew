@@ -1,7 +1,7 @@
 """``GET /v1/models``: the agents and Bots the caller's grant allows.
 
-The owner gets the full catalog. An app credential gets an empty list until a route
-lets an app run a Bot in its grant or an agent.
+The owner gets the full catalog. An app credential gets the Bots its grant may run a
+turn with (``crew_api_grant_turn.bots_of``): none without ``bots:chat``.
 """
 
 from __future__ import annotations
@@ -14,7 +14,9 @@ from aiohttp import web
 from kiro_crew import members as members_mod
 from kiro_crew.agent_discovery import list_agents
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.handlers.agent_templates import _masked_row
@@ -61,26 +63,34 @@ async def usable_models_off_loop() -> list[dict[str, Any]]:
 
 def models_for_grant(credential: LocalCredential) -> list[dict[str, Any]]:
     """List only what the verified grant allows, without reading the owner catalog.
+    Reads disk: call off the loop.
 
-    Add the grant's Bots or an agent an app may run here when a route runs them.
+    The Bots ``POST /v1/responses`` runs for this grant, by the same read. An agent
+    an app may run is added here when a route runs one.
     """
-    # shortcut: no route lets an app run a Bot in its grant or an agent; add the
-    # allowed rows here when one does.
-    return []
+    return [_row(name, "bot", "") for name in crew_api_grant_turn.bots_of(credential)]
 
 
 async def _list_models(request: web.Request) -> web.Response:
     credential = request.get(CREDENTIAL_KEY)
-    rows = (
-        models_for_grant(credential) if credential is not None else await usable_models_off_loop()
-    )
+    if credential is None:
+        rows = await usable_models_off_loop()
+    else:
+        try:
+            rows = await asyncio.to_thread(models_for_grant, credential)
+        except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+            return contract_error(
+                503,
+                "instance_unavailable",
+                "the Bot roster is unavailable",
+                request_id_for(request),
+            )
     return web.json_response({"object": "list", "data": rows})
 
 
 ROUTE_KEY: Final = ("GET", "/v1/models")
 
 #: GET /v1/models serves a verified app credential with no required scope. Its
-#: list is empty until a route lets an app run a Bot in its grant or an agent;
-#: the owner catalog is never read for it. Every other caller passes the
-#: owner gate before the catalog is read.
+#: list is the Bots its grant may run a turn with; the owner catalog is never
+#: read for it. Every other caller passes the owner gate before the catalog is read.
 api_models = owner_route(_list_models, OWNER_ONLY_PUBLIC_ROUTES[ROUTE_KEY[1]], app_route=ROUTE_KEY)

@@ -10,11 +10,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
 import signal
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -38,8 +38,11 @@ from kiro_crew.session_memory_guard import (
     pick,
     scan,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
-GATEWAY = os.getpid()
+# A gateway pid no fake tree uses: the worker's real pid can equal a fake one
+# (Windows pids are multiples of 4), and a protected fake pid hides its tree.
+GATEWAY = UNALLOCATABLE_PID
 PYTEST = b"/venv/bin/python\x00-m\x00pytest\x00-n\x002\x00test"
 XDIST = b"/venv/bin/python\x00-c\x00import sys;exec(eval(sys.stdin.readline()))"
 
@@ -410,9 +413,14 @@ class FakeManager:
         }
         self._memory_guard = MemoryGuardState()
         self.told: list[tuple[str, str, str | None]] = []
-        self.on_memory_guard_stop = lambda key, notice, summary: self.told.append(
-            (key, notice, summary)
-        )
+        #: The item each report was fenced to (kernel kills only), in ``told`` order.
+        self.told_items: list[str | None] = []
+
+        def _told(key: str, notice: str, summary: str | None, item: str | None = None) -> None:
+            self.told.append((key, notice, summary))
+            self.told_items.append(item)
+
+        self.on_memory_guard_stop = _told
 
     def _pool_pids(self) -> set[int]:
         return set()
@@ -438,6 +446,8 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
         return host.view()
 
     monkeypatch.setattr(session_memory_guard, "host_view", view_off_the_loop)
+    # The pass protects its own process: give it the stand-in pid, not the worker's.
+    monkeypatch.setattr(session_memory_guard, "os", SimpleNamespace(getpid=lambda: GATEWAY))
     stops: list[Candidate] = []
 
     def fake_stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:
@@ -703,3 +713,33 @@ class TestPass:
 
         asyncio.run(scenario())
         assert started == [1]
+
+
+def _refuse_pidfd_open(pid: int) -> int:
+    raise OSError(38, "pidfd_open refused")  # ENOSYS, as a pre-5.3 kernel answers
+
+
+# One plain `sleep` child serves both cases; where `sleep` is a script the helper falls
+# back to an interpreter, and the group keeps those starts on one worker.
+@pytest.mark.xdist_group(name="memory_guard_real_children")
+def test_the_stop_gate_says_yes_only_where_the_pinned_terminator_ends_a_process(
+    tmp_path: Path,
+) -> None:
+    """``can_stop_trees`` picks the notice, and ``terminate_pids_pinned``, which ``stop``
+    hands the tree to, keeps it: on every host a real process handed to the terminator
+    ends exactly when the gate says trees can be stopped, with ``pidfd_open`` refused
+    first (the child must survive) and then as the host has it."""
+    proc = subprocess.Popen(spawn_test_helpers.plain_sleeper_argv(60), cwd=tmp_path)
+    try:
+        start = platform_compat.get_process_start_id(proc.pid)
+        assert start
+        with pytest.MonkeyPatch.context() as refused:
+            refused.setattr(_process_group_supervisor, "_pidfd_open", _refuse_pidfd_open)
+            ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+            assert session_memory_guard.can_stop_trees() is (ended == 1)
+        ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+        assert session_memory_guard.can_stop_trees() is (ended == 1)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)

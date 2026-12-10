@@ -37,14 +37,19 @@ from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
+    _IN_SANDBOX_LEVEL_VAR,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
+    _TIER_ORDINALS,
     _clamp_sandbox_mode_to_floor,
+    _floor_mandates_sandbox,
     _governance_sandbox_floor,
+    _mode_to_level,
 )
 from kiro_crew.sandbox_unavailable import (
     _TRUSTED_LAUNCHER_TIMEOUT_SECS,
     SandboxUnavailableError,
+    _allow_unsandboxed_exec,
     launcher_refusal,
 )
 from kiro_crew.sandbox_wrap import (
@@ -212,6 +217,56 @@ def credential_mask_applies(mode: str) -> bool:
     return False
 
 
+def applied_sandbox_state(configured: str) -> dict[str, object]:
+    """What :func:`wrap_argv` does to a process spawned at *configured*, for a status display.
+
+    Read-only, and it decides nothing: it walks ``wrap_argv``'s own branches in
+    ``wrap_argv``'s order with the predicates ``wrap_argv`` calls, so a display built
+    on it reports what a spawn gets instead of the stored setting. *configured* is the
+    ``mode`` the spawn would hand ``wrap_argv``: pass ``configured_sandbox_mode()`` for
+    the tier a session starts at (``agent.sandbox``). Like
+    :func:`credential_mask_applies` it lives beside those branches so it cannot drift
+    from them.
+
+    Returns ``state``, ``tier`` (``off``, ``standard``, ``cc`` or ``strict``: the tier
+    in force after the edition lock and the governed ``sandbox.min_level`` floor, or
+    the outer sandbox's tier when this process is already inside one) and
+    ``raised_by_policy`` (the governed floor put the tier above the stored setting).
+    ``state`` is ``enforced`` when a sandbox confines the process, ``off`` when the
+    tier in force is ``off``, ``unenforced`` when a tier is set and the process runs
+    with no sandbox, and ``refused`` when a tier is set and the spawn is refused.
+
+    Three things it does not fold in, each decided per spawn: a harness's own
+    ``agent.harness_sandbox`` floor, a spawn handed to kiro-cli's internal sandbox
+    (macOS, and Windows for the Kiro CLI), and the first-party fixed-argv carve-out.
+    A host with no backend therefore reads ``unenforced`` or ``refused`` here even
+    though one of those spawns takes its own path.
+
+    Blocking on a cold or transient probe (:func:`detect_backend` forks): call it off
+    the event loop.
+    """
+    floor = _governance_sandbox_floor()
+    mode = _clamp_sandbox_mode_to_floor(configured, floor)
+    raised = mode != _clamp_sandbox_mode_to_floor(configured, None)
+    tier = "off" if mode == "off" else _mode_to_level(mode)
+    if mode == "off":
+        state = "off"
+    elif _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+        # The nested passthrough: no fresh wrap, the outer sandbox confines the
+        # child at ITS tier. An outer tier the launcher did not export reads as
+        # the weakest, so the display never claims more than is known.
+        state = "enforced"
+        outer = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or ""
+        tier = outer if outer in _TIER_ORDINALS else "standard"
+    elif detect_backend(config_mode=mode) != "none":
+        state = "enforced"
+    elif _allow_unsandboxed_exec() and not _floor_mandates_sandbox(floor):
+        state = "unenforced"
+    else:
+        state = "refused"
+    return {"state": state, "tier": tier, "raised_by_policy": raised}
+
+
 def spawn_delegates_masking() -> bool:
     """Whether the agent spawn is DELEGATED, so Crew's own hidden-dir mask never runs.
 
@@ -255,9 +310,12 @@ def unconfined_live_agent_pid(pids: "Iterable[int]") -> int | None:
     while the hazard is a process already running. This asks about the processes.
 
     Reuses the platform predicates ``member_memory_auth`` uses for the same
-    question rather than inventing a second answer: on Linux a confined child
-    holds different user/mount namespaces than the gateway, so MATCHING
-    namespaces mean unconfined; on macOS Seatbelt membership is read directly.
+    question rather than inventing a second answer, though the owner check adds
+    a mount-only fallback on kernels without user namespaces that this predicate
+    deliberately does not use (an unreadable namespace stays unconfined here).
+    On Linux a confined child holds different user/mount namespaces than the
+    gateway, so MATCHING namespaces mean unconfined; on macOS Seatbelt
+    membership is read directly.
     Both return ``None`` when the answer cannot be read, and an unreadable
     process counts as UNCONFINED -- "cannot verify" is not "is confined".
 
@@ -396,6 +454,7 @@ async def wrap_argv_async(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     exec_cwd: str = "",
@@ -427,6 +486,8 @@ async def wrap_argv_async(
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
         options["extra_private_dirs"] = extra_private_dirs
+    if extra_readonly_windows:
+        options["extra_readonly_windows"] = extra_readonly_windows
     if extra_writable_dirs:
         options["extra_writable_dirs"] = extra_writable_dirs
     if extra_expose_files:
@@ -470,7 +531,7 @@ def scrub_env(
     keys removed.
 
     Drops every key whose name starts with one of ``_SPAWN_SCRUB_ENV_PREFIXES``
-    (AWS secret/session vars, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, and the
+    (the AWS key variables, SSH_AUTH_SOCK, GNUPGHOME, GIT_ASKPASS, and the
     Slack/owner tokens seeded into ``os.environ`` for trusted children). Callers use it to
     build the environment for agent-influenced spawns so a spawned process
     cannot read secrets straight out of the inherited environment.
@@ -564,6 +625,46 @@ def scrub_agent_denied_env(env: dict[str, str]) -> dict[str, str]:
     }
 
 
+#: The AWS key variables, by their full names: the fixed set the log line below
+#: may name. Each is dropped through ``_SENSITIVE_ENV_PREFIXES``.
+_AWS_KEY_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_SECURITY_TOKEN",
+    }
+)
+#: Set once the line below was logged. An event, not a rebound flag, so the
+#: ``kiro_crew.sandbox`` facade and this module keep holding the one object.
+_aws_key_drop_logged = threading.Event()
+_aws_key_drop_lock = threading.Lock()
+
+
+def _log_dropped_aws_keys(src: Mapping[str, str]) -> None:
+    """Log once per process which AWS key variables agent children do not get.
+
+    Names only, and only names from :data:`_AWS_KEY_ENV_NAMES`: no value and no
+    other variable name is read into the line.
+    """
+    if _aws_key_drop_logged.is_set():
+        return
+    fold = os.name == "nt"  # Windows env names are case-insensitive (see scrub_env)
+    present = sorted(_AWS_KEY_ENV_NAMES.intersection(k.upper() if fold else k for k in src))
+    if not present:
+        return
+    with _aws_key_drop_lock:
+        if _aws_key_drop_logged.is_set():
+            return
+        _aws_key_drop_logged.set()
+    logger.warning(
+        "AWS key variables in the environment an agent was started from are not "
+        "passed to it: %s. Agents use the AWS files the owner set up, where their "
+        "sandbox tier shows them.",
+        ", ".join(present),
+    )
+
+
 def scrub_agent_subprocess_env(
     env: dict[str, str] | None = None, *, forward_ssh_auth_sock: bool = False
 ) -> dict[str, str]:
@@ -588,6 +689,7 @@ def scrub_agent_subprocess_env(
     """
     scrubbed = scrub_env(env, extra_prefixes=_PYTHON_ENV_PREFIXES)
     src = os.environ if env is None else env
+    _log_dropped_aws_keys(src)
     if forward_ssh_auth_sock:
         # scrub_env removed it unconditionally; re-add the socket for the agent
         # child only. Restricted to the exact key, matched in the spelling the

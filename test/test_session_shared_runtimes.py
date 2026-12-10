@@ -17,6 +17,9 @@ from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     cfg_fixture,
 )
 
+from kiro_crew import kas_registry_loopback
+from kiro_crew.acp.chat_runtime_sharing import KAS_CHAT_SHARING_MIN_ENGINE
+from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.acp.runtime import AcpWorkspaceBindingError
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO, AcpPromptStats
 from kiro_crew.config import KiroCrewConfig
@@ -953,6 +956,12 @@ class TestRetireStaleBackendBgRuntime:
         await mgr.close_all()
 
 
+#: A relay engine one patch below the KAS sharing floor.
+_BELOW_FLOOR = "{}.{}.{}".format(
+    *KAS_CHAT_SHARING_MIN_ENGINE[:2], KAS_CHAT_SHARING_MIN_ENGINE[2] - 1
+)
+
+
 def _run_runtime_factory(created_runtimes: list):
     """Factory whose providers each carry a fully-configured shared AcpRuntime.
 
@@ -1144,6 +1153,63 @@ class TestOpenTaskSession:
             cwd="/repo/packages/app",
             start_priority=StartPriority.BACKGROUND,
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("bundle", "relay", "governed", "shared"),
+        [
+            pytest.param("", _BELOW_FLOOR, False, False, id="relay-below-floor"),
+            pytest.param("", "", False, False, id="engine-unread"),
+            pytest.param(KAS_PIN_VERSION, "", False, True, id="pinned-bundle"),
+            pytest.param(KAS_PIN_VERSION, "", True, False, id="registry-loopback-served"),
+        ],
+    )
+    async def test_a_kas_run_runtime_below_the_sharing_floor_takes_the_dedicated_path(
+        self, cfg, bundle, relay, governed, shared
+    ):
+        """A KAS run runtime whose recorded engine fails ``engine_shares_chats``
+        gives each task session its own process, as every other KAS
+        multi-session path does; at or above the floor the run shares one,
+        unless this gateway serves the MCP registry loopback site, which tells a
+        session by its engine process."""
+        kas_registry_loopback.set_listening(governed)
+        created: list = []
+        base = _run_runtime_factory(created)
+
+        def factory(*args, **kwargs):
+            provider = base(*args, **kwargs)
+            runtime = created[-1]
+            runtime.acp_backend = ACP_BACKEND_KAS
+            runtime._harness = MagicMock(bundle_engine_version=bundle, relay_engine_version=relay)
+            return provider
+
+        mgr = SessionManager(cfg, provider_factory=factory)
+        dedicated = MagicMock()
+        mgr.get_or_create = AsyncMock(return_value=(dedicated, True, False))
+        parent, key = "taskrunner:run5:runtime", "taskrunner:run5:task0"
+
+        provider, _is_new, _resumed = await mgr.open_task_session(
+            parent, key, agent="kirocrew", cwd="/repo", approval_policy="auto"
+        )
+
+        runtime = created[0]
+        if shared:
+            runtime.create_session.assert_awaited_once()
+            mgr.get_or_create.assert_not_awaited()
+            assert provider is not dedicated
+            mgr.release(key)
+        else:
+            assert provider is dedicated
+            runtime.create_session.assert_not_awaited()
+            mgr.get_or_create.assert_awaited_once_with(
+                key,
+                agent="kirocrew",
+                approval_policy="auto",
+                cwd="/repo",
+                start_priority=StartPriority.BACKGROUND,
+            )
+        await mgr.release_subagent_runtime(parent)
+        await mgr.close_all()
 
 
 @pytest.mark.asyncio

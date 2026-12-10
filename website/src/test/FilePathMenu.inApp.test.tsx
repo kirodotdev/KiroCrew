@@ -1,6 +1,6 @@
 /**
- * The file-path menu's in-app rows: "Open in side panel" and "Show folder in
- * side panel".
+ * The file-path menu's in-app rows: "Open in side panel", "Pop out to window"
+ * and "Show folder in side panel".
  *
  * A browser on another machine than the gateway cannot use the native rows
  * (they act on the gateway host), and an `ssh -L` viewer is indistinguishable
@@ -10,10 +10,13 @@
  * is.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { stubPathKinds } from './pathKindStub'
 import FilePathMenu from '../components/FilePathMenu'
+import { FilePopoutHost } from '../components/FilePopoutHost'
+import { SlotProvider } from '../providers/SlotContext'
+import { __resetPanelTabs, fileTabId, usePanelTabs } from '../hooks/usePanelTabs'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { __resetPathKindCache } from '../hooks/usePathKind'
 import { i18nT } from '../i18n/t'
@@ -49,7 +52,14 @@ vi.mock('../utils/clipboard', () => ({
   copyToClipboard: vi.fn().mockResolvedValue(true),
 }))
 
+vi.mock('../utils/filePopout', async importOriginal => ({
+  ...(await importOriginal<typeof import('../utils/filePopout')>()),
+  openFilePopout: vi.fn(),
+}))
+
 import { api } from '../api/client'
+import { openFilePopout } from '../utils/filePopout'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -59,6 +69,8 @@ const PARENT_OF_FILE = '/home/user/project/docs'
 
 const OPEN_IN_PANEL = () => i18nT('components.filePathMenu.open_in_side_panel')
 const OPEN_FOLDER = () => i18nT('components.filePathMenu.show_folder_in_side_panel')
+const POP_OUT = () => i18nT('components.markdownPanel.pop_out_to_window')
+const SAVE_FIRST = () => i18nT('components.markdownPanel.save_or_discard_changes_first')
 
 const realFetch = globalThis.fetch
 
@@ -68,6 +80,7 @@ beforeEach(() => {
   brandingEnv.desktopLauncher = true
   platformEnv.value = 'other'
   __resetPathKindCache()
+  __resetPanelTabs()
 })
 
 afterEach(() => {
@@ -125,6 +138,7 @@ describe('FilePathMenu in-app rows', () => {
     expect(onFolderOpen).toHaveBeenCalledWith(PARENT_OF_FILE)
     // Neither in-app row touches the gateway's native opener.
     expect(api.revealPath).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('offers "Open in side panel" for a directory, opening that directory itself as a folder tab', async () => {
@@ -141,6 +155,7 @@ describe('FilePathMenu in-app rows', () => {
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFolderOpen).toHaveBeenCalledWith(DIR)
     expect(onFileOpen).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('offers no in-app row for a directory when the host passes only a file opener', async () => {
@@ -162,6 +177,7 @@ describe('FilePathMenu in-app rows', () => {
     )
     fireEvent.click(item(OPEN_FOLDER()))
     expect(onFolderOpen).toHaveBeenCalledWith('C:\\Users\\me')
+    await waitForMenuFocusRestore()
   })
 
   it('offers no folder row for a path with no containing folder', async () => {
@@ -254,6 +270,165 @@ describe('FilePathMenu in-app rows', () => {
   })
 })
 
+// ── Pop out to window ────────────────────────────────────────────────────────
+
+/** The labels of the menu's rows, top to bottom. */
+function rowLabels(menu: HTMLElement): string[] {
+  return Array.from(menu.querySelectorAll('[role="menuitem"]')).map(n => n.textContent ?? '')
+}
+
+/** Give chat `slot`'s side panel a tab for `path` whose buffer holds `edited`
+ *  where disk holds `disk`; `edited === disk` leaves it clean. */
+function openPanelTab(slot: string, path: string, disk: string, edited: string) {
+  const { result } = renderHook(() => usePanelTabs(slot))
+  act(() => { result.current.openFile(path, disk, slot) })
+  act(() => { result.current.patchTab(fileTabId(path), { content: edited }) })
+}
+
+describe('FilePathMenu "Pop out to window"', () => {
+  it('sits directly under "Open in side panel" and pops the file out for the host\'s chat', async () => {
+    const onFileOpen = vi.fn()
+    const menu = await openMenu(
+      <FilePopoutHost slot="chat-a">
+        <FilePathMenu filePath={FILE} onFileOpen={onFileOpen} onFolderOpen={vi.fn()}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>
+      </FilePopoutHost>,
+    )
+    const labels = rowLabels(menu)
+    expect(labels.slice(0, 3)).toEqual([OPEN_IN_PANEL(), POP_OUT(), OPEN_FOLDER()])
+    fireEvent.click(item(POP_OUT()))
+    expect(vi.mocked(openFilePopout).mock.calls).toEqual([[FILE, 'chat-a']])
+    expect(onFileOpen).not.toHaveBeenCalled()
+    expect(api.revealPath).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
+  })
+
+  it('waits while the chat\'s side panel holds unsaved edits for the file, as the panel\'s own row does', async () => {
+    openPanelTab('chat-a', FILE, 'saved', 'edited')
+    // Another chat's unsaved buffer for the same file does not hold this one.
+    openPanelTab('chat-b', PARENT_OF_FILE + '/other.md', 'saved', 'edited')
+    await openMenu(
+      <FilePopoutHost slot="chat-a">
+        <FilePathMenu filePath={FILE} onFileOpen={vi.fn()}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>
+      </FilePopoutHost>,
+    )
+    const row = item(POP_OUT())
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    expect(row.getAttribute('title')).toBe(SAVE_FIRST())
+    expect(row.textContent).toContain(SAVE_FIRST())
+    fireEvent.click(row)
+    expect(openFilePopout).not.toHaveBeenCalled()
+  })
+
+  it('greys out while the menu is open, as soon as the chat\'s panel starts holding unsaved edits', async () => {
+    const { result } = renderHook(() => usePanelTabs('chat-a'))
+    act(() => { result.current.openFile(FILE, 'saved', 'chat-a') })
+    await openMenu(
+      <FilePopoutHost slot="chat-a">
+        <FilePathMenu filePath={FILE} onFileOpen={vi.fn()}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>
+      </FilePopoutHost>,
+    )
+    expect(item(POP_OUT()).getAttribute('aria-disabled')).toBeNull()
+    act(() => { result.current.patchTab(fileTabId(FILE), { content: 'edited' }) })
+    expect(item(POP_OUT()).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('stays offered when only another chat\'s panel, or a saved buffer, holds the file', async () => {
+    openPanelTab('chat-b', FILE, 'saved', 'edited')
+    openPanelTab('chat-a', FILE, 'saved', 'saved')
+    await openMenu(
+      <FilePopoutHost slot="chat-a">
+        <FilePathMenu filePath={FILE} onFileOpen={vi.fn()}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>
+      </FilePopoutHost>,
+    )
+    const row = item(POP_OUT())
+    expect(row.getAttribute('aria-disabled')).toBeNull()
+    expect(row.getAttribute('title')).toBeNull()
+    fireEvent.click(row)
+    expect(vi.mocked(openFilePopout).mock.calls).toEqual([[FILE, 'chat-a']])
+    await waitForMenuFocusRestore()
+  })
+
+  it('inside a chat\'s pane, pops out for and waits on that pane\'s chat, not the host\'s', async () => {
+    const openPaneMenu = () => openMenu(
+      <FilePopoutHost slot="chat-a">
+        <SlotProvider slotId="pane-p">
+          <FilePathMenu filePath={FILE} onFileOpen={vi.fn()}>
+            <span data-testid="trigger">report.md</span>
+          </FilePathMenu>
+        </SlotProvider>
+      </FilePopoutHost>,
+    )
+    // The host's chat holding unsaved edits does not hold the pane's row.
+    openPanelTab('chat-a', FILE, 'saved', 'edited')
+    await openPaneMenu()
+    fireEvent.click(item(POP_OUT()))
+    expect(vi.mocked(openFilePopout).mock.calls).toEqual([[FILE, 'pane-p']])
+    await waitForMenuFocusRestore()
+    cleanup()
+    // The pane's own chat holding them does.
+    openPanelTab('pane-p', FILE, 'saved', 'edited')
+    await openPaneMenu()
+    expect(item(POP_OUT()).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('under a host that names no chat, pops out for no chat even inside a chat\'s pane', async () => {
+    await openMenu(
+      <FilePopoutHost slot={null}>
+        <SlotProvider slotId="pane-p">
+          <FilePathMenu filePath={FILE} onFileOpen={vi.fn()}>
+            <span data-testid="trigger">report.md</span>
+          </FilePathMenu>
+        </SlotProvider>
+      </FilePopoutHost>,
+    )
+    fireEvent.click(item(POP_OUT()))
+    expect(vi.mocked(openFilePopout).mock.calls).toEqual([[FILE, null]])
+    await waitForMenuFocusRestore()
+  })
+
+  it('is not offered where no host can pop a file out, such as the file pop-out window', async () => {
+    const menu = await openMenu(
+      <FilePathMenu filePath={FILE} onFileOpen={vi.fn()} onFolderOpen={vi.fn()}>
+        <span data-testid="trigger">report.md</span>
+      </FilePathMenu>,
+    )
+    expect(menu.textContent).toContain(OPEN_IN_PANEL())
+    expect(menu.textContent).not.toContain(POP_OUT())
+  })
+
+  it('is not offered for a directory, which has no window to pop out to', async () => {
+    const menu = await openMenu(
+      <FilePopoutHost slot="chat-a">
+        <FilePathMenu filePath={DIR} kind="dir" onFileOpen={vi.fn()} onFolderOpen={vi.fn()}>
+          <span data-testid="trigger">docs</span>
+        </FilePathMenu>
+      </FilePopoutHost>,
+    )
+    expect(menu.textContent).toContain(OPEN_IN_PANEL())
+    expect(menu.textContent).not.toContain(POP_OUT())
+  })
+
+  it('is not offered beside "Show folder in side panel" alone, with no side panel to open the file in', async () => {
+    const menu = await openMenu(
+      <FilePopoutHost slot="chat-a">
+        <FilePathMenu filePath={FILE} onFolderOpen={vi.fn()}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>
+      </FilePopoutHost>,
+    )
+    expect(menu.textContent).toContain(OPEN_FOLDER())
+    expect(menu.textContent).not.toContain(POP_OUT())
+  })
+})
+
 // ── Path chips (InlineCode host) ─────────────────────────────────────────────
 
 /** Answer the batched kind probe (`POST /api/file-kinds`) with `kind` for every
@@ -291,6 +466,7 @@ describe('path chip menu threads the renderer handlers', () => {
 
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFileOpen).toHaveBeenCalledWith(FILE, { line: 12 })
+    await waitForMenuFocusRestore()
   })
 
   it('a remote file chip opens its containing folder in the side panel', async () => {
@@ -302,6 +478,7 @@ describe('path chip menu threads the renderer handlers', () => {
     await rightClickChip(container, 'file')
     fireEvent.click(item(OPEN_FOLDER()))
     expect(onFolderOpen).toHaveBeenCalledWith(PARENT_OF_FILE)
+    await waitForMenuFocusRestore()
   })
 
   it('a remote directory chip opens that directory in the side panel', async () => {
@@ -314,6 +491,20 @@ describe('path chip menu threads the renderer handlers', () => {
     expect(menu.textContent).not.toContain(OPEN_FOLDER())
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFolderOpen).toHaveBeenCalledWith(DIR)
+    await waitForMenuFocusRestore()
+  })
+
+  it('a remote file chip pops its file out for the host\'s chat, without the cited line', async () => {
+    stubKind('file')
+    const { container } = render(
+      <FilePopoutHost slot="chat-a">
+        <MarkdownRenderer content={`\`${FILE}:12\``} onFileOpen={vi.fn()} onFolderOpen={vi.fn()} />
+      </FilePopoutHost>,
+    )
+    await rightClickChip(container, 'file')
+    fireEvent.click(item(POP_OUT()))
+    expect(vi.mocked(openFilePopout).mock.calls).toEqual([[FILE, 'chat-a']])
+    await waitForMenuFocusRestore()
   })
 
   it('a chip in a renderer with no handlers keeps the native-only menu', async () => {

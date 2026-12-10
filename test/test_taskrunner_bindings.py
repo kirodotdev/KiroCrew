@@ -60,16 +60,17 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_build_task_prompt": ("function", True, "4c406dd14756", "run_steps"),
     "_call_llm_for_lesson": ("function", True, "402a11554e2b", "run_reporting"),
     "_capture_execution": ("function", False, "d1b2657e6a4e", "run_scope"),
-    "_clamp_parallel_steps": ("staticmethod", False, "2edea9f8215c", "run_inputs"),
+    "_clamp_parallel_steps": ("staticmethod", False, "1f5bd599b639", "run_inputs"),
     "_cleanup_run_sessions": ("function", True, "859f30be3e40", "run_scope"),
     "_commit_snapshot": ("function", False, "04bd86086d4a", "run_registry"),
-    "_decompose": ("function", True, "16cd35538179", "plan_mode"),
+    "_decompose": ("function", True, "fce458600dfa", "plan_mode"),
     "_ensure_resumable_workspace": ("function", True, "c658adc36b67", "run_lifecycle"),
     "_execute_single_task": ("function", True, "b60a0d3a7a41", "run_steps"),
     "_execute_tasks": ("function", True, "2bd591d8085c", "run_steps"),
     "_extract_lesson": ("function", True, "24d670a02d2c", "run_reporting"),
     "_grant_run_trust": ("function", True, "3c343146e57d", "run_scope"),
     "_group_parallel_tasks": ("staticmethod", False, "2c337d19d4fd", "plan_mode"),
+    "_live_config_with_cap": ("function", True, "4b9a26e3b6cd", "run_inputs"),
     "_load_checkpoint": ("function", False, "92d4fec79650", "run_registry"),
     "_load_runs": ("function", False, "b60c5fea256e", "run_registry"),
     "_log_task": ("function", False, "8eb91f39d77e", "run_reporting"),
@@ -79,7 +80,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_notify": ("function", True, "f44be43c94ec", "run_reporting"),
     "_parse_tasks": ("function", False, "2194d0d5a170", "plan_mode"),
     "_persist_runs": ("function", False, "b60c5fea256e", "run_registry"),
-    "_refresh_from_config": ("function", False, "b60c5fea256e", "run_inputs"),
+    "_refresh_from_config": ("function", False, "b879be3a9b82", "run_inputs"),
+    "_register_run_origin": ("function", False, "719e2c93c1a3", "run_scope"),
     "_release_run_runtime": ("function", True, "859f30be3e40", "run_scope"),
     "_release_start": ("function", False, "2b842e351101", "run_lifecycle"),
     "_require_workflow_ready": ("function", False, "b60c5fea256e", "workflow_port"),
@@ -124,7 +126,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "run": ("function", True, "009afad1e01c", "run_lifecycle"),
     "running": ("property", False, "a6632a57e602", "taskrunner"),
     "self_review": ("function", True, "bcadeb840115", "run_steps"),
-    "start_background": ("function", True, "120e7715f38e", "run_lifecycle"),
+    "start_background": ("function", True, "0baf5ef763ef", "run_lifecycle"),
     "start_workflow_definition": ("function", True, "aee20a6f3206", "plan_mode"),
     "status": ("function", False, "44dc9acb7120", "run_registry"),
     "task_admission": ("property", False, "48800026c1b4", "taskrunner"),
@@ -427,9 +429,7 @@ def test_the_initializing_refusal_names_the_facade() -> None:
     assert isinstance(error, RuntimeError) and error.code == "workflow_initializing"
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

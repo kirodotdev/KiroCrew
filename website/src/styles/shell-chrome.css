@@ -248,7 +248,7 @@
    button + gap + a `Local` chip + gap + dropdown = 139px, so the rung fires just
    above that. Dropping the chip NAMES buys ~43px each and keeps every chip, its
    state icon and its unread badge on screen; each chip carries the crew name in
-   `aria-label`/`title`, so nothing becomes unreachable.
+   `aria-label` and its hover hint, so nothing becomes unreachable.
    Scoped to `.tb-left` because the chip markup is shared with the full-width
    strip bar, which is not in this group and has room for its labels.
    Deliberately NOT `display:none` on the chip row: the dropdown's aggregate
@@ -448,6 +448,13 @@
 .win-electron .win-titlebar-menu{
   -webkit-app-region:no-drag;
 }
+/* A relay Crew pane's own header (#42922) sits one row below the desktop app's
+   tab strip, inside that app's window, so it is never a window drag region,
+   whatever shell class the page carries. After the rule above on purpose. */
+header.topbar-glass[data-relay-pane-header],
+header.topbar-glass[data-relay-pane-header] *{
+  -webkit-app-region:no-drag;
+}
 .win-titlebar-menu-item{
   border:0;
   background:transparent;
@@ -533,7 +540,7 @@ body.mc-focus-mode .linux-electron .focus-caption-reserve{padding-right:112px}
 
 /* no-drag only while the chrome is HIDDEN. While it is shown the drag surface is
    the header (Windows/Linux, below) and the .host-drag-strip gap strips over
-   it (macOS and Windows, App.tsx), and a no-drag strip laid over the band's
+   it (macOS, Windows and frameless Linux, App.tsx), and a no-drag strip laid over the band's
    top 10px could only subtract from it. Hidden, the injected drag bar is collapsed to 0 anyway, so this is a
    backstop rather than load-bearing. */
 body.mc-focus-mode:not(.mc-focus-chrome) .focus-peek-top{-webkit-app-region:no-drag}

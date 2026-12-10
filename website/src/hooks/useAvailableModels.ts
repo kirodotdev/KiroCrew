@@ -1,11 +1,13 @@
+import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
+import { api } from '../api/client'
 import { useProvider } from '../providers'
 import { modelHealthKey, modelListRefetchInterval, useModelsDegraded } from '../providers/modelListHealth'
 import { withAutoFirst } from '../providers/modelList'
 import type { ModelInfo } from '../providers/types'
 
-/** Auto-only list used before the first fetch resolves.
+/** Auto-only list used before the first fetch resolves when no saved list is usable.
  *
  *  `description: ''` for the same reason as `withAutoFirst`: Auto's short label
  *  is a catalog key resolved where it renders, not an English literal living in
@@ -57,9 +59,28 @@ export function modelsQueryKey(providerId: string, backend?: string): readonly u
 export function useAvailableModelsQuery({ enabled, backend }: AvailableModelsOptions = {}) {
   const provider = useProvider()
   const isDegraded = useModelsDegraded(modelHealthKey(provider.id, backend))
+  // The harness and engine the configured list answers for; the saved list is
+  // keyed by them. The entry every settings surface reads, so no extra request.
+  const config = useQuery({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    enabled: backend === undefined,
+  }).data
+  useEffect(() => {
+    if (backend === undefined && config !== undefined) provider.noteModelsConfig?.(config)
+  }, [provider, backend, config])
   const query = useQuery({
     queryKey: modelsQueryKey(provider.id, backend),
     queryFn: async () => withAutoFirst(await provider.fetchAvailableModels(backend)),
+    // Until the first answer, the configured list this browser saved last time
+    // under the same harness and engine, so a slow /api/models does not leave
+    // the picker on `auto` alone. The live fetch still runs and replaces it; a
+    // placeholder is never cached.
+    placeholderData: () => {
+      // Before the config answers, the route this browser's config last named.
+      const saved = backend === undefined ? provider.savedAvailableModels?.(config) : null
+      return saved ? withAutoFirst(saved) : undefined
+    },
     refetchInterval: modelListRefetchInterval,
     ...(enabled === undefined ? {} : { enabled }),
   })
@@ -73,7 +94,9 @@ export function useAvailableModelsQuery({ enabled, backend }: AvailableModelsOpt
     get error() { return query.error },
     get isError() { return query.isError },
     get isFetching() { return query.isFetching },
-    get isSuccess() { return query.isSuccess },
+    // The saved list shown before the first answer is not an answer: a caller
+    // that writes from the list waits for the live one, as it did before.
+    get isSuccess() { return query.isSuccess && !query.isPlaceholderData },
     refetch: query.refetch,
     isDegraded,
   }

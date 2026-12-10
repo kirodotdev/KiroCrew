@@ -3,21 +3,27 @@
 A successful deploy writes ``.kirocrew-deploy.json`` with its TTL to the base stack's
 shared bucket; ``ttl_hours`` is type-checked before any AWS call and ``expires_at`` is
 the deploy time plus the TTL, not the creation time; the manifest names the engine
-architecture, its bucket and its distribution. The reaper deletes an already-disabled
-engine-arch distribution and empties its bucket, and marks the deploy ``reaping`` when
-the delete reports the distribution is not yet disabled.
+architecture, its bucket and its distribution, and the account that deployed it. The
+reaper deletes an already-disabled engine-arch distribution and empties its bucket, and
+marks the deploy ``reaping`` when the delete reports the distribution is not yet
+disabled.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from deploy_web_handlers_helpers import _force_posix_shell  # noqa: F401
 from deploy_web_handlers_helpers import _isolate_config  # noqa: F401
 from deploy_web_handlers_helpers import _mock_base_stack  # noqa: F401
 from deploy_web_handlers_helpers import _fake_store, _run, _set_profile
 from skill_script_helpers import load_skill_script
 
+from kiro_crew import snapshot_build
+from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.deploy import engine, handlers
 from kiro_crew.deploy import profiles as profiles_mod
 
@@ -287,6 +293,46 @@ def test_deploy_manifest_includes_engine_arch_fields(monkeypatch, tmp_path):
     assert man["arch"] == "engine"
     assert man["bucket"] == "kirocrew-web-abc123"
     assert man["distribution_id"] == "E1234XYZ"
+
+
+def _no_os_login() -> str:
+    raise OSError("no login name")
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [({"USERNAME": "alice"}, "alice"), ({"USER": "bob", "USERNAME": "alice"}, "bob"), ({}, "")],
+    ids=["windows-shell", "user-wins", "nothing-resolves"],
+)
+def test_deploy_manifest_owner_is_the_account_running_the_deploy(
+    monkeypatch, tmp_path, env, expected
+):
+    for var in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(snapshot_build, "getpass", SimpleNamespace(getuser=_no_os_login))
+    _set_profile(monkeypatch, "p")
+    store = ArtifactStore(tmp_path / "store")
+    store.create(name="mywidget", content="<p>Hello</p>", kind="widget")
+    monkeypatch.setattr(handlers, "get_default_store", lambda: store)
+    owners: list = []
+
+    def fake_run_aws(args, profile, timeout=30):
+        if args[:2] == ["s3", "cp"] and ".kirocrew-deploy.json" in str(args):
+            owners.append(json.loads(Path(args[2]).read_text(encoding="utf-8"))["owner"])
+        if "describe-stacks" in args:
+            return (0, json.dumps([{"OutputKey": "BucketName", "OutputValue": "shared"}]), "")
+        return (0, "", "")
+
+    monkeypatch.setattr(engine, "deploy", lambda *a, **kw: {"bucket": "kirocrew-web-abc123"})
+    monkeypatch.setattr(engine, "run_aws", fake_run_aws)
+
+    status, _payload = _run(
+        handlers._do_deploy({"site_id": "testsite", "artifact_slug": "mywidget", "confirm": True})
+    )
+    assert status == 200
+    assert owners == [expected]
 
 
 # --- F1: reaper engine-arch happy path + retry path --------------------------

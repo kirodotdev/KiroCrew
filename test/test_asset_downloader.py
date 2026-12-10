@@ -17,6 +17,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import http.client
+import logging
 import os
 import stat
 import sys
@@ -419,7 +420,7 @@ class TestRedaction:
     def test_returned_reason_never_carries_the_credentialed_url(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_exc
     ) -> None:
-        """The returned reason reaches the Papyrus and PPTX Maker install state on the dashboard.
+        """The returned reason can reach an app's install state on the dashboard.
 
         It names the exception type and the host, and no credential the url carries.
         """
@@ -441,7 +442,7 @@ class TestRedaction:
         assert "mirror.example" in reason
 
     def test_an_unreachable_host_is_named_with_the_cause(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         def _open(request, timeout=None):  # noqa: ANN001 - OpenerDirector.open signature
             raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
@@ -451,10 +452,66 @@ class TestRedaction:
             lambda *a, **k: SimpleNamespace(open=_open),
         )
         url = "https://user:sup3rsecret@mirror.example/a.bin"
-        ok, reason = dl.download_to(tmp_path / "a.bin", url, sha256="0" * 64)
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(tmp_path / "a.bin", url, sha256="0" * 64)
         assert ok is False
         assert reason == f"HTTPS download failed from {dl.redact_url(url)}: connection refused"
         assert "sup3rsecret" not in reason
+        assert [r for r in caplog.records if r.name == dl.logger.name] == []
+
+
+class TestInstallRenameFailure:
+    """A refused install rename is logged with its step and numbers, not blamed on the host."""
+
+    def _records(self, caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [
+            r for r in caplog.records if r.name == dl.logger.name and r.levelno >= logging.WARNING
+        ]
+
+    def test_a_held_destination_logs_the_step_errno_and_winerror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        open_fn, _state = _fake_urlopen()
+        monkeypatch.setattr("kiro_crew.asset_downloader.build_opener", lambda *a, **k: open_fn)
+        refused = PermissionError(errno.EACCES, "Access is denied: secret-detail")
+        refused.winerror = 5  # type: ignore[attr-defined]
+
+        def _refuse(self, src: str, dst: str) -> None:  # noqa: ANN001 - method stand-in
+            raise refused
+
+        monkeypatch.setattr(dl.TargetDir, "replace", _refuse)
+        url = "https://user:sup3rsecret@mirror.example/a.bin"
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(tmp_path / "clip.mp4", url, sha256=_SHA, label="clip")
+        assert ok is False
+        assert reason == f"HTTPS download failed: PermissionError from {dl.redact_url(url)}"
+        [record] = self._records(caplog)
+        message = record.getMessage()
+        assert message == (
+            f"clip install rename failed (errno={errno.EACCES} winerror=5) "
+            f"for {dl.redact_url(url)}"
+        )
+        assert record.exc_info is None
+        assert "secret-detail" not in message and "sup3rsecret" not in message
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX: rename onto a directory")
+    def test_a_directory_at_the_destination_logs_the_same_step(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        open_fn, _state = _fake_urlopen()
+        monkeypatch.setattr("kiro_crew.asset_downloader.build_opener", lambda *a, **k: open_fn)
+        target = tmp_path / "clip.mp4"
+        target.mkdir()
+        with caplog.at_level(logging.WARNING, logger=dl.logger.name):
+            ok, reason = dl.download_to(target, _URL, sha256=_SHA, label="clip")
+        assert ok is False
+        assert reason.startswith("HTTPS download failed: ")
+        [record] = self._records(caplog)
+        message = record.getMessage()
+        assert message.startswith("clip install rename failed (errno=")
+        assert f"errno={errno.EACCES} " not in message
+        assert "winerror=None" in message
 
 
 class TestNetworkFailureCause:

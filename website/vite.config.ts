@@ -6,7 +6,7 @@
 // otherwise-unmatched requests before any dial — with happy-dom's official
 // disable-loading settings (below) as defense-in-depth. See both notes there.
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, normalizePath, type Plugin } from 'vite'
 /// <reference types="vitest" />
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import babel from '@rolldown/plugin-babel'
@@ -24,9 +24,13 @@ import {
 import { precompressPlugin } from './scripts/precompress.mjs'
 import { compileHintsPlugin } from './scripts/compile-hints.mjs'
 import { stripHtmlCommentsPlugin } from './scripts/strip-html-comments.mjs'
+import { opaqueOriginShimAssetPlugin } from './scripts/opaque-origin-shim-asset.mjs'
+import { cosmosRoundedMarksPlugin } from './scripts/cosmos-rounded-marks.mjs'
+import { cosmosGraphActivityPlugin } from './scripts/cosmos-graph-activity.mjs'
 import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
 import { firstLoadGroups } from './scripts/lib/firstLoadGroup.mjs'
 import { uiAutoStampPlugin } from './scripts/lib/ui-auto-stamp.mjs'
+import { lucideDeepImportsPlugin } from './scripts/lib/lucideDeepImports.mjs'
 import { CONTEXT_SINGLETON_DEDUPE } from './vite.shared'
 import { REACT_COMPILER_OPTIONS, reactCompilerIdFilter } from './react-compiler.config.mjs'
 import { resolveBuildBase, vendorImportMap, withoutServiceWorker } from './scripts/lib/basePath.mjs'
@@ -186,10 +190,13 @@ function vendorRuntimePlugin(): Plugin {
  * …) against a third-party CDN (esm.sh) — verified by a network probe against
  * a live pod — which breaks air-gapped dashboards and violates the same
  * no-network rule that `lib/excalidrawScene.ts` documents for the read-only
- * renderer. SketchDialog sets the asset path to `/vendor/excalidraw/`; this
+ * renderer. SketchDialog sets the asset path to `/vendor/ex/`; this
  * plugin makes that path real: build emits every font file from the npm
- * package into `dist/vendor/excalidraw/fonts/**`, and the dev server serves
- * the same files straight from node_modules.
+ * package into `dist/vendor/ex/fonts/**`, and the dev server serves
+ * the same files straight from node_modules. The directory name is short
+ * because a Windows update must move every installed file into %TEMP%:
+ * `packaging/check_windows_path_budget.py` holds the longest font, Nunito's,
+ * to its budget (`vendor/excalidraw/` put it 6 characters over).
  *
  * Deployment-time size choice (issue #8091): the Xiaolai CJK handwriting family
  * is 12.67 MB of the 13.11 MB emitted here (96.6%); everything else combined is
@@ -210,7 +217,7 @@ const PRUNABLE_CJK_FONT_FAMILIES = new Set(['Xiaolai'])
 
 function excalidrawFontsPlugin(): Plugin {
   const FONTS_ROOT = path.resolve(__dirname, 'node_modules/@excalidraw/excalidraw/dist/prod/fonts')
-  const SERVE_PREFIX = '/vendor/excalidraw/fonts/'
+  const SERVE_PREFIX = '/vendor/ex/fonts/'
   // Default OFF: unset ships everything (today's behaviour). Only an explicit
   // opt-in prunes. Evaluated once so the warning fires once per build/serve.
   const pruneCjk = process.env.KIROCREW_PRUNE_SKETCH_CJK_FONT === '1'
@@ -260,7 +267,7 @@ function excalidrawFontsPlugin(): Plugin {
       for (const rel of listFonts()) {
         this.emitFile({
           type: 'asset',
-          fileName: `vendor/excalidraw/fonts/${rel}`,
+          fileName: `vendor/ex/fonts/${rel}`,
           source: readFileSync(path.join(FONTS_ROOT, rel)),
         })
       }
@@ -727,6 +734,15 @@ const APP_WINDOWS_ROOT = fileURLToPath(new URL('./src/apps', import.meta.url))
 /** Keep in sync with `APP_WINDOW_URL_PREFIX` in `dashboard/server.py`. */
 const APP_WINDOW_URL_PREFIX = 'app-windows'
 
+/** Art an app window imports as text (`?raw`) from `src/apps/<app>/assets/`. */
+const APP_WINDOW_RAW_ASSET = /[\\/]src[\\/]apps[\\/]([a-z0-9_-]+)[\\/]assets[\\/][^?]+\?raw$/
+
+/** The `codeSplitting` chunk name for such art, `<app>-assets`, or `null`. */
+function appWindowAssetChunk(id: string): string | null {
+  const match = APP_WINDOW_RAW_ASSET.exec(id)
+  return match ? `${match[1]}-assets` : null
+}
+
 function appWindowEntries(): Record<string, string> {
   const entries: Record<string, string> = {}
   if (!existsSync(APP_WINDOWS_ROOT)) return entries
@@ -786,13 +802,20 @@ export default defineConfig({
     // the Babel pass costs per listed file instead of per module. After the
     // stamp (it reads source offsets), before react() (it needs JSX intact).
     ...reactCompilerPlugins(),
-    react(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
+    react(), lucideDeepImportsPlugin({
+      root: normalizePath(fileURLToPath(new URL('.', import.meta.url))).replace(/\/$/, ''),
+      allow: normalizePath(fileURLToPath(new URL('./src/app-sdk/shared-modules.ts', import.meta.url))),
+    }), cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
   // Worker bundles do not inherit `plugins`; the hljs worker needs the edition
   // languages module (see editionLanguagesPlugin).
   worker: { plugins: () => [editionLanguagesPlugin()] },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // remark-math uses only the syntax half. The package index also re-exports
+      // `mathHtml`, whose static `import katex` would put KaTeX back on the first
+      // load (it loads on demand, components/markdown/lazyKatex.ts).
+      'micromark-extension-math': path.resolve(__dirname, 'node_modules/micromark-extension-math/lib/syntax.js'),
     },
     dedupe: CONTEXT_SINGLETON_DEDUPE,
   },
@@ -861,6 +884,12 @@ export default defineConfig({
     // nothing). unstubGlobals stays off: it would undo a file-wide stub such as
     // pipelineBoardCard.test.ts's module-level CSSStyleSheet.
     unstubEnvs: true,
+    // Restore every vi.spyOn spy before each test. Without it a spy a test leaves on
+    // a shared object (window.confirm, addEventListener) is handed, with its recorded
+    // calls, to the next test that spies the same method, which then passes or fails
+    // by order. A spy is therefore created in beforeEach or in the test itself, never
+    // in beforeAll or at module level. vi.fn() mocks are not affected.
+    restoreMocks: true,
     css: true,
     pool: 'forks',  // More stable than threads on ARM64 build fleet (avoids ERR_IPC_CHANNEL_CLOSED)
     // Bound fork memory. Without a cap, vitest spawns one worker per core
@@ -1126,7 +1155,10 @@ export default defineConfig({
               // above can stay on. src/app-sdk/shared-modules.ts registers the
               // WHOLE lucide-react namespace so an installed app can import it as
               // a bare specifier, so the entire package is legitimately in the
-              // graph -- not dead code. Unfiltered, this group therefore captured
+              // graph -- not dead code. (That registry now loads lazily with the
+              // first app bundle, and host code imports each icon's own module
+              // -- scripts/lib/lucideDeepImports.mjs -- so the namespace stays
+              // out of first load.) Unfiltered, this group therefore captured
               // all of it: 598.9 KiB eager for the 55.5 KB of icons actually
               // shared, which also distorted the graph enough to pull App into
               // main. `minShareCount` captures only modules referenced by more
@@ -1148,11 +1180,12 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/](d3|d3-[^\\/]+|internmap|delaunator|robust-predicates)[\\/]/,
             },
             {
-              // Markdown/math/syntax rendering (katex, highlight.js, and the
-              // remark/rehype/unified pipeline).
+              // Markdown/syntax rendering (highlight.js and the remark/rehype/
+              // unified pipeline). KaTeX and rehype-katex stay out: they load
+              // on demand (components/markdown/lazyKatex.ts).
               name: 'vendor-markdown',
               priority: 30,
-              test: /[\\/]node_modules[\\/](katex|highlight\.js|lowlight|refractor|react-markdown|remark-[^\\/]+|rehype-[^\\/]+|mdast-[^\\/]+|hast-[^\\/]+|micromark[^\\/]*|unified|unist-[^\\/]+)[\\/]/,
+              test: /[\\/]node_modules[\\/](highlight\.js|lowlight|refractor|react-markdown|remark-[^\\/]+|rehype-(?!katex)[^\\/]+|mdast-[^\\/]+|hast-[^\\/]+|micromark[^\\/]*|unified|unist-[^\\/]+)[\\/]/,
             },
             {
               // The YAML document parser, reached only by the skill editor's
@@ -1176,12 +1209,42 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/]dompurify[\\/]/,
             },
             {
+              // Routed out for the same reason as dompurify above: the sidebar app
+              // menu (#7883) pushed the App chunk past its ceiling, and the terminal
+              // (`CliPanel`) imports xterm eagerly, so there is no lazy boundary to
+              // defeat. xterm and its addons were most of App's vendor bytes.
+              name: 'vendor-xterm',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]@xterm[\\/]/,
+            },
+            {
+              // The memory graph's WebGL renderer (cosmos.gl, luma.gl and their
+              // own helpers) in one chunk of its own. Only the lazy Graph tab
+              // imports it; left to automatic chunking its modules re-cut the
+              // shared chunks of unrelated pages.
+              name: 'vendor-graph-gl',
+              priority: 21,
+              test: /[\\/]node_modules[\\/](@cosmos\.gl|@luma\.gl|@math\.gl|@probe\.gl|gl-bench|gl-matrix|random|seedrandom)[\\/]/,
+            },
+            {
               // Graph/network visualization stack (vis-network, vis-data, sigma,
               // graphology, cytoscape) — large and only used by graph views. Below
               // graph-physics so that group claims its two packages first.
               name: 'vendor-graph',
               priority: 20,
               test: /[\\/]node_modules[\\/](vis-network|vis-data|vis-util|sigma|graphology|graphology-[^\\/]+|cytoscape)[\\/]/,
+            },
+            {
+              // The art an app window imports as text from its app's assets folder
+              // (SVG and Lottie JSON), in one chunk per app, `<app>-assets`. It is
+              // most of a window bundle's bytes and changes apart from the window
+              // code, so it caches apart, and the chunk an app's windows share keeps
+              // to the default budget in scripts/check-bundle-size.mjs instead of
+              // carrying the art inside it. Not a lazy boundary: every window that
+              // imports the art loads this chunk with it.
+              name: appWindowAssetChunk,
+              priority: 10,
+              test: (id) => appWindowAssetChunk(id) !== null,
             },
             // The first load in a handful of chunks instead of ~345. Left to
             // automatic chunking, every set of lazy pages that shares a module got

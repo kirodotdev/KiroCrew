@@ -54,6 +54,7 @@ FACADE_LOGGER = "kiro_crew.skills"
 #: composition, so the set is spelled out rather than globbed.
 RUNTIME_MODULES = frozenset(
     {
+        "audit",
         "authoring",
         "auto_skills",
         "catalog",
@@ -124,7 +125,8 @@ _LOADER_MEMBERS = {
         _exact_read_while_building _get_disabled_app_names _invalidate_iter_cache _is_user_authored
         _iter _iter_uncached _iter_visible _legacy_context _load_catalog_snapshot
         _max_triggered_now _on_config_change _owned_hint _owning_app _pending_root
-        _pending_scripts_verdict _pending_scripts_verdict_at _prune_versions _rank_key
+        _pending_scripts_verdict _pending_scripts_verdict_at _project_catalog_rows
+        _prune_versions _rank_key
         _read_candidate_pinned _read_enumerated_skill_bytes _read_exact_key
         _read_global_skill_text
         _read_pending_meta _readable_frontmatter _recency_boost _record_use _redact_deep
@@ -135,7 +137,7 @@ _LOADER_MEMBERS = {
         _trusted_project_key _usage_fields _user_first _validate_and_redact_candidate
         _versions_root _vet_unconfined_path
         approve_pending_as_read approve_pending_skill_checked
-        approve_pending_update_checked archive_auto_skill catalog_project_skills
+        approve_pending_update_checked archive_auto_skill audit catalog_project_skills
         catalog_status close confined_triggered create_auto_skill create_skill credit_skill_reads
         delete_skill dismiss_all_pending dismiss_pending_skill dismiss_pending_slugs
         find_similar get_always_skills get_auto_skill_version get_context
@@ -209,6 +211,7 @@ _LOADER_SIGNATURES = {
     "_pending_root": "(self) -> 'Path'",
     "_pending_scripts_verdict": "(self, pdir: 'Path') -> 'tuple[bool, dict] | None'",
     "_pending_scripts_verdict_at": "(self, root_fd: 'int') -> 'tuple[bool, dict] | None'",
+    "_project_catalog_rows": "(self, project_key: 'str') -> 'list[tuple[str, Path, str | None]]'",
     "_prune_versions": "(self, versions_dir: 'Path') -> 'None'",
     "_rank_key": "(self, s: 'dict') -> 'tuple[float, float]'",
     "_read_candidate_pinned": "(self, pdir: 'Path') -> 'tuple[str, dict, list[dict]] | None'",
@@ -216,7 +219,7 @@ _LOADER_SIGNATURES = {
     "_read_exact_key": "(self, key: 'str', *, only: 'list[str] | None', project_dir: 'str | Path | None', max_bytes: 'int') -> '_ExactRead'",
     "_read_global_skill_text": "(self, path: 'Path', max_bytes: 'int | None', *, canonical_root: 'str | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
     "_readable_frontmatter": "(self, path: 'Path', *, within: 'str | None', mtime: 'float | None' = None, canonical_root: 'str | None' = None) -> 'dict[str, str] | None'",
-    "_read_pending_meta": "(self, slug: 'str', pdir: 'Path | None' = None) -> 'dict'",
+    "_read_pending_meta": "(self, slug: 'str', pdir: 'Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'dict'",
     "_recency_boost": "(self, path_str: 'str', fingerprint: 'str' = '') -> 'float'",
     "_record_use": "(self, key: 'str') -> 'None'",
     "_redact_deep": "(self, obj: 'object') -> 'object'",
@@ -246,6 +249,7 @@ _LOADER_SIGNATURES = {
     "approve_pending_as_read": "(self, slug: 'str', content_sha256: 'str') -> 'str'",
     "approve_pending_skill_checked": "(self, slug: 'str', *, src: 'Path | None' = None) -> 'str'",
     "approve_pending_update_checked": "(self, slug: 'str', *, src: 'Path | None' = None) -> 'str'",
+    "audit": "(self) -> 'dict[str, object]'",
     "archive_auto_skill": "(self, name: 'str') -> 'bool'",
     "catalog_project_skills": "(self, project_dir: 'str | Path') -> 'list[dict]'",
     "catalog_status": "(self, project_dir: 'str | Path | None' = None) -> 'str'",
@@ -261,9 +265,9 @@ _LOADER_SIGNATURES = {
     "find_similar": "(self, description: 'str', threshold: 'float' = 0.85, *, exclude: 'str' = '') -> 'str | None'",
     "get_always_skills": "(self, project_dir: 'str | Path | None' = None) -> 'list[str]'",
     "get_auto_skill_version": "(self, name: 'str') -> 'int'",
-    "get_context": "(self, budget: 'int | None' = None, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, project_body_budget: 'int | None' = None, *, discovery_only: 'bool' = False, required_parts_out: 'list[str] | None' = None) -> 'str'",
+    "get_context": "(self, budget: 'int | None' = None, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, project_body_budget: 'int | None' = None, *, discovery_only: 'bool' = False, required_parts_out: 'list[str] | None' = None, index_counts_out: 'dict[str, int] | None' = None) -> 'str'",
     "get_pending_skill": "(self, slug: 'str') -> 'dict | None'",
-    "get_triggered_skills": "(self, text: 'str', project_dir: 'str | Path | None' = None, *, select: 'Callable[[], list[str] | None] | None' = None, unusable: 'Collection[str]' = ()) -> 'list[str]'",
+    "get_triggered_skills": "(self, text: 'str', project_dir: 'str | Path | None' = None, *, select: 'Callable[[], list[str] | None] | None' = None, unusable: 'Collection[str]' = (), only: 'Collection[str] | None' = None) -> 'list[str]'",
     "has_dollar_candidate": "(text: 'str') -> 'bool'",
     "is_auto_generated": "(self, name: 'str') -> 'bool'",
     "list_archived_auto_skills": "(self) -> 'list[dict]'",
@@ -318,7 +322,7 @@ _PENDING_CONSUMED_HOOK _PENDING_DOCUMENT_MAX_BYTES _PENDING_SCRIPT_MAX_DEPTH
 _PENDING_SCRIPT_MAX_ENTRIES _PENDING_STAGED_HOOK _PROJECT_DIR_OPEN_FLAGS
 _PROJECT_SKILL_MAX_DEPTH _PROVENANCE_FORMAT
 _PROVENANCE_MARKER _RELOCATED_SKILLS _RETIRED_CONDUCTOR_SKILL_MAX_BYTES
-_SHELL_READ_VERBS _SHELL_SEGMENT_RE _SHELL_SKILL_PATH_RE _SHORT_DESC_CHARS _SKILL_FILE
+_SHELL_READ_VERBS _SHELL_SKILL_PATH_RE _SHORT_DESC_CHARS _SKILL_FILE
 _ScopedSkillEntry _TOOL_READ_PATH_KEYS _VALIDATION_REPORT_MAX_FINDINGS
 _VALIDATION_REPORT_MAX_STRING_CHARS _VALIDATION_REPORT_TRUNCATION_KEY _body_term_hits
 _build_auto_skill_content _builtin_dir_app_name _claim_dir_for_replacement

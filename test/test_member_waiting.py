@@ -10,6 +10,8 @@ Pins the Dashboard tab's "Waiting on you" list:
 
 from __future__ import annotations
 
+import pytest
+
 from kiro_crew.dashboard import member_waiting
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -72,6 +74,14 @@ def test_the_persons_reply_clears_it():
         _said("Opened it.", "2026-10-18T18:42:00+00:00"),
     ]
     assert _items(rows) == []
+
+
+def test_a_withdrawn_steer_does_not_answer_it():
+    withdrawn = _user("", "2026-10-18T18:41:00+00:00")
+    withdrawn["meta"].update({"steer": True, "steerState": "retracted"})
+    rows = [_said(ASK, "2026-10-18T18:40:00+00:00"), withdrawn]
+    (item,) = _items(rows)
+    assert item["options"] == ["Open the PR", "Not yet"]
 
 
 def test_a_message_without_options_is_not_a_question():
@@ -232,3 +242,48 @@ def test_a_pending_change_card_waits_on_the_user(monkeypatch):
         ("card", "Set the milestones"),
         ("options", "Open a PR for the docs fix?"),
     ]
+
+
+_LIMITS = (member_waiting.TEXT_MAX_CHARS, member_waiting.OPTION_MAX_CHARS)
+#: A flag, a Thai letter with its tone mark, a Hindi letter with its vowel sign,
+#: and a letter with a combining accent: each is one character to the reader.
+_CLUSTERS = ("\U0001f1fa\U0001f1f8", "\u0e01\u0e49", "\u0915\u093f", "e\u0301")
+
+
+@pytest.mark.parametrize("limit", _LIMITS)
+@pytest.mark.parametrize("cluster", _CLUSTERS)
+def test_a_cut_through_a_character_leaves_the_whole_character_out(cluster, limit):
+    text = "x" * (limit - 2) + cluster + "y" * 20
+    assert member_waiting._clip(text, limit) == "x" * (limit - 2) + "…"
+
+
+@pytest.mark.parametrize("limit", _LIMITS)
+def test_a_character_that_ends_at_the_cut_is_kept_whole(limit):
+    flag = _CLUSTERS[0]
+    text = "x" * (limit - 3) + flag + "y" * 20
+    assert member_waiting._clip(text, limit) == "x" * (limit - 3) + flag + "…"
+
+
+@pytest.mark.parametrize("limit", _LIMITS)
+def test_a_plain_cut_is_what_it_was(limit):
+    assert member_waiting._clip("a" * (limit + 30), limit) == "a" * (limit - 1) + "…"
+    # The space just before the cut is dropped, as it was.
+    assert member_waiting._clip("a" * (limit - 2) + " bbbb", limit) == "a" * (limit - 2) + "…"
+
+
+@pytest.mark.parametrize("limit", _LIMITS)
+def test_text_within_the_limit_comes_back_collapsed(limit):
+    assert member_waiting._clip("a  b\n c", limit) == "a b c"
+    assert member_waiting._clip("x" * limit, limit) == "x" * limit
+
+
+@pytest.mark.parametrize("limit", _LIMITS)
+def test_one_character_wider_than_the_limit_keeps_the_plain_cut(limit):
+    text = "a" + "\u0301" * (limit + 5)
+    assert member_waiting._clip(text, limit) == text[: limit - 1] + "…"
+
+
+def test_a_choice_label_keeps_no_half_flag_before_the_ellipsis():
+    label = "o" * (member_waiting.OPTION_MAX_CHARS - 2) + _CLUSTERS[0] + "p" * 10
+    (item,) = _items([_said(f"Pick one? [OPTIONS: {label} | No]", "2026-10-18T18:40:00+00:00")])
+    assert item["options"] == ["o" * (member_waiting.OPTION_MAX_CHARS - 2) + "…", "No"]

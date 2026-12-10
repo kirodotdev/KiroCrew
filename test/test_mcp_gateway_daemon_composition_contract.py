@@ -182,7 +182,7 @@ def _admission() -> Admission:
     return Admission(
         gate=SpawnGate(4, floor=1, ceiling=8),
         budget=HostBudget(
-            resolve_limits(max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4)
+            resolve_limits(max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4)
         ),
         initialize_timeout_secs=10.0,
         spawn_queue_wait_secs=600.0,
@@ -475,6 +475,8 @@ class TestControlFrameBytes:
             "owner_pid",
             "owner_port",
             "owner_port_unverifiable",
+            "shared_roots",
+            "tab_tenancy",
             "pid",
             "start_time",
             "gateway_path",
@@ -554,9 +556,7 @@ class TestControlFrameBytes:
         admission = Admission(
             gate=SpawnGate(4, floor=1, ceiling=8),
             budget=HostBudget(
-                resolve_limits(
-                    max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4
-                )
+                resolve_limits(max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4)
             ),
             initialize_timeout_secs=10.0,
             spawn_queue_wait_secs=600.0,
@@ -1039,10 +1039,9 @@ async def test_the_module_entry_point_publishes_its_owner_and_honours_an_orphan_
             assert pid_exists(info.pid)
 
         refused = await _control(sock, {"type": "stand-down", "orphaned": True})
-        assert refused == {
-            "type": "stand-down-rejected",
-            "reason": "missing or invalid 'need' stem list",
-        }
+        # Refused on the sender: this process is not the owner, which lives.
+        assert refused["type"] == "stand-down-rejected"
+        assert f"neither owner pid {owner.pid}" in refused["reason"]
 
         _kill_tree(owner)
         await asyncio.wait_for(owner.wait(), timeout=30)

@@ -126,7 +126,7 @@ class TestSubstitutionAdvisory:
         msg.method = None
         msg.id = 7
 
-        async def _one_message(timeout=0.0):
+        async def _one_message(timeout=0.0, *, check_cancel=True):
             return msg
 
         client._read_message = _one_message  # type: ignore[assignment]
@@ -145,7 +145,7 @@ class TestSubstitutionAdvisory:
         msg.method = None
         msg.id = 9
 
-        async def _one_message(timeout=0.0):
+        async def _one_message(timeout=0.0, *, check_cancel=True):
             return msg
 
         client._read_message = _one_message  # type: ignore[assignment]
@@ -183,7 +183,7 @@ class TestSubstitutionAdvisory:
         msg.method = None
         msg.id = 11
 
-        async def _one_message(timeout=0.0):
+        async def _one_message(timeout=0.0, *, check_cancel=True):
             return msg
 
         client._read_message = _one_message  # type: ignore[assignment]
@@ -944,7 +944,7 @@ class TestSubstitutionWrappersAndRedaction:
         msg.method = None
         msg.id = 13
 
-        async def _one_message(timeout=0.0):
+        async def _one_message(timeout=0.0, *, check_cancel=True):
             return msg
 
         client._read_message = _one_message  # type: ignore[assignment]

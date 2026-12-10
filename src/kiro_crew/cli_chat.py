@@ -14,12 +14,20 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.acp._dispatch import is_shell_kind
 from kiro_crew.acp.client import AcpError, AcpTimeoutError
-from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRuntimeError, continue_timed_out_calls
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    AcpRuntimeError,
+    continue_timed_out_calls,
+    is_sandbox_init_failure,
+)
 from kiro_crew.agent_sdk.host_auth import for_terminal
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
+from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
 from kiro_crew.cli_chat_runs import ChatRun, note_turn, start_run
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import (
     CONTEXT_WARN_MARGIN_PCT,
+    DEFAULT_MODEL,
     ConfigReadError,
     build_provider_factory,
     config_path,
@@ -44,19 +52,28 @@ from kiro_crew.hooks import (
     mcp_identity_ref,
     target_paths,
 )
-from kiro_crew.llm_helpers import _steer_host_deny, unfinished_turn_error
+from kiro_crew.llm_helpers import (
+    _steer_host_deny,
+    provider_model_pin_refused,
+    unfinished_turn_error,
+)
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, UnknownMemoryStore
 from kiro_crew.messaging.alternation_echo import drop_echo
-from kiro_crew.messaging.commands import compact_unsupported_backend
+from kiro_crew.messaging.commands import compact_unsupported_backend, start_compaction
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
+from kiro_crew.platform.context import redact_via_context
 from kiro_crew.providers.base import (
+    EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
+    EVENT_SUBAGENT_ACTIVITY,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
     LLMEvent,
     LLMProvider,
 )
@@ -69,6 +86,7 @@ from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from kiro_crew.cli_chat_context import CliSessionContext
+    from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 
 logger = logging.getLogger(__name__)
 
@@ -352,7 +370,11 @@ def _resolve_cli_agent(cfg: KiroCrewConfig, name: str) -> tuple[str, str | None,
 
 
 async def _chat(
-    message: str | None, model: str | None, agent: str | None = None, run: ChatRun | None = None
+    message: str | None,
+    model: str | None,
+    agent: str | None = None,
+    run: ChatRun | None = None,
+    result: ChatResult | None = None,
 ) -> None:
     """Run a single message or interactive chat session; :class:`ChatRun` documents *run*."""
     # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
@@ -369,6 +391,8 @@ async def _chat(
     usage_notice.print_notice_in_background(cfg)
     if model:
         cfg.agent.model = model
+    # ``auto`` pins nothing, so only a named --model is judged after the start.
+    requested_model = "" if (model or "").strip().lower() == DEFAULT_MODEL else model or ""
     channel_id = os.environ.get("KIROCREW_CHANNEL_ID") or None
     # Keep the provider and governance gate on one canonical identity.  ACP
     # resolves an omitted agent to ``kirocrew``; passing an empty string only to
@@ -383,6 +407,8 @@ async def _chat(
             )
         except UnknownMemoryStore as exc:
             print(f"\n❌ {safe_terminal_line(str(exc))}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
     provider: LLMProvider = build_provider_factory(cfg)(
         _CLI_SESSION_KEY,
@@ -446,12 +472,30 @@ async def _chat(
     # process that only `shutdown()` ends.
     try:
         await start_run(provider, run)
+        # The session refused its pin (--model, or an agent pin that outranks it)
+        # and runs on the backend default: name the refused id, send no turn.
+        if requested_model and provider_model_pin_refused(provider):
+            # Imported here: `import kiro_crew.cli` stays free of the gateway client.
+            from kiro_crew.cli_models import unoffered_text
+
+            print(f"\n❌ {unoffered_text(provider.model_pin_refused)}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, unoffered_text(provider.model_pin_refused))
+            sys.exit(1)
+
         if message:
             # `-m` is documented as a non-interactive single message, so this
             # path never stops to ask -- a permission request is denied rather
             # than blocking a caller that may be a script.
             built = await context.first_message(provider, message)
-            await _send_and_print(provider, built or message, interactive=False, gate=gate)
+            await _send_and_print(
+                provider,
+                built or message,
+                interactive=False,
+                gate=gate,
+                new_session=True,
+                result=result,
+            )
             await note_turn(run, provider, message)
         else:
             await _interactive(provider, cfg, gate=gate, agent=agent_name, context=context, run=run)
@@ -471,7 +515,12 @@ async def _chat(
 
 
 def _run_chat(
-    message: str | None, model: str | None, agent: str | None = None, run: ChatRun | None = None
+    message: str | None,
+    model: str | None,
+    agent: str | None = None,
+    run: ChatRun | None = None,
+    *,
+    json_result: bool = False,
 ) -> None:
     """Run chat at the sync CLI boundary and render SIGINT as a clean exit.
 
@@ -496,11 +545,17 @@ def _run_chat(
     call is ``asyncio.run``. Spelling it here makes the audit demand a resource-limit
     ``preexec_fn`` and a cgroup scope for a child this function never creates, and makes
     this function's own ``BENIGN_SPAWNS`` entry read as stale.
+
+    *json_result*: every outcome but Ctrl-C prints the :class:`ChatResult` after shutdown.
     """
+    result = ChatResult() if json_result else None
     try:
-        asyncio.run(_chat(message, model, agent=agent, run=run))
+        asyncio.run(_chat(message, model, agent=agent, run=run, result=result))
     except KeyboardInterrupt:
-        print("\nBye! 👻")
+        print("\nBye! 👻", file=sys.stdout if result is None else sys.stderr)
+        return
+    except ChatTurnFailed:
+        pass
     except (SandboxCeilingUnsealable, SandboxUnavailableError) as exc:
         # Escaped HERE as well as in the formatters that build these sentences, and the
         # duplication is the point: this handler takes ANY builder of this exception,
@@ -515,7 +570,9 @@ def _run_chat(
             "   Run `kirocrew doctor` to see this before the next spawn.",
             file=sys.stderr,
         )
-        sys.exit(1)
+        if result is None:
+            sys.exit(1)
+        result.fail(SANDBOX, str(exc))
     except (AcpError, AcpRuntimeError) as exc:
         # A backend that refuses to start, before any turn or on the REPL's restart
         # after a compaction, prints its message as a failed turn does in
@@ -524,7 +581,13 @@ def _run_chat(
         # the engine raises; the stack trace goes to the debug log only.
         logger.debug("chat backend refused to start", exc_info=True)
         print(f"\n❌ {for_terminal(str(exc))}", file=sys.stderr)
-        sys.exit(1)
+        if result is None:
+            sys.exit(1)
+        result.fail(SANDBOX if is_sandbox_init_failure(exc) else BACKEND, str(exc))
+    if result is not None:
+        message = redact_via_context(result.error["message"]) if result.error else ""
+        print(result.to_json(redact_via_context("".join(result.parts)), message))
+        sys.exit(0 if result.error is None else 1)
 
 
 def _can_prompt(interactive: bool) -> bool:
@@ -871,7 +934,7 @@ async def _steer_user_reply(provider: LLMProvider, event: LLMEvent, reply: str) 
     prompt's own session-abort contract (see :func:`_answer_permission`).
     """
     return await steer_notice_into_refused_turn(
-        provider, _user_reply_notice(event.title or "", reply)
+        provider, _user_reply_notice(event.title or "", reply), origin=STEER_ORIGIN_USER
     )
 
 
@@ -1052,14 +1115,17 @@ def _audit(
     )
 
 
-async def _spec_hook_refusal(provider: LLMProvider, gate: _ToolGate, event: LLMEvent) -> str | None:
+async def _spec_hook_refusal(
+    provider: LLMProvider, gate: _ToolGate, event: LLMEvent, hooks: ChannelTurnHooks | None = None
+) -> str | None:
     """Why the running agent spec's own PreToolUse hooks refuse *event*, or ``None``.
 
     Asked only where Crew runs the spec's hooks (KAS and the other backends whose
     harness never receives them); there the projection sends every call such a hook
     covers here. The agent-channel member's gate (:mod:`kiro_crew.channel_spec_hooks`):
     the spec's hooks alone, through an empty store, so the CLI runs none of the Hooks
-    page's, and a spec that cannot be read refuses.
+    page's, and a spec that cannot be read refuses. *hooks* are the ones the turn
+    read (:mod:`kiro_crew.cli_chat_spec_hooks`); ``None`` reads the spec here.
     """
     # Deferred, as in messaging.tool_hooks: the agent_sdk package reaches acp.client.
     from kiro_crew.agent_sdk.capabilities import capabilities_of
@@ -1068,7 +1134,10 @@ async def _spec_hook_refusal(provider: LLMProvider, gate: _ToolGate, event: LLME
 
     if not capabilities_of(provider).crew_fires_spec_hooks:
         return None
-    spec = await turn_spec_hooks(provider, running_agent(provider, gate.kiro_agent))
+    if hooks is not None:
+        spec = hooks.spec
+    else:
+        spec = await turn_spec_hooks(provider, running_agent(provider, gate.kiro_agent))
     return await pre_tool_refusal(spec, provider, event, gate.session_key)
 
 
@@ -1079,6 +1148,7 @@ async def _answer_permission(
     interactive: bool,
     gate: _ToolGate | None = None,
     undelivered_replies: list[str] | None = None,
+    hooks: ChannelTurnHooks | None = None,
 ) -> None:
     """Answer a pending permission request so the backend can resume the turn.
 
@@ -1115,6 +1185,10 @@ async def _answer_permission(
     """
     gate = gate or _build_tool_gate()
     title = event.title or "tool call"
+    if hooks is not None:
+        # First, so a call refused on any path below still fires its PostToolUse
+        # matched by the id the request names (KAS states ``fs_write`` only here).
+        hooks.note_permission_request(event)
 
     # Fail-close FIRST for a child event with unverified context: opting into
     # the child-fidelity contract (``child_fidelity_aware`` in ``_chat``) makes
@@ -1185,7 +1259,7 @@ async def _answer_permission(
         )
         spec_refusal: str | None = None
         if decision.action != TOOL_DENY:
-            spec_refusal = await _spec_hook_refusal(provider, gate, event)
+            spec_refusal = await _spec_hook_refusal(provider, gate, event, hooks)
     except Exception:
         logger.warning("CLI permission gate failed; refusing the request", exc_info=True)
         await _reject_internal_failure(
@@ -1437,8 +1511,12 @@ async def _send_and_print(
     *,
     interactive: bool = False,
     gate: _ToolGate | None = None,
+    new_session: bool = False,
+    result: ChatResult | None = None,
 ) -> None:
     """Stream a single message to stdout, handling errors and timeouts.
+
+    *result* (``--json``) takes what plain mode prints; a failure raises ChatTurnFailed.
 
     ``interactive`` says whether the caller is the REPL, which may stop and ask
     a human, or single-message mode, which may not. It is passed explicitly
@@ -1448,12 +1526,35 @@ async def _send_and_print(
     ``gate`` is the security gate permission requests are decided against. None
     builds the process default on first use, so a caller that never sees a
     request pays nothing for it.
+
+    Where Crew fires the agent spec's hooks (KAS and the other backends whose
+    harness never receives them), the message fires them through
+    :mod:`kiro_crew.cli_chat_spec_hooks`; *new_session* says the message is the
+    first of a session, which fires ``AgentSpawn`` and prints the spec's notices.
     """
+    from kiro_crew.cli_chat_spec_hooks import start, stop, switched
+
+    session_key = gate.session_key if gate is not None else _CLI_SESSION_KEY
+    hooks, message = await start(
+        provider,
+        session_key,
+        gate.kiro_agent if gate is not None else "",
+        message,
+        new_session=new_session,
+    )
+    reply: list[str] = []
     # ``o`` replies the backend could not take mid-turn. Sent as the next message
     # once this turn ends, so what the person typed still reaches the agent.
     undelivered: list[str] = []
     # A quoted directive marker line is protocol: held to its newline, then dropped.
     quoted = QuotedDirectiveFilter()
+
+    def emit(text: str) -> None:
+        if result is None:
+            print(text, end="", flush=True)
+        else:
+            result.parts.append(text)
+
     try:
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn, on the same session (``acp.timed_out_continuation``).
@@ -1462,9 +1563,21 @@ async def _send_and_print(
             lambda prompt: drop_echo(provider.stream(prompt)), message
         ):
             if event.kind == EVENT_TEXT_CHUNK:
-                print(quoted.feed(event.text), end="", flush=True)
+                reply.append(event.text)
+                if result is not None and is_tool_interrupted_marker(event.text):
+                    result.note_interrupted()
+                emit(quoted.feed(event.text))
+            elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
+                hooks = await switched(provider, hooks, event)
+            elif event.kind == EVENT_TOOL_CALL and hooks is not None:
+                await hooks.on_tool_call(event)
+            elif event.kind == EVENT_TOOL_RESULT and hooks is not None:
+                await hooks.on_tool_result(event)
+            elif event.kind == EVENT_SUBAGENT_ACTIVITY and hooks is not None:
+                # A native sub-agent's finished call: its PostToolUse, as for the turn's own.
+                await hooks.on_child_result(event)
             elif event.kind == EVENT_PERMISSION_REQUEST:
-                print(quoted.flush(), end="", flush=True)  # the held text goes above the prompt
+                emit(quoted.flush())  # the held text goes above the prompt
                 # The backend holds the turn open until this is answered, so an
                 # unhandled request is not a missed prompt -- it is a turn that
                 # never ends.
@@ -1474,24 +1587,41 @@ async def _send_and_print(
                     interactive=interactive,
                     gate=gate,
                     undelivered_replies=undelivered,
+                    hooks=hooks,
                 )
             elif event.kind == EVENT_COMPLETE:
-                print(quoted.flush(), end="", flush=True)
+                emit(quoted.flush())
+                if result is not None:
+                    result.completion = event
                 # The text was printed as it streamed, so the error carries
                 # none: the timeout branch below must not print it twice.
                 unfinished = unfinished_turn_error(event, "")
                 if unfinished is not None:
                     raise unfinished
+                if hooks is not None:
+                    await stop(hooks, "".join(reply), str(event.stop_reason or ""))
                 break
-        print(quoted.flush())  # a stream that ended without a complete event, and the newline
+        if result is None:
+            print(quoted.flush())  # a stream that ended without a complete event, and the newline
+        else:
+            result.end_turn()
     except AcpTimeoutError as e:
-        if e.partial_output:
+        if e.partial_output and result is None:
             print(e.partial_output)
         print("\n⏱️  Response timed out.", file=sys.stderr)
+        if result is not None:
+            raise result.fail(TIMEOUT, str(e)) from None
         sys.exit(1)
     except AcpError as e:
         print(f"\n❌ {for_terminal(str(e))}", file=sys.stderr)
+        if result is not None:
+            kind = SANDBOX if is_sandbox_init_failure(e) else BACKEND
+            raise result.fail(kind, str(e)) from None
         sys.exit(1)
+    finally:
+        if result is not None:  # the held text arrived too; the model is read as the turn ends
+            emit(quoted.flush())
+            result.note_model(provider)
     if undelivered:
         print(
             "↪ This backend could not take your reply mid-turn; sending it as your next message.",
@@ -1540,6 +1670,8 @@ async def _interactive(
     # ``provider.context_incarnation`` after the last turn that carried the
     # context; ``None`` until one does, and again once the session drops it.
     delivered_to: object | None = None
+    # The next message opens a session: the first, and the first after a restart.
+    new_session = True
     while True:
         # A cancelled permission prompt left a reader on stdin that this call
         # would race for the user's keystrokes, so the session ends here instead
@@ -1560,7 +1692,10 @@ async def _interactive(
         built: str | None = None
         if context is not None and context.owed(provider, delivered_to):
             built = await context.first_message(provider, message)
-        await _send_and_print(provider, built or message, interactive=True, gate=gate)
+        await _send_and_print(
+            provider, built or message, interactive=True, gate=gate, new_session=new_session
+        )
+        new_session = False
         await note_turn(run, provider, message)
         if built is not None:
             delivered_to = provider.context_incarnation
@@ -1586,12 +1721,13 @@ async def _interactive(
             # serve /compact would only read the command as text first.
             if not compact_unsupported_backend(provider):
                 try:
-                    await provider.compact()
+                    await start_compaction(provider)
                 except Exception:
                     pass
             await provider.shutdown()
             await provider.start()
             delivered_to = None
+            new_session = True
         elif warn_at > 0 and pct >= warn_at:
             print(f"\n⚠️  Context at {pct:.0f}%", file=sys.stderr)
 

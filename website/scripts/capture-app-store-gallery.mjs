@@ -31,30 +31,12 @@ const VIEWPORT = { width: 1280, height: 800 }
 const SEEDED_CAPTURES = {
   'auto-improvement': fileURLToPath(new URL('../../temp-screenshots/auto-improvement/01-dashboard.png', import.meta.url)),
   'command-bar': fileURLToPath(new URL('../../temp-screenshots/command-bar/2-command-bar-root.png', import.meta.url)),
-  'crew-companion': fileURLToPath(new URL('../../temp-screenshots/crew-companion/dashboard-app-page.png', import.meta.url)),
-  mochi: fileURLToPath(new URL('../public/app-assets/mochi/shot-1-gallery.png', import.meta.url)),
 }
 
 const APPS = [
-  ['agent-worlds', 'agent_worlds', 'worlds', '/worlds'],
   ['auto-improvement', 'auto_improvement', 'auto-improvement', '/auto-improvement'],
-  ['auto-research', 'auto_research', 'auto-research', '/auto-research'],
-  ['code-review-sage', 'code_review_sage', 'code-review-sage', '/code-review-sage'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
-  ['crew-companion', 'crew_companion', 'crew-companion', '/crew-companion'],
-  ['design-critique', 'design_critique', 'design-critique', '/design-critique'],
-  ['design-tweak', 'design_tweak', 'design-tweak', '/design-tweak'],
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
-  ['file-explorer', 'file_explorer', 'file-explorer', '/file-explorer'],
-  ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],
-  ['md-notebook', 'md_notebook', 'md-notebook', '/md-notebook'],
-  ['meetings', 'meetings', 'meetings', '/meetings'],
-  ['mochi', 'mochi', 'mochi', '/mochi', 'shot-1-gallery.png'],
-  ['ops-mission-control', 'ops_mission_control', 'ops-mission-control', '/ops-mission-control'],
-  ['papyrus', 'papyrus', 'papyrus', '/papyrus'],
-  ['personal-shopper', 'personal_shopper', 'personal-shopper', '/personal-shopper'],
-  ['pptx-maker', 'pptx_maker', 'pptx-maker', '/pptx-maker'],
-  ['spec-builder', 'spec_builder', 'spec-builder', '/spec-builder'],
   ['workflows', 'workflows', 'workflows', '/workflows'],
 ]
 
@@ -92,55 +74,10 @@ const installed = APPS.map(([name]) => {
 const FIXTURES = {
   '/api/apps/auto-improvement/config': { configured: false, target_url: '', branch: '' },
   '/api/apps/auto-improvement/status': { status: 'idle', findings: [], history: [] },
-  '/api/apps/auto-research/questions': { questions: [], sessions: [] },
-  '/api/apps/code-review-sage/runs': { runs: [], pool: null, reviewer: null },
-  '/api/apps/code-review-sage/repos': { repos: [] },
-  '/api/apps/code-review-sage/settings': { settings: {}, models: [], efforts: [], namespaces: [] },
-  '/api/apps/design-critique/sessions': { sessions: [] },
   '/api/apps/dev-fleet/worktrees': { worktrees: [], needs_setup: true },
-  '/apps/file-explorer/api/health': { allowedRoots: ['/workspace'], home: '/workspace' },
-  '/apps/file-explorer/api/tree': { entries: [] },
-  '/apps/file-explorer/api/git-status': null,
-  '/api/apps/issue-radar/repos': { repos: [], configured: false },
-  '/api/apps/issue-radar/overview': { issues: [], pulls: [], totals: {} },
-  '/apps/md-notebook/api/health': { ok: true, features: ['trash', 'vaults', 'settings'] },
-  '/apps/md-notebook/api/settings': {
-    settings: { autoSync: false, autoSyncMins: 10, lastSync: null },
-  },
-  '/apps/md-notebook/api/vaults': { vaults: [], hasPat: false, hasGhAuth: false },
-  '/api/apps/meetings/sessions': { sessions: [], active: null },
-  '/api/apps/meetings/settings': { calendar_connected: false, task_provider: '' },
-  '/api/apps/ops-mission-control/state': {
-    incidents: [], counts: {}, providers: [], rotation: null,
-    ledger: { total: 0, promoted: 0, demoted: 0 },
-  },
-  '/api/apps/ops-mission-control/ledger': {
-    entries: [], stats: { total: 0, promoted: 0, demoted: 0 },
-  },
-  '/api/apps/papyrus/projects': { projects: [] },
-  '/api/apps/personal-shopper/history': { items: [] },
-  '/api/apps/personal-shopper/preferences': { preferences: [] },
-  '/api/apps/personal-shopper/groups': { groups: [] },
-  '/api/apps/pptx-maker/engine': {
-    ready: true, clone: true, venv: true, pinnedTag: 'v1',
-    provision: { state: 'done', log: '', elapsed: 0 },
-  },
-  '/api/apps/pptx-maker/deps': {
-    labels: {}, present: {}, managed: {}, missing: [], hints: {},
-  },
-  '/api/apps/pptx-maker/assets': {
-    sources: [], provisioned: {}, ready: true, tag: 'v1', state: 'done',
-    log: '', elapsed: 0, perSource: {},
-  },
-  '/api/apps/pptx-maker/config': { deckRoot: '/workspace/decks', default: '/workspace/decks' },
-  '/api/apps/pptx-maker/decks': { decks: [] },
-  '/api/apps/pptx-maker/styles': { styles: [] },
-  '/api/apps/pptx-maker/templates': { templates: [] },
-  '/api/apps/spec-builder/specs': { specs: [] },
   '/api/apps/workflows/runs': { runs: [] },
   '/api/workflows': { workflows: [] },
   '/api/projects': { projects: [] },
-  '/api/worlds': { worlds: [] },
 }
 
 function appResponse(name) {
@@ -203,13 +140,6 @@ async function main() {
 
     await page.goto(`${base}${route}`, { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(2200)
-    if (name === 'design-critique') {
-      const example = page.getByRole('button', { name: /example/i }).first()
-      if (await example.isVisible().catch(() => false)) {
-        await example.click()
-        await page.waitForTimeout(500)
-      }
-    }
     const visibleText = (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim()
     if (visibleText.length < 40) {
       throw new Error(`${name}: capture is effectively blank (${visibleText.length} characters)`)

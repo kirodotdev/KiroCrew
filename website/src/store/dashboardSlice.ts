@@ -79,6 +79,7 @@ const initialState: DashboardState = {
   sessionColorsMode: safeGet('mc-session-colors-mode', 'tint') as SessionColorMode,
   sessionColorsPalette: safeGet('mc-session-colors-palette', 'horizon') as PaletteName,
   sessionColorsIntensity: safeGet('mc-session-colors-intensity', 'clear') as IntensityName,
+  sessionHeaderBand: safeGet('mc-session-header-band', '1') !== '0',
   enabledAppIds: [],
 }
 
@@ -632,7 +633,7 @@ const patchSlotRowsWhere = (state: DashboardState, patch: RowPatch): void => {
  *  server's serialization is counted too, because the client cannot tell those
  *  two instants apart without a server-minted stamp on the reply. The cost of
  *  that is bounded and self-correcting — the withheld row is re-delivered by the
- *  next authoritative frame (a live push, or the 5 s Worlds poll) — whereas a
+ *  next authoritative frame (a live push, or a later slot list read), whereas a
  *  clobbered local write has no re-delivery path at all, which is the asymmetry
  *  that decides the direction to err in. */
 const localWritesOutranking = (state: DashboardState, requestId: string | undefined): Set<string> => {
@@ -1088,8 +1089,8 @@ const dashboardSlice = createSlice({
         relayUnreadIfHolding(state)
       }
       // Every add site routes through this reducer (resume, fork, companion
-      // chat, Papyrus), so stamping membership here covers them all by
-      // construction: a `fetchSlots` serialized before the add omits the key,
+      // chat, an app's chat panel), so stamping membership here covers them all
+      // by construction: a `fetchSlots` serialized before the add omits the key,
       // and the stamp lets `membersOutranking` re-add the row the whole-list
       // replace would drop (issue #14831). Stamped even when the row is already
       // present — the add still asserts the key is current as of now.
@@ -1476,6 +1477,10 @@ const dashboardSlice = createSlice({
       state.sessionColorsIntensity = action.payload
       savePrefExplicitly('mc-session-colors-intensity', action.payload)
     },
+    setSessionHeaderBand(state, action: PayloadAction<boolean>) {
+      state.sessionHeaderBand = action.payload
+      savePrefExplicitly('mc-session-header-band', action.payload ? '1' : '0')
+    },
     setEnabledAppIds(state, action: PayloadAction<string[]>) {
       state.enabledAppIds = action.payload
     },
@@ -1725,7 +1730,7 @@ const dashboardSlice = createSlice({
 })
 
 export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
-  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
+  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
 
@@ -1820,7 +1825,7 @@ export const selectSlotListPending = (state: { dashboard: DashboardState }): boo
 export default dashboardSlice.reducer
 
 /** True when the local bundled gateway's policy provider governs this install.
- * Shared by `usePolicyGovernedNotification`, `UpdateFoundModal`, `AboutPanel`. */
+ * Shared by `usePolicyGovernedNotification` and `AboutPanel`. */
 export function selectPolicyGoverned(s: { dashboard: DashboardState }): boolean {
   const st = s.dashboard.status
   return st?.update_bundled_by_app === true && st?.update_managed_by === 'command' && st?.update_can_apply === true

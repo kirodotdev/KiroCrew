@@ -107,6 +107,7 @@ from kiro_crew.messaging.dispatch_tools import (
     build_tool_gate,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, DirectiveConsumer, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.messaging.inbound_spool import (
     spool_refused_turn,
@@ -127,13 +128,13 @@ from kiro_crew.messaging.renderer import (
     SilentRenderer,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
-from kiro_crew.messaging.session_resume import persisted_session_agent
+from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.turn_bracket import consume_reinjection  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rollback_skill_bodies  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import stop_reason_landed  # noqa: F401 (re-exported)
-from kiro_crew.messaging.turn_bracket import TurnBracket, rearm_first_turn, typed_text_span
+from kiro_crew.messaging.turn_bracket import TurnBracket, typed_text_span
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import settle_turn
 from kiro_crew.security import (
@@ -323,7 +324,9 @@ class _TransientCompactionRetryGuard(Renderer):
       landed, exactly the guard the dashboard's transient siblings use. A
       consumed mid-turn steer counts too: the backend folded a correction the
       replayed ``user_text`` does not carry, so re-running the original prompt
-      would silently discard what the user was told was accepted;
+      would silently discard what the user was told was accepted. Text that
+      is only the adapter's control notices (``OutputEvent.control_notice``)
+      does not count: it is neither the model's output nor a side effect;
     * the provider must report ``last_compaction_transient`` as ``True`` --
       compared against ``True``, not read for truthiness, so a provider that
       never set the attribute (or exposes an auto-created stand-in for it)
@@ -338,7 +341,7 @@ class _TransientCompactionRetryGuard(Renderer):
     that method does on the way (``current_tool_name``) lands on the object
     whose handlers read it. The ``on_*`` delegates below exist because the
     contract declares them abstract; the driver itself reaches its renderer
-    through ``dispatch`` and ``on_turn_start`` only.
+    through ``dispatch``, ``on_turn_start`` and ``localize_notice`` only.
     """
 
     def __init__(self, renderer: Any) -> None:
@@ -363,6 +366,10 @@ class _TransientCompactionRetryGuard(Renderer):
 
     async def on_turn_start(self) -> None:
         await self.inner.on_turn_start()
+
+    def localize_notice(self, notice: str) -> str:
+        localize = getattr(self.inner, "localize_notice", None)
+        return localize(notice) if callable(localize) else notice
 
     async def close(self) -> None:
         await self.inner.close()
@@ -406,7 +413,7 @@ class _TransientCompactionRetryGuard(Renderer):
             self._held_done = event
             self.retries_used += 1
             return
-        if event.kind in _EMITTED_KINDS:
+        if event.kind in _EMITTED_KINDS and not event.control_notice:
             self.emitted = True
         await self.inner.dispatch(event)
 
@@ -427,6 +434,24 @@ class _TransientCompactionRetryGuard(Renderer):
     def drop_held(self) -> None:
         """Forget the withheld completion: the replay's own DONE supersedes it."""
         self._held_done = None
+
+    async def retract_abandoned(self) -> None:
+        """Take back what the abandoned attempt wrote, before the replay writes.
+
+        The replay writes into the same renderer, so the abandoned attempt's
+        notices would otherwise read "Compacting failed" above the answer, once
+        per attempt (``Renderer.retract_text``). It can await the network (Webex
+        edits its status frame), so the pipeline calls it BEFORE its last Stop
+        and ``/new`` look, never between that look and ``driver.run``.
+        """
+        # Defensive lookup, as for the other reads of the wrapped renderer above.
+        retract = getattr(self.inner, "retract_text", None)
+        if not callable(retract):
+            return
+        try:
+            await retract()
+        except Exception:  # noqa: BLE001: a display step must not cost the replay
+            logger.debug("retry guard: retracting the abandoned notices failed", exc_info=True)
 
 
 class ChannelTurns:
@@ -452,6 +477,8 @@ class ChannelTurns:
     * ``notice(reply_to, session_key, provider)`` -- post-turn threshold handling.
     * ``surface()`` -- runs after the record of a turn that opened its conversation.
     * ``restricted(session_key)`` -- whether a shutdown refusal may NOT be spooled.
+    * ``blocks_reads(session_key)`` -- whether the turn's prompt takes NO memory or
+      lessons (a ``temporary`` conversation). Unset, every turn reads, as before.
     * ``slot_state()`` -- the dashboard state the crew-log opener reads the slot's
       workspace from; defaults to ``dispatcher.dashboard_state``.
     * ``approvals`` -- the grant and the window sweep (:class:`Approvals`).
@@ -470,6 +497,7 @@ class ChannelTurns:
         notice: Callable[[Any, str, Any], Awaitable[None]] | None = None,
         surface: Callable[[], Awaitable[None]] | None = None,
         restricted: Callable[[str], Awaitable[bool]] | None = None,
+        blocks_reads: Callable[[str], Awaitable[bool]] | None = None,
         conv_log: Any = None,
         slot_state: Callable[[], Any] | None = None,
         approvals: Approvals = Approvals(),
@@ -484,6 +512,7 @@ class ChannelTurns:
         self._notice = notice
         self._surface = surface
         self._restricted = restricted
+        self._blocks_reads = blocks_reads
         self._conv_log = conv_log
         self._slot_state = slot_state
         self._approvals = approvals
@@ -499,6 +528,7 @@ class ChannelTurns:
         prepare: Callable[[Any, str], Awaitable[str]] | None = None,
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
+        quick_prompts: bool = True,
     ) -> TurnOutcome:
         """Answer *text* from *asker*, rendering into *renderer*.
 
@@ -510,6 +540,8 @@ class ChannelTurns:
         idempotent, and an empty answer ends the turn EMPTY with nothing recorded.
         *skill_trigger_text*, when given, is what skill triggers match instead of
         *text*: a turn Kiro Crew generated names the words its sender wrote.
+        *quick_prompts* off sends a leading quick-prompt token as written: a
+        tapped chat option passes it, because the model wrote that label.
 
         Every classified ending returns a :class:`TurnOutcome`. Once the turn body
         is entered only ``CancelledError`` propagates, after the turn is finalized --
@@ -549,6 +581,7 @@ class ChannelTurns:
             prepare=prepare,
             monitor=monitor,
             skill_trigger_text=skill_trigger_text,
+            quick_prompts=quick_prompts,
         )
 
     def _opens_crew_log(self, asker: Asker) -> bool:
@@ -680,12 +713,15 @@ class ChannelTurns:
         minimal_context: bool,
         deny_all_tools: bool,
         directive_consumer: DirectiveConsumer | None,
+        honor_auto_approve: bool = True,
         prepare: Callable[[Any, str], Awaitable[str]] | None = None,
         bind: Callable[[Any], None] | None = None,
         is_muted: Callable[[], bool] | None = None,
         quiet: bool = False,
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
+        quick_prompts: bool = True,
+        text_injected: bool = False,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -694,7 +730,10 @@ class ChannelTurns:
         the mute read with :func:`drive_turn`'s :func:`conversation_is_muted`.
         *quiet* silences the tool-less and memory refusals without touching the
         record, which is all ``ChannelTurn.unprompted`` ever meant.
-        *skill_trigger_text* is handed to ``build_message`` unchanged.
+        *skill_trigger_text* and *quick_prompts* are handed to ``build_message``
+        unchanged. *text_injected* marks a turn whose text the person did not
+        write: its whole prompt goes out as injected context
+        (:mod:`kiro_crew.prompt_segments`), so a picture the text names stays a path.
         """
         channel = self.channel
         sessions = self._sessions
@@ -710,6 +749,7 @@ class ChannelTurns:
         # session is acquired.
         if Drift.NO_GOVERNANCE_BACKSTOP not in drift and not await inbound_permitted(channel):
             return self._outcome(Verdict.DENIED, monitor)
+        from kiro_crew import running_bot_turns
         from kiro_crew.start_priority import StartPriority  # noqa: F811
         from kiro_crew.stats import Stats  # in-function: keeps them off the facade
 
@@ -717,6 +757,7 @@ class ChannelTurns:
         if asker.start_priority is StartPriority.FOREGROUND:
             Stats().inc_message_admitted()
         agent = asker.agent or self._agent()
+        bot_start: dict[str, str] = {}
         if asker.resumed:
             # A resumed session must run as ITSELF: on a cold start ``get_or_create``
             # applies the agent it is handed, so the dispatcher's own agent would load
@@ -729,10 +770,18 @@ class ChannelTurns:
             )
             if persisted:
                 agent = persisted
+                # A chat that runs a Crew Bot starts on the Bot's template under the
+                # Bot's key, as the dashboard starts it; ``agent`` stays its name.
+                bot_start = await asyncio.to_thread(
+                    resumed_bot_allocation, self._conv_log, session_key, persisted
+                )
         # A sender the channel does not trust talks to a tool-less agent, not to the
         # operator's. Decided here, on the shared seam, so no adopter can set the
         # flag and forget the agent that gives it teeth.
-        session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else agent
+        session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else bot_start.get("agent", agent)
+        crew: dict[str, str] = (
+            {} if deny_all_tools or not bot_start else {"crew_agent": bot_start["crew_agent"]}
+        )
         # The tool-less spec's pre-spawn read, before any ``get_or_create`` below can
         # cold-start the harness on it; ``_refuse_unless_toolless`` reads it again
         # after the start, and both must find it mounts nothing. A read that refuses
@@ -766,6 +815,15 @@ class ChannelTurns:
         provider: Any = None
         is_new = False
         resumed = False
+        # Whether THIS MESSAGE opened the conversation, from the first acquire;
+        # bound before the try because the failure handler records it too.
+        # A replay reacquires after a reset and may read ``is_new=True`` for a
+        # conversation that has existed for hours; that attempt-local value is
+        # right for building the replay's context (the fresh runtime needs the
+        # session-start injection again) and wrong for the post-turn
+        # bookkeeping, which would then re-run the new-conversation work --
+        # title, dashboard surfacing -- over an existing conversation.
+        turn_is_new: bool | None = None
         memory_store: Any = None
         claimed = False
         # Whether a re-projection left this turn holding the replay gap.
@@ -801,6 +859,7 @@ class ChannelTurns:
                     channel_id=asker.conversation_id,
                     start_priority=asker.start_priority,
                     wait_if_busy=False,
+                    **crew,
                 )
             except SessionBusyError:
                 return self._outcome(Verdict.BUSY, monitor)
@@ -810,7 +869,7 @@ class ChannelTurns:
                 logger.exception("%s monitor session claim failed", channel)
                 return self._outcome(Verdict.FAILED, monitor)
             _acquired = claimed = True
-            bracket.owe_resume(is_new=is_new, resumed=resumed)
+            bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
             _fence_token = _claim_token
             _turn_provider = provider
             if self._opens_crew_log(asker):
@@ -849,6 +908,7 @@ class ChannelTurns:
         prompt = text
         accumulated = ""
         verdict = Verdict.FAILED
+        bot_turn = object()
         try:
             # ── Hook auto-reply: answer and stop, without acquiring a session ──
             # A ``HOOK_REPLY`` from the context builder's user-defined hooks
@@ -899,6 +959,7 @@ class ChannelTurns:
             # does not offer a model command calls this with exactly the arguments it
             # always did.
             extra: dict[str, Any] = {"model": asker.model} if asker.model else {}
+            extra.update(crew)
             if deny_all_tools:
                 # ``crew_agent=""`` is the explicit "no crew" answer
                 # (``config.loader.resolve_crew_identity``): without it a crew
@@ -933,14 +994,6 @@ class ChannelTurns:
             # key, and a replay would run the retired prompt and post its reply after
             # the fresh-conversation acknowledgement.
             conv_gen_at_entry: int | None = None
-            # Whether THIS MESSAGE opened the conversation, from the first acquire.
-            # A replay reacquires after a reset and may read ``is_new=True`` for a
-            # conversation that has existed for hours; that attempt-local value is
-            # right for building the replay's context (the fresh runtime needs the
-            # session-start injection again) and wrong for the post-turn
-            # bookkeeping, which would then re-run the new-conversation work --
-            # title, dashboard surfacing -- over an existing conversation.
-            turn_is_new: bool | None = None
             cancelled_preamble: str | None = None
             replaying = False
             # One per inbound message, so a replay below does not run
@@ -981,7 +1034,7 @@ class ChannelTurns:
                     _acquired = True
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
-                    bracket.owe_resume(is_new=is_new, resumed=resumed)
+                    bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
                     # Hold the provider this attempt obtained, for the failure
                     # handler's attribution question. Captured HERE rather than looked
                     # up when a failure is handled: the recovery paths replace a dead
@@ -1038,7 +1091,9 @@ class ChannelTurns:
                     )
 
                     _claim_kwargs: dict[str, Any] = (
-                        {"wait_if_busy": False} if monitor is not None and not replaying else extra
+                        {"wait_if_busy": False, **crew}
+                        if monitor is not None and not replaying
+                        else extra
                     )
 
                     async def _reclaim() -> tuple[tuple[Any, bool, bool], Any]:
@@ -1067,7 +1122,7 @@ class ChannelTurns:
                         _fence_token,
                     )
                     provider, is_new, resumed = reprojection.claimed
-                    bracket.owe_resume(is_new=is_new, resumed=resumed)
+                    bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
                     _reprojected = _reprojected or reprojection.reprojected
                     if reprojection.superseded or (
                         reprojection.reprojected
@@ -1079,6 +1134,9 @@ class ChannelTurns:
                         )
                         verdict = Verdict.ABANDONED
                         return self._outcome(verdict, monitor, acquired=True)
+                await running_bot_turns.begin_channel(
+                    bot_turn, sessions, session_key, session_agent, extra.get("crew_agent")
+                )
                 if retry_guard is not None:
                     retry_guard.provider = provider
                 if prepare is not None:
@@ -1087,7 +1145,18 @@ class ChannelTurns:
                     # bound or built for: a message with nothing left to send ends
                     # here, having changed nothing about the conversation.
                     prompt = await prepare(provider, text)
+                    if session_stop_generation(sessions, session_key) != stop_gen_at_entry:
+                        # A Stop while ``prepare`` awaited (a download can take a
+                        # minute) has no provider turn to cancel yet. Nothing was
+                        # prompted, so the first turn the claim took is given back.
+                        bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
+                        await renderer.dispatch(
+                            OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                        )
+                        verdict = Verdict.ABANDONED
+                        return self._outcome(verdict, monitor, acquired=True)
                     if not prompt:
+                        bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                         verdict = Verdict.EMPTY
                         return self._outcome(verdict, monitor, acquired=True)
                 if is_new and not asker.resumed:
@@ -1176,6 +1245,11 @@ class ChannelTurns:
                 # This conversation's own silo comes from the session's RECORDED
                 # binding (``memory_store`` above), never from ``agent``: that is a
                 # kiro-cli template id, a namespace disjoint from ``cfg.agents``.
+                # Temporary reads NO memory: refusing the transcript write alone
+                # would still put stored memories and lessons into this prompt.
+                blocks_reads = self._blocks_reads is not None and await self._blocks_reads(
+                    session_key
+                )
                 # Off-loop: build_message embeds the episodic query (blocking urllib).
                 full_message, _ = await run_in_embed_pool(
                     ctx_builder.build_message,
@@ -1188,15 +1262,21 @@ class ChannelTurns:
                     resumed=resumed,
                     needs_reinjection=needs_reinjection,
                     minimal_context=minimal_context,
+                    blocks_reads=blocks_reads,
                     runtime_source=channel,
                     context_provider=provider,
                     user_display_name=asker.display_name,
                     skill_trigger_text=skill_trigger_text,
+                    quick_prompts=quick_prompts,
                     tab_notices=bracket.tab_notices,
                     **typed_text_span(cancelled_preamble, prompt),
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
                     _admission_timeout=None if monitor else TURN_BUILD_ADMISSION_TIMEOUT_SECS,
                 )
+                if text_injected:
+                    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
+
+                    full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
                 # A monitor wake runs with nobody watching: a governance check
                 # that cannot be evaluated refuses the call.
                 tool_gate = build_tool_gate(
@@ -1240,9 +1320,11 @@ class ChannelTurns:
                     retry_guard if retry_guard is not None else renderer,
                     approval_mode=approval_mode,
                     decider=decider,
-                    auto_approve_session=auto_approve_session,
+                    auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     deny_all_tools=deny_all_tools,
-                    auto_approve_tool=build_auto_approve(ctx_builder),
+                    auto_approve_tool=(
+                        build_auto_approve(ctx_builder) if honor_auto_approve else None
+                    ),
                     tool_gate=tool_gate,
                     directive_consumer=directive_consumer,
                     audit_session_key=session_key,
@@ -1255,13 +1337,17 @@ class ChannelTurns:
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
+                    # The take-back may await the network, so it goes first: nothing
+                    # this pipeline awaits then sits between the look below and
+                    # ``driver.run`` (the driver's own pre-prompt hook waits remain).
+                    await retry_guard.retract_abandoned()
                     # Last look before the replay opens a prompt: a Stop issued at any
                     # point since the turn began -- including inside the reset gap --
                     # means the user does not want this message run, and a ``/new``
                     # means the conversation it belonged to is over. Either way the
                     # completion the guard held is delivered instead, so the channel
-                    # finalizes the abandoned reply exactly as a permanent failure
-                    # would.
+                    # finalizes the abandoned reply as a permanent failure would,
+                    # less the notices the take-back above removed.
                     stopped = session_stop_generation(sessions, session_key) != stop_gen_at_entry
                     superseded = (
                         session_conversation_generation(sessions, session_key) != conv_gen_at_entry
@@ -1284,6 +1370,24 @@ class ChannelTurns:
                         return self._outcome(verdict, monitor, acquired=True)
                     # The replay's own completion supersedes the one the guard held.
                     retry_guard.drop_held()
+                elif (
+                    monitor is None
+                    and session_stop_generation(sessions, session_key) != stop_gen_at_entry
+                ):
+                    # A Stop while the prompt was being built had no provider turn
+                    # to cancel, and a turn without script hooks (a group, a guest)
+                    # has nothing else that reads the count before the prompt goes
+                    # out. Ended like a Stop during ``prepare``, giving back the
+                    # first turn the claim took and the stopped turn the restore
+                    # took. A monitor wake keeps its own handling: an abandoned
+                    # wake retires its monitor.
+                    bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
+                    bracket.rearm_cancelled_turn()
+                    await renderer.dispatch(
+                        OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                    )
+                    verdict = Verdict.ABANDONED
+                    return self._outcome(verdict, monitor, acquired=True)
                 accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
@@ -1400,14 +1504,24 @@ class ChannelTurns:
                         session_key,
                         exc_info=True,
                     )
+            # The handle ended a turn the backend never finished. The driver posted
+            # the time-limit sentence as the turn's last text but leaves it out of
+            # what it returns, so add it here, after any text (a whitespace-only
+            # partial counts as none, as the driver reads it): the record, the
+            # delivery verdict and the outcome read what the chat was sent.
+            unfinished = getattr(driver, "unfinished_turn", False) is True
+            if unfinished:
+                partial = (accumulated + "\n\n") if accumulated.strip() else ""
+                accumulated = partial + UNFINISHED_TURN_NOTICE
             # A turn that produced text (or an empty-turn notice, that turn's ENTIRE
             # delivery) but delivered NONE of it is not a success: the provider
             # answered, the user did not hear it. Only a renderer that owns that
             # observable reports it, as a literal ``True``; a muted conversation's
             # SilentRenderer never attempts a send and never reports a failure.
-            if bool(accumulated.strip() or notice) and (
+            undelivered = bool(accumulated.strip() or notice) and (
                 getattr(renderer, "delivery_failed", False) is True
-            ):
+            )
+            if undelivered:
                 logger.warning(
                     "%s: the turn for %s produced %s but no message reached the "
                     "channel; recording it as a failure",
@@ -1415,27 +1529,25 @@ class ChannelTurns:
                     session_key,
                     "output" if accumulated.strip() else "an empty-turn notice",
                 )
-                await sessions.record_failure(session_key)
-                verdict = Verdict.UNDELIVERED
-            elif getattr(driver, "unfinished_turn", False) is True:
-                # The handle ended a turn the backend never finished; the driver
-                # already followed the partial text with the timeout notice. The
-                # runtime still reads alive, so book a failure and reset the
-                # session (keeping the conversation), as the compaction-failure
-                # retry above does, or the next message waits on it again.
+            if unfinished:
+                # The runtime still reads alive, delivered or not, so book a
+                # failure and reset the session (keeping the conversation), as
+                # the compaction-failure retry above does, or the next message
+                # waits on it again.
                 logger.warning(
                     "%s: the turn for %s ended unfinished (%s); resetting the session",
                     channel,
                     session_key,
                     stop_reason,
                 )
+            if undelivered or unfinished:
                 # At its threshold the breaker resets the session inside
                 # record_failure and answers True. A same-key message can claim a
                 # successor while that reset is awaited, so a second reset here
                 # would end the successor mid-turn: reset only when it did not.
                 breaker_reset = await sessions.record_failure(session_key)
-                verdict = Verdict.FAILED
-                if breaker_reset is not True:
+                verdict = Verdict.UNDELIVERED if undelivered else Verdict.FAILED
+                if unfinished and breaker_reset is not True:
                     try:
                         await sessions.reset(session_key)
                     except Exception:
@@ -1564,7 +1676,7 @@ class ChannelTurns:
             logger.warning("%s memory unavailable: %s", channel, exc)
             verdict = Verdict.MEMORY_REFUSED
             if _acquired and isinstance(exc, EmbedAdmissionTimeout):
-                rearm_first_turn(sessions, session_key, provider, is_new=is_new, resumed=resumed)
+                bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                 bracket.rearm_cancelled_turn()
             if monitor is None and not quiet:
                 try:
@@ -1592,6 +1704,9 @@ class ChannelTurns:
                 # raised -- text the renderer was already handed and the user already
                 # saw. Guarded like every other bookkeeping step: a record failure
                 # must not mask the turn's error or reach the finally un-released.
+                # ``is_new`` is the answered record's: a first message that failed
+                # still opened the conversation, and the next message on the session
+                # it kept is not new, so this record is the one that titles it.
                 if self._record is not None and asker.addressed:
                     try:
                         await self._record(
@@ -1601,7 +1716,7 @@ class ChannelTurns:
                                 agent,
                                 prompt,
                                 getattr(driver, "partial_text", "") or "",
-                                False,
+                                bool(turn_is_new) and not asker.resumed,
                                 error=exc,
                             )
                         )
@@ -1613,6 +1728,7 @@ class ChannelTurns:
                             exc_info=True,
                         )
         finally:
+            running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
             # An approval window the driver never awaited -- the prompt went out and
             # the turn then ended before the decider -- has no wait of its own to
             # close it, so it would outlive this turn with its nonce still armed.
@@ -1698,6 +1814,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             turn.conversation_id,
             route=turn.inbound_route,
             start_priority=turn.start_priority,
+            owner=turn.owner,
             audit_caller=turn.audit_caller,
             origin=turn.origin_conversation,
             display_name=turn.user_display_name,
@@ -1712,10 +1829,13 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         minimal_context=turn.minimal_context,
         deny_all_tools=turn.deny_all_tools,
         directive_consumer=turn.directive_consumer,
+        honor_auto_approve=turn.honor_auto_approve,
+        prepare=turn.prepare,
         bind=turn.bind_provider,
         is_muted=lambda: conversation_is_muted(sessions, turn),
         quiet=turn.unprompted,
         skill_trigger_text=turn.skill_trigger_text,
+        quick_prompts=turn.quick_prompts,
     )
 
 

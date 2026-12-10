@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 from pathlib import Path
 from unittest.mock import patch
 
@@ -233,6 +234,27 @@ class TestRefreshConfigMetaStamp:
             assert refresh_config_meta_stamp() is True
         saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
         assert saved["meta"]["lastTouchedVersion"] == __version__
+
+    def test_rewrite_logs_the_replaced_and_running_version_once(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The rewrite drops the old stamp, so its log line is the only record of it."""
+        from kiro_crew.config.loader import refresh_config_meta_stamp
+
+        (tmp_path / "config.json").write_text(
+            json.dumps({"meta": _OLD_STAMP, **_REAL_SETTINGS}), encoding="utf-8"
+        )
+        with (
+            self._patch_home(tmp_path),
+            caplog.at_level(logging.DEBUG, logger="kiro_crew.config.loader"),
+        ):
+            assert refresh_config_meta_stamp() is True
+            assert refresh_config_meta_stamp() is False  # now current: logs nothing
+        replaced, running = _OLD_STAMP["lastTouchedVersion"], __version__
+        stamp_records = [r for r in caplog.records if "meta stamp" in r.getMessage()]
+        assert [(r.levelno, r.getMessage()) for r in stamp_records] == [
+            (logging.INFO, f"config.json meta stamp refreshed: {replaced!r} -> {running!r}")
+        ]
 
     def test_current_stamp_is_not_rewritten(self, tmp_path: Path) -> None:
         """No mtime churn / ``lastTouchedAt`` bump when nothing is stale."""

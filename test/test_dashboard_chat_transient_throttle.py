@@ -9,7 +9,8 @@ Pinned: after N throttled attempts and a success the history holds one copy, the
 landed row's ``turn_stats`` says N retries, the throttle ladder starts near one KAS
 attempt (~6 s), and telemetry counts the recovery. The nearby inputs keep the plain
 retry: a non-throttle 5xx (2 s ladder, no rewind), a throttle after partial output
-(continuation, no rewind) and a Stop during the backoff (no re-send, no rewind).
+(continuation on the throttle curve, no rewind) and a Stop during the backoff (no
+re-send, no rewind).
 """
 
 from __future__ import annotations
@@ -269,6 +270,28 @@ class TestThrottledTurnRetry:
         notices = [(m.get("meta") or {}).get("notice") for m in slot.messages]
         assert [n for n in notices if n] == ["transient_throttle_resuming"]
         assert not any("Connection" in t for t in self._err_texts(slot))
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_after_partial_output_waits_the_throttle_backoff(
+        self, tmp_path, monkeypatch
+    ):
+        """The continue goes to the same throttled model, so it waits out one KAS attempt."""
+        kas = _KasHistory(failures=1, frame=_THROTTLE_FRAME, partial_first=True)
+        waits: list[float] = []
+        await self._run(tmp_path, monkeypatch, kas, waits=waits)
+
+        assert kas.calls == 2
+        base = llm_helpers.THROTTLE_RETRY_BASE_DELAY
+        assert len(waits) == 1 and base <= waits[0] <= 1.25 * base, waits
+
+    @pytest.mark.asyncio
+    async def test_a_5xx_after_partial_output_keeps_the_2s_continue(self, tmp_path, monkeypatch):
+        kas = _KasHistory(failures=1, frame=_FIVE_XX_FRAME, partial_first=True)
+        waits: list[float] = []
+        await self._run(tmp_path, monkeypatch, kas, waits=waits)
+
+        assert kas.calls == 2
+        assert len(waits) == 1 and 2.0 <= waits[0] <= 2.5, waits
 
     @pytest.mark.asyncio
     async def test_stop_during_the_backoff_sends_nothing_and_rewinds_nothing(

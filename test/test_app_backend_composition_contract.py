@@ -97,7 +97,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "KIROCREW_SPAWNED_VALUE",
     "KIROCREW_SPAWN_INSTANCE_ENV",
     "Literal",
-    "MD_NOTEBOOK_APP_NAME",
     "Path",
     "PlatformCompositionError",
     "PortUnavailableError",
@@ -184,6 +183,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_listening_pids",
     "_lock",
     "_open_contained_nofollow",
+    "_own_spawned_tree",
     "_pid_alive",
     "_pid_is_self_or_descendant_of",
     "_pidfile_lock",
@@ -374,8 +374,7 @@ FACADE_MACHINERY: frozenset[str] = frozenset(
 GUARDED_FACADE_TEXT: tuple[tuple[str, str], ...] = (
     ("test_frontend_edition_build.py", '_platform_extra["KIROCREW_EDITION_DIR"]'),
     ("test_dev_fleet_app.py", "KIROCREW_HOME=str(config_dir())"),
-    ("test_dev_fleet_app.py", '"KIROCREW_PROJECT_DIR"'),
-    ("test_sandbox_dev_fleet_live_target.py", "_shipped_md_notebook"),
+    ("test_dev_fleet_app.py", "backend_settings_env()"),
     ("test_app_bridges.py", "resolve_app_python("),
     ("test_app_backend_spawn_env.py", "_host_grants.backend_env_names()"),
 )

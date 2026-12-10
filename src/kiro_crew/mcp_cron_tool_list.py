@@ -110,7 +110,10 @@ def _list_tools() -> list[dict[str, Any]]:
                 "'schedule'. Requires name + message, plus one of: every "
                 "(seconds), cron_expr, at (unix timestamp), delay (seconds "
                 "from now), or at_time (human string like '5pm', "
-                "'tomorrow 9am', 'in 2 hours'). A Bot's scheduled agent turn "
+                "'tomorrow 9am', 'in 2 hours'). For 'remind me to X', set "
+                "notify_only=true: the message reaches the user as written and "
+                "no agent turn or tool runs. Without it, message is a prompt an "
+                "agent acts on at each run. A Bot's scheduled agent turn "
                 "runs on its worker, cannot message other sessions, and comes "
                 "back to the Bot's chat as a worker report; to hand work to "
                 "another session at a time, have the turn report back and send "
@@ -121,6 +124,13 @@ def _list_tools() -> list[dict[str, Any]]:
                 "properties": {
                     "name": {"type": "string", "description": "Job name"},
                     "message": {"type": "string", "description": "Message to send to agent"},
+                    "notify_only": {
+                        "type": "boolean",
+                        "description": "A reminder: each run delivers message to the user "
+                        "as written (dashboard bell, plus the job's channel) and starts no "
+                        "agent turn, so no tool runs (default false). Not with "
+                        "command/script/silent.",
+                    },
                     "every": {
                         "type": "integer",
                         "description": "Interval in seconds (min 60)",
@@ -223,8 +233,8 @@ def _list_tools() -> list[dict[str, Any]]:
                     "chat_folder_id": {
                         "type": "string",
                         "description": "Files this job's chat in the sidebar chat folder "
-                        "with this id (from chat_folder_tree). Persistent agent jobs only. "
-                        "Not `folder`, the Schedule-page group. Empty or omitted: not filed.",
+                        "with this id (from chat_folder_tree). Persistent or new_chat_per_run "
+                        "agent jobs only. Not `folder`. Empty or omitted: not filed.",
                     },
                     "persistent_session": {
                         "type": "boolean",
@@ -248,9 +258,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
                         "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty, and messages it hid stay hidden. The "
-                        "agent's memory of earlier runs is unchanged. Applies to the job's own "
-                        "tab (a persistent job).",
+                        "'fresh' reopens the tab empty and lists the messages it hid in History "
+                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
+                        "Applies to the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",
@@ -286,22 +296,28 @@ def _list_tools() -> list[dict[str, Any]]:
                         "ctx.set_session_mode() to open, seed and set the approval "
                         "mode (trust or trust_reads) of a dashboard session (never "
                         "shell out to 'kirocrew token'; the sandboxed child is "
-                        "refused). "
+                        "refused). ctx.send_to_session() and ctx.set_session_mode() "
+                        "reach only sessions this cron created: a session another "
+                        "creator made, the chat that armed the job included, is "
+                        "refused with not_creator, and ctx.set_session_mode() "
+                        "refuses a closed session as unknown slot. "
+                        "ctx.send_to_session() on a name no session uses yet "
+                        "opens a new session for this cron. "
                         "When set, 'message' is passed to the script as ctx.message "
                         "(used for arguments) rather than being sent to an LLM.",
                     },
                     "command": {
                         "type": "string",
-                        "description": "Shell command for code-based cron execution "
-                        "(bypasses LLM entirely). Mutually exclusive with 'script'. "
-                        "When set, 'message' is neither sent to an LLM nor passed "
-                        "to the command: put any arguments in the command itself.",
+                        "description": "Shell command, no LLM; exclusive with 'script'. "
+                        "'message' is neither sent to an LLM nor passed to the command. "
+                        "Clean stdout: bell + launch channel_type/target_id, not a chat; "
+                        "else Slack --channel too, if its cron profile allows; silent: none.",
                     },
                     "timeout": {
                         "type": "integer",
                         "description": "Script/command subprocess timeout in "
                         "seconds (0..3600; 0 = defaults: 30s script, 300s "
-                        "command). Set higher for long-running tasks.",
+                        "command). Raise timeout_secs with it.",
                     },
                     "timeout_secs": {
                         "type": "integer",
@@ -367,8 +383,8 @@ def _list_tools() -> list[dict[str, Any]]:
                     "chat_folder_id": {
                         "type": "string",
                         "description": "Files this job's chat in the sidebar chat folder "
-                        "with this id (from chat_folder_tree); its existing chat moves too. "
-                        "Persistent agent jobs only. Not `folder`, the Schedule-page group. "
+                        "with this id (from chat_folder_tree); a persistent job's chat moves too. "
+                        "Persistent or new_chat_per_run agent jobs only. Not `folder`. "
                         "Empty string: not filed.",
                     },
                     "thread_ts": {
@@ -422,9 +438,9 @@ def _list_tools() -> list[dict[str, Any]]:
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
                         "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty, and messages it hid stay hidden. The "
-                        "agent's memory of earlier runs is unchanged. Applies to the job's own "
-                        "tab (a persistent job).",
+                        "'fresh' reopens the tab empty and lists the messages it hid in History "
+                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
+                        "Applies to the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",

@@ -25,7 +25,8 @@ conduct, bounded so neither protection is given up:
   routed. A channel-origin turn is admitted only when every Slack author whose
   message was ROUTED into this slot -- as a turn or as a steer -- IS the owner
   (``is_owner``, by identity, so the clause does not widen with the allow-list), or
-  the shared user who opened that very channel and is one still (``opener_admitted``),
+  the shared user who opened that very channel, or any shared user in a Conductor
+  thread, and is one still (``opener_admitted``),
   NOW (:func:`note_channel_sender` records them at routing); a
   dashboard turn and the slot's own patrol wake carry no routed channel text and
   pass. This clause is about who DRIVES the conversation, not about what it reads:
@@ -134,9 +135,6 @@ _NOT_A_CODE_CHANNEL = CodeChannelVerdict(
 
 # ── Who wrote what this slot received ──────────────────────────────────────
 
-#: Most authors remembered per slot; a slot past it fails closed (it is not one
-#: the owner alone drives).
-_MAX_SENDERS = 8
 #: Most slots tracked; the oldest drop first and then read as "no author on
 #: record", which refuses a channel-origin turn rather than admitting one.
 _MAX_SLOTS = 512
@@ -144,6 +142,7 @@ _MAX_SLOTS = 512
 _senders_lock = threading.Lock()
 #: ``key -> (weak ref to the slot, authors, overflowed)``. Weak, so a closed slot
 #: (and its message window) is freed; a dead referent reads as "no record".
+#: ``overflowed`` means a received author could not be named.
 _senders: OrderedDict[str, tuple[weakref.ref[Any], set[str], bool]] = OrderedDict()
 
 
@@ -155,7 +154,8 @@ def note_channel_sender(slot: Any, user_id: str) -> None:
     slot OBJECT (a re-minted key is a new record), never reset by a turn: the
     exemption asks whether everyone who has driven this conversation from Slack
     is someone allowed to drive it, and a turn boundary does not take an earlier
-    instruction out of the model's context.
+    instruction out of the model's context. Every named author is retained; an
+    unnamed author sets the sticky ``overflowed`` flag.
     """
     key = str(getattr(slot, "key", "") or "")
     if not key:
@@ -165,8 +165,9 @@ def note_channel_sender(slot: Any, user_id: str) -> None:
     except TypeError:  # not a dashboard slot: no record, so its turns refuse
         return
     with _senders_lock:
-        if user_id and _stop_fenced.get(key) is not None and _is_owner(user_id):
-            _stop_fenced.pop(key, None)  # the owner wrote again: a new turn may dispatch
+        fenced = _stop_fenced.get(key)
+        if user_id and fenced is not None and (fenced[1] == user_id or _is_owner(user_id)):
+            _stop_fenced.pop(key, None)  # the stopper or the owner wrote: a new turn may dispatch
         entry = _senders.get(key)
         if entry is None or entry[0]() is not slot:
             entry = (ref, set(), False)
@@ -175,20 +176,18 @@ def note_channel_sender(slot: Any, user_id: str) -> None:
             authors.add(user_id)
         else:
             overflowed = True  # an author we cannot name cannot be vouched for
-        if len(authors) > _MAX_SENDERS:
-            overflowed = True
-            authors = set(list(authors)[:_MAX_SENDERS])
         _senders[key] = (ref, authors, overflowed)
         _senders.move_to_end(key)
         while len(_senders) > _MAX_SLOTS:
             _senders.popitem(last=False)
 
 
-#: Slots whose turn a Conductor thread's Stop fenced: ``key -> slot``. A fenced slot's
-#: channel-origin turns refuse (:func:`_sender_refusal`) until the owner writes again
-#: (:func:`note_channel_sender`). A Stop only removes work: the author record is left
-#: as it is, because the conversation a non-owner drove stays in the model's context.
-_stop_fenced: dict[str, weakref.ref[Any]] = {}
+#: Slots whose turn a Conductor thread's Stop fenced: ``key -> (slot, who stopped it)``.
+#: A fenced slot's channel-origin turns refuse (:func:`_sender_refusal`) until the
+#: owner or the person on record writes again (:func:`note_channel_sender`). A Stop
+#: only removes work: the author record is left as it is, because the conversation a
+#: non-owner drove stays in the model's context.
+_stop_fenced: dict[str, tuple[weakref.ref[Any], str]] = {}
 
 
 def _is_owner(user_id: str) -> bool:
@@ -201,36 +200,49 @@ def _is_owner(user_id: str) -> bool:
         return False
 
 
-def fence_stopped_turn(slot: Any) -> None:
-    """Refuse *slot*'s channel-origin dispatch until its owner writes in the thread again."""
+def fence_stopped_turn(slot: Any, stopper: str) -> None:
+    """Refuse *slot*'s channel-origin dispatch until the owner or *stopper* writes in the
+    thread again.
+
+    The thread's opener is put on record only where no owner's Stop of this same
+    slot is, so their write never lifts a fence the owner set.
+    """
     key = str(getattr(slot, "key", "") or "")
     try:
         ref = weakref.ref(slot)
     except TypeError:
         return
+    owner = _is_owner(stopper)
     with _senders_lock:
-        _stop_fenced[key] = ref
+        fenced = _stop_fenced.get(key)
+        if owner or fenced is None or fenced[0]() is not slot or not _is_owner(fenced[1]):
+            _stop_fenced[key] = (ref, stopper)
 
 
 def _is_stop_fenced(slot: Any) -> bool:
     with _senders_lock:
-        ref = _stop_fenced.get(str(getattr(slot, "key", "") or ""))
-    return ref is not None and ref() is slot
+        fenced = _stop_fenced.get(str(getattr(slot, "key", "") or ""))
+    return fenced is not None and fenced[0]() is slot
 
 
-def note_thread_conductor_start(slot: Any, user_id: str) -> bool:
-    """Record the owner as the author of a Conductor thread's first turn.
+def note_thread_conductor_start(slot: Any, user_id: str, binding: Any = None) -> bool:
+    """Record the owner, or *binding*'s opener, as the author of a Conductor thread's
+    first turn.
 
     The start command opens that turn itself, so it is never routed and
     :func:`note_channel_sender` would not see its author; without this the
     conductor's first ``session_create`` is refused as "not on record". Records
-    *user_id* only when it IS the Slack owner (``is_owner``, by identity) and
-    answers whether it did; anyone else records nothing, so their turn refuses.
+    *user_id* only when it IS the Slack owner (``is_owner``, by identity) or the
+    thread's opener (``opener_admitted``), and answers whether it did; anyone else
+    records nothing, so their turn refuses.
     """
     try:
+        from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
         from kiro_crew.slack.handler import is_owner
 
-        owner = bool(user_id) and is_owner(user_id)
+        owner = bool(user_id) and (
+            is_owner(user_id) or (binding is not None and opener_admitted(binding, user_id))
+        )
     except Exception:
         logger.debug("Conductor thread owner check failed", exc_info=True)
         return False
@@ -241,7 +253,7 @@ def note_thread_conductor_start(slot: Any, user_id: str) -> bool:
 
 
 def _recorded_senders(slot: Any) -> tuple[frozenset[str], bool]:
-    """``(authors, overflowed)`` on record for *slot* (empty when none)."""
+    """Named authors and whether an unnamed author was received (empty when none)."""
     with _senders_lock:
         entry = _senders.get(str(getattr(slot, "key", "") or ""))
     if entry is None or entry[0]() is not slot:
@@ -268,7 +280,8 @@ def _sender_refusal(slot: Any, binding: Any = None) -> str:
     """Why the running turn is not one the owner (or *binding*'s opener) alone drove;
     ``""`` when it is.
 
-    A code channel a shared user opened admits its opener as an author too
+    A code channel a shared user opened admits its opener as an author too, and a
+    Conductor thread every shared user
     (:func:`kiro_crew.slack.code_channels.shared_refusal.opener_admitted`, asked of
     the person now), so their turns follow the owner's helper-agent switch like the
     owner's own. Any other shared user's text still refuses.
@@ -279,10 +292,13 @@ def _sender_refusal(slot: Any, binding: Any = None) -> str:
         # cannot inject into this slot at all: a mirrored target is refused.
         return ""
     if _is_stop_fenced(slot):
-        return "the thread was stopped: its owner must write in it again before it dispatches"
+        return (
+            "the thread was stopped: the person who stopped it, or its owner, must write "
+            "in it again before it dispatches"
+        )
     authors, overflowed = _recorded_senders(slot)
     if overflowed:
-        return "the channel's session has been driven by more Slack authors than can be vouched for"
+        return "the channel's session has been driven by a Slack author who could not be named"
     if not authors:
         return (
             "the author of this turn's channel message is not on record -- it is not "

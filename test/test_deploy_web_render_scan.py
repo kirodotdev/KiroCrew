@@ -86,6 +86,38 @@ def test_markdown_nul_shaped_index_past_the_spans_leaves_no_nul():
     assert "\x00" not in out
 
 
+@pytest.mark.parametrize(
+    "md",
+    [
+        "rm -rf build/* dist/*",
+        "compute 2 * 3 * 4 first",
+        "Edit *.py and *.ts files",
+        "square it: 2 ** 3 ** 2",
+    ],
+    ids=["glob-pair", "spaced-product", "glob-extensions", "spaced-double-star"],
+)
+def test_markdown_marks_with_a_space_inside_stay_text(md):
+    out = render_standalone("markdown", md)
+    assert f"<p>{md}</p>" in out
+    assert "<em>" not in out
+    assert "<strong>" not in out
+
+
+@pytest.mark.parametrize(
+    "md, block",
+    [
+        ("a *b c* d", "<p>a <em>b c</em> d</p>"),
+        ("**bold**", "<p><strong>bold</strong></p>"),
+        ("**bold** and *it*", "<p><strong>bold</strong> and <em>it</em></p>"),
+        ("`**x** *y*` stays", "<p><code>**x** *y*</code> stays</p>"),
+        ("a <b> & *c* d", "<p>a &lt;b&gt; &amp; <em>c</em> d</p>"),
+    ],
+    ids=["italic-words", "bold", "bold-and-italic", "code-span", "escaped-text"],
+)
+def test_markdown_real_emphasis_is_unchanged(md, block):
+    assert block in render_standalone("markdown", md)
+
+
 # --- scan -----------------------------------------------------------------
 
 def test_scan_clean_content():

@@ -133,10 +133,24 @@ def test_a_normal_account_is_never_refused(tmp_path):
     assert data_home_owner.root_run_refusal(_home(tmp_path), "gateway", ["gateway"]) == ""
 
 
-def test_root_in_roots_own_home_is_left_alone(monkeypatch):
+def test_root_in_roots_own_home_is_left_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: 0)
-    # The closest existing folder is "/", which root owns.
-    home = Path("/") / "kirocrew-test-absent" / "crew"
+    # The closest existing folder is root's. Its owner is stated here, not read off
+    # the host's "/", which a user namespace shows as the overflow uid 65534.
+    roots_folder = tmp_path / "roots-own"
+    roots_folder.mkdir()
+    home = roots_folder / "kirocrew-test-absent" / "crew"
+    real_stat = Path.stat
+
+    def _stat_owned_by_root(self, *args, **kwargs):
+        info = real_stat(self, *args, **kwargs)
+        if self == roots_folder:
+            fields = list(info)
+            fields[4] = 0  # st_uid
+            return os.stat_result(tuple(fields))
+        return info
+
+    monkeypatch.setattr(Path, "stat", _stat_owned_by_root)
     assert data_home_owner.root_run_refusal(home, "gateway", ["gateway"]) == ""
 
 
@@ -183,7 +197,7 @@ def test_the_gateway_warning_is_the_explanation(monkeypatch, caplog, tmp_path):
 def test_the_gateway_is_quiet_when_this_account_owns_the_home(caplog, tmp_path):
     with caplog.at_level("WARNING", logger=data_home_owner.__name__):
         data_home_owner.warn_if_data_home_not_owned(tmp_path)
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == data_home_owner.__name__] == []
 
 
 def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object:

@@ -2,8 +2,10 @@ import type { ChatMessage } from '../../types'
 import { isHiddenReplyAt } from '../../app-sdk/turnPolicyBlock'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import type { TurnStats } from './AssistantMessage'
-import { isSystemNoticeRow } from './CompactionCard'
+import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { opensTurn } from './RecoveryCard'
+import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
+import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 
 /**
  * Whether the reply at `index` draws its end-of-turn footer: the stats line
@@ -48,6 +50,27 @@ export function replyShowsFooter(m: ChatMessage, messages: readonly ChatMessage[
 }
 
 /**
+ * The newest reply in `messages` that draws a footer, or null: the row a
+ * live status line under the latest reply belongs to (`CrewReplyStatus`). The
+ * walk goes back from the end, past rows that draw no reply bubble (a hidden
+ * or invisible reply, and the assistant-role cards: a system notice such as a
+ * compaction, a workflow or sub-agent completion), to the newest drawn reply. A streaming row there means the reply is still being written,
+ * and a finished one whose turn goes on (`replyShowsFooter` false) is not done
+ * either: both answer null, so no older reply is picked in their place.
+ */
+export function latestFooterReply(messages: readonly ChatMessage[], running: boolean): ChatMessage | null {
+  for (let j = messages.length - 1; j >= 0; j--) {
+    const row = messages[j]
+    if (row.role === 'streaming') return null
+    if (row.role !== 'assistant') continue
+    if (isHiddenReplyAt(row, messages, j) || isHiddenInvisibleAssistantRow(row)) continue
+    if (isSystemNoticeRow(row) || isWorkflowCompletionMessage(row) || isSubagentCompletionMessage(row)) continue
+    return replyShowsFooter(row, messages, j, running) ? row : null
+  }
+  return null
+}
+
+/**
  * The `turn_stats` the reply drawn at `index` shows. Its own when it carries
  * them; otherwise those of a steering-note-only reply hidden right after it in
  * the same turn (`isHiddenReplyAt` in a policy-block turn). The runner stamps
@@ -56,19 +79,14 @@ export function replyShowsFooter(m: ChatMessage, messages: readonly ChatMessage[
  * invisible-only row keeps its stats to itself, as before. A turn whose only
  * reply is the hidden note has no drawn row to carry them.
  */
-export function replyTurnStats(
-  m: ChatMessage,
-  messages: readonly ChatMessage[],
-  index: number,
-  isHiddenReply: (row: ChatMessage, rows: readonly ChatMessage[], rowIndex: number) => boolean = isHiddenReplyAt,
-): TurnStats | undefined {
+export function replyTurnStats(m: ChatMessage, messages: readonly ChatMessage[], index: number): TurnStats | undefined {
   const own = m.meta?.turn_stats as TurnStats | undefined
   if (own || m.role === 'streaming') return own
   for (let j = index + 1; j < messages.length; j++) {
     const later = messages[j]
     if (later.role === 'user' || opensTurn(later)) return undefined
     if (isSystemNoticeRow(later)) continue
-    if (later.role === 'assistant' && isHiddenReply(later, messages, j)) {
+    if (later.role === 'assistant' && isHiddenReplyAt(later, messages, j)) {
       const stats = later.meta?.turn_stats as TurnStats | undefined
       if (stats && !isHiddenInvisibleAssistantRow(later)) return stats
       continue

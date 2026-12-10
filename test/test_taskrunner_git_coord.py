@@ -4,13 +4,14 @@ A run starts with empty git fields; ``git_coord`` initialises the workspace (a
 real repository, or a directory git must not treat as one), says whether a run's
 worktree is still that worktree, re-initialises an orphaned one for a retry
 without deleting a tree it cannot prove is the run's, commits a step's work and
-reverts it (retrying a Windows sharing violation). The ``git_coord`` tests need a
-real ``git`` and carry ``requires_git``.
+reverts it (retrying a Windows sharing violation), and on Windows lifts git's path
+length limit. The ``TestGitCoord`` tests need a real ``git`` and carry ``requires_git``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1256,7 +1257,9 @@ class TestGitCoord:
 
         assert run.commit_hashes == []  # exactly one popped
         assert (Path(run.work_dir) / "tracked.txt").read_text() == "v1"  # reverted
-        assert caplog.records == []  # silent at default levels
+        assert [
+            r for r in caplog.records if r.name == "kiro_crew.git_coord"
+        ] == []  # silent at default levels
 
         await git_coord.finalize(run)
 
@@ -1301,7 +1304,11 @@ class TestGitCoord:
         assert calls["n"] == 3  # two contended attempts, third succeeds
         assert run.commit_hashes == ["aaa"]  # exactly one popped after success
         # No WARNING because the revert ultimately succeeded.
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.git_coord" and r.levelno >= logging.WARNING
+        ] == []
 
     @pytest.mark.asyncio
     async def test_revert_exhausts_retries_warns_and_does_not_pop(
@@ -1341,7 +1348,11 @@ class TestGitCoord:
 
         assert calls["n"] == git_coord._REVERT_MAX_ATTEMPTS  # tried the whole budget
         assert run.commit_hashes == ["aaa", "bbb"]  # NOT popped — stays consistent
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.git_coord" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "git revert failed" in warnings[0].getMessage()
 
@@ -1383,6 +1394,36 @@ class TestGitCoord:
         assert calls["n"] == 1  # no retry
         sleep_mock.assert_not_awaited()
         assert run.commit_hashes == ["aaa"]  # not popped
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.git_coord" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         assert "git revert failed" in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("windows", [True, False])
+async def test_git_lifts_the_path_length_limit_on_windows_only(monkeypatch, windows) -> None:
+    """Git for Windows refuses a path past 260 characters without ``core.longpaths``,
+    so a run's worktree holding a deep tracked path could be neither added nor
+    removed. The argv on every other platform stays as it was."""
+    from kiro_crew import git_coord
+
+    seen: list[list[str]] = []
+
+    async def _spawn(argv, **_k):
+        seen.append(list(argv))
+        return list(argv), {}, None
+
+    async def _proc(*_argv, **_k):
+        return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+
+    monkeypatch.setattr(git_coord.platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(git_coord, "sandboxed_spawn_argv_async", _spawn)
+    monkeypatch.setattr(git_coord, "create_subprocess_limited", _proc)
+    args = ("worktree", "add", "wt", "-b", "kirocrew/t")
+    await git_coord._git("/repo", *args)
+    longpaths = ["-c", "core.longpaths=true"] if windows else []
+    assert seen == [["git", *longpaths, *args]]

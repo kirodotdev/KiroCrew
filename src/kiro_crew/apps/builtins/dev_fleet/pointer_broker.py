@@ -1,17 +1,23 @@
-"""The sandboxed Dev Fleet backend's client for the gateway's pointer-state broker.
+"""The sandboxed Dev Fleet backend's client for the gateway's live-target routes.
 
 The backend cannot read ``live_target.json`` — the file is bind-masked in its
-namespace, and that mask is deliberate (see ``gateway_routes.py``). What it needs
-from the pointer is three facts for the fleet view and the removal guards: which
-checkout is live, which is staged, and whether a staged cutover can be cancelled.
-The gateway answers those at ``GET /api/apps/dev-fleet/live-target``; this module
-is the client, installed as :func:`live.install_pointer_provider` by ``server.main``.
+namespace, and that mask is deliberate: the backend's build children share it, and
+the pointer decides which code the gateway runs. What it needs from the pointer is
+three facts for the fleet view and the removal guards: which checkout is live, which
+is staged, and whether a staged cutover can be cancelled. The gateway answers those
+at its core route ``GET /api/gateway/live-target``, and holds the removal leases at
+``POST``/``PUT``/``DELETE /api/gateway/live-target/removal-lease``; this module is
+the client of both, installed as :func:`live.install_pointer_provider` and
+:func:`live.install_removal_lease_client` by ``server.main``.
 
 Authentication is the App Kit exchange every app backend already has the material
 for: ``KIROCREW_PROXY_SECRET`` (the same ``.app_secret`` the gateway signs proxied
 requests with) is traded at ``POST /api/apps/dev-fleet/token`` for an app-scoped
-token, which the token middleware stamps as ``request["app"] == "dev-fleet"``. That
-principal is allowed to READ this one route and nothing that writes the pointer.
+token, which the token middleware stamps as ``request["app"] == "dev-fleet"``. The
+two routes answer that token only while the app holds their approved exact
+``permissions.api`` entries (``=/api/gateway/live-target``,
+``=/api/gateway/live-target/removal-lease``), which its manifest declares; nothing
+the token reaches writes the pointer.
 
 Failure is loud: :class:`live.PointerUnavailable`, never ``None``. ``None`` means
 "nothing is live", and a removal that believed that during a broker outage would
@@ -32,6 +38,9 @@ from kiro_crew.apps.builtins.dev_fleet import live
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.broker")
 
+#: The gateway's core routes this client calls.
+POINTER_ROUTE = "/api/gateway/live-target"
+LEASE_ROUTE = f"{POINTER_ROUTE}/removal-lease"
 #: Same display TTL the gateway-local resolver uses, so the badge is never staler
 #: through the broker than it was when the backend read the file itself.
 _CACHE_TTL_SECS = live._LIVE_TTL
@@ -150,9 +159,7 @@ class GatewayPointerBroker:
         params = {"token": token}
         if fresh:
             params["fresh"] = "1"
-        async with self._client().get(
-            f"{self._base}/api/apps/{self._app}/live-target", params=params
-        ) as resp:
+        async with self._client().get(f"{self._base}{POINTER_ROUTE}", params=params) as resp:
             if resp.status in (401, 403):
                 return None
             if resp.status != 200:
@@ -193,7 +200,7 @@ class GatewayPointerBroker:
                 app_token = await self._ensure_token()
                 async with self._client().request(
                     method,
-                    f"{self._base}/api/apps/{self._app}/live-target/removal-lease",
+                    f"{self._base}{LEASE_ROUTE}",
                     params={"token": app_token},
                     json=body,
                 ) as resp:
@@ -270,4 +277,10 @@ def unconfigured_lease_client(reason: str) -> live.RemovalLeaseClient:
     return (_acquire, _renew, _release)
 
 
-__all__ = ("GatewayPointerBroker", "unconfigured_lease_client", "unconfigured_provider")
+__all__ = (
+    "LEASE_ROUTE",
+    "POINTER_ROUTE",
+    "GatewayPointerBroker",
+    "unconfigured_lease_client",
+    "unconfigured_provider",
+)

@@ -7,7 +7,7 @@
  * workspace-wide configuration token), so the flow is copy → paste into the
  * app's App Manifest page → reinstall → Check again.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Check, CheckCircle2, ExternalLink, RefreshCw } from 'lucide-react'
 import { Badge, Btn } from '../../components/ui'
@@ -16,7 +16,6 @@ import { api, type SlackConfigData, type SlackManifestChange, type SlackManifest
 import { copyToClipboard } from '../../utils/clipboard'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import type { SlackCodeDraft } from './SlackCodePanel'
 import { SLACK_CODE_SWITCHES, SLACK_CODE_SWITCH_LABEL, isSlackCodeSwitch } from './slackCodeSwitches'
 
 const SLACK_APPS = 'https://api.slack.com/apps'
@@ -93,7 +92,7 @@ function StatusPill({ status, permissionsOnly = false }: { status: string; permi
   )
 }
 
-/** A monospace manifest line. ``add``: saving or updating adds it (``missing``
+/** A monospace manifest line. ``add``: updating the app adds it (``missing``
  *  when Slack confirms the install lacks it); ``have``: Slack confirms the
  *  install holds it; ``line``: in the manifest, which Slack cannot confirm
  *  (events, feature blocks, scopes it did not report); ``remove``: held but no
@@ -113,11 +112,10 @@ function Chip({ text, kind, missing, labelled = false }: { text: string; kind: '
   )
 }
 
-/** The manifest lines one switch adds, grouped by kind. *pending* = the switch
- *  is not saved yet, so every line is still to be added; otherwise a scope Slack
+/** The manifest lines one saved switch adds, grouped by kind. A scope Slack
  *  reports as granted reads as held. */
-function ChangeLines({ change, missing, scopesKnown, pending }: {
-  change: SlackManifestChange; missing: Set<string>; scopesKnown: boolean; pending: boolean
+function ChangeLines({ change, missing, scopesKnown }: {
+  change: SlackManifestChange; missing: Set<string>; scopesKnown: boolean
 }) {
   // The third field: Slack reports this kind (bot scopes) to the bot token, so
   // a chip may read as held or missing. User scopes and app settings it never
@@ -132,10 +130,10 @@ function ChangeLines({ change, missing, scopesKnown, pending }: {
     ['pages.settings.slackPanel.slackCode.lines_settings', change.added_settings ?? [], false, []],
   ]
   const kindFor = (item: string, isScope: boolean): 'add' | 'have' | 'line' => {
-    // "+" only for what will be added: an unsaved switch's lines, or a scope
-    // Slack confirms the install lacks. A scope Slack did not report is a
-    // plain line, neither held nor missing.
-    if (pending || (isScope && missing.has(item))) return 'add'
+    // "+" only for what will be added: a scope Slack confirms the install
+    // lacks. A scope Slack did not report is a plain line, neither held nor
+    // missing.
+    if (isScope && missing.has(item)) return 'add'
     if (isScope && scopesKnown) return 'have'
     return 'line'
   }
@@ -237,14 +235,9 @@ export function checkFailed(status: SlackManifestStatus | undefined): boolean {
   return !!install && install.status === 'unknown' && !!install.reason && install.reason !== 'scopes_unreadable'
 }
 
-export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving = false }: {
+export function SlackManifestUpdate({ data, manifestText }: {
   data: SlackConfigData
-  draft: SlackCodeDraft
   manifestText: string | undefined
-  /** The page's save, shown beside the pending note so the step after a flip
-   *  is right here; omitted on a read-only session. */
-  onSave?: () => void
-  saving?: boolean
 }) {
   const statusQ = useSlackManifestStatus()
   const [checking, setChecking] = useState(false)
@@ -280,24 +273,27 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
     }
   }, [qc, setRecheckFailed])
 
+  // The one timer that ends "Copied": a later copy restarts it, a refused copy
+  // ends the label at once, and leaving the panel drops it.
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(copiedTimer.current), [])
   const copy = useCallback(async () => {
     if (!manifestText) return
     setCopyFailed(false)
     let ok = false
     try { ok = await copyToClipboard(manifestText) } catch { ok = false }
-    if (!ok) { setCopyFailed(true); return }
+    clearTimeout(copiedTimer.current)
+    if (!ok) { setCopied(false); setCopyFailed(true); return }
     setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    copiedTimer.current = setTimeout(() => setCopied(false), 1500)
   }, [manifestText])
 
   // Only a body that carries an install reading counts; anything else reads as
   // "could not check" rather than throwing.
   const status = statusQ.data?.install ? statusQ.data : undefined
+  // The switches as saved: each one saves when it is flipped, so there is no
+  // unsaved switch for this panel to preview.
   const savedOn = FEATURES.filter(f => !!data[f])
-  const draftOn = FEATURES.filter(f => draft.switches[f])
-  const pendingOn = draftOn.filter(f => !savedOn.includes(f))
-  const pendingOff = savedOn.filter(f => !draftOn.includes(f))
-  const pending = pendingOn.length > 0 || pendingOff.length > 0
   // Only a reading that read the install's scopes says which are left over. A
   // failed one (Slack unreachable, token rejected, scopes unreadable, the
   // request itself) reports none, but that means "not known", not "none
@@ -321,7 +317,7 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
   // The install reading speaks for the saved switches or for leftover scopes.
   const readingShown = savedOn.length > 0 || leftover.length > 0
   if (!status && !statusQ.isError) return null
-  if (savedOn.length === 0 && pendingOn.length === 0 && leftover.length === 0) return null
+  if (savedOn.length === 0 && leftover.length === 0) return null
 
   // What the install holds is claimed only from a reading taken for the
   // switches saved now, by a check that did not fail. After a save the cached
@@ -359,13 +355,13 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
   })
   // The reading is good but cannot vouch for such a switch: its note then sits
   // right under the pill, in place of the "every permission" line.
-  const noteUnderPill = unconfirmable && installStatus === 'up_to_date' && !pending
+  const noteUnderPill = unconfirmable && installStatus === 'up_to_date'
   // Only a workspace without the feature is beyond a manifest update. An app
   // whose permissions are up to date may still lack an event subscription
   // (Slack does not report those, and native Stop needs one), so Copy and Open
   // stay offered for it. They stay offered too while a saved switch adds lines
   // no reading covers (Slack tools): those may still need saving in Slack.
-  const noUpdate = current && !pending && savedOn.length > 0 && leftover.length === 0
+  const noUpdate = current && savedOn.length > 0 && leftover.length === 0
     && installStatus === 'feature_disabled' && !unconfirmable
   // Agent sessions' permanent-step warning whenever the update carries it: a
   // granted assistant:write does not prove the agent view was saved (the older
@@ -375,9 +371,9 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
   // not known. Check again comes first; the steps, their one-way warning and the
   // manifest to copy wait until the user asks for them.
   const scopesUnreported = current && installStatus === 'unknown' && !checkFailed(reading)
-    && !pending && !settling && savedOn.length > 0
+    && !settling && savedOn.length > 0
   const stepsHeld = scopesUnreported && !stepsAnyway
-  const stepsShown = !pending && !settling && !checkFailed(reading) && STEPS_HELP.has(installStatus)
+  const stepsShown = !settling && !checkFailed(reading) && STEPS_HELP.has(installStatus)
     && !stepsHeld
 
   return (
@@ -387,11 +383,7 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
       <div role="status" className="flex flex-col gap-3">
       <div className="flex items-center gap-3 flex-wrap">
         <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.slackPanel.slackCode.update_title')}</span>
-        {/* While a switch change is unsaved the install reading is about the
-            saved manifest, not the one on screen, so the pill says so. */}
-        {pending
-          ? <Badge variant="warn" data-testid="slack-manifest-status" data-status="pending">{i18nT('pages.settings.slackPanel.slackCode.status_pending')}</Badge>
-          : readingShown && !settling ? <StatusPill status={installStatus} permissionsOnly={unconfirmable} /> : null}
+        {readingShown && !settling ? <StatusPill status={installStatus} permissionsOnly={unconfirmable} /> : null}
         {/* Its own row from the copy/open pair below: the re-check reads the
             install, the pair below acts on the manifest. */}
         <Btn onClick={() => { void recheck() }} disabled={checking} aria-busy={checking} className="ml-auto">
@@ -410,13 +402,11 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
       {readingShown && checkFailed(reading) && (
         <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.detail_check_failed')} />
       )}
-      {/* While a change is unsaved, the pending note below speaks instead:
-          this reading is about the saved manifest, not the one on screen. */}
       {/* Leftover scopes alone get the line only when it explains a reading
           that could not be made; a good reading's box below says the rest.
           A reading that is not current gets no line: its status would be
           the old switch set's, and a failed check has its own notice. */}
-      {current && (savedOn.length > 0 || (readingShown && installStatus === 'unknown')) && !pending && !TOKEN_ERRORS.has(installStatus) && !checkFailed(reading) && (
+      {current && (savedOn.length > 0 || (readingShown && installStatus === 'unknown')) && !TOKEN_ERRORS.has(installStatus) && !checkFailed(reading) && (
         // Under a "Slack bot permissions up to date" pill, "every permission these
         // switches need" would contradict the note that the reading does not
         // cover this switch's lines, so that note takes the line's place.
@@ -437,36 +427,21 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
         <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.status_load_failed')} />
       )}
 
-      {pending && (
-        <div className="rounded-md border border-warn/40 bg-bg px-3 py-2 flex items-center gap-3 flex-wrap" data-testid="slack-manifest-pending">
-          <span className="text-[12px] text-warn flex-1 min-w-[200px]">{i18nT('pages.settings.slackPanel.slackCode.pending_save')}</span>
-          {onSave && (
-            <Btn primary onClick={onSave} disabled={saving} aria-busy={saving}>
-              {saving ? i18nT('pages.settings.slackPanel.saving') : i18nT('pages.settings.slackPanel.save_slack_settings')}
-            </Btn>
-          )}
-        </div>
-      )}
-
       {/* A fixed feature order, so a box never moves when a switch flips. The
           Slack tools box says what added its lines and counts the permissions
           it lists, so it doesn't read as a second control named like the
           switch above. */}
-      {status && FEATURES.filter(f => (savedOn.includes(f) || pendingOn.includes(f)) && !!status.feature_changes?.[f]).map(f => (
+      {status && savedOn.filter(f => !!status.feature_changes?.[f]).map(f => (
         <div key={f} className="rounded-md border border-border bg-bg-elevated px-3 py-2.5 flex flex-col gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-[12px] font-semibold text-text">
-              {f === 'slack_mcp'
-                ? i18nT('pages.settings.slackPanel.slackCode.box_slack_mcp', { count: status.feature_changes[f].added_user_scopes?.length ?? 0 })
-                : featureLabel(f)}
-            </span>
-            {pendingOn.includes(f) && <span className="text-[11px] text-muted">{i18nT('pages.settings.slackPanel.slackCode.after_save')}</span>}
-          </div>
+          <span className="text-[12px] font-semibold text-text">
+            {f === 'slack_mcp'
+              ? i18nT('pages.settings.slackPanel.slackCode.box_slack_mcp', { count: status.feature_changes[f].added_user_scopes?.length ?? 0 })
+              : featureLabel(f)}
+          </span>
           <ChangeLines
             change={status.feature_changes[f]}
             missing={missing}
             scopesKnown={SCOPES_KNOWN.has(installStatus)}
-            pending={pendingOn.includes(f)}
           />
         </div>
       ))}
@@ -524,23 +499,21 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
           {i18nT('pages.settings.slackPanel.slackCode.replace_warning')}
         </p>
       )}
-      {installStatus === 'up_to_date' && savedOn.length > 0 && !pending && addsEvents && (
+      {installStatus === 'up_to_date' && savedOn.length > 0 && addsEvents && (
         <div className="flex items-center gap-1.5 text-[12px] text-ok">
           <CheckCircle2 size={13} className="flex-none" /> {i18nT('pages.settings.slackPanel.slackCode.up_to_date_events')}
         </div>
       )}
       {/* User scopes and app settings (Slack MCP) are never in a bot-token
           reading, so whatever the pill says, it does not cover them. */}
-      {unconfirmable && !pending && !noteUnderPill && (
+      {unconfirmable && !noteUnderPill && (
         <UnconfirmableNote offerSave={data.slack_mcp_card === true} />
       )}
 
       {/* Nothing to copy or open once Slack confirms no update is needed:
           the app matches, or reinstalling would not help. Leftover scopes
-          still offer them, since removing those is done on that page. Nor
-          while a switch change is unsaved: the manifest on offer is the SAVED
-          switches', so copying it then would hand over the old one. */}
-      {!noUpdate && !pending && !stepsHeld && (
+          still offer them, since removing those is done on that page. */}
+      {!noUpdate && !stepsHeld && (
       <div className="flex items-center gap-2 flex-wrap">
         <Btn onClick={() => { void copy() }} disabled={!manifestText}>
           {copied ? <><Check size={13} /> {i18nT('pages.settings.slackPanel.copied')}</> : i18nT('pages.settings.slackPanel.slackCode.copy_manifest')}
@@ -556,7 +529,7 @@ export function SlackManifestUpdate({ data, draft, manifestText, onSave, saving 
       )}
       {/* No hand-off: a refused clipboard write is retried in place, and the
           hand-off would navigate away from the unsaved Slack draft. */}
-      {copyFailed && !noUpdate && !pending && !stepsHeld && (
+      {copyFailed && !noUpdate && !stepsHeld && (
         <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.copy_manifest_failed')} onDismiss={() => setCopyFailed(false)} />
       )}
       {/* The footnote is about event subscriptions. With only a switch that

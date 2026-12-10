@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         Callable,
         ClaimPoint,
         ContextBuilder,
+        HostSpawnDecision,
         KiroCrewConfig,
         LLMEvent,
         MemoryWait,
@@ -64,7 +65,6 @@ if TYPE_CHECKING:
         SpawnApprovalCallback,
         SubagentEventCallback,
         SubagentInfo,
-        ToolApprovalCallback,
         _AgingIdSet,
         _PendingDepthEmit,
         _PendingDepthRetry,
@@ -132,7 +132,9 @@ class SubagentManager:
         default_timeout: int = _TIMEOUT_SECS,
         startup_timeout: int = 0,
         stall_idle_secs: int = _STALL_IDLE_SECS,
-        on_tool_approval: ToolApprovalCallback | None = None,
+        on_tool_approval: (
+            Callable[[LLMEvent, str], Awaitable[bool | HostSpawnDecision]] | None
+        ) = None,
         on_tool_approval_factory: (
             Callable[["SubagentInfo"], Callable[[LLMEvent], Awaitable[bool]]] | None
         ) = None,
@@ -242,6 +244,12 @@ class SubagentManager:
         # keyed by run id. Set with the ClaimPoint reservation, popped by the
         # re-entry that registers it or ``release_reservation``.
         self._claim_prices: dict[str, tuple[float, bool]] = {}
+        # Claims admitted as shared starts but not registered yet: run id -> parent
+        # session key. Counted toward the parent's shared places
+        # (``_kas_shared_places_left``) and read back by the re-entry, so pending
+        # claims cannot all take the same last place; set and popped with
+        # ``_claim_prices``.
+        self._shared_claims: dict[str, str] = {}
         # One start admitted at the shared price re-checks the floor at a time,
         # so waiters do not each count the others' raised prices and all hold.
         self._dedicated_topup_lock = asyncio.Lock()
@@ -282,6 +290,11 @@ class SubagentManager:
         self._last_spawn_ts: float = 0.0  # monotonic time of the last actual start (stagger gate)
         self.hook_store: Any = None  # Optional ScriptHookStore, set by server.py
         self._agents: dict[str, SubagentInfo] = {}
+        # Shared sessions bound to another session's runtime: ACP session id ->
+        # (runtime, session key). Kept apart from the run records, which a run
+        # leaves while its session may still be resident on the process;
+        # ``shared_session_keys_on_pid`` drops an entry once it is not.
+        self._shared_tenants: dict[str, tuple[Any, str]] = {}
         # Host memory sizing reads what our settled runtimes hold (macOS) from
         # every live manager (``_host_mem_term``).
         _MEMORY_PRICE_HOLDERS.add(self)
@@ -399,6 +412,10 @@ class SubagentManager:
         # a restart forgets it and that member holds nothing.
         self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
+        # One-shot timers, one per held wave result, that run the hold-deadline
+        # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
+        # leaves the set when it fires; ``cancel_all`` cancels the rest.
+        self._digest_hold_timers: set[asyncio.TimerHandle] = set()
         # agent_id -> the ``approval_mode`` a durable row was accepted with, for
         # as long as it waits: the store never carries it, so a window refill
         # restores it from here (``_refill_apply``).
@@ -493,6 +510,11 @@ class SubagentManager:
         # lose its hold to that. Armed at the done-flip, disarmed when the report
         # lands or ends without reaching the consumer. Pruned by finalize_batch.
         self._reports_in_flight: dict[str, set[str]] = {}
+        # agent_id -> a wave member DELETE /api/spawn popped while the gateway still
+        # held its result for the digest, so the hold-deadline sweep still ages the
+        # hold. Pruned by that sweep once the chunk fires or a parent-end teardown
+        # gates it (its snapshot reads this map too), and by finalize_batch.
+        self._dismissed_held_infos: dict[str, SubagentInfo] = {}
         self._reaper_task: asyncio.Task | None = None  # type: ignore[type-arg]
         # Every ``_force_reap`` running OUTSIDE the reaper task (a dashboard Stop or
         # a parent-end cancel). ``cancel_all`` cancels these too, so a reap stuck in
@@ -855,6 +877,7 @@ class SubagentManager:
     prepare_spawn = _admission_surface.prepare_spawn
     _check_agent_off_loop = _admission_surface._check_agent_off_loop
     spawn_async = _admission_surface.spawn_async
+    _spawn_async_start = _admission_surface._spawn_async_start
     _spawn_async_accepted = _admission_surface._spawn_async_accepted
     _safe_announce = _admission_surface._safe_announce
     _announce_rejection = _admission_surface._announce_rejection
@@ -967,6 +990,8 @@ class SubagentManager:
     _sweep_stuck_waves_async = _terminal_surface._sweep_stuck_waves_async
     _sweep_digest_holds = _terminal_surface._sweep_digest_holds
     _sweep_digest_holds_async = _terminal_surface._sweep_digest_holds_async
+    arm_digest_hold_deadline = _terminal_surface.arm_digest_hold_deadline
+    _cancel_digest_hold_timers = _terminal_surface._cancel_digest_hold_timers
     force_digest_flush = _terminal_surface.force_digest_flush
     _announce_digest_flush = _terminal_surface._announce_digest_flush
     settle_queued_delivery = _terminal_surface.settle_queued_delivery
@@ -975,6 +1000,7 @@ class SubagentManager:
 
     # subagent_parts/run_surface.py
     has_live_shared_session = _run_surface.has_live_shared_session
+    shared_session_keys_on_pid = _run_surface.shared_session_keys_on_pid
     get = _run_surface.get
     is_queued = _run_surface.is_queued
     _teardown_run_session = _run_surface._teardown_run_session
@@ -1000,6 +1026,11 @@ class SubagentManager:
     _append_result_chunk = _run_surface._append_result_chunk
     _drain_state_writer = _run_surface._drain_state_writer
     _hold_for_detached_writer = _run_surface._hold_for_detached_writer
+    _write_tombstone_off_loop = _run_surface._write_tombstone_off_loop
+    _tombstone_landed = _run_surface._tombstone_landed
+    _write_record_in_order = _run_surface._write_record_in_order
+    _await_record_writer = _run_surface._await_record_writer
+    _await_spawn_record = _run_surface._await_spawn_record
     _cap_unclaimed_result = _run_surface._cap_unclaimed_result
     _record_reap_ending = _run_surface._record_reap_ending
     _leave_for_next_start = _run_surface._leave_for_next_start

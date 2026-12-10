@@ -593,6 +593,79 @@ describe('useTheme: installed-theme catalog after token sign-in and boot races',
       expect(themesFn).toHaveBeenCalledTimes(1)
     })
 
+    it('puts only the selected pack in the page, parks the others on prewarm, and turns one on once it is selected', async () => {
+      installRefreshFetch(401)
+      const OTHER = 'other-pack'
+      const two = { themes: [...catalog.themes, { slug: OTHER, name: 'Other', emoji: '🌙', source: 'installed' }] }
+      const otherDetail = { ...detail, slug: OTHER, name: 'Other', assets: { hasOverrides: false } }
+      themesFn.mockResolvedValue(two)
+      themeDetailFn.mockImplementation((slug: string) => Promise.resolve(slug === OTHER ? otherDetail : detail))
+      const { wrapper } = makeWrapper()
+      const otherSheet = () => document.head.querySelector<HTMLStyleElement>(`style#mc-custom-theme-${OTHER}`)
+
+      const { result } = renderHook(() => useTheme(), { wrapper })
+      await settle()
+      expect(result.current.customThemeDataMap.has(OTHER)).toBe(true)
+      const selected = document.head.querySelector<HTMLStyleElement>(`style#mc-custom-theme-${SLUG}`)
+      expect(selected).not.toBeNull()
+      expect(otherSheet()).toBeNull()
+
+      // A picker's prewarm puts the other pack's sheet in the page but off; the selected one stays on.
+      act(() => result.current.prewarmThemeSheets())
+      expect(otherSheet()?.media).toBe('not all')
+      expect(selected?.media).toBe('')
+      const parked = otherSheet()
+
+      act(() => result.current.setColorTheme(`custom-${OTHER}`))
+      await settle()
+      // Selecting it turns the parked sheet on in place.
+      expect(otherSheet()).toBe(parked)
+      expect(otherSheet()?.media).toBe('')
+      // Selecting the first pack again re-applies the same sheet text, which
+      // leaves its element in place instead of swapping in a copy.
+      act(() => result.current.setColorTheme(`custom-${SLUG}`))
+      await settle()
+      expect(document.head.querySelector(`style#mc-custom-theme-${SLUG}`)).toBe(selected)
+      document.head.querySelectorAll(`style#mc-custom-theme-${OTHER}`).forEach((n) => n.remove())
+    })
+
+    it('prewarm turns on an unselected pack\'s fonts only when nothing in the page uses its family', async () => {
+      installRefreshFetch(401)
+      const face = (family: string) => ({ fonts: [{ family, src: 'styles/fonts/a.woff2', role: 'sans' }], hasOverrides: false })
+      const packs = {
+        clash: face('Space Grotesk'), lower: face('space grotesk'), local: face('Arial'),
+        fresh: face('Pack Only Sans'), twin: face('Pack Only Sans'),
+      }
+      themesFn.mockResolvedValue({ themes: [...catalog.themes, ...Object.keys(packs).map((slug) => ({ slug, name: slug, emoji: '🌙', source: 'installed' }))] })
+      themeDetailFn.mockImplementation((slug: string) => Promise.resolve(
+        slug in packs ? { ...detail, slug, name: slug, assets: packs[slug as keyof typeof packs] } : detail))
+      // The page's own faces, as `document.fonts` lists them (quoted, as Chromium reports a family).
+      Object.defineProperty(document, 'fonts', { configurable: true, value: new Set([{ family: '"Space Grotesk"' }]) })
+      // A Custom font family is a local font: it has no face, only a name in the stack.
+      document.documentElement.style.setProperty('--font-body', "'Arial', sans-serif")
+      const fontSheet = (slug: string) => document.head.querySelector<HTMLStyleElement>(`style#mc-theme-fonts-${slug}`)
+      try {
+        const { wrapper } = makeWrapper()
+        const { result } = renderHook(() => useTheme(), { wrapper })
+        await settle()
+        act(() => result.current.prewarmThemeSheets())
+        // Its family is the dashboard's own: on, it would redraw the theme on screen.
+        expect(fontSheet('clash')?.media).toBe('not all')
+        // CSS matches family names whatever their case.
+        expect(fontSheet('lower')?.media).toBe('not all')
+        expect(fontSheet('local')?.media).toBe('not all')
+        expect(fontSheet('fresh')?.media).toBe('')
+        // Same family as a pack just turned on: the later face would win, so it waits.
+        expect(fontSheet('twin')?.media).toBe('not all')
+      } finally {
+        Reflect.deleteProperty(document, 'fonts')
+        document.documentElement.style.removeProperty('--font-body')
+        for (const slug of Object.keys(packs)) {
+          document.head.querySelectorAll(`style#mc-theme-fonts-${slug},style#mc-custom-theme-${slug}`).forEach((n) => n.remove())
+        }
+      }
+    })
+
     it('the selected pack keeps its selection when only its own detail fails (500)', async () => {
       installRefreshFetch(401)
       themesFn.mockResolvedValue(catalog)

@@ -59,6 +59,19 @@ async def test_each_matching_message_is_listed_with_its_index_and_role(tmp_path)
     assert "retry budget" in row["hits"][1]["snippet"]
 
 
+async def test_a_hit_the_snippet_cap_cuts_still_ends_in_an_ellipsis(tmp_path):
+    phrase = "deploy the staging cluster then run the smoke tests against it"
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "release notes. " * 6 + phrase + " before Friday." * 12)
+
+    _, body = await _get(log, "q=" + phrase.replace(" ", "+"))
+
+    snippet = body["results"][0]["hits"][0]["snippet"]
+    assert phrase in snippet
+    assert len(snippet) <= 240
+    assert snippet.endswith("…"), snippet[-30:]
+
+
 async def test_the_role_filter_keeps_only_that_speaker(tmp_path):
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "what about kiwi")
@@ -142,17 +155,22 @@ async def test_excerpts_and_titles_are_redacted(tmp_path, monkeypatch):
     seen: list[str] = []
 
     def _fake(text):
+        # Wraps rather than replaces, so the query still matches the redacted
+        # text it is gated on and each output shows which input it came from.
         seen.append(text)
-        return "[REDACTED]"
+        return f"[R] {text}"
 
     monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions.redact", _fake)
+    # Messages are redacted through the search memo, which the conftest floor
+    # empties before each test.
+    monkeypatch.setattr("kiro_crew.search_shown_text.redact", _fake)
 
     _, body = await _get(log, "q=guava")
 
-    assert body["results"][0]["hits"][0]["snippet"] == "[REDACTED]"
+    assert body["results"][0]["hits"][0]["snippet"].startswith("[R] guava")
     # The whole message is redacted before the excerpt is cut from it.
     assert content in seen
-    assert body["results"][0]["title"] == "[REDACTED]"
+    assert body["results"][0]["title"] == "[R] Guava title"
     assert "Guava title" in seen
 
 
@@ -168,6 +186,56 @@ async def test_an_app_caller_sees_only_the_sessions_it_owns(tmp_path, monkeypatc
     _, body = await _get(log, "q=quince", request_app="notes")
 
     assert [r["key"] for r in body["results"]] == ["mine"]
+
+
+def _marked(hit: dict) -> list[str]:
+    """The slices of *hit*'s snippet its ``marks`` name, cut the way a page cuts them."""
+    units = hit["snippet"].encode("utf-16-le")
+    return [units[2 * a : 2 * b].decode("utf-16-le") for a, b in hit.get("marks", [])]
+
+
+@pytest.mark.parametrize(
+    "text, query, expected",
+    [
+        # A leading hyphen is literal text for a flag or a negative number, not an exclusion.
+        ("git push --force to main was rejected", "q=--force", ["--force"]),
+        ("the call failed with error -32603 again", "q=-32603", ["-32603"]),
+        # The search fold: a case fold turns ß into ss, so both spellings match.
+        ("wir mögen die STRASSE nicht, Straße", "q=strasse", ["STRASSE", "Straße"]),
+        # Chinese text is matched by characters and pairs, not by the typed run.
+        ("修复了内存问题，另外还有泄漏", "q=内存泄漏", ["内存", "泄漏"]),
+    ],
+)
+async def test_a_hit_names_the_spans_the_query_matched(tmp_path, text, query, expected):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", text)
+
+    _, body = await _get(log, query)
+
+    [hit] = body["results"][0]["hits"]
+    assert _marked(hit) == expected
+
+
+async def test_a_forge_reference_is_not_marked_inside_a_longer_number(tmp_path):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "fixed in #4411 but pull/44110 is another one")
+
+    _, body = await _get(log, "q=%234411")
+
+    [hit] = body["results"][0]["hits"]
+    assert _marked(hit) == ["#4411"]
+
+
+async def test_marks_count_utf16_units_after_an_astral_character(tmp_path):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "\U0001f600\U0001f600 then the retry budget")
+
+    _, body = await _get(log, "q=retry")
+
+    [hit] = body["results"][0]["hits"]
+    # Two astral characters are four UTF-16 units, then " then the " is ten more.
+    assert hit.get("marks") == [[14, 19]]
+    assert _marked(hit) == ["retry"]
 
 
 def test_message_hits_skips_non_text_and_excluded_rows():
@@ -190,6 +258,7 @@ def test_message_hits_skips_non_text_and_excluded_rows():
         "index": 5,
         "role": "assistant",
         "snippet": "PLUM two",
+        "marks": [[0, 4]],
         "ts": "t5",
         "mid": "m5",
     }
@@ -377,8 +446,10 @@ async def test_a_word_only_the_rotated_archive_holds_finds_its_message(tmp_path,
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "tamarind is the word only the first message holds")
     for i in range(20):
-        log.append("alpha", "user", f"filler message number {i:02d} with enough text to rotate")
-    log.append("alpha", "user", "jackfruit sits in the newest message")
+        await asyncio.to_thread(
+            log.append, "alpha", "user", f"filler message number {i:02d} with enough text to rotate"
+        )
+    await asyncio.to_thread(log.append, "alpha", "user", "jackfruit sits in the newest message")
     assert list((tmp_path / "archive").glob("alpha__*.jsonl")), "fixture must rotate"
     assert all("tamarind" not in m.get("content", "") for m in log.read_messages("alpha"))
 

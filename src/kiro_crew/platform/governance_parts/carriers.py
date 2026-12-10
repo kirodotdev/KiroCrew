@@ -93,13 +93,20 @@ class BootControls:
 def _version_tuple(value: str) -> Tuple[int, ...]:
     """Parse a version's numeric core into a comparable tuple.
 
+    A prerelease stamp reads as its release in either spelling (``0.3.0rc2``
+    like ``0.3.0-insider.2``). The wheel fold is the changelog's
+    ``base_version``, so a change to it moves the floor too.
+
     The pre-release/build suffix is split off the WHOLE string before splitting
     on dots, because this project's CI stamps a dot INSIDE the pre-release
     (``0.2.0-nightly.20260728t184500``, ``0.3.0-insider.2``) — splitting
     per-component would leave ``nightly.20260728t184500`` as its own component
     and read every nightly as version ``0``.
     """
-    core = re.split(r"[-+]", str(value).strip(), maxsplit=1)[0]
+    # Imported here, not at module scope, so an MCP server's tool listing loads no new module.
+    from kiro_crew.changelog import base_version
+
+    core = re.split(r"[-+]", base_version(str(value)), maxsplit=1)[0]
     try:
         return tuple(int(chunk) for chunk in core.split("."))
     except ValueError:
@@ -318,6 +325,26 @@ def registry_local_control_plane_permitted() -> bool:
             "element under registry mode.",
             exc_info=True,
         )
+        return False
+
+
+def registry_mode_set_by_policy() -> bool:
+    """Whether the admin's security policy turns MCP registry mode on for this host.
+
+    The policy's top-level ``mcp_registry_mode`` (``GovernanceCeiling.mcp_registry_mode``),
+    read from the installed ceiling. ``True`` makes the host registry-governed whatever
+    ``agent.mcp_registry_mode`` says, so a reader of the mode takes
+    ``local is True or registry_mode_set_by_policy()``; the stored local value is never
+    rewritten, so taking the field out of the policy gives it back. Absent, ``false``,
+    no policy at all, or a ceiling that cannot be read all answer ``False``: the local
+    value then decides, as it did before the field existed.
+    """
+    try:
+        from kiro_crew.platform.context import current_context
+
+        return getattr(current_context().governance, "mcp_registry_mode", False) is True
+    except Exception:
+        logger.debug("security policy unreadable; agent.mcp_registry_mode decides", exc_info=True)
         return False
 
 
@@ -741,6 +768,17 @@ class GovernanceCeiling:
     # calls from those servers are refused there. A profile cannot carry this key.
     # Read through ``registry_local_control_plane_permitted`` below.
     mcp_registry_local_control_plane: bool = False
+    # Policy-only fleet switch (top-level ``mcp_registry_mode``). ``True`` puts every
+    # host reading this policy in MCP registry mode whatever its own
+    # ``agent.mcp_registry_mode`` says. A profile cannot carry this key. Read through
+    # ``registry_mode_set_by_policy`` above.
+    mcp_registry_mode: bool = False
+    # Policy-only fleet skill allowances (top-level ``skill_budgets``), in characters:
+    # the startup skill index and a trusted project's ``always: true`` bodies. 0 =
+    # unset, so the host's own ``skills.*`` config decides. A profile cannot carry
+    # this key. Read through ``context_assembly.budget.skill_allowances``.
+    skill_index_budget_chars: int = 0
+    skill_project_always_budget_chars: int = 0
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the
@@ -809,6 +847,10 @@ class Profile:
     #: Defaults to ``()`` so every existing constructor and ``replace()`` call keeps
     #: working unchanged.
     unknown_scopes: Tuple[str, ...] = ()
+    #: Why the profile store substituted this profile for an unusable file of the
+    #: same name; "" for a profile loaded as written. A denial reports it in place
+    #: of the substitute's own rule, whose empty allow-set reads as a missing entry.
+    fallback_reason: str = ""
 
     def get(self, scope: str) -> Optional[object]:
         return self.controls.get(scope)

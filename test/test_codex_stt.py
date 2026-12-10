@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib.abc
 import importlib.machinery
 import json
@@ -14,12 +15,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from unread_future_helpers import unread_failures
 
 from kiro_crew import transcribe
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import client_spawn_env
 from kiro_crew.config.sections_stt import SttConfig, _validated_stt_provider
 from kiro_crew.stt import codex, codex_media, codex_rpc
+from kiro_crew.testing.wait import await_until
 
 
 def _cli(argv):
@@ -351,6 +354,22 @@ def test_npm_bin_link_adapter_uses_the_ladder_node(monkeypatch, tmp_path):
     _adapter(monkeypatch, [str(entry)])
     monkeypatch.setattr(client_spawn_env.launch_mod, "_resolve_node_for_script", lambda path: None)
     monkeypatch.setattr(client_spawn_env.shutil, "which", lambda name, path=None: "/fixture/node")
+    assert codex.codex_argv() == ["/fixture/node", os.path.realpath(script)]
+
+
+@pytest.mark.parametrize("shim_name", ["codex-acp.cmd", "codex-acp"])
+def test_npm_windows_shim_adapter_resolves_through_the_script_it_launches(
+    monkeypatch, tmp_path, shim_name
+):
+    # `npm i -g` on Windows: text shims in the prefix, the Codex nested in the adapter.
+    shim = _touch(tmp_path / shim_name)
+    package = tmp_path / "node_modules" / "@agentclientprotocol" / "codex-acp"
+    _touch(package / "dist" / "index.js")
+    script = _touch(package / "node_modules" / "@openai" / "codex" / "bin" / "codex.js")
+    _adapter(monkeypatch, [str(shim)])
+    monkeypatch.setattr(
+        client_spawn_env.launch_mod, "_resolve_node_for_script", lambda path: "/fixture/node"
+    )
     assert codex.codex_argv() == ["/fixture/node", os.path.realpath(script)]
 
 
@@ -866,6 +885,45 @@ async def test_rpc_cannot_dispatch_tasks(method):
     rpc = codex_rpc.CodexRpc()
     with pytest.raises(ValueError, match="agent turns"):
         await rpc.call(method, {})
+
+
+@pytest.mark.asyncio
+async def test_a_codex_that_exits_while_a_call_drains_leaves_no_unread_failure():
+    """Codex stopped reading, so the call's write parks in ``drain()``.
+
+    It then exits: its stdout ends first, and the reader fails every pending call,
+    this one included. The broken pipe reaches the drain next. The call ends with
+    :class:`CodexError`, and the failure the reader set must have been read, or
+    asyncio reports it as never retrieved once the future is collected.
+    """
+    parked, broken = asyncio.Event(), asyncio.Event()
+
+    class _StalledStdin:
+        def write(self, data: bytes) -> None:
+            del data
+
+        async def drain(self) -> None:
+            parked.set()
+            await broken.wait()
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    stdout = asyncio.StreamReader()
+    rpc = codex_rpc.CodexRpc()
+    rpc.process = SimpleNamespace(returncode=None, stdin=_StalledStdin(), stdout=stdout)
+    reader = asyncio.ensure_future(rpc._read())
+    with unread_failures() as unread:
+        call = asyncio.ensure_future(rpc.call("account/read", {}))
+        await await_until(parked, what="the call's write to park in drain")
+        unread.watch(next(iter(rpc.pending.values())))
+        stdout.feed_eof()
+        await await_until(reader, what="the reader to fail the pending call")
+        assert rpc.failure is not None
+        assert not call.done(), "the call left its drain before the pipe broke"
+        broken.set()
+        with pytest.raises(codex_rpc.CodexError, match="connection failed"):
+            await await_until(call, what="the call Codex hung up on")
+        del call
+        assert unread.collect() == []
 
 
 @pytest.mark.asyncio

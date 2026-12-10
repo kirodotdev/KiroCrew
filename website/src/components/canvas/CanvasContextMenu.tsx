@@ -1,21 +1,24 @@
 /**
- * The canvas's right-click menu: copy and paste, delete, stacking order, lock.
+ * The canvas's right-click menu: copy and paste, delete, stacking order, lock,
+ * text styles and the canvas's default style.
  * A floating sticker in the app's own theme; the row under the pointer or the
  * keyboard is a purple sticker of its own.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { EmphasisStyle } from './canvasModel'
 import { FLOAT_SHADOW } from './canvasPaint'
+import { useShortcutLabels } from './canvasShortcuts'
 
 export type MenuAction =
   | 'copy' | 'paste' | 'delete'
   | 'front' | 'forward' | 'backward' | 'back'
   | 'lock' | 'unlockAll'
+  | 'setDefault' | 'resetDefault'
+  | EmphasisStyle
 
-interface Item { action: MenuAction; label: string; keys: string; needsSelection?: boolean }
-
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+interface Item { action: MenuAction; label: string; keys?: string; needsSelection?: boolean }
 
 interface Props {
   /** Where the menu opens, in the canvas's own px. */
@@ -28,21 +31,22 @@ interface Props {
   canEdit: boolean
   canPaste: boolean
   anyLocked: boolean
+  /** The selection holds a shape with text to style; a section title has none. */
+  canStyle: boolean
+  /** The selection has one look its group's default does not already hold. */
+  canSetDefault: boolean
+  /** The selection's group has a default to reset. */
+  canResetDefault: boolean
   onAction: (a: MenuAction) => void
   onClose: () => void
 }
 
-export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit, canPaste, anyLocked, onAction, onClose }: Props) {
+export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit, canPaste, anyLocked, canStyle, canSetDefault, canResetDefault, onAction, onClose }: Props) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x, y })
 
-  // A Mac shows the modifier symbols; elsewhere a shortcut is spelled in words,
-  // which some keyboards print differently (German "Strg" for Ctrl), so each
-  // whole shortcut is one catalog string with the key filled in.
-  const ctrl = (key: string) => (isMac ? `⌘${key}` : t('components.canvas.shortcut_ctrl', { key }))
-  const shiftCtrl = (key: string) => (isMac ? `⇧⌘${key}` : t('components.canvas.shortcut_shift_ctrl', { key }))
-  const altShiftCtrl = (key: string) => (isMac ? `⌥⇧⌘${key}` : t('components.canvas.shortcut_alt_shift_ctrl', { key }))
+  const { ctrl, shiftCtrl, altShiftCtrl } = useShortcutLabels()
 
   const groups: Item[][] = [
     [
@@ -59,6 +63,16 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
     [
       { action: 'lock', label: t('components.canvas.menu_lock_unlock'), keys: shiftCtrl('L'), needsSelection: true },
       { action: 'unlockAll', label: t('components.canvas.menu_unlock_all'), keys: altShiftCtrl('L') },
+    ],
+    [
+      { action: 'bold', label: t('components.canvas.bold'), keys: ctrl('B'), needsSelection: true },
+      { action: 'italic', label: t('components.canvas.italic'), keys: ctrl('I'), needsSelection: true },
+      { action: 'underline', label: t('components.canvas.underline'), keys: ctrl('U'), needsSelection: true },
+      { action: 'strike', label: t('components.canvas.strikethrough'), keys: shiftCtrl('X'), needsSelection: true },
+    ],
+    [
+      { action: 'setDefault', label: t('components.canvas.set_default_style'), needsSelection: true },
+      { action: 'resetDefault', label: t('components.canvas.reset_default_style'), needsSelection: true },
     ],
   ]
 
@@ -83,6 +97,9 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
     if (it.needsSelection && it.action !== 'lock' && !canEdit) return false
     if (it.action === 'paste') return canPaste
     if (it.action === 'unlockAll') return anyLocked
+    if (it.action === 'bold' || it.action === 'italic' || it.action === 'underline' || it.action === 'strike') return canStyle
+    if (it.action === 'setDefault') return canSetDefault
+    if (it.action === 'resetDefault') return canResetDefault
     return true
   }
 
@@ -101,14 +118,15 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
     <div ref={ref} role="menu" tabIndex={-1} aria-label={t('components.canvas.menu_label')} data-canvas-ui data-testid="canvas-context-menu" onKeyDown={onKeyDown}
       onPointerDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}
       className="absolute w-[240px] rounded-2xl bg-bg-elevated py-1.5 text-text"
-      style={{ left: pos.x, top: pos.y, zIndex: 20, fontSize: 13, boxShadow: FLOAT_SHADOW }}>
+      // A canvas shorter than the menu scrolls it, so every item stays reachable.
+      style={{ left: pos.x, top: pos.y, zIndex: 20, fontSize: 13, boxShadow: FLOAT_SHADOW, maxHeight: Math.max(0, bounds.h - 8), overflowY: 'auto' }}>
       {groups.map((group, g) => (
         <div key={g} className={g ? 'mt-1.5 border-t border-border pt-1.5' : undefined}>
           {group.map(it => (
             <button key={it.action} type="button" role="menuitem" disabled={!enabled(it)} onClick={() => { onAction(it.action); onClose() }}
               className="group mx-1.5 flex w-[calc(100%-12px)] items-center justify-between rounded-[10px] px-3 py-1.5 text-left outline-none enabled:hover:bg-accent enabled:hover:text-accent-fg focus-visible:bg-accent focus-visible:text-accent-fg disabled:opacity-40">
               <span>{it.label}</span>
-              <span className="text-[12px] text-muted group-enabled:group-hover:text-accent-fg group-focus-visible:text-accent-fg">{it.keys}</span>
+              {it.keys && <span className="text-[12px] text-muted group-enabled:group-hover:text-accent-fg group-focus-visible:text-accent-fg">{it.keys}</span>}
             </button>
           ))}
         </div>

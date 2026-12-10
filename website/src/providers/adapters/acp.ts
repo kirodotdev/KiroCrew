@@ -1,5 +1,7 @@
+import type { QueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { apiErrorCode } from '../../api/apiError'
+import { parsePlanLimits } from '../../api/planLimits'
 import modelTokensRaw from '../../model_tokens.json'
 import { markModelsDegraded, markModelsAuthRequired, markModelsCold, modelHealthKey } from '../modelListHealth'
 import { isPricedMultiplier } from '../modelList'
@@ -16,21 +18,20 @@ import type {
   ModelInfo,
   PermissionMode,
 } from '../types'
+import type { ChatSlot } from '../../types'
 
 const MODEL_TOKENS: Record<string, number> = Object.fromEntries(
   Object.entries(modelTokensRaw).filter(([k]) => !k.startsWith('_')) as [string, number][]
 )
-const DEFAULT_CONTEXT = 200_000
 
-// Windows learned from GET /api/models, which enriches every row with the
-// backend's centrally-resolved `context_window` (kiro `--list-models` cache >
-// static registry > supplementary map > [1m] heuristic). That resolver knows
-// every model kiro actually serves; the bundled static map above is a 21-entry
-// snapshot that does NOT (claude-opus-5, gpt-5.6-sol, glm-5, kimi-k3, grok-4.3,
-// …). Without this cache, `getContextWindow` fell through to DEFAULT_CONTEXT for
-// those, so the composer's context meter read "0% of 200K" right after a model
-// switch and only became correct once the first turn's live usage_update landed.
-// Keyed by the same model id the picker sends and slot.model stores.
+// Windows learned from GET /api/models, whose rows carry the backend's
+// centrally-resolved `context_window` (kiro `--list-models` cache > static
+// registry > supplementary map > [1m] heuristic) wherever a source knows it.
+// That resolver knows every model kiro actually serves; the bundled static map
+// above is a 21-entry snapshot that does NOT (claude-opus-5, gpt-5.6-sol, glm-5,
+// kimi-k3, grok-4.3, …). This is the window the composer's context meter shows
+// between a model switch and the first live usage_update. Keyed by the same
+// model id the picker sends and slot.model stores.
 const LIVE_WINDOWS: Record<string, number> = {}
 
 /** Record an authoritative per-model window so the window lookup no longer
@@ -44,7 +45,7 @@ function learnWindow(name: string, window: number): void {
 /** Narrow view of GET /api/config/kirocrew — only the fields the composer needs
  *  to resolve what a new session will actually run on. */
 interface KirocrewAgentConfig {
-  agent?: { model?: string; reasoning_effort?: string }
+  agent?: { model?: string; reasoning_effort?: string; acp_backend?: string; kas_bundle?: boolean }
 }
 
 // Persist the last SUCCESSFUL live /api/models list so a transient backend
@@ -64,7 +65,37 @@ interface CachedModels {
   models: ModelInfo[]
   /** The signed-in account the list was fetched for (`noteKiroAccount`), when known. */
   account?: string
+  /** The harness route the list was fetched under (`modelsRoute`), when known. */
+  route?: string
 }
+
+/** The route the configured list answers for: the harness (`agent.acp_backend`)
+ *  and the engine (`agent.kas_bundle`) as the config says, raw, so any change
+ *  to either is a different route. Null when the config was not read. */
+function modelsRoute(config: unknown): string | null {
+  if (!config || typeof config !== 'object') return null
+  const agent = (config as KirocrewAgentConfig).agent
+  return `${agent?.acp_backend ?? ''}|${agent?.kas_bundle ?? ''}`
+}
+
+/** The route this page's config names; null until the config is read. */
+let pageRoute: string | null = null
+/** The route this browser's config last named, so a reload can show that
+ *  route's saved list before its own config read answers. */
+const ROUTE_KEY = 'kc.acp.route.v1'
+
+function seenRoute(): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(ROUTE_KEY)
+  } catch {
+    return null
+  }
+}
+/** Whether this page saved a list before it knew its route: the list is then
+ *  stamped with the first route the config names. */
+let savedBeforeRoute = false
+/** Whether the route changed on this page after it was first learned. */
+let routeMoved = false
 
 // The opaque tag of the signed-in Kiro account, as `/api/sessions/usage` last
 // reported it. A `kiro-cli login` to another account happens outside the
@@ -99,12 +130,15 @@ function readCacheEntry(): CachedModels | null {
  *  expired (older than the TTL), or unusable. Fully guarded: SSR (no
  *  localStorage), disabled storage, quota, and corrupt JSON all degrade to null
  *  so the caller falls through to auto-only. */
-function readCachedModels(): ModelInfo[] | null {
+function readCachedModels(route: string | null = pageRoute): ModelInfo[] | null {
   try {
     const parsed = readCacheEntry()
     if (!parsed || typeof parsed.ts !== 'number' || !Array.isArray(parsed.models)) return null
     // Another account's list is never this account's fallback.
     if ((parsed.account ?? null) !== seenAccount()) return null
+    // Nor is another harness's or engine's, once the page knows its own. A list
+    // saved before lists carried a route stays the failure fallback it was.
+    if (route !== null && parsed.route !== undefined && parsed.route !== route) return null
     const age = Date.now() - parsed.ts
     // Reject a stale cache AND a future timestamp: a cache written while the
     // clock was ahead yields a negative age after the clock is corrected, which
@@ -122,16 +156,26 @@ function readCachedModels(): ModelInfo[] | null {
 
 /** Seed `LIVE_WINDOWS` from the persisted list at module load so a cold start
  *  (first paint, before /api/models resolves) already resolves the real window
- *  for the slot's current model instead of falling back to DEFAULT_CONTEXT. The
- *  cached rows carry whatever `fetchAvailableModels` stored — the reported window
- *  when the backend gave one, else its own fallback, which is the value the
- *  lookup would have produced anyway. Either way the next live response corrects
- *  it. */
-for (const m of readCachedModels() ?? []) learnWindow(m.name, m.contextWindow ?? 0)
+ *  for the slot's current model. The cached rows carry whatever
+ *  `fetchAvailableModels` stored: the reported window, else the bundled
+ *  snapshot's, else none. A seeded window lasts until the first live answer
+ *  names its id: a list an earlier build saved can carry a guessed window. */
+const SEEDED_WINDOWS = new Set<string>()
+const savedAtLoad = readCachedModels()
+for (const m of savedAtLoad ?? []) {
+  learnWindow(m.name, m.contextWindow ?? 0)
+  SEEDED_WINDOWS.add(m.name)
+}
+// The pickers show the saved list until the first answer (`savedAvailableModels`).
+// It is not this load's answer, so it cannot say a pin is gone: it reads as
+// unconfirmed, as a cold answer does, until the adapter's first live success
+// clears the flag.
+if (savedAtLoad) markModelsCold(modelHealthKey('acp'), true)
 
-/** Drop the last-good list. Called when `agent.acp_backend` changes: the cache
- *  is keyed by nothing but time, so after a switch it still holds the PREVIOUS
- *  backend's ids. If the new backend's first `/api/models` then fails (a cold
+/** Drop the last-good list. Called when `agent.acp_backend` changes: until the
+ *  page has read its config (`noteModelsConfig`) the failure path cannot tell
+ *  one route's list from another's, so after a switch it still holds the
+ *  PREVIOUS backend's ids. If the new backend's first `/api/models` then fails (a cold
  *  `--list-models` spawn past the gateway timeout is the common case), the
  *  degraded path would serve that list and the picker would offer ids the new
  *  backend rejects. Dropping it makes the degraded answer auto-only, which every
@@ -147,16 +191,81 @@ export function clearCachedModels(): void {
 
 /** Persist a live model list with a timestamp. Best-effort — storage errors
  *  (quota, disabled, SSR) are swallowed so caching never breaks the picker. */
-function writeCachedModels(models: ModelInfo[], account: string | null): void {
+function writeCachedModels(models: ModelInfo[], account: string | null, route: string | null): void {
   try {
     if (typeof localStorage === 'undefined') return
     // The account moved while this list was in flight: it may be the old one's.
     if (account !== seenAccount()) return
-    const payload: CachedModels = { ts: Date.now(), models, ...(account ? { account } : {}) }
+    // So did the route (a harness or engine switch): the list is the old route's.
+    if (route !== null && route !== pageRoute) return
+    // Sent before the page knew its route, and the route has moved since: the
+    // list may be either route's, so it is not saved.
+    if (route === null && routeMoved) return
+    // Otherwise it answered for the route the page has learned since, if any.
+    const stamp = route ?? pageRoute
+    const payload: CachedModels = {
+      ts: Date.now(),
+      models,
+      ...(account ? { account } : {}),
+      ...(stamp !== null ? { route: stamp } : {}),
+    }
     localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(payload))
+    savedBeforeRoute = stamp === null
   } catch {
     /* quota exceeded / storage disabled — non-fatal */
   }
+}
+
+/** Record the route the page's config names (see `modelsRoute`). A list this
+ *  page saved before it knew any route answered for the first route it learns,
+ *  so it is stamped with that one; an unstamped list from an earlier page is
+ *  never shown up front, since nothing says which route it came from.
+ *  shortcut: a switch made in another tab or the CLI between this page's first
+ *  model read and its first config read is not seen, so that one list can be
+ *  stamped with the new route; the next live answer replaces it. */
+function noteModelsConfig(config: unknown): void {
+  const route = modelsRoute(config)
+  if (route === null) return
+  const first = pageRoute === null
+  if (!first && route !== pageRoute) routeMoved = true
+  pageRoute = route
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(ROUTE_KEY, route)
+  } catch {
+    /* storage disabled — the next load waits for its config read */
+  }
+  if (!first || !savedBeforeRoute) return
+  savedBeforeRoute = false
+  try {
+    const entry = readCacheEntry()
+    if (entry && entry.route === undefined) {
+      localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify({ ...entry, route }))
+    }
+  } catch {
+    /* storage disabled — nothing to stamp */
+  }
+}
+
+/** After a saved harness or engine switch: re-read the config, record its route
+ *  at once (so the next load shows the new route's saved list, not the old
+ *  one's, even when no picker is mounted here), then re-read the model list. */
+export async function rereadModelsAfterSwitch(qc: QueryClient): Promise<void> {
+  // The old route's list leaves the screen at once, the query and the saved
+  // copy both: nothing may offer it while the config is re-read. The answer
+  // this reset fetches, and any read already in flight, is not saved: the
+  // route reads as unknown and moved until the config names the new one. The
+  // reset below fetches the one that is.
+  clearCachedModels()
+  pageRoute = null
+  routeMoved = true
+  void qc.resetQueries({ queryKey: ['available-models'] })
+  await qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+  try {
+    noteModelsConfig(await qc.fetchQuery({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() }))
+  } catch {
+    /* config unread: the next load waits for its own config read */
+  }
+  await qc.resetQueries({ queryKey: ['available-models'] })
 }
 
 /** Record the signed-in account tag `/api/sessions/usage` reports. Returns true
@@ -307,7 +416,7 @@ export class AcpAdapter implements ProviderAdapter {
     return agent.kiro_agent || agent.name
   }
 
-  async resolveModel(agentName: string, app?: string): Promise<string> {
+  async resolveModel(agentName: string, app?: string, kind?: ChatSlot['agent_kind']): Promise<string> {
     // Ask the backend which model a new session on this agent would run on, so
     // the composer shows the real value before a session exists to report one.
     //
@@ -323,8 +432,10 @@ export class AcpAdapter implements ProviderAdapter {
     // template — the per-agent default is stored per crew, and several crews can
     // share one template. `app` names the app that owns the session, so the
     // answer includes that app's own model setting as the session start does.
+    // `kind` is the namespace the slot was stamped in, which its turn resolves
+    // the name in too. An empty `app` or `kind` adds nothing to the request.
     try {
-      const d = await (app ? api.agentResolvedModel(agentName, app) : api.agentResolvedModel(agentName))
+      const d = await api.agentResolvedModel(agentName, app, kind)
       return d?.model || ''
     } catch {
       return ''
@@ -397,6 +508,7 @@ export class AcpAdapter implements ProviderAdapter {
       } : null,
       ...tokenUsage(data.tokens),
       localDay: typeof data.local_day === 'string' ? data.local_day : undefined,
+      planLimits: parsePlanLimits(data),
     }
   }
 
@@ -474,12 +586,26 @@ export class AcpAdapter implements ProviderAdapter {
     return { ok: false as const, error: 'plugin update is not supported' }
   }
 
+  savedAvailableModels(config?: unknown): ModelInfo[] | null {
+    // Shown before any answer, so only for one route: the config's once it is
+    // read, else the one this browser's config last named. A list saved under
+    // another harness or engine never stands in for this one's, and the config
+    // answer replaces a guess that turns out wrong.
+    const route = config === undefined ? seenRoute() : modelsRoute(config)
+    return route !== null && readCacheEntry()?.route === route ? readCachedModels(route) : null
+  }
+
+  noteModelsConfig(config: unknown): void {
+    noteModelsConfig(config)
+  }
+
   async fetchAvailableModels(backend?: string): Promise<ModelInfo[]> {
     // The last-good cache holds the configured backend's list: another backend's
     // list neither reads it (wrong ids) nor writes it (every other picker reads it).
     const configured = backend === undefined
     const health = modelHealthKey(this.id, backend)
     const account = seenAccount()
+    const route = pageRoute
     if (configured && pageAccount === null) fetchedBeforeTag = true
     try {
       const models = await api.models(backend)
@@ -492,10 +618,12 @@ export class AcpAdapter implements ProviderAdapter {
       const result = models.map((m: RawModel) => {
         // Prefer the backend's resolved window over the bundled snapshot: the
         // gateway reads kiro's own --list-models output, so it is right for
-        // models this bundle does not list. Learn only the reported value — never
-        // the fallback, or a row with no window would record 200K as fact and
-        // clobber a window learned from an earlier, better-informed response.
+        // models this bundle does not list. Learn only the reported value, so a
+        // row with no window cannot clobber one an earlier response reported.
         const reported = rowWindow(m)
+        // Only the configured list speaks for a window the saved list seeded.
+        if (reported) SEEDED_WINDOWS.delete(m.model_name)
+        else if (configured && SEEDED_WINDOWS.delete(m.model_name)) delete LIVE_WINDOWS[m.model_name]
         learnWindow(m.model_name, reported)
         return {
           name: m.model_name,
@@ -508,7 +636,9 @@ export class AcpAdapter implements ProviderAdapter {
               ? m.display_name
               : undefined,
           description: m.description || '',
-          contextWindow: reported || MODEL_TOKENS[m.model_name] || DEFAULT_CONTEXT,
+          // No default: this row is persisted and seeds the window lookup above,
+          // so a made-up figure would come back as the model's real window.
+          contextWindow: reported || MODEL_TOKENS[m.model_name] || undefined,
           rateMultiplier: rowMultiplier(m),
           ...(m.hidden_by_account === true ? { hiddenByAccount: true } : {}),
         }
@@ -519,7 +649,7 @@ export class AcpAdapter implements ProviderAdapter {
       // A cold answer is shown, but it is not this account's list: never the
       // last-good one, and the page keeps reading, with no failure notice.
       const cold = models.some((m: RawModel) => m.cold === true)
-      if (configured && !cold) writeCachedModels(result, account) // remember this good live list for next hiccup
+      if (configured && !cold) writeCachedModels(result, account, route) // remember this good live list for next hiccup
       markModelsDegraded(health, false)
       markModelsCold(health, cold)
       return result
@@ -551,16 +681,15 @@ export class AcpAdapter implements ProviderAdapter {
     return [{
       name: 'auto',
       description: 'Models chosen by task for optimal usage and consistent quality',
-      contextWindow: this.getContextWindow('auto'),
+      contextWindow: this.getContextWindow('auto') || undefined,
     }]
   }
 
   getContextWindow(model: string): number {
-    // Learned-from-backend first, bundled snapshot second, reference default
-    // last. This is the value the composer's context meter shows between a model
-    // switch and the next turn's live usage_update, so a miss here is what made
-    // a 1M model read as 200K until a message was sent.
-    return LIVE_WINDOWS[model] ?? MODEL_TOKENS[model] ?? DEFAULT_CONTEXT
+    // Learned-from-backend first, bundled snapshot second. 0 when neither knows
+    // the model: the composer's meter shows that as an unknown window until the
+    // turn's live usage_update reports the served one, never a guessed figure.
+    return LIVE_WINDOWS[model] ?? MODEL_TOKENS[model] ?? 0
   }
 
   getDefaultModel(): string {

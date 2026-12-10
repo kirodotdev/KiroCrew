@@ -21,6 +21,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_OVERSIZE,
@@ -34,6 +35,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_INVALID_NAME,
     DENY_CAUSE_POLICY,
     DENY_CAUSE_PROVENANCE_UNRETAINED,
+    DENY_CAUSE_REUSED_CALL_ID,
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
     STEER_NOTICE_BOUND_SECS,
@@ -42,6 +44,12 @@ from kiro_crew.deny_guidance import remediation_for, rule_id_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
+
+#: A PreToolUse hook set up for the chat blocked the call (exit 2). Carried in a turn's
+#: refusal causes so the recovery continuation names the hook, not a safety policy; the
+#: in-band notice and the rejection reason name the hook from ``hook_name`` instead.
+#: Kept here rather than beside the other DENY_CAUSE_* in ``constants`` (at its line cap).
+DENY_CAUSE_HOOK_BLOCK = "hook_block"
 
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
@@ -79,6 +87,11 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "look for a sanctioned form of it here: continue with what you can do "
         "without the tool, and if you genuinely cannot, say so and stop with the "
         "reason.",
+    ),
+    DENY_CAUSE_HOOK_BLOCK: (
+        "was blocked by a PreToolUse hook set up for this chat before any of it ran: if "
+        "it chained several shell commands, none of them ran, the earlier ones included",
+        POLICY_REROUTE_TEXT,
     ),
     DENY_CAUSE_INVALID_NAME: (
         "was refused because its tool name failed validation",
@@ -173,6 +186,13 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "work into smaller calls. If it is refused again, say so and stop with the "
         "reason.",
     ),
+    DENY_CAUSE_REUSED_CALL_ID: (
+        "was refused by the Kiro Crew gateway because its call id was already used "
+        "by an earlier call with different arguments, so which call would run could "
+        "not be told",
+        "nothing judged the action itself. Reissue it as a new call; if it is "
+        "refused again, say so and stop with the reason.",
+    ),
 }
 
 #: Each check that marks a permission event's MCP identity unreadable
@@ -205,6 +225,17 @@ UNREADABLE_IDENTITY_REASONS: dict[str, str] = {
 }
 
 
+def cause_guidance(cause: str) -> str:
+    """What the model should do next after a refusal of *cause*, as a sentence.
+
+    The same guidance the in-band notice gives (:data:`_DENY_CAUSE_TEXT`), for the
+    recovery continuation that delivers a reason when no notice could. An unknown
+    cause gets the policy guidance, as the notice does.
+    """
+    _clause, guidance = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    return guidance[:1].upper() + guidance[1:]
+
+
 def unreadable_identity_clause(reason: str) -> str:
     """The clause naming the check in ``UNREADABLE_IDENTITY_REASONS`` that fired.
 
@@ -217,12 +248,34 @@ def unreadable_identity_clause(reason: str) -> str:
     )
 
 
+#: The clause for a call a PreToolUse hook blocked, completing "The tool call you
+#: just made ...". The hook is named because it is what the person set up and can
+#: change; calling it a Kiro Crew safety policy sends the model and the person
+#: looking for a rule that is not there.
+HOOK_BLOCK_CLAUSE = (
+    'was blocked by a PreToolUse hook set up for this chat ("{name}") before any of it '
+    "ran: if it chained several shell commands, none of them ran, the earlier ones included"
+)
+
+
+#: What the notice says of the tool result when the rejection carried Crew's own
+#: reason (KAS): the engine still puts its fixed "The user rejected this tool
+#: call:" first, and the reason after it is the true one.
+RESULT_CARRIES_REASON_NOTE = (
+    "The tool result you were handed for it opens with the engine's fixed "
+    '"The user rejected this tool call:", and the Kiro Crew reason after those '
+    "words names the real cause."
+)
+
+
 def build_refusal_steer_notice(
     title: str,
     reason: str,
     *,
     cause: str = DENY_CAUSE_POLICY,
     credential_tool_hint: str = "",
+    hook_name: str = "",
+    reason_sent: bool = False,
 ) -> str:
     """Body of the in-band deny notice steered into the RUNNING turn.
 
@@ -253,17 +306,30 @@ def build_refusal_steer_notice(
     noun is recoverable, and losing the notice would hand the model back
     kiro-cli's "user denied" with nothing to correct it.
 
+    *hook_name* (already redacted) says a PreToolUse hook blocked the call: the
+    clause names that hook (:data:`HOOK_BLOCK_CLAUSE`), and no rule id, class
+    remediation or credential hint is derived, because the reason is the hook
+    author's own words and the class guessed from them does not fit the call.
+
+    *reason_sent* says the rejection goes out with Crew's own reason
+    (:func:`host_reject_kwargs` returned one, KAS only): that tool result is not
+    generic, so the notice says it already names the cause instead of calling it
+    wrong. Pass ``bool(host_reject_kwargs(...))`` for the reject the caller sends.
+
     Returns "" when there is nothing to say, so a caller can treat the empty
     string as "no notice was sent" and fall back to the recovery continuation.
     """
     if not (title or "").strip() and not (reason or "").strip():
         return ""
     clause, guidance = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    hook_block = bool(hook_name) and cause == DENY_CAUSE_POLICY
+    if hook_block:
+        clause = HOOK_BLOCK_CLAUSE.format(name=hook_name)
     what = f"{title}: {reason}" if reason else title
     # A catalog rule is named by its id first: the pattern alone is a regex the
     # model has to decode, beside a tool result that says the user refused. The
     # reason follows unchanged as the detail.
-    rule_id = rule_id_for(reason) if cause == DENY_CAUSE_POLICY else None
+    rule_id = rule_id_for(reason) if cause == DENY_CAUSE_POLICY and not hook_block else None
     if rule_id:
         what = f"{title}: blocked by rule {rule_id}. Detail: {reason}"
     # Class-specific remediation, for the policy cause only. The non-policy
@@ -275,7 +341,7 @@ def build_refusal_steer_notice(
     # question nobody asked and imply the action itself had been refused.
     remediation = (
         remediation_for(reason, title, credential_tool_hint=credential_tool_hint)
-        if cause == DENY_CAUSE_POLICY
+        if cause == DENY_CAUSE_POLICY and not hook_block
         else ""
     )
     tail = f"\n\nHow to do this properly: {remediation}" if remediation else ""
@@ -283,16 +349,81 @@ def build_refusal_steer_notice(
     # cause, and only one of them IS a policy. Naming the ACTOR is also what the
     # notice exists to do — the model has just been told the user denied this, and
     # every sentence after this one is spent correcting that.
+    result_note = (
+        RESULT_CARRIES_REASON_NOTE
+        if reason_sent
+        else "The tool result you were handed for it is generic and wrong about who "
+        'denied it — on kiro-cli it reads "User denied tool execution".'
+    )
     return (
         f"[Kiro Crew host notice] The tool call you just made {clause}. "
         "This was NOT a user action — the user did not "
-        "cancel, reject, or interrupt anything. The tool result you were handed for "
-        "it is generic and wrong about who denied it — on kiro-cli it reads "
-        '"User denied tool execution".\n\n'
+        f"cancel, reject, or interrupt anything. {result_note}\n\n"
         f"Blocked: {what}\n\n"
         "Do not apologise for a cancellation and do not ask the user whether to "
         f"retry. Decide and continue in this same turn: {guidance}{tail}"
     )
+
+
+#: The first words of the reason Crew sends with a rejection it made itself. KAS
+#: puts a one-time Deny's ``_meta.kiro.rejectionReason`` after its own fixed
+#: "The user rejected this tool call:", so the reason has to overrule that prefix
+#: before it says anything else.
+HOST_REJECT_REASON_OPENER = "Not the user:"
+
+
+def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY, hook_name: str = "") -> str:
+    """The reason that rides Crew's OWN rejection of a call, for the tool result itself.
+
+    A fixed sentence naming the cause (the clause the steered notice opens with)
+    plus the first line of *reason* -- the rule line -- redacted again here, since
+    the text reaches the model and the engine's own logs. Kept within
+    :data:`~kiro_crew.rejection_reason.REJECTION_REASON_MAX_CHARS`, which the
+    sender refuses rather than cuts.
+
+    The steered notice is unchanged and still carries the whole reason and the
+    guidance; this only puts "not the user" in the same message as the engine's
+    wrong words, so a model that acts before the notice is folded in still knows.
+    """
+    from kiro_crew.rejection_reason import REJECTION_REASON_MAX_CHARS
+
+    clause, _ = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    # A hook's block names the hook, as the steered notice does (HOOK_BLOCK_CLAUSE).
+    if hook_name and cause == DENY_CAUSE_POLICY:
+        clause = HOOK_BLOCK_CLAUSE.format(name=hook_name)
+    head = f"{HOST_REJECT_REASON_OPENER} Kiro Crew refused this call itself; it {clause}."
+    line = next((part.strip() for part in (reason or "").splitlines() if part.strip()), "")
+    line, _ = redact_exfiltration_urls(line)
+    line, _ = redact_credentials(line)
+    if not line:
+        return head[:REJECTION_REASON_MAX_CHARS]
+    label = " Reason: "
+    room = REJECTION_REASON_MAX_CHARS - len(head) - len(label)
+    # shortcut: a rule line longer than the engine's one reason is cut here; the
+    # steered notice sent beside it carries the line whole.
+    if len(line) > room:
+        line = line[: max(room - 1, 0)] + "…"
+    return f"{head}{label}{line}"
+
+
+def host_reject_kwargs(
+    event: Any, reason: str, *, cause: str = DENY_CAUSE_POLICY, hook_name: str = ""
+) -> dict[str, str]:
+    """``reject_tool`` keyword arguments for a rejection the HOST made: ``{}`` or ``{"reason": ...}``.
+
+    Only a request that takes a reason gets one: ``AcpEvent.takes_rejection_reason``
+    is True exactly when KAS offered its one-time Deny, the only answer KAS reads
+    a reason on. Every other harness keeps the bare reject (the transports also
+    send the key on KAS alone), and so does any caller whose event is not a real
+    ``AcpEvent`` (``is True``, so a mock's truthy attribute is not taken for it).
+
+    Separate from the person's own typed reason on purpose: a caller passes this
+    straight to ``reject_tool`` and never through the paths that treat a sent
+    reason as someone's words.
+    """
+    if getattr(event, "takes_rejection_reason", False) is not True:
+        return {}
+    return {"reason": host_reject_reason(reason, cause=cause, hook_name=hook_name)}
 
 
 async def steer_refusal_notice(
@@ -302,6 +433,7 @@ async def steer_refusal_notice(
     *,
     cause: str,
     bound_secs: float = STEER_NOTICE_BOUND_SECS,
+    reason_sent: bool = False,
 ) -> str:
     """Steer a deny notice into the RUNNING turn, best-effort and bounded.
 
@@ -317,6 +449,7 @@ async def steer_refusal_notice(
     (``provider.supports_refusal_steer``), never by harness identity; ``getattr`` because
     the reject paths also run against minimal test doubles. *title* is redacted
     here (it is provider-authored text); *reason* is the caller's own wording.
+    *reason_sent* is :func:`build_refusal_steer_notice`'s.
 
     Returns the notice that was written, or ``""`` when nothing was sent: no
     capability, nothing to say, a steer failure, or the bound expiring. Every
@@ -329,7 +462,9 @@ async def steer_refusal_notice(
     try:
         title_safe, _ = redact_exfiltration_urls(title or "")
         title_safe, _ = redact_credentials(title_safe)
-        notice = build_refusal_steer_notice(title_safe, reason, cause=cause)
+        notice = build_refusal_steer_notice(
+            title_safe, reason, cause=cause, reason_sent=reason_sent
+        )
     except Exception:
         logger.debug("deny-cause steer notice failed; the reject still runs", exc_info=True)
         return ""
@@ -344,6 +479,7 @@ async def steer_notice_into_refused_turn(
     notice: str,
     *,
     bound_secs: float = STEER_NOTICE_BOUND_SECS,
+    origin: str = STEER_ORIGIN_AUTOMATION,
 ) -> bool:
     """Send an already-built *notice* into the turn of a call being refused.
 
@@ -352,7 +488,8 @@ async def steer_notice_into_refused_turn(
     steers the person's typed reply this way. Same ordering contract -- await it
     while the ``session/request_permission`` is still unanswered -- and the same
     capability gate, ``supports_refusal_steer``. The caller owns redaction of
-    whatever it put in *notice*.
+    whatever it put in *notice*. *origin* says who wrote it: Crew's own notice
+    by default, ``STEER_ORIGIN_USER`` for text the person typed.
 
     True only when the provider accepted the write. No capability, an empty
     notice, a steer failure, or the bound expiring is False and swallowed at
@@ -362,7 +499,7 @@ async def steer_notice_into_refused_turn(
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
     try:
-        sent = await asyncio.wait_for(provider.steer(notice), timeout=bound_secs)
+        sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:
         raise
     except Exception:

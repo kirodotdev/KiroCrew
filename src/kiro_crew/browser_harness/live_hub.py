@@ -23,7 +23,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.browser_harness.budgets import HOLD_TIMEOUT_S, TAKEOVER_IDLE_S
 from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub is their import path
@@ -112,7 +112,7 @@ def _set_event() -> asyncio.Event:
 @dataclass
 class Step:
     label: str
-    status: str = "active"  # done | active | pending
+    status: Literal["done", "active", "pending"] = "active"
     #: Reported while a loop op (``reflex``) ran: the card may fold a run of these.
     loop: bool = False
 
@@ -581,6 +581,21 @@ class LiveHub:
 
     def get(self, session_key: str) -> LiveSession | None:
         return self._sessions.get(session_key)
+
+    def first_ask_deadline_ms(self, after_ms: int) -> int | None:
+        """The earliest ``expires_at`` (epoch ms) after *after_ms* of a bound ask with no outcome.
+
+        A lapsed ask can stay bound until its tool polls again, so its past deadline
+        must not hide another session's future one.
+        """
+        ends = [
+            int(sess.ask.expires_at)
+            for sess in self._sessions.values()
+            if sess.ask is not None
+            and not sess.ask.outcome
+            and int(sess.ask.expires_at or 0) > after_ms
+        ]
+        return min(ends) if ends else None
 
     def _session(self, session_key: str) -> LiveSession:
         sess = self._sessions.get(session_key)
@@ -1083,10 +1098,12 @@ class LiveHub:
         browser: str | None = None,
         headless: bool | None = None,
     ) -> None:
+        from kiro_crew.browser_harness.recording import shown_title
+
         if url is not None:
             sess.url = str(url)[:2048]
         if title is not None:
-            sess.title = str(title)[:300]
+            sess.title = shown_title(str(title), sess.url)[:300]
         if browser is not None:
             sess.browser = str(browser)
         if headless is not None:

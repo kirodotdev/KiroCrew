@@ -2,9 +2,10 @@
 
 Both kiro-cli and claude-agent-acp expose a per-session "effort" (a.k.a.
 thinking depth) knob, but only on reasoning-capable models — Claude
-Fable/Opus/Sonnet, Claude Haiku 5.5 and later, and the recent GPT-5.x models.  This module is the single
-source of truth for the valid levels and the model-capability check so the
-CLI, dashboard handlers, providers, and config loader all agree.
+Fable/Opus/Sonnet, Claude Haiku 5.5 and later, Amazon Ergo, and the recent
+GPT-5.x models.  This module is the single source of truth for the valid
+levels and the model-capability check so the CLI, dashboard handlers,
+providers, and config loader all agree.
 
 Stdlib-only and import-light on purpose — it is imported from hot paths
 (``providers/acp.py``, ``dashboard/chat_handlers.py``) and must not create
@@ -18,7 +19,7 @@ References:
   currently not available on <model>" for those that don't (deepseek, minimax,
   glm, qwen, auto). Per-model defaults live in ``~/.kiro/settings/cli.json`` →
   ``chat.modelDefaults.<model>.<key>.effort`` where ``<key>`` is
-  ``output_config`` for Claude models and ``reasoning`` for GPT models.
+  ``output_config`` for Claude models and ``reasoning`` for GPT and Ergo models.
 - claude-agent-acp ``buildConfigOptions``: effort options come from each
   model's ``supportedEffortLevels``; recommended default ``xhigh`` then ``high``.
 """
@@ -54,7 +55,8 @@ def is_valid_effort(level: object) -> bool:
 # ``/effort`` on ``claude-haiku-5.5`` with "Effort set to <level>" for all five
 # levels and advertises ``effortLevels`` for it in ``_kiro.dev/metadata``, while
 # ``claude-haiku-4.5`` still gets "Effort configuration is currently not
-# available". A Haiku id with no readable version stays refused.
+# available". A Haiku id with no readable version is decided by the registry
+# row that owns it, or refused when none does.
 HAIKU_EFFORT_MIN_VERSION: tuple[int, int] = (5, 5)
 
 # ``haiku-5.5``, ``haiku-5-5`` (Bedrock), ``haiku-6``. One or two digits per
@@ -68,12 +70,22 @@ def haiku_supports_effort(model: str) -> bool:
 
     Reads the version that follows ``haiku`` in either naming convention
     (``claude-haiku-5.5``, ``global.anthropic.claude-haiku-5-5``); a missing
-    minor counts as ``0``. An id whose version cannot be read answers False, so
-    an unknown Haiku keeps the slider hidden.
+    minor counts as ``0``.
+
+    An id with no readable version is the bare family alias (``haiku``), which
+    Claude Code resolves to its current Haiku and passes through unversioned
+    (``model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES``). The registry row that
+    lists that alias says which release the alias names, so its declared
+    ``supports_effort`` answers, as it does for ``opus`` and ``sonnet``. A
+    spelling no row owns answers False, so an unknown Haiku keeps the slider
+    hidden.
     """
     match = _HAIKU_VERSION_RE.search(model.lower())
     if match is None:
-        return False
+        try:
+            return bool(model_registry.supports_effort(model))
+        except Exception:
+            return False
     version = (int(match.group(1)), int(match.group(2) or 0))
     return version >= HAIKU_EFFORT_MIN_VERSION
 
@@ -82,9 +94,9 @@ def model_supports_effort(model: str | None) -> bool:
     """True when *model* accepts a reasoning-effort level.
 
     Effort is available on Claude Fable/Opus/Sonnet, Claude Haiku 5.5 and later,
-    and the GPT-5.x models (verified against kiro-cli over ACP).  Haiku before
-    5.5, Nova, and the other third-party models (deepseek, minimax, glm, qwen)
-    do not support it;
+    the GPT-5.x models and Amazon Ergo (verified against kiro-cli over ACP).
+    Haiku before 5.5, Nova, and the other third-party models (deepseek,
+    minimax, glm, qwen) do not support it;
     ``"auto"``/``None`` cannot either (kiro-cli errors "Effort configuration is
     currently not available on auto" until a concrete model is selected).
 
@@ -103,8 +115,8 @@ def model_supports_effort(model: str | None) -> bool:
     if not model:
         return False
     m = model.lower()
-    # Haiku is decided by its version alone, a hard rule that must win even over
-    # the registry. On the acp path a kiro Haiku id (``claude-haiku-4.5``) has
+    # A versioned Haiku is decided by its version alone, a hard rule that must win
+    # even over the registry. On the acp path a kiro Haiku id (``claude-haiku-4.5``) has
     # its own canonical entry (``haiku-4.5``) with no ``supports_effort`` flag; on
     # the claude_code path it is an ALIAS of Sonnet-4.6 (the cheapest valid fold,
     # which IS effort-capable), so asking the registry would hand an old Haiku
@@ -120,28 +132,30 @@ def model_supports_effort(model: str | None) -> bool:
             return declared
     except Exception:
         pass  # fall back to the heuristic
-    return "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m
+    return "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m or "ergo" in m
 
 
 # kiro-cli persists per-model effort under a family-specific sub-key in
 # ``chat.modelDefaults.<model>``: Claude models use ``output_config``, GPT
 # models use ``reasoning`` (verified against ~/.kiro/settings/cli.json written
-# by kiro 2.13).  Writing the wrong key is silently ignored by kiro, so a
+# by kiro 2.13), and so does Ergo (its Kiro model schema puts effort under
+# ``reasoning``).  Writing the wrong key is silently ignored by kiro, so a
 # GPT model's effort would survive a live ``/effort`` push but be dropped on the
 # next spawn.  The overlay helpers in ``providers/acp_cli_overlay.py`` resolve the key here.
-_EFFORT_KEY_GPT = "reasoning"
+_EFFORT_KEY_REASONING = "reasoning"
 _EFFORT_KEY_DEFAULT = "output_config"
 
 
 def effort_settings_key(model: str | None) -> str:
     """Return the cli.json sub-key kiro uses for *model*'s effort default.
 
-    ``"reasoning"`` for GPT models, ``"output_config"`` for everything else
-    (Claude Opus/Sonnet/Fable).  Used by the kiro workspace overlay so the
+    ``"reasoning"`` for GPT and Ergo models, ``"output_config"`` for everything
+    else (Claude Opus/Sonnet/Fable).  Used by the kiro workspace overlay so the
     written key matches what kiro-cli reads back at spawn.
     """
-    if model and "gpt" in model.lower():
-        return _EFFORT_KEY_GPT
+    m = (model or "").lower()
+    if "gpt" in m or "ergo" in m:
+        return _EFFORT_KEY_REASONING
     return _EFFORT_KEY_DEFAULT
 
 

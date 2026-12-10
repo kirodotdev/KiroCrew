@@ -10,7 +10,8 @@
 import type { KiroCreditUsage, KiroUsagePayload } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
-const MAX_KIRO_BONUS_CREDITS = 1_000_000
+// Matches the gateway's usage API credit cap; well below 2**53.
+const MAX_KIRO_BONUS_CREDITS = 1_000_000_000
 const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
 
 /**
@@ -115,10 +116,11 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
   // the Refresh that can fill it, so the segment stays on screen; on any other
   // harness shell/topbar/kiroUsageReadout.tsx hides the segment (see
   // isKiroHarness). No readable Kiro credential -> terminal, with its remedy
-  // named: sign in again. Empty cache (Kiro warming) -> spinner. API-key auth
-  // with no stored login is not a terminal state: the /usage scrape returns the
-  // real balance for it just as it does for an SSO sign-in, so it resolves to a
-  // reading. A KIRO_API_KEY beside a stored login is `api-key`, above.
+  // named: sign in again. Empty cache (Kiro warming) -> spinner. On kiro-cli,
+  // API-key auth with no stored login is not a terminal state: the /usage scrape
+  // returns the real balance for it just as it does for an SSO sign-in, so it
+  // resolves to a reading. A KIRO_API_KEY beside a stored login, or the key the
+  // built-in engine signs in with, is `api-key`, below.
   if (u.available === false) {
     // `signin-rejected`: the API refused a credential, so a read failed.
     // `signin-required`: no credential was read, so there may be no sign-in.
@@ -126,8 +128,8 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
       return u.credential_rejected === true ? 'signin-rejected' as const : 'signin-required' as const
     }
     // The sessions run on a KIRO_API_KEY while kiro-cli's own login is another
-    // identity: the gateway reads no balance rather than the login's, which is
-    // not what the sessions spend. Permanent until the key is removed, so a
+    // identity, or the built-in engine signs in with the key: the gateway reads
+    // no balance for the key's account. Permanent until the key is removed, so a
     // terminal state like `signin-required`, with no refresh to offer.
     if (u.reason === 'api_key') return 'api-key' as const
     if (u.reason === 'account_unproven') {
@@ -175,12 +177,22 @@ export const KIRO_USAGE_STEADY_POLL_MS = 30_000
  */
 export const KIRO_USAGE_WARMING_MAX_READS = 12
 
+/**
+ * A failed read backs off: the warming cadence doubles with each failure
+ * (`failedReads`, the errors the query has settled so far), up to the steady
+ * cadence. A boot 503 is retried in seconds; a standing one (kiro-cli missing
+ * or signed out) stops being asked every few seconds after the first few.
+ */
 export function kiroUsageRefetchInterval(
   state: KiroUsageState,
   isError: boolean,
   settledReads: number,
+  failedReads: number,
 ): number {
   if (settledReads >= KIRO_USAGE_WARMING_MAX_READS) return KIRO_USAGE_STEADY_POLL_MS
-  if (isError || state === null) return KIRO_USAGE_WARMING_POLL_MS
+  if (isError) {
+    return Math.min(KIRO_USAGE_WARMING_POLL_MS * 2 ** Math.max(failedReads - 1, 0), KIRO_USAGE_STEADY_POLL_MS)
+  }
+  if (state === null) return KIRO_USAGE_WARMING_POLL_MS
   return KIRO_USAGE_STEADY_POLL_MS
 }

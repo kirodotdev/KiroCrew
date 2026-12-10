@@ -915,6 +915,33 @@ class TestCrossPlatformPathspecs:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "No added Python lines" in result.stdout, result.stdout
 
+    @pytest.mark.parametrize(
+        ("text", "flagged"),
+        [
+            ("import fcntl\n", True),
+            ("import pty as _pty\n", True),
+            ("from termios import tcgetattr\n", True),
+            ("import resource, sys\n", True),
+            ("if platform_compat.IS_POSIX:\n    import fcntl\n", False),
+            ("try:\n    import resource as _resource\nexcept ImportError:\n    pass\n", False),
+            ("import ptyprocess\n", False),
+            ("from resources import load\n", False),
+        ],
+    )
+    def test_module_level_posix_only_import(self, tmp_path, text, flagged):
+        repo, env = _repo_adding(tmp_path, "src/kiro_crew/probe.py", text)
+        result = subprocess.run(
+            ["bash", "-c", _policy_step("Scan added lines for non-portable patterns")["run"]],
+            cwd=repo,
+            env={**env, "EXEMPT": "false", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        assert (result.returncode == 1) is flagged, result.stdout + result.stderr
+        assert ("POSIX-only module" in result.stdout) is flagged, result.stdout
+
 
 class TestPrScope:
     """Scope breadth is advisory: it must never fail the build."""
@@ -1135,9 +1162,12 @@ class TestPrPolicyFold:
             assert cond == expected, f"{step['name']!r}: if={cond!r}"
             assert step.get("continue-on-error") is True, step["name"]
 
-    def test_the_verdict_reads_every_policy_outcome_and_is_the_only_failing_step(self):
+    def test_the_verdict_reads_every_policy_outcome_and_only_the_readiness_report_follows(self):
+        # After the verdict comes one step: the Screenshot Evidence report PR
+        # Readiness reads (test_pr_readiness_screenshot_evidence.py pins it).
         steps = _policy_steps()
-        verdict = steps[-1]
+        verdict = steps[-2]
+        assert steps[-1]["name"] == "Report Screenshot Evidence to PR Readiness"
         assert verdict["name"] == "Fail the job for every red policy"
         assert "continue-on-error" not in verdict
         outcomes = verdict["env"]["OUTCOMES"]

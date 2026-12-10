@@ -127,12 +127,8 @@ export interface ChatInputProps {
    *  message fired now would leave without the file, which would then land in
    *  the emptied composer as a stray attachment. */
   holdSend?: boolean
-  /** Abort the upload in flight; turns the upload spinner into a cancel control */
-  onCancelUpload?: () => void
-  /** How many uploads `onCancelUpload` aborts. Above one, the cancel control's
-   *  label names the count, since pressing it stops every one of them. */
-  uploadCount?: number
-  /** The slot those uploads run in; their progress shows beside the cancel control. */
+  /** The slot this composer's uploads run in: each one in flight shows as a
+   *  chip above the composer with its own status and cancel. */
   uploadSlot?: string | null
   /** Pending file paths (images + non-images) for preview strip */
   pendingFiles?: string[]
@@ -142,6 +138,12 @@ export interface ChatInputProps {
   resizedInfo?: Record<string, ResizeInfo>
   /** Remove a pending file by path */
   onRemoveFile?: (path: string) => void
+  /** Replace the staged files with this list. The prompt stash calls it with
+   *  `[]` when it clears the composer and with the files it kept when it
+   *  restores a draft, so staged files travel with a stashed draft. Staged
+   *  files make the stash refuse like any other attachment unless this prop
+   *  is given or the composer uses its `Composer` root's file pick and remove. */
+  onPendingFilesChange?: (files: string[]) => void
   /**
    * Polite screen-reader announcement for a file chip the composer's own
    * reconciliation un/restaged (a hand-edited or pasted `@mention`), which
@@ -224,6 +226,12 @@ export interface ChatInputProps {
    * carries an ` · auto` marker, so it never reads as a pin or as the default.
    * Yields to `modelIsJevRouted` and `modelIsInheritedDefault`. */
   modelIsAutoChosen?: boolean
+  /**
+   * True when `modelName` is the model the chat's agent sets (its crew pin,
+   * template setting or template file) and the chat has no model of its own.
+   * The chip then carries an ` · agent` marker, so it never reads as a pick or
+   * as the Default Model. Yields to `modelIsJevRouted`. */
+  modelIsAgentSet?: boolean
   /**
    * True when THIS turn's model is Jev's to pick: the slot names no model
    * (`auto`, or the empty string a freshly dispatched slot carries) and the Jev
@@ -324,6 +332,9 @@ export interface ChatInputProps {
    *  preparation lock): the chip shows a spinner and announces it (#20351). */
   projectSwitching?: boolean
   onStop?: () => void
+  /** This box answers the user's stop-reply chord (`stop-turn` in Settings →
+   *  Shortcuts) and names it in the Stop tooltip. Only the main chat sets it. */
+  stopShortcut?: boolean
   /**
    * True when an EMPTY composer can hand the thread back to the agent, so the
    * dead send button becomes a Continue control instead. Offered on any idle
@@ -375,6 +386,10 @@ export interface ChatInputProps {
    *  per-slot pick. Only the chip's hover / accessible name says so: outside
    *  the picker the two states otherwise read identically. */
   effortIsDefault?: boolean
+  /** The slot's level when the serving model does not offer it: `reasoningEffort`
+   *  is then the level that runs instead, and the chip's hover / accessible name
+   *  says this one is not offered. */
+  effortNotOffered?: string
   /** True when the session's model takes a reasoning-effort level. The chip
    *  then names the level in force beside the model; the slider that CHANGES
    *  it lives inside the model picker the chip opens -- model + effort are one
@@ -509,6 +524,11 @@ export interface ChatInputProps {
   followUpRefusedOptions?: ReadonlySet<string> | null
   /** Detail of the last failed chip dispatch, or null when none failed. */
   followUpError?: string | null
+  /** The labels the newest reply's `<!-- option-action:note=… -->` tags offer. */
+  followUpNotes?: readonly string[]
+  /** Writes a note chip's label into the session as the person's note. Without it no note
+   *  chip renders. */
+  onFollowUpNote?: (label: string) => Promise<unknown>
   /** Collapsed paste blocks backing `⌜🗒 Pasted …⌟` tokens in `value`. */
   pasteBlocks?: PasteBlock[]
   /** Replace the current list of paste blocks (add/remove). */
@@ -562,6 +582,12 @@ export interface ChatInputProps {
    * switch silently discards the draft it produced.
    */
   promptOptimizer?: boolean
+  /**
+   * Closes the chat side panel. Passed by the main chat only while the panel
+   * is open: a bare Escape no other owner takes then closes it
+   * (optimizeEscape.ts).
+   */
+  onCloseSidePanel?: () => void
   /**
    * One row while the draft fits on one line. The attach button, the text and
    * the mic / send cluster share a single line until the text wraps (or holds

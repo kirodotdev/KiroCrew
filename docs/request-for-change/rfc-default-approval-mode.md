@@ -1,12 +1,12 @@
 ---
 title: Start a new dashboard chat on the owner's chosen approval mode
-status: accepted
+status: partial
 author: RohanK6
 created: 2026-11-12
 last-audited: 2026-11-12
 audited-at: 0feaa8be90
 doc-pr: null
-implementation-prs: []
+implementation-prs: [42301, 42608]
 tracking-issues: [6812]
 supersedes: []
 superseded-by: []
@@ -17,6 +17,11 @@ superseded-by: []
 - **Status:** Accepted by maintainer bolichen97 for phases 1-3 only: signed on
   2026-11-13 in the [review of #36369](https://github.com/kirodotdev/KiroCrew/pull/36369),
   confirmed on 2026-11-24 in a PR comment. Phase 4 (Trust) is not accepted.
+  Partial: phase 2 is on main from
+  [#42301](https://github.com/kirodotdev/KiroCrew/pull/42301) as
+  `dashboard.default_approval_mode` (`dashboard/chat_default_mode.py`); phase 3, the
+  Settings row **Approval Mode for New Chats**, is built in
+  [#42608](https://github.com/kirodotdev/KiroCrew/pull/42608).
 - **Verified at:** `0feaa8be90`. Every code reference below was read at that commit.
 - **Tracks:** [#6812](https://github.com/kirodotdev/KiroCrew/issues/6812). The
   maintainer asked for a request-for-change on 2026-11-05.
@@ -81,7 +86,7 @@ stalled on whether Trust may be a stored default.
 
 ### 3.1 The setting
 
-One owner setting, **Settings → Chat → "New chats start on"**, with the values
+One owner setting, **Settings → Chat → Sessions → "Approval Mode for New Chats"**, with the values
 `normal` (default) and `trust_reads`. Stored in `config.json` under one new key
 (proposed `chat.default_approval_mode`; phase 2 settles the section it joins), and
 written through the owner-gated dashboard config API like the other Settings rows.

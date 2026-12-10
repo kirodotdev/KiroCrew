@@ -50,8 +50,11 @@ const state = vi.hoisted(() => ({
   computed: 0,
   /** Whether the Pierre highlight pool can be constructed at all. */
   poolBroken: false,
-  /** Pierre's highlight workers, so a test can fail the pool AFTER paint. */
-  highlightWorkers: [] as Array<{ emit: (type: string, event: unknown) => void }>,
+  /** The highlight pool the mock FileDiff last rendered under, so a test can
+   *  fail THAT pool after paint. A lifecycle from an earlier test's module
+   *  registry keeps its real retry timers and can build workers during this
+   *  test, so "the first worker constructed" may not be this surface's. */
+  renderedPool: undefined as { workers: Array<{ emit: (type: string, event: unknown) => void }> } | undefined,
   /** Whether the mock patch surface has "painted" rows (see scrollHeight). */
   implPainted: true,
   /** Live ResizeObserver callbacks, fired by the test when geometry changes. */
@@ -71,7 +74,6 @@ class FakeWorker {
 
   constructor(readonly url: URL | string, readonly options?: WorkerOptions) {
     this.isDiffWorker = String(url).includes('diffWorker')
-    if (!this.isDiffWorker) state.highlightWorkers.push(this)
   }
 
   addEventListener(type: string, listener: (event: unknown) => void) {
@@ -105,12 +107,13 @@ class FakeWorker {
 vi.mock('@pierre/diffs/worker', () => ({
   WorkerPoolManager: class {
     terminate = vi.fn()
+    readonly workers: unknown[]
     constructor(poolOptions: { poolSize: number; workerFactory: () => unknown }) {
       // A pool that cannot be built is what puts the lifecycle into its
       // `recovering` phase (short retries, then a 30s cooldown) and finally
       // `unavailable` — every one of which hands surfaces NO pool.
       if (state.poolBroken) throw new Error('highlight pool unavailable')
-      Array.from({ length: poolOptions.poolSize }, () => poolOptions.workerFactory())
+      this.workers = Array.from({ length: poolOptions.poolSize }, () => poolOptions.workerFactory())
     }
     initialize() { return Promise.resolve() }
   },
@@ -120,7 +123,8 @@ vi.mock('@pierre/diffs/worker', () => ({
  *  a header slot is rendered when its renderer returns non-null (and the
  *  header is enabled), exactly as `renderDiffChildren` does. */
 vi.mock('@pierre/diffs/react', async () => {
-  const { createContext } = await import('react')
+  const { createContext, useContext } = await import('react')
+  const WorkerPoolContext = createContext<unknown>(undefined)
   const slots = (props: Record<string, unknown>) => {
     const options = (props.options ?? {}) as Record<string, unknown>
     if (options.disableFileHeader === true) return null
@@ -143,6 +147,7 @@ vi.mock('@pierre/diffs/react', async () => {
     File: (props: Record<string, unknown>) => <div data-testid="pierre-file">{slots(props)}</div>,
     FileDiff: (props: Record<string, unknown>) => {
       state.lastFileDiffOptions = props.options as Record<string, unknown> | undefined
+      state.renderedPool = useContext(WorkerPoolContext) as typeof state.renderedPool
       return (
         <div data-testid="pierre-patch">
           {slots(props)}
@@ -155,7 +160,7 @@ vi.mock('@pierre/diffs/react', async () => {
     },
     MultiFileDiff: (props: Record<string, unknown>) => <div data-testid="pierre-pair">{slots(props)}</div>,
     Virtualizer: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-    WorkerPoolContext: createContext<unknown>(undefined),
+    WorkerPoolContext,
   }
 })
 
@@ -189,8 +194,16 @@ const reachableControls = () =>
 const visibleHeaders = (container: HTMLElement) =>
   [...container.querySelectorAll('[data-diffs-header]')].filter(el => el.closest('[aria-hidden="true"]') == null)
 
+/** Loads the surface AND its lazy `./PierreImpl` chunk. The opt-in renders the
+ *  patch through a `lazyRetry` boundary, and the first `import('./PierreImpl')`
+ *  in a worker transforms the whole chunk, which takes seconds on a cold run.
+ *  Loaded here, that cost is outside every `findBy*` and `waitFor` below, so
+ *  they wait only on the component's own work (website/docs/testing.md, "A
+ *  `React.lazy` boundary races the 1000ms default"). Loading it after
+ *  `vi.resetModules()` puts it in the same registry the boundary imports from. */
 async function loadPierreFilePair() {
   const { PierreFilePair } = await import('../pierre')
+  await import('../pierre/PierreImpl')
   return PierreFilePair
 }
 
@@ -228,7 +241,7 @@ class FakeResizeObserver {
 beforeEach(() => {
   state.computed = 0
   state.poolBroken = false
-  state.highlightWorkers.length = 0
+  state.renderedPool = undefined
   state.implPainted = true
   state.resizeCallbacks.length = 0
   state.lastFileDiffOptions = undefined
@@ -386,11 +399,12 @@ describe('oversized pair: line-by-line opt-in keeps the card controllable', () =
     )
     await optInAndPaint(container)
     expect(reachableControls()).toHaveLength(1)
-    expect(state.highlightWorkers.length).toBeGreaterThan(0)
+    const renderedPool = state.renderedPool
+    expect(renderedPool?.workers.length).toBeGreaterThan(0)
 
     // A highlight worker dies: the lifecycle publishes `recovering` with no
     // generation, and the patch surface drops to header-less plain text.
-    act(() => { state.highlightWorkers[0].emit('error', { message: 'boom' }) })
+    act(() => { renderedPool!.workers[0].emit('error', { message: 'boom' }) })
 
     expect(screen.queryByTestId('pierre-patch')).not.toBeInTheDocument()
     expect(container.textContent).toContain('@@')

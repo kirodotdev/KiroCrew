@@ -77,12 +77,12 @@ from kiro_crew.mcp_shared_wire import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import neutralize_markers
-from kiro_crew.validation import (
+from kiro_crew.validation_parts.field_engine import ValidationError
+from kiro_crew.validation_parts.wire_envelopes import (
     JSONRPC_INTERNAL_ERROR,
     JSONRPC_INVALID_PARAMS,
     JSONRPC_INVALID_REQUEST,
     JsonRpcEnvelopeError,
-    ValidationError,
     build_tool_response,
     validate_jsonrpc_request,
 )
@@ -124,9 +124,13 @@ def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None
 _WORKER_WAIT_SECS = 1.0
 
 
-#: Poll interval when no wake pipe could be made, and while parked calls are
-#: waiting for their next ``due_at`` (their schedule is still polled).
+#: Poll interval when no wake pipe could be made (parked calls included), and
+#: the shortest wait for a parked call's next ``due_at``.
 _POLL_SECS = 0.1
+
+
+#: How long the loop waits at stdin EOF for the running call before it exits.
+_EOF_JOIN_SECS = 5.0
 
 
 class _WakePipe:
@@ -198,6 +202,7 @@ def _run_stdio_dispatch_loop(
     error_prefix_is_error: bool = False,
     reports_inflight: bool = False,
     instructions: str = "",
+    tools_owner: Callable[..., Any] | None = None,
 ) -> bool:
     """Read/dispatch body of :func:`run_mcp_stdio_loop`.
 
@@ -232,6 +237,7 @@ def _run_stdio_dispatch_loop(
     _cancelled_order: collections.deque[str] = collections.deque()
 
     _current_tool_name: str = ""
+    _current_started: float = 0.0  # time.monotonic() when the worker started
     _worker_audited: list = [False]  # [bool], guarded by _result_lock
     # tools/call requests received while a worker was busy, dispatched FIFO.
     _pending_calls: collections.deque[dict[str, Any]] = collections.deque()
@@ -319,7 +325,9 @@ def _run_stdio_dispatch_loop(
                 error={"code": JSONRPC_INTERNAL_ERROR, "message": "Internal error"},
             )
 
-    _applies_tool_policy = serves_managed_tools(call_tool_fn)
+    _applies_tool_policy = serves_managed_tools(
+        call_tool_fn if tools_owner is None else tools_owner
+    )
 
     def _tool_response(text: str) -> dict[str, Any]:
         """Frame a tool result, flagging ``Error:`` prose when opted in."""
@@ -519,7 +527,7 @@ def _run_stdio_dispatch_loop(
                 error={
                     "code": JSONRPC_INVALID_PARAMS,
                     "message": "Invalid params: tools/call takes an object params "
-                    "with a non-empty string name",
+                    "with a non-empty string name and object arguments",
                 },
             )
 
@@ -549,11 +557,17 @@ def _run_stdio_dispatch_loop(
                 req_id, _req_caller_key(params), f"name_type={type(params.get('name')).__name__}"
             )
             return None
+        arguments = params.get("arguments")
+        if method == "tools/call" and arguments is not None and not isinstance(arguments, dict):
+            _refuse_tool_call(
+                req_id, _req_caller_key(params), f"arguments_type={type(arguments).__name__}"
+            )
+            return None
         return method, req_id, params
 
     def _dispatch(method: str, req_id: Any, params: dict[str, Any]) -> None:
         """Serve one request while no tool is running (the idle path)."""
-        nonlocal _worker_thread, _current_req_id, _current_tool_name
+        nonlocal _worker_thread, _current_req_id, _current_tool_name, _current_started
         nonlocal _current_caller_key, _current_caller_ctx, _current_tenant_nonce
         nonlocal _current_tool_call_id, _current_progress_token
         nonlocal _cancel_event, _pruned_exit, _client_wants_inflight
@@ -868,7 +882,7 @@ def _run_stdio_dispatch_loop(
                         )[0][:_POLICY_DETAIL_MAX_CHARS]
                         _refusal += f" Gateway reason: {_safe_detail}"
                 respond(req_id, _tool_response(_refusal))
-            elif tool_name in _policy.excluded:
+            elif _policy.excludes(server_name, tool_name):
                 sel().log_tool_invocation(
                     session_key=_policy_session,
                     source="mcp",
@@ -922,6 +936,7 @@ def _run_stdio_dispatch_loop(
                 _current_tenant_nonce = _tenant_nonce
                 _current_tool_call_id = _tool_call_id
                 _current_progress_token = request_progress_token(params)
+                _current_started = time.monotonic()
                 _worker_audited[0] = False
                 _result_ready.clear()
                 _result_box.clear()
@@ -1288,6 +1303,25 @@ def _run_stdio_dispatch_loop(
                 except Exception:  # noqa: BLE001 - a missed beat costs one beat, never the server
                     logger.warning("%s: progress heartbeat failed", server_name, exc_info=True)
 
+    def _parked_wait_secs() -> float:
+        """How long the loop may wait on stdin while calls are parked (POSIX).
+
+        Until the soonest parked call's next step is due, at most
+        ``_WORKER_WAIT_SECS`` (which also bounds how late a progress beat or an
+        in-flight report runs) and at least ``_POLL_SECS``. A step or worker that
+        finishes ends the wait at once through the wake pipe.
+        """
+        now = time.monotonic()
+        soonest = now + _WORKER_WAIT_SECS
+        for entry in _deferred.values():
+            if entry.stepping is not None:
+                continue
+            try:
+                soonest = min(soonest, entry.deferred.due_at())
+            except Exception:  # noqa: BLE001 - the next pass answers it (_service_deferred)
+                return _POLL_SECS
+        return max(_POLL_SECS, soonest - now)
+
     def _refuse_parked_on_pruned_exit() -> None:
         """A pruned install is exiting: answer every parked call.
 
@@ -1397,9 +1431,9 @@ def _run_stdio_dispatch_loop(
                 # loop can also deliver the worker, step parked calls and
                 # answer pings. The wake pipe ends the wait the moment the
                 # worker or a step finishes; the timeout is then only a
-                # backstop, except while parked calls wait for their next
-                # ``due_at`` (polled every _POLL_SECS), and on Windows, which
-                # has no wake pipe and keeps the _POLL_SECS tick.
+                # backstop. While calls are parked it runs to the soonest
+                # ``due_at`` (``_parked_wait_secs``); Windows has no wake pipe
+                # and keeps the _POLL_SECS tick.
                 _service_deferred()
                 _maybe_report_inflight()
                 _maybe_send_progress()
@@ -1408,7 +1442,9 @@ def _run_stdio_dispatch_loop(
                     # read next would end the loop with it unsent.
                     req = NO_FRAME
                 else:
-                    if _deferred or _wake.read_fd is None:
+                    if _deferred and _wake.read_fd is not None:
+                        timeout = _parked_wait_secs()
+                    elif _deferred or _wake.read_fd is None:
                         timeout = _POLL_SECS
                     else:
                         timeout = _WORKER_WAIT_SECS
@@ -1422,8 +1458,18 @@ def _run_stdio_dispatch_loop(
                     # client that owned them; the ``finally`` below cancels
                     # their queued steps so no worker runs one for a client
                     # that is gone, then shuts the pool down.
-                    if _worker_thread:
-                        _deliver_finished_worker(5.0)
+                    worker = _worker_thread
+                    if worker is not None:
+                        _deliver_finished_worker(_EOF_JOIN_SECS)
+                        if worker.is_alive():
+                            # Its answer has nowhere to go: without this line an
+                            # unanswered call looks the same as a client that quit.
+                            logger.warning(
+                                "stdio EOF: tool call abandoned; tool=%s age_s=%.1f join_s=%.1f",
+                                _current_tool_name,
+                                time.monotonic() - _current_started,
+                                _EOF_JOIN_SECS,
+                            )
                     break
                 if isinstance(req, _Skipped):
                     # One iteration per dropped frame, so a finished worker's

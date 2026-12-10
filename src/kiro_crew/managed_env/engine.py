@@ -30,6 +30,11 @@ from kiro_crew.managed_env.client import (
 from kiro_crew.managed_env.guard import SandboxGuard
 from kiro_crew.managed_env.settings import LaneSettings, SettingsMissing
 from kiro_crew.managed_env.signin_remote import SandboxSigninHandle
+from kiro_crew.platform.context import (
+    LOG_WITHHELD_PLACEHOLDER,
+    PlatformCompositionError,
+    redact_via_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,31 +44,36 @@ STEP_TIMEOUT_S = 120.0
 
 TEXT = {
     "bad_crew_name": "A crew name is 2 to 32 lowercase letters, digits or single hyphens.",
+    # An environment with no Remote Crew row has no Delete in the dashboard, so the
+    # route stays named for that case.
     "quota": "You have the most managed environments allowed. Delete one "
-    "(POST /api/managed-environments/<id>/delete), then launch again.",
+    "(Delete environment on its Remote Crew row, or "
+    "POST /api/managed-environments/<id>/delete for one with no row), then launch again.",
     "install_failed": "Crew could not be installed on {host} ({why}).",
     "not_running": "{host} did not start ({why}).",
     "hook_failed": "Crew's gateway did not start on {host} ({why}). Connect again, or delete it "
-    "(POST /api/managed-environments/<id>/delete).",
+    "(Delete environment on its Remote Crew row).",
     "not_machine": "Crew on {host} is not on machine mode ({why}). Check the environment, then "
     "Connect again.",
     "no_health": "{host} is in Remote Crew, but its gateway did not answer. Connect again, or "
-    "delete it (POST /api/managed-environments/<id>/delete).",
+    "delete it (Delete environment on its Remote Crew row).",
     "no_row": "{host} is running but could not be added to Remote Crew ({why}). Delete it "
     "(POST /api/managed-environments/<id>/delete).",
     "no_machine_mode": "This Crew release has no machine mode, which a managed environment's "
     "Crew needs. Update Crew, then launch again.",
     "ssh_config_missing": "Add the managed-environment ssh settings first "
-    "(POST /api/managed-environments/ssh-config writes them), then launch again.",
+    "(Allow this computer to connect, on the launch form), then launch again.",
 }
 
 
 class SandboxEngineError(RuntimeError):
     """A launch step that stopped. ``code`` is a stable word; the message is plain text."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, failure_log: str = "") -> None:
         super().__init__(message)
         self.code = code
+        #: What the environment printed before it was removed (``launch_failure_log``).
+        self.failure_log = failure_log
 
 
 def validate_crew_name(name: str) -> str:
@@ -91,6 +101,43 @@ def shared_client() -> SandboxClient:
 
             _shared = SandboxClient(vault_credential, SandboxGuard(_state_dir()))
         return _shared
+
+
+#: A failed step's output kept for the log, and for the launch's error line.
+TAIL_LINES = 20
+PART_CHARS = 120
+LOG_LINE_CHARS = 400
+#: Lines that name a cause: curl's own, pip's, and the public installer's ``err``.
+CAUSE_PREFIXES = ("curl:", "ERROR:", "kirocrew-install:")
+
+
+def _step_tail(res: sbx_remote.RemoteResult) -> tuple[str, str]:
+    """A failed step's output, credentials and exfiltration URLs redacted: ``(short, block)``.
+
+    ``short`` is for the error: the first and the last line that names a cause
+    (:data:`CAUSE_PREFIXES`; else the last stderr line, else stdout's), each cut to
+    :data:`PART_CHARS`. ``block`` is for the log: the last :data:`TAIL_LINES` lines,
+    each cut to :data:`LOG_LINE_CHARS` plus a visible truncation marker.
+    Each stream is egress-redacted whole before selecting or cutting lines, so
+    multiline secrets are masked. A policy composition failure withholds the text,
+    including when no context is installed.
+    """
+    streams = []
+    for text in (res.stdout, res.stderr):
+        try:
+            redacted = redact_via_context(text or "")
+        except PlatformCompositionError:
+            redacted = LOG_WITHHELD_PLACEHOLDER
+        streams.append([ln.strip() for ln in redacted.splitlines() if ln.strip()])
+    out, err = streams
+    causes = [ln for ln in out + err if ln.startswith(CAUSE_PREFIXES)] or (err or out)[-1:]
+    parts = dict.fromkeys(causes[:1] + causes[-1:])
+    short = " / ".join(p[:PART_CHARS] for p in parts)
+    block = "\n".join(
+        ln[:LOG_LINE_CHARS] + (" [truncated]" if len(ln) > LOG_LINE_CHARS else "")
+        for ln in (out + err)[-TAIL_LINES:]
+    )
+    return short, block
 
 
 def _engine_error(exc: Exception) -> SandboxEngineError:
@@ -218,7 +265,9 @@ class SandboxLaunchEngine:
             if isinstance(exc, Exception):
                 why = str(exc) if isinstance(exc, SandboxEngineError) else type(exc).__name__
                 raise SandboxEngineError(
-                    "install_failed", TEXT["install_failed"].format(host=host, why=why)
+                    "install_failed",
+                    TEXT["install_failed"].format(host=host, why=why),
+                    getattr(exc, "failure_log", ""),
                 ) from None
             raise
         return host
@@ -242,7 +291,17 @@ class SandboxLaunchEngine:
         for name, script, timeout, done in steps:
             res = self._run(host, script, timeout=timeout, retry=True)
             if not any(line.strip() in done for line in res.stdout.splitlines()):
-                raise SandboxEngineError(name, f"{name} exit {res.returncode}")
+                short, block = _step_tail(res)
+                # The box is deleted next, so this is the only copy of what it printed.
+                logger.warning(
+                    "managed environment %s: step %s exit %s; last output:\n%s",
+                    host,
+                    name,
+                    res.returncode,
+                    block,
+                )
+                why = f"{name} exit {res.returncode}" + (f": {short}" if short else "")
+                raise SandboxEngineError(name, why, (res.stdout or "") + "\n" + (res.stderr or ""))
 
     def _delete_quietly(self, sid: str) -> bool:
         """One cleanup Delete by ledger id; a refused or failed one is logged and False."""

@@ -17,6 +17,9 @@
  *   every row.
  * - The zero-updates state: check-mark empty state with a back-to-Featured
  *   action, and no count badge on the tab.
+ * - The "Permissions waiting for approval" list: only enabled, available apps
+ *   with an entry waiting, each row's button opening that app's detail page,
+ *   and no count on the tab.
  *
  * `useAppsData` is mocked (data derivation is pinned in its own tests);
  * `useAppUpdates` runs REAL against a deferred `api.updateApp` so the
@@ -38,6 +41,8 @@ const mocks = vi.hoisted(() => ({
   updateAppNav: vi.fn(),
   openDetail: vi.fn(),
   announce: vi.fn(),
+  refreshAppStore: vi.fn(),
+  refreshRegistries: vi.fn(),
 }))
 
 // Data identity is pinned in useAppsData's own tests — here it is a fixture
@@ -74,7 +79,11 @@ vi.mock('../pages/apps/useAppActions', async () => {
 })
 
 vi.mock('../api/client', () => ({
-  api: { updateApp: (...a: unknown[]) => mocks.apiUpdateApp(...a) },
+  api: {
+    updateApp: (...a: unknown[]) => mocks.apiUpdateApp(...a),
+    refreshAppStore: (...a: unknown[]) => mocks.refreshAppStore(...a),
+    refreshRegistries: (...a: unknown[]) => mocks.refreshRegistries(...a),
+  },
 }))
 
 vi.mock('../i18n/t', async importOriginal => {
@@ -100,6 +109,7 @@ vi.mock('../components/appstore/TrustAppModal', async importOriginal => {
 })
 
 import DiscoverPage from '../pages/apps/DiscoverPage'
+import { pressMouse } from './mousePress'
 
 // LibraryApp rows at exactly the fields the Updates surfaces read: identity +
 // version diff for the row, origin/source for the recorded-source routing
@@ -182,6 +192,8 @@ beforeEach(() => {
   sessionStorage.clear()
   mocks.appsData.mockReturnValue(baseData())
   mocks.apiUpdateApp.mockResolvedValue(undefined)
+  mocks.refreshAppStore.mockResolvedValue({ ok: true })
+  mocks.refreshRegistries.mockResolvedValue({ ok: true, registries: [] })
 })
 
 describe('Discover sub-tabs — URL sync', () => {
@@ -206,7 +218,7 @@ describe('Discover sub-tabs — URL sync', () => {
     // The Updates worklist replaced the storefront.
     expect(rowUpdateButtons()).toHaveLength(2)
 
-    fireEvent.mouseDown(featuredTab())
+    pressMouse(featuredTab())
     await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/apps'))
     expect(featuredTab().getAttribute('aria-selected')).toBe('true')
   })
@@ -372,5 +384,93 @@ describe('Updates sub-page — empty state', () => {
     renderDiscover('/apps/-/updates')
     expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
     expect(screen.queryByText('pages.discoverPage.updates_empty')).not.toBeInTheDocument()
+
+    // A failed read only needs its query again.
+    fireEvent.click(screen.getByRole('button', { name: 'pages.discoverPage.updates_retry' }))
+    expect(mocks.announce).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshAppStore).not.toHaveBeenCalled()
+  })
+
+  it('an offline catalog listing never asserts the false all-clear, even after its notice is dismissed', async () => {
+    // The listing answered 200 without the catalog's rows: the apps only the
+    // catalog lists are missing, so an empty worklist is not an all-clear.
+    mocks.appsData.mockReturnValue(baseData({
+      installedApps: [], updatables: [], catalogUnavailable: true, registryFetchFailures: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
+    expect(screen.queryByText('pages.discoverPage.updates_empty')).not.toBeInTheDocument()
+
+    const notice = screen.getByTestId('registry-fetch-notice')
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss/i }))
+    expect(screen.queryByTestId('registry-fetch-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
+
+    // Retry takes the store refresh, which drops the catalog's remembered
+    // failure; a bare refetch would answer from that memory.
+    fireEvent.click(screen.getByRole('button', { name: 'pages.discoverPage.updates_retry' }))
+    await waitFor(() => expect(mocks.refreshAppStore).toHaveBeenCalledTimes(1))
+    expect(mocks.refreshRegistries).toHaveBeenCalledTimes(1)
+    expect(mocks.announce).not.toHaveBeenCalled()
+    // The refresh reports its outcome last; wait for it so nothing settles after the test.
+    await waitFor(() => expect(mocks.setError).toHaveBeenCalled())
+  })
+
+  it('a catalog the operator held off the network keeps the all-clear', () => {
+    mocks.appsData.mockReturnValue(baseData({
+      installedApps: [], updatables: [], catalogUnavailable: true, catalogFetchSkipped: true, registryFetchFailures: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_empty')
+    expect(screen.queryByText('pages.discoverPage.updates_check_failed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'pages.discoverPage.updates_empty_back_to_featured' })).toBeInTheDocument()
+  })
+
+  it('an offline catalog listing still lists the updates other registries reported', () => {
+    mocks.appsData.mockReturnValue(baseData({ catalogUnavailable: true, registryFetchFailures: [] }))
+    renderDiscover('/apps/-/updates')
+    expect(rowUpdateButtons()).toHaveLength(2)
+    expect(screen.queryByTestId('empty-state-title')).not.toBeInTheDocument()
+  })
+})
+
+describe('Updates sub-page — permissions waiting', () => {
+  // An installed app whose update declared one api entry outside its approved
+  // set: its detail page shows the approve banner (`hasPermissionsWaiting`).
+  const waiting = (over: Record<string, unknown> = {}) => ({
+    name: 'weather', displayName: 'Weather', version: '1.1.0', origin: 'local', enabled: true,
+    manifest: { permissions: { api: ['/api/sessions', '/api/chat'] } },
+    approvedGrants: { api: ['/api/sessions'] },
+    ...over,
+  }) as unknown as AppsData['apps'][number]
+
+  it("lists each enabled app with permissions waiting, below the all-current state, and opens that app's detail page", () => {
+    mocks.appsData.mockReturnValue(baseData({
+      apps: [
+        waiting(),
+        waiting({ name: 'maps', displayName: 'Maps', enabled: false }),
+        waiting({ name: 'clock', displayName: 'Clock', approvedGrants: { api: ['/api/sessions', '/api/chat'] } }),
+        waiting({ name: 'radio', displayName: 'Radio', unavailable: { reason: 'missing' } }),
+      ],
+      installedApps: [], updatables: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_empty')
+    const list = screen.getByRole('region', { name: 'app.app_permissions_waiting' })
+    const open = within(list).getAllByRole('button')
+    // Only the enabled app with an entry waiting: not the disabled, approved or unavailable one.
+    // Its button reads the bell note's words, named with the row's app.
+    expect(open).toHaveLength(1)
+    expect(open[0]).toHaveAccessibleName('components.notifications.systemNote.app_permissions_waiting_link Weather')
+    fireEvent.click(open[0])
+    expect(mocks.openDetail).toHaveBeenCalledWith('weather', expect.anything())
+    // The list is not a count: the tab still wears none.
+    expect(within(updatesTab()).queryByText('1')).not.toBeInTheDocument()
+  })
+
+  it('shows no list while nothing waits', () => {
+    renderDiscover('/apps/-/updates')
+    expect(rowUpdateButtons()).toHaveLength(2)
+    expect(screen.queryByRole('region', { name: 'app.app_permissions_waiting' })).not.toBeInTheDocument()
   })
 })

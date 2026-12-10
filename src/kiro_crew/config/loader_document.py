@@ -38,6 +38,7 @@ from kiro_crew.config.loader_locations import (
 )
 from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.superseded_defaults import adopted_superseded_if_readable, auto_adoptable
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS, is_owner_only_target
 
@@ -403,7 +404,13 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
     through the same function is untouched -- it has neither mapping.
     """
     _refuse_deepseek_env_plaintext(data, path)
-    _refuse_vault_env_plaintext(data, path, "strands_env", "a Strands session")
+    _refuse_vault_env_plaintext(
+        data,
+        path,
+        "strands_env",
+        "a Strands session",
+        guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
+    )
     _refuse_agent_env_entries(data, path)
 
 
@@ -416,12 +423,16 @@ def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:
     _refuse_vault_env_plaintext(data, path, "deepseek_env", "a DeepSeek session")
 
 
-def _refuse_vault_env_plaintext(data: dict, path: Path, key: str, refused_session: str) -> None:
+def _refuse_vault_env_plaintext(
+    data: dict, path: Path, key: str, refused_session: str, guidance: str = ""
+) -> None:
     """Refuse a plaintext provider key under ``agent.<key>``.
 
     The rule every ``secret://``-only provider-key map shares
     (``agent.deepseek_env``, ``agent.strands_env``); *refused_session* names the
-    session the spawn-time validator refuses while a plaintext stands.
+    session the spawn-time validator refuses while a plaintext stands. *guidance*,
+    when given, is the map's own how-to-fix text and replaces the default one
+    (save the key under Settings > Secrets), for a map that holds more than keys.
 
     That mapping takes ``secret://`` references only, and a plaintext that reaches
     disk is already the defect the spawn-time validator would later name.
@@ -447,6 +458,17 @@ def _refuse_vault_env_plaintext(data: dict, path: Path, key: str, refused_sessio
         return
     names = ", ".join(repr(name) for name in plaintext)
     if _agent_key_on_disk(path, key) == mapping:
+        if guidance:
+            logger.warning(
+                "config.json already holds a literal value under agent.%s entry %s; "
+                "this write left that mapping as it found it, and %s is refused while "
+                "it stands. %s",
+                key,
+                names,
+                refused_session,
+                guidance,
+            )
+            return
         logger.warning(
             "config.json already holds a literal value under agent.%s entry %s; "
             "this write left that mapping as it found it. That mapping takes a "
@@ -458,6 +480,11 @@ def _refuse_vault_env_plaintext(data: dict, path: Path, key: str, refused_sessio
             refused_session,
         )
         return
+    if guidance:
+        raise ConfigWriteRefused(
+            f"agent.{key} entry {names} holds a literal value, so the config write "
+            f"was refused. {guidance}"
+        )
     raise ConfigWriteRefused(
         f"agent.{key} entry {names} holds a literal value, so the config "
         "write was refused: this mapping takes a 'secret://<vault name>' reference "
@@ -1095,6 +1122,8 @@ def update_config_locked(
             # Every locked raw edit lands here, not in save(), so this is where the retired keys
             # go; config.local.json is the operator's own file and keeps what it holds.
             _resolution.drop_retired_section_keys(result)
+            # A raw edit of a channel's agent makes it the owner's (slack.shared_access).
+            _sections.drop_stale_shared_agents(result)
         if stamp_meta:
             result = stamp_config_meta(result)
         if unreadable is None:
@@ -1209,7 +1238,11 @@ def refresh_config_meta_stamp() -> bool:
     ``lastTouchedAt`` bump). Nor is it rewritten while the one-shot legacy
     ``skills.lazy_load`` rewrite is still due
     (``migration.legacy_lazy_load_rewrite_due``): the old stamp is that
-    rewrite's proof, and a degraded first load leaves it pending.
+    rewrite's proof, and a degraded first load leaves it pending. Nor while an
+    auto-adopting superseded default is still due (``auto_adoptable``), for the
+    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
+    logs one INFO line naming the version it replaced and the running one,
+    because the file keeps no record of the build it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -1230,9 +1263,10 @@ def refresh_config_meta_stamp() -> bool:
         return False
 
     wrote = False
+    replaced = None
 
     def _stamp_if_stale(data: dict) -> dict | None:
-        nonlocal wrote
+        nonlocal wrote, replaced
         if not data:
             # Absent or emptied between the exists() check and the lock hold:
             # there is nothing to refresh, and writing would CREATE a config
@@ -1252,7 +1286,13 @@ def refresh_config_meta_stamp() -> bool:
             # load that could not write (a degraded section) has not used it yet.
             # It is still the build that wrote these bytes, so keeping it is true.
             return None
-        wrote = True
+        # The same hold for an auto-adoption a load has not landed yet (a contended
+        # lock, a degraded section): a row's ``applies`` can read this stamp
+        # (``memory.index.mode``), and the old stamp is its only proof. An
+        # unreadable ledger counts as empty here, so the proof is kept.
+        if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
+            return None
+        wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself
 
     try:
@@ -1272,6 +1312,7 @@ def refresh_config_meta_stamp() -> bool:
         )
         return False
     if wrote:
+        logger.info("config.json meta stamp refreshed: %r -> %r", replaced, __version__)
         _invalidate_config_cache()
         _notify_live_watch()
     return wrote

@@ -14,7 +14,11 @@ superseded-by: []
 ---
 # RFC: Issue Radar Crews — autonomous issue workers with a public claim ledger
 
-Status: partial — the crew ledger and its agent surface are implemented in
+Status: partial — core no longer ships the Issue Radar copy: the app runs from
+[KiroCrewCaptain/kirocrew-app-issue-radar](https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar)
+(its `backend/` holds `crew_runtime.py`, `agent_tools.py`, `crew_brief.md` and
+`crew_ledger_spec.md`), so the core paths below name the deleted copy. The crew
+ledger and its agent surface were implemented in
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_runtime.py`,
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_store.py`,
 `src/kiro_crew/apps/builtins/issue_radar/backend/crew_routes.py`, and the Issue
@@ -61,7 +65,8 @@ They mount as a fourth `MainView`, so the app's existing three-column shell
 carries them unchanged. There is deliberately no human inbox: nothing queues for a
 human, so there would be nothing for one to show.
 
-Two companion documents carry the detail this one deliberately does not repeat:
+Two companion documents carry the detail this one deliberately does not repeat
+(both now in the app repository's `backend/`):
 
 - `src/kiro_crew/apps/builtins/issue_radar/backend/crew_brief.md` — the crew's
   behavioural contract, delivered to the model verbatim.
@@ -107,8 +112,9 @@ per-crew page therefore shows *phase and next step*, not a velocity number.
 | Authorisation | per-slot trust, re-established every cycle |
 | Workspace | one git worktree per issue |
 
-The closest existing precedent is `auto_research`
-(`src/kiro_crew/apps/builtins/auto_research/campaign/agent_mode.py`): an app-owned
+The closest existing precedent is Research Lab (`auto-research`), which runs from
+its own repository (`backend/campaign/agent_mode.py` in
+[kirocrew-app-auto-research](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research)): an app-owned
 dashboard slot, an autonudge loop, per-slot trust, a STOP sentinel, and a TTL
 watchdog. That launch sequence is the one to copy.
 
@@ -454,20 +460,21 @@ fixtures via `scripts/lib/issue-radar-crews-fixtures.mjs`.
 
 ## 12. Identity
 
-**Avatars are Kiro ghosts.** The 24×28 bitmap already exists
-(`KIRO_GHOST_PIXELS` in `hooks/sceneText.ts`), as does an 8-entry outfit table
-that differentiates ghosts by hat, glasses and cape rather than body colour
-(`OUTFITS` in `scenes/GhostScene.tsx`), and a canvas renderer for it
-(`MiniGhost` in `useSceneInteraction.tsx`). The outfit is selected by a djb2 hash
-of the avatar seed — the same technique `pickAnimal` in `WateringHoleScene.tsx` already uses to
-keep an agent's species stable.
+**Avatars are Kiro ghosts.** The 24×28 body bitmap (`KIRO_GHOST_PIXELS`) and an
+8-entry outfit table that differentiates ghosts by hat, glasses and cape rather
+than body colour (`OUTFITS`) live in
+`website/src/apps/issue-radar/components/crew-ghost-sprite.gen.mjs`, a hand-run
+program that bakes them into the sprite sheet `crew-ghost-sprite.png` beside it.
+`components/CrewGhost.tsx` shows one cell of that sheet as a plain `<img>`. The
+outfit is selected by a djb2 hash of the avatar seed (`djb2` in `CrewGhost.tsx`),
+so a crew's look stays stable.
 
 DiceBear `pixel-art` (`components/CrewAvatar.tsx`) is deliberately *not* reused:
 it is already the visual language of the agent-template roster, and a crew must not
-look like an agent definition. Ghost art is also brand-correct and needs no new
-asset — which matters, because `AUTOSDE.yaml`'s `use-lucide-icons` rule blocks new
-inline `<svg viewBox>` in any `.tsx` file including tests. Canvas is exempt and
-already precedented.
+look like an agent definition. Ghost art is also brand-correct, which matters,
+because `AUTOSDE.yaml`'s `use-lucide-icons` rule blocks new inline
+`<svg viewBox>` in any `.tsx` file including tests. The baked png meets that
+rule's brand-mark exception (an asset, a full-colour `<img>`, the Kiro mark).
 
 `avatar_seed` is stored **separately from `name`**, so renaming a crew keeps its
 face. An explicit `avatar_variant` pins one outfit.

@@ -3,14 +3,16 @@
  * and the build-time `data-ui-auto` marker (`scripts/lib/ui-index.mjs`,
  * `scripts/lib/ui-auto-stamp.mjs`). Synthetic inputs pin each rule; one run of
  * the real generator pins the shipped shape (unique, stable ids, stamps only
- * on audited primitives).
+ * on audited primitives) and, asked of the TypeScript compiler, that every
+ * guidable placement's route really draws its control.
  */
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import ts from 'typescript'
 
 import {
   AUDITED_PRIMITIVES,
@@ -306,17 +308,260 @@ describe('auto locations from buildUiIndex', () => {
   })
 })
 
+/**
+ * Where the auto tier says a control is, asked of the TypeScript compiler instead
+ * of the generator: from the components a route's `<Route element>` names, follow
+ * every imported component (and anything from a `.tsx` file) to the file that
+ * declares it, through re-exports and `import(...).then(m => m.Name)` picks.
+ * Only `src/` is loaded, so a package's types cost nothing.
+ */
+const WEB = path.resolve(__dirname, '../..')
+// Forward slashes, as the compiler writes every file name on each platform,
+// so the `startsWith(SRC)` checks below hold on Windows too.
+const SRC = path.join(WEB, 'src').split(path.sep).join('/')
+type Placed = { id: string; label_key: string; guide_policy?: string; placements: { route: string; parent_ids: string[] }[]; guide_plan?: { placements: { route: string | null; steps: { location: string }[] }[] } }
+
+/** `import('./x').then(m => … m.Name …)`: the names read off `m`, or null when `m` is used whole. */
+function thenPicks(call: ts.CallExpression): string[] | null {
+  const then = call.parent
+  if (!ts.isPropertyAccessExpression(then) || then.name.text !== 'then' || !ts.isCallExpression(then.parent)) return null
+  const fn = then.parent.arguments[0]
+  if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length !== 1) return null
+  const param = fn.parameters[0].name
+  if (!ts.isIdentifier(param)) return null
+  const names: string[] = []
+  let whole = false
+  const visit = (n: ts.Node) => {
+    if (ts.isIdentifier(n) && n !== param && n.text === param.text) {
+      if (ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n) names.push(n.parent.name.text)
+      else whole = true
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(fn.body)
+  return whole || names.length === 0 ? null : names
+}
+
+/** The compiler's file graph: file -> the files whose declarations it uses in code (not in types). */
+function compilerGraph() {
+  const options: ts.CompilerOptions = {
+    jsx: ts.JsxEmit.Preserve, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    target: ts.ScriptTarget.ES2022, baseUrl: WEB, paths: { '@/*': ['src/*'] }, noEmit: true, noLib: true, types: [],
+    allowImportingTsExtensions: true,
+  }
+  // Every file outside src/ (a package's types) reads as empty: nothing it
+  // declares can be a site, and parsing it is most of the cost.
+  const host = ts.createCompilerHost(options)
+  const read = host.getSourceFile.bind(host)
+  host.getSourceFile = (f, lang, ...rest) => (f.startsWith(SRC) ? read(f, lang, ...rest) : ts.createSourceFile(f, '', lang))
+  const program = ts.createProgram([path.join(SRC, 'main.tsx'), path.join(SRC, 'App.tsx')], options, host)
+  const cache = ts.createModuleResolutionCache(WEB, (f) => f, options)
+  const resolve = (spec: string, from: string) => ts.resolveModuleName(spec, from, options, host, cache).resolvedModule
+  const checker = program.getTypeChecker()
+  const rel = (f: string) => path.relative(WEB, f).split(path.sep).join('/')
+  const declFiles = (sym: ts.Symbol | undefined) => {
+    if (!sym) return []
+    const s = sym.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(sym) : sym
+    return (s.declarations ?? []).map((d) => d.getSourceFile().fileName).filter((f) => f.startsWith(SRC) && !f.endsWith('.d.ts'))
+  }
+  const graph = new Map<string, Set<string>>()
+  const elementRoots: { path: string; files: Set<string> }[] = []
+  // What the app shell draws on every page: main.tsx's imports and what
+  // App.tsx uses outside its route elements.
+  const shellRoots = new Set<string>()
+  const shellExpanded = new Set<string>()
+  // App.tsx declarations one route element already followed.
+  let expanded = new Set<string>()
+  for (const sf of program.getSourceFiles()) {
+    if (!sf.fileName.startsWith(SRC)) continue
+    const out = new Set<string>()
+    // Each value import's local name -> the files that declare what it names
+    // (the compiler follows every re-export). An import counts as used: lint
+    // refuses an unused one, so no walk over every identifier is needed.
+    const imports = new Map<string, string[]>()
+    // Top-level `const X = …` initializers, for App.tsx's route elements.
+    const locals = new Map<string, ts.Node>()
+    for (const st of sf.statements) {
+      if (ts.isImportDeclaration(st) && st.importClause && !st.importClause.isTypeOnly) {
+        const c = st.importClause
+        if (c.name) imports.set(c.name.text, declFiles(checker.getSymbolAtLocation(c.name)))
+        const nb = c.namedBindings
+        if (nb && ts.isNamedImports(nb)) {
+          for (const e of nb.elements) if (!e.isTypeOnly) imports.set(e.name.text, declFiles(checker.getSymbolAtLocation(e.name)))
+        }
+        if (nb && ts.isNamespaceImport(nb) && ts.isStringLiteral(st.moduleSpecifier)) {
+          const m = resolve(st.moduleSpecifier.text, sf.fileName)
+          imports.set(nb.name.text, m && m.resolvedFileName.startsWith(SRC) ? [m.resolvedFileName] : [])
+        }
+      }
+      if (ts.isExportDeclaration(st) && !st.isTypeOnly && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
+        // A re-export is used by whoever takes the whole module (a lazy
+        // `import()` of a barrel); a named import resolves past it instead.
+        const m = resolve(st.moduleSpecifier.text, sf.fileName)
+        if (m) out.add(rel(m.resolvedFileName))
+      }
+      if (ts.isVariableStatement(st)) {
+        for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) locals.set(d.name.text, d.initializer)
+      }
+    }
+    // Only what can draw: a component (PascalCase, as JSX needs it), or
+    // anything declared in a `.tsx` file (a renderer table, a render helper).
+    // A helper or constant from a `.ts` file draws nothing.
+    const draws = (name: string) => imports.get(name)!.filter((f) => (/^[A-Z]/.test(name) && /[a-z]/.test(name)) || f.endsWith('.tsx'))
+    for (const name of imports.keys()) for (const f of draws(name)) if (f !== sf.fileName) out.add(rel(f))
+    const visit = (n: ts.Node, inRoute: Set<string> | null) => {
+      if (ts.isTypeNode(n) || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return
+      if (ts.isJsxAttribute(n) && n.name.getText(sf) === 'element' && rel(sf.fileName) === 'src/App.tsx') {
+        const route = ts.isJsxAttributes(n.parent) ? n.parent.parent : null
+        const p = route && ts.isJsxOpeningLikeElement(route)
+          ? route.attributes.properties.find((a) => ts.isJsxAttribute(a) && a.name.getText(sf) === 'path') as ts.JsxAttribute | undefined
+          : undefined
+        if (p?.initializer && ts.isStringLiteral(p.initializer)) {
+          const files = new Set<string>()
+          elementRoots.push({ path: p.initializer.text, files })
+          expanded = new Set()
+          ts.forEachChild(n, (c) => visit(c, files))
+          return
+        }
+      }
+      let used: string[] = []
+      // A name being declared or a property name is not a use.
+      const propertyName = !!n.parent && ((ts.isPropertyAccessExpression(n.parent) || ts.isPropertyAssignment(n.parent) || ts.isVariableDeclaration(n.parent) || ts.isFunctionDeclaration(n.parent) || ts.isParameter(n.parent) || ts.isBindingElement(n.parent) || ts.isJsxAttribute(n.parent)) && (n.parent as { name?: ts.Node }).name === n)
+      if (ts.isIdentifier(n) && !propertyName && inRoute && imports.has(n.text)) {
+        used = draws(n.text)
+      } else if (ts.isIdentifier(n) && !propertyName && !inRoute && rel(sf.fileName) === 'src/App.tsx' && imports.has(n.text)) {
+        for (const g of draws(n.text)) shellRoots.add(rel(g))
+      } else if (ts.isIdentifier(n) && !propertyName && !inRoute && rel(sf.fileName) === 'src/App.tsx' && locals.has(n.text) && !shellExpanded.has(n.text)) {
+        // The shell's own lazy parts (`const GuideLayer = lazy(() => import(...))`).
+        shellExpanded.add(n.text)
+        visit(locals.get(n.text)!, shellRoots)
+      } else if (ts.isIdentifier(n) && !propertyName && inRoute && locals.has(n.text) && !expanded.has(n.text)) {
+        // A route element names a component App.tsx declares itself
+        // (`const SettingsPage = lazyPage(() => import(...))`): what that
+        // declaration uses is what the route draws.
+        expanded.add(n.text)
+        visit(locals.get(n.text)!, inRoute)
+      }
+      else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteral(n.arguments[0])) {
+        // `import('./x').then(m => m.Name)`: the `m.Name` reads say what it takes.
+        const m = resolve(n.arguments[0].text, sf.fileName)
+        const names = m ? thenPicks(n) : null
+        const target = m ? program.getSourceFile(m.resolvedFileName) : undefined
+        const modSym = target ? checker.getSymbolAtLocation(target) : undefined
+        if (names && modSym) {
+          const exports = checker.getExportsOfModule(modSym)
+          used = names.flatMap((x) => declFiles(exports.find((s) => s.name === x)))
+        } else if (m) used = [m.resolvedFileName]
+      }
+      for (const f of used) if (f !== sf.fileName) { out.add(rel(f)); inRoute?.add(rel(f)) }
+      ts.forEachChild(n, (c) => visit(c, inRoute))
+    }
+    // Past its imports, a file adds only lazy `import()` calls, and App.tsx its routes.
+    if (rel(sf.fileName) === 'src/App.tsx' || sf.text.includes('import(')) visit(sf, null)
+    if (rel(sf.fileName) === 'src/main.tsx') for (const g of out) if (g !== 'src/App.tsx') shellRoots.add(g)
+    graph.set(rel(sf.fileName), out)
+  }
+  return { graph, elementRoots, shellRoots }
+}
+
+function routePattern(p: string) {
+  const body = p.split('/').filter(Boolean).map((seg) => {
+    if (seg === '*') return '(?:/.*)?'
+    const opt = seg.endsWith('?')
+    const s = opt ? seg.slice(0, -1) : seg
+    const part = s.startsWith(':') ? '/[^/]+' : `/${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`
+    return opt ? `(?:${part})?` : part
+  }).join('')
+  return new RegExp(`^${body || '/'}/?$`)
+}
+
 describe('the real generator', () => {
   const dir = fs.mkdtempSync(path.join(process.env.KIROCREW_SCRATCH ?? os.tmpdir(), 'ui-auto-'))
   const gen = () => {
     const out = path.join(dir, `${Math.random().toString(36).slice(2)}`)
     fs.mkdirSync(out)
     const r = spawnSync(process.execPath, [path.resolve(__dirname, '../../scripts/gen-ui-index.mjs'), '--out', path.join(out, 'i.json'),
-      '--auto-out', path.join(out, 'a.json'), '--sites-out', path.join(out, 's.json')], { encoding: 'utf-8' })
+      '--auto-out', path.join(out, 'a.json'), '--sites-out', path.join(out, 's.json')], { encoding: 'utf-8', timeout: 120_000 })
     expect(r.status, r.stderr).toBe(0)
     return { auto: JSON.parse(fs.readFileSync(path.join(out, 'a.json'), 'utf-8')), sites: JSON.parse(fs.readFileSync(path.join(out, 's.json'), 'utf-8')) }
   }
+  afterAll(() => { fs.rmSync(dir, { recursive: true, force: true }) })
   const first = gen()
+
+  it('places Memory page controls on Settings > Memory, never on Customize or the bare Settings page', { timeout: 120_000 }, () => {
+    const memory = (first.auto.locations as Placed[]).filter((l) => l.label_key.startsWith('pages.overview.memoryTab.'))
+    expect(memory.length).toBeGreaterThan(0)
+    for (const l of memory) {
+      expect(l.placements.map((p) => p.route), l.id).toEqual(['/settings/memory'])
+      expect(l.placements[0].parent_ids, l.id).toEqual(['page.settings', 'settings.tab.memory'])
+    }
+    // The page's Settings panel is shown only after its tab is opened, which an
+    // auto plan cannot do: nothing there carries a guide.
+    const dismiss = memory.find((m) => m.label_key === 'pages.overview.memoryTab.dismiss_summary_result')
+    expect(dismiss?.guide_policy).toBe('search-only')
+    expect(dismiss?.guide_plan).toBeUndefined()
+  })
+
+  it('offers no guide to a control behind a tab or panel the plan does not open', () => {
+    const byKey = (key: string) => (first.auto.locations as Placed[]).filter((l) => l.label_key === key)
+    // Fit view: drawn by the graph panel, one entry of MemoryPageShell's panel map.
+    const fit = byKey('pages.overview.memoryGraphTab.fit_view')
+    expect(fit.length).toBeGreaterThan(0)
+    for (const l of fit) expect(l.guide_plan, l.id).toBeUndefined()
+    // Back up now: a card several pages share; on Settings it is under Memory > Recovery.
+    const backup = byKey('pages.overview.memoryBackupsCard.back_up_now')
+    expect(backup.length).toBeGreaterThan(0)
+    for (const l of backup) {
+      expect(l.guide_plan, l.id).toBeUndefined()
+      expect(l.placements.map((p) => p.route), l.id).not.toContain('/settings')
+    }
+    // Disable (multi-instance): InstancesPanel.tsx also exports StatusBadge and
+    // AddInstanceForm, which other pages take without drawing InstancesPanel.
+    for (const l of byKey('pages.settings.instancesPanel.disable_multi_instance_management')) expect(l.guide_plan, l.id).toBeUndefined()
+  })
+
+  it('offers a guide only on a route whose page uses the guided control\'s file', { timeout: 180_000 }, () => {
+    const fileOf = new Map<string, string>()
+    for (const [rel, f] of Object.entries((first.sites.files as Record<string, { stamps: { site: string }[] }>))) for (const s of f.stamps) fileOf.set(s.site, rel)
+    const { graph, elementRoots, shellRoots } = compilerGraph()
+    // Never back through the entry points: a page importing a context from
+    // App.tsx does not draw every route App.tsx holds.
+    const entry = new Set(['src/App.tsx', 'src/main.tsx'])
+    const reach = (starts: Iterable<string>) => {
+      const seen = new Set<string>([...starts].filter((x) => !entry.has(x)))
+      const queue = [...seen]
+      while (queue.length) for (const g of graph.get(queue.pop()!) ?? []) if (!seen.has(g) && !entry.has(g)) { seen.add(g); queue.push(g) }
+      return seen
+    }
+    const byRoute = new Map<string, Set<string>>()
+    const reachOf = (route: string) => {
+      const url = route.split('?')[0]
+      if (!byRoute.has(url)) {
+        // The most specific route table entry that serves the URL.
+        const hits = elementRoots.filter((r) => r.path !== '*' && routePattern(r.path).test(url))
+          .sort((a, b) => b.path.replace(/[:*?].*$/, '').length - a.path.replace(/[:*?].*$/, '').length)
+        byRoute.set(url, hits.length ? reach(hits[0].files) : new Set())
+      }
+      return byRoute.get(url)!
+    }
+    const shell = reach(shellRoots)
+    expect(shell.has('src/guide/GuideLayer.tsx')).toBe(true)
+    expect(shell.has('src/pages/SettingsPage.tsx')).toBe(false)
+    const misplaced: string[] = []
+    let checked = 0
+    for (const l of (first.auto.locations as Placed[])) {
+      for (const p of l.guide_plan?.placements ?? []) {
+        const file = fileOf.get(p.steps[0].location)
+        expect(file, p.steps[0].location).toBeDefined()
+        checked++
+        // A null route is the app shell, drawn on every page.
+        const drawn = p.route === null ? shell : reachOf(p.route)
+        if (!drawn.has(file!)) misplaced.push(`${l.id} on ${p.route ?? 'every page'} (${file})`)
+      }
+    }
+    expect(checked).toBeGreaterThan(100)
+    expect(misplaced).toEqual([])
+  })
 
   it('stamps only reviewed primitives, each site once, each the site its guidable plan names', { timeout: 120_000 }, () => {
     const stamps = Object.entries(first.sites.files as Record<string, { stamps: { tag: string; site: string }[] }>)

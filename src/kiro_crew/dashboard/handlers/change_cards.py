@@ -43,7 +43,7 @@ from aiohttp import web
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
-from kiro_crew.dashboard import chat_cards, full_chat_waits
+from kiro_crew.dashboard import chat_cards, full_chat_waits, memory_send_notice
 from kiro_crew.dashboard.change_cards import CardError, CardStore, card_store_for
 from kiro_crew.dashboard.handlers._bounded_read import (
     TIMED_OUT,
@@ -465,6 +465,11 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
         # A crewmate raises its own page offer through its kirocrew-mate tool, so the
         # asked-once record is kept; propose_change never raises it.
         return _refusal(CardError(403, "self_only", "only the Bot itself can offer this"))
+    if kind == catalog.KIND_HOOK_CREATE:
+        # The scope a hook card offers is the gateway's, from the asking chat; the
+        # agent asks through its own tool, so the refusal names it.
+        _audit(sk, "cards.propose", "denied", "gateway_resolved")
+        return _refusal(CardError(403, "use_propose_hook", "propose a hook with propose_hook"))
     if kind in catalog.GATEWAY_RESOLVED_KINDS:
         # The server entry on this card is one the gateway built; a caller-named
         # entry would be a launch line the agent wrote.
@@ -496,6 +501,17 @@ async def api_cards_agent_propose(request: web.Request) -> web.Response:
                 "a Bot asks for its worker's capabilities with request_capabilities, "
                 "which offers the user the Preview first; use that instead",
             )
+        )
+    if kind == catalog.KIND_MEMORY_SEND:
+        from kiro_crew.dashboard.memory_send_caller import memory_send_params
+
+        try:
+            params = await memory_send_params(request, slot_key, sk, params)
+        except CardError as exc:
+            _audit(sk, "cards.propose", "denied", exc.code)
+            return _refusal(exc)
+        return await propose_for_caller(
+            request, slot_key, sk, kind=kind, params=params, reason=body.get("reason")
         )
     if kind in catalog.WORKFLOW_KINDS and await asyncio.to_thread(
         _crewmate_caller, request.app["state"], slot_key, sk
@@ -1328,6 +1344,21 @@ def _arm_card_undo_cron_guard(
     parameter is added.
     """
     kind = rec["kind"]
+    if kind == catalog.KIND_MEMORY_SEND and op == catalog.OP_UNDO:
+        from kiro_crew.dashboard.handlers.memory_copy_jobs import REQ_CARD_MEMORY_SEND_UNDO
+
+        request[REQ_CARD_MEMORY_SEND_UNDO] = True
+    if kind == catalog.KIND_MEMORY_SEND and op != catalog.OP_UNDO:
+        from kiro_crew.dashboard.handlers.memory_copy_jobs import REQ_CARD_MEMORY_SEND
+
+        # Only an admitted Send step records who sent the set, for the one notice
+        # the receiving bot gets when the copy ends.
+        params = rec.get("params") or {}
+        request[REQ_CARD_MEMORY_SEND] = {
+            "card_id": rec["id"],
+            "to": str(params.get("to") or ""),
+            "sender": str(params.get("sender") or ""),
+        }
     if kind == catalog.KIND_CREWMATE_IMPORT and str(plan_step.get("path", "")).endswith(
         "/import-files"
     ):
@@ -1351,6 +1382,11 @@ def _arm_card_undo_cron_guard(
         )
         return
     if op != catalog.OP_UNDO:
+        if kind == catalog.KIND_HOOK_CREATE:
+            # Only this card's admitted apply may create a hook as the card's.
+            from kiro_crew.dashboard.handlers.request_hook import REQ_CARD_HOOK_CREATE
+
+            request[REQ_CARD_HOOK_CREATE] = True
         if kind == catalog.KIND_CREWMATE_KEY_RESULTS:
             # The user just confirmed the crewmate's milestones: the route
             # tells the crewmate so (:func:`goal_setup.schedule_milestones_nudge`).
@@ -1423,6 +1459,14 @@ def _arm_card_undo_cron_guard(
         request[REQ_CARD_UNDO_CREWMATE_EXPECT] = member_id if isinstance(member_id, str) else ""
 
 
+def _is_host_owner_browser(request: web.Request) -> bool:
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    if request.get("internal_auth") is True:
+        return False
+    return is_host_owner_dashboard_request(request)
+
+
 def _is_owner_browser(request: web.Request) -> bool:
     from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
@@ -1469,6 +1513,11 @@ async def change_card_middleware(
 _REQ_CARD_BEFORE = "card_step_before"
 #: Request attribute: this step's route was called (a refusal before it changed nothing).
 _REQ_CARD_STEP_RAN = "card_step_ran"
+
+
+def is_admitted_card_step(request: web.Request) -> bool:
+    """Whether *request* is a card step the owner confirmed and the plan matched."""
+    return request.get(_REQ_CARD_STEP_RAN) is True
 
 
 def _note_card_step(request: web.Request, card_id: str, resp_status: int) -> None:
@@ -1554,12 +1603,33 @@ async def _run_card_step(
         await store.flush()
         _audit(str(request.get("user") or "owner"), "cards.apply", "denied", f"mismatch:{mismatch}")
         return _deny(409, "plan_mismatch", f"this request does not match the card ({mismatch})")
+    if rec["kind"] == catalog.KIND_MEMORY_SEND and not _is_host_owner_browser(request):
+        # Both stores are the machine owner's bots; a Shared Crew teammate reaches
+        # the owner's dashboard but is not the person these memories belong to.
+        store.abort_step(rec)
+        await store.flush()
+        _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner")
+        return _deny(403, "owner_only", "only the owner of these bots can send their memories")
     try:
         if index == 0:
-            if op == catalog.OP_APPLY:
+            try:
                 current = await cards.read_state(
-                    rec["kind"], rec["params"], [], state=state, app=request.app
+                    rec["kind"],
+                    rec["params"],
+                    [] if op == catalog.OP_APPLY else rec["evidence"],
+                    state=state,
+                    app=request.app,
                 )
+            except catalog.CardCatalogError as exc:
+                # A reader that refuses the card now (an edit the editor refuses,
+                # another store, a record that is gone) answers its coded refusal
+                # before any write.
+                store.abort_step(rec)
+                unsaved = await _published_or_refusal(request, rec, revert)
+                if unsaved is not None:
+                    return unsaved
+                return _refusal(exc)
+            if op == catalog.OP_APPLY:
                 if cards.canonical(cards.comparable_state(rec["kind"], current)) != cards.canonical(
                     cards.comparable_state(rec["kind"], rec["before"])
                 ):
@@ -1573,9 +1643,6 @@ async def _run_card_step(
                         "this changed since the card was shown; preview it again",
                     )
             else:
-                current = await cards.read_state(
-                    rec["kind"], rec["params"], rec["evidence"], state=state, app=request.app
-                )
                 if cards.undo_snapshot_changed(rec["kind"], current, rec.get("after")):
                     store.abort_step(rec)
                     rec["error"] = {
@@ -1641,6 +1708,25 @@ async def _run_card_step(
         await _abandon_step(request, rec, handler_started=handler_started, mutates=mutates)
         raise
     data = _response_json(resp)
+    if (
+        rec["kind"] == catalog.KIND_MEMORY_SEND
+        and op == catalog.OP_UNDO
+        and isinstance(data, dict)
+        and data.get("stale") is True
+    ):
+        # The copy job's Undo answered with the job unchanged (it could not start):
+        # the card keeps its copies and its Undo, so the person can press again.
+        unsaved = await _record_failed_step(
+            request,
+            rec,
+            op,
+            index,
+            409,
+            {"error": "Undo did not start.", "code": "undo_not_started"},
+        )
+        return unsaved or web.json_response(
+            {"error": "Undo did not start; try again.", "code": "undo_not_started"}, status=409
+        )
     if not 200 <= resp.status < 300:
         if mutates:
             unsaved = await _record_failed_step(request, rec, op, index, resp.status, data)
@@ -1726,6 +1812,8 @@ async def _run_card_step(
                 )
             else:
                 store.complete_undo(rec)
+        # An end the job reached while this press was in flight lands now, before the publish.
+        await memory_send_notice.settle_own_end(store, rec)
     if mutates:
         unrecorded = await _publish_committed(request, rec)
         if unrecorded is not None:
@@ -1894,6 +1982,9 @@ def register_change_card_routes(app: web.Application) -> None:
     from kiro_crew.dashboard.handlers.template_server_request import api_cards_agent_request_server
 
     app.router.add_post("/api/cards/agent/request-server", api_cards_agent_request_server)
+    from kiro_crew.dashboard.handlers.request_hook import api_cards_agent_request_hook
+
+    app.router.add_post("/api/cards/agent/request-hook", api_cards_agent_request_hook)
     app.router.add_get("/api/cards/pending", api_cards_pending)
     app.router.add_post("/api/cards/{card_id}/preview", api_cards_preview)
     app.router.add_post("/api/cards/{card_id}/cancel", api_cards_cancel)

@@ -18,7 +18,7 @@ from kiro_crew.config import validation
 
 
 def test_published_metadata_requires_config_validator() -> None:
-    """A base install must declare the validator used by the config loader."""
+    """A base install still declares jsonschema, the parity tests' reference validator."""
     requirements = metadata.requires("kirocrew") or []
     assert any(
         req.lower().startswith("jsonschema") and "extra" not in req.partition(";")[2].lower()
@@ -238,6 +238,21 @@ class TestValidateConfigData:
         # the invalid value was removed (so the dataclass default applies)
         assert "provider" not in data.get("agent", {})
 
+    def test_a_stored_shadow_on_a_stage_without_one_reads_as_enforce_quietly(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
+
+        data = {"memory": {name: "shadow" for name in SHADOW_RETIRED_STAGES}}
+        data["memory"]["fact_origin_gate"] = "shadow"
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            validation.validate_config_data(data)
+        assert not [r for r in caplog.records if "enum violation" in r.message]
+        assert data["memory"] == {
+            **{name: "enforce" for name in SHADOW_RETIRED_STAGES},
+            "fact_origin_gate": "shadow",
+        }, "a stage that still has shadow keeps it"
+
     def test_type_mismatch_warns_and_strips_value(self, caplog: pytest.LogCaptureFixture) -> None:
         # session.timeout_secs is an integer field; a string value is a type
         # mismatch that must be warned about and stripped.
@@ -304,9 +319,7 @@ class TestValidateConfigData:
         assert validation._schema_validator(first).is_valid({"n": 1})
 
     def test_schema_validator_rejects_a_broken_schema(self) -> None:
-        import jsonschema
-
-        with pytest.raises(jsonschema.SchemaError):
+        with pytest.raises(ValueError):
             validation._schema_validator({"type": 12})
 
 

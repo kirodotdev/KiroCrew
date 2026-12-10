@@ -5,10 +5,12 @@
  *
  *  - Hub: `useCrewDeepLink` handles the route the desktop resolver hands over
  *    the native navigate channel (pane switch, connect rule), and
- *    `useDeliverPendingPaneSlot` posts the held key to the crew's pane.
+ *    `useDeliverPendingPaneSlot` posts the held key to the crew's pane, or the
+ *    bot a Bots page row for that crew names (#41490).
  *    `useCrewAddressLink` reads the same route off the dashboard's own address,
  *    and only opens the crew window.
- *  - Pane: `usePaneOpenSlot` opens a posted key the way a local session link does.
+ *  - Pane: `usePaneOpenSlot` opens a posted key the way a local session link does,
+ *    and a posted bot on its own page.
  */
 import { useCallback, useEffect, useRef } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router-dom'
@@ -33,6 +35,16 @@ import { crewWindowCalls, openCrewWindow } from '../pages/chat/crew-window/crewW
 
 /** Hub -> pane: open this session. Carries only the key. */
 export const PANE_OPEN_SLOT_TYPE = 'mc-open-slot'
+
+/** Hub -> pane: open this bot's page. Carries only its name. A pane on an older
+ *  build has no listener for it, so it stays on the page the switch showed. */
+export const PANE_OPEN_MEMBER_TYPE = 'mc-open-member'
+
+/** A bot name as the hub's crew read carries it: free text (`Review & QA`), at
+ *  most the 128 characters that read keeps. */
+function isPaneMemberName(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 128
+}
 
 /** The resolver's crew-link key rule (`CREW_SLOT_KEY_RE` in deep-link.js). */
 export function isCrewLinkKey(v: unknown): v is string {
@@ -167,7 +179,7 @@ export function useCrewDeepLink(): (path: string) => boolean {
 }
 
 /** The query params of a crew link route. */
-const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
+export const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
 
 /**
  * Drop from `next` each crew link param the live address no longer carries.
@@ -236,7 +248,7 @@ export function useCrewAddressLink() {
   }, [location.key, location.pathname, location.search, navigate, dispatch, store, queryClient])
 }
 
-/** Hub side: post the held key once its crew's pane is ready for a src loaded after the link. */
+/** Hub side: post the held key or bot once its crew's pane is ready for a src loaded after the switch. */
 export function useDeliverPendingPaneSlot(
   frames: { current: Map<string, HTMLIFrameElement> },
   warm: Record<string, WarmConn>,
@@ -250,8 +262,13 @@ export function useDeliverPendingPaneSlot(
     const target = frames.current.get(pending.id)?.contentWindow
     if (!w || w.token === pending.staleToken || !target) return
     try {
-      // The pane's exact loopback origin, never '*', like the host model.
-      target.postMessage({ type: PANE_OPEN_SLOT_TYPE, v: 1, key: pending.key }, paneOriginFor(w.port))
+      const message = pending.member !== undefined
+        ? { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: pending.member }
+        : { type: PANE_OPEN_SLOT_TYPE, v: 1, key: pending.key }
+      // The pane's exact loopback origin, never '*', like the host model. A
+      // relayed pane is an opaque origin with no tuple origin to name, so it is
+      // posted '*' -- to this one frame's own window, never a broadcast.
+      target.postMessage(message, w.relayCapability ? '*' : paneOriginFor(w.port))
     } catch {
       return // frame mid-navigation: its next ready retries
     }
@@ -259,7 +276,7 @@ export function useDeliverPendingPaneSlot(
   }, [pending, ready, warm, frames, dispatch])
 }
 
-/** Pane side: open a key the hub posted, from whatever page is on screen. */
+/** Pane side: open a key or a bot's page the hub posted, from whatever page is on screen. */
 export function usePaneOpenSlot(nav: Nav) {
   const dispatch = useAppDispatch()
   const navRef = useRef(nav)
@@ -269,16 +286,19 @@ export function usePaneOpenSlot(nav: Nav) {
     const onMessage = (e: MessageEvent) => {
       // Only our direct parent; its CSP-pinned origin is the hub.
       if (e.source !== window.parent) return
-      const d = e.data as { type?: unknown; v?: unknown; key?: unknown } | null
-      if (d?.type !== PANE_OPEN_SLOT_TYPE || d.v !== 1 || !isCrewLinkKey(d.key)) return
-      applyNavIntentInMain(
-        { path: '/chat', slotKey: d.key },
-        {
-          navigate: navRef.current.navigate,
-          switchSlot: key => { dispatch(switchSlot({ key, announceOnMissing: true })) },
-          mayLeave: navRef.current.mayLeave,
-        },
-      )
+      const d = e.data as { type?: unknown; v?: unknown; key?: unknown; name?: unknown } | null
+      if (d?.v !== 1) return
+      const deps = {
+        navigate: navRef.current.navigate,
+        switchSlot: (key: string) => { dispatch(switchSlot({ key, announceOnMissing: true, pick: true })) },
+        mayLeave: navRef.current.mayLeave,
+      }
+      if (d.type === PANE_OPEN_MEMBER_TYPE && isPaneMemberName(d.name)) {
+        applyNavIntentInMain({ path: '/members', search: `?member=${encodeURIComponent(d.name)}` }, deps)
+        return
+      }
+      if (d.type !== PANE_OPEN_SLOT_TYPE || !isCrewLinkKey(d.key)) return
+      applyNavIntentInMain({ path: '/chat', slotKey: d.key }, deps)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)

@@ -243,6 +243,13 @@ async def test_a_denial_and_a_second_answer(client, clock):
             {"decision": "approve", "scopes": "all"}, 400, "invalid_request", id="bad-scopes"
         ),
         pytest.param(["approve"], 400, "invalid_request", id="not-an-object"),
+        # A null must not read as "left out", which would turn titles on.
+        pytest.param(
+            {"decision": "approve", "chat_titles": None}, 400, "invalid_request", id="null-titles"
+        ),
+        pytest.param(
+            {"decision": "approve", "chat_titles": "no"}, 400, "invalid_request", id="text-titles"
+        ),
     ],
 )
 async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, body, status, code):
@@ -549,8 +556,12 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "client_id": ASK["client_id"],
         "app": {"name": row["app"]["name"], "icon_url": None},
         "scopes": ["conversations:read"],
+        "entitlements": [],
         "bots": {"mode": "selected", "ids": []},
+        "memory": None,
+        "chat_titles": None,
         "status": "active",
+        "pause": None,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -641,8 +652,9 @@ def bots(monkeypatch) -> list[str]:
     """The Bots this Kiro Crew has, as the decision reads them."""
     existing = ["scout", "planner", "writer"]
 
-    async def _existing() -> set[str]:
-        return set(existing)
+    async def _existing() -> dict[str, str | None]:
+        # Each with a member id of its own.
+        return {name: f"{name}-1" for name in existing}
 
     monkeypatch.setattr(grant_requests, "_existing_bots", _existing)
     return existing
@@ -904,10 +916,52 @@ async def test_a_degraded_config_cannot_confirm_the_default_bot(client, monkeypa
 @pytest.mark.asyncio
 async def test_a_healthy_config_confirms_only_dispatchable_bots(monkeypatch):
     config = grant_requests.KiroCrewConfig(
-        agents={name: KiroCrewAgentConfig() for name in ("default", "助手", "bad\x1bname")}
+        agents={
+            "default": KiroCrewAgentConfig(),
+            "助手": KiroCrewAgentConfig(member_id="helper-2"),
+            "bad\x1bname": KiroCrewAgentConfig(member_id="bad-1"),
+        },
+        default_agent="default",
     )
     monkeypatch.setattr(grant_requests.KiroCrewConfig, "load", lambda: config)
-    assert await grant_requests._existing_bots() == {"default", "助手"}
+    # Each Bot a turn can name, with the member id its record holds.
+    assert await grant_requests._existing_bots() == {"default": "", "助手": "helper-2"}
+
+
+@pytest.mark.asyncio
+async def test_an_approval_keeps_which_bot_each_given_name_is(client, clock, monkeypatch):
+    """The decision route hands ``decide`` the identities of the read that checked the Bots."""
+
+    async def _existing() -> dict[str, str | None]:
+        return {"scout": "", "planner": "planner-7", "writer": "writer-1"}
+
+    monkeypatch.setattr(grant_requests, "_existing_bots", _existing)
+    request_id = await _ask_for_bots(client)
+    given = ["scout", "planner"]
+    answered = await client.post(
+        _decision(request_id), json={"decision": "approve", "bots": given}, headers=AS_OWNER
+    )
+    body = await answered.json()
+    assert (answered.status, body["granted_bots"]) == (200, given)
+    # Kept with the request, for the grant made from it, and in no answer.
+    stored = json.loads(client.store._path.read_text(encoding="utf-8"))["requests"][request_id]
+    assert stored["granted_bot_member_ids"] == {"scout": "", "planner": "planner-7"}
+    assert not [key for key in stored if "default" in key]
+    read = await (await client.get(_one(request_id), headers=AS_OWNER)).json()
+
+    def _assert_no_member_ids(answer: Any) -> None:
+        if isinstance(answer, dict):
+            for key, value in answer.items():
+                assert "member_id" not in key
+                _assert_no_member_ids(value)
+        elif isinstance(answer, list):
+            for value in answer:
+                _assert_no_member_ids(value)
+        else:
+            assert answer not in ("planner-7", "writer-1")
+
+    for answer in (body, read):
+        _assert_no_member_ids(answer)
 
 
 @pytest.mark.asyncio
@@ -967,3 +1021,87 @@ async def test_explicit_null_bots_is_refused_but_omitting_bots_gives_none(client
     assert response.status == 200
     assert (await response.json())["granted_bots"] == []
     roster.assert_not_called()
+
+
+# -- what the owner is told about bots:chat, and the memory setting ---------------
+
+
+CHAT_ASK = {**ASK, "scope": "responses:write bots:chat"}
+
+
+async def _ask_to_chat(client) -> str:
+    asked = await client.get(
+        "/oauth/authorize", params=CHAT_ASK, headers={"Accept": "application/json"}
+    )
+    assert asked.status == 202
+    return str((await asked.json())["request_id"])
+
+
+@pytest.mark.asyncio
+async def test_the_owner_is_told_what_bots_chat_means_before_answering(client):
+    plain = await (await client.get(_one(await _ask(client)), headers=AS_OWNER)).json()
+    assert plain["scope_notices"] == {}
+    request_id = await _ask_to_chat(client)
+
+    read = await (await client.get(_one(request_id), headers=AS_OWNER)).json()
+
+    _valid("GrantRequest", read)
+    assert list(read["scope_notices"]) == ["bots:chat"]
+    notice = read["scope_notices"]["bots:chat"]
+    assert notice == la.BOTS_CHAT_NOTICE
+    assert "every tool call waits for your answer" in notice
+    assert "When nobody answers, the Bot replies and does not act." in notice
+    for setting in la.MEMORY_SETTINGS:
+        assert setting in notice
+
+
+@pytest.mark.asyncio
+async def test_an_approval_that_names_no_scope_does_not_give_bots_chat(client):
+    request_id = await _ask_to_chat(client)
+
+    answered = await client.post(
+        _decision(request_id), json={"decision": "approve"}, headers=AS_OWNER
+    )
+    body = await answered.json()
+
+    assert answered.status == 200
+    _valid("GrantRequest", body)
+    assert body["granted_scopes"] == ["responses:write"]
+    assert body["granted_memory"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [({}, "read"), ({"memory": "read_write"}, "read_write"), ({"memory": "none"}, "none")],
+)
+async def test_the_owner_gives_bots_chat_by_name_with_a_memory_setting(client, clock, sent, kept):
+    request_id = await _ask_to_chat(client)
+    decision = {"decision": "approve", "scopes": CHAT_ASK["scope"].split(), **sent}
+    _valid("GrantRequestDecision", decision)
+
+    answered = await client.post(_decision(request_id), json=decision, headers=AS_OWNER)
+    body = await answered.json()
+
+    assert answered.status == 200
+    _valid("GrantRequest", body)
+    assert "bots:chat" in body["granted_scopes"]
+    assert body["granted_memory"] == kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory", [None, "write", "", 1, False, ["read"], {"setting": "read"}])
+async def test_a_memory_setting_nobody_knows_answers_nothing(client, memory):
+    request_id = await _ask_to_chat(client)
+
+    answered = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "scopes": CHAT_ASK["scope"].split(), "memory": memory},
+        headers=AS_OWNER,
+    )
+    body = await answered.json()
+
+    assert answered.status == 400
+    _valid("Error", body)
+    assert body["error"]["code"] == "invalid_request"
+    assert [r["status"] for r in client.store.pending()] == ["pending"]

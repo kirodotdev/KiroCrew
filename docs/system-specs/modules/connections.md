@@ -328,7 +328,33 @@ frames for about a second, and a remote server that runs OAuth discovery and
 client registration first (Atlassian) asks for sign-in after that. So the kiro-cli
 route drains the session until the spec's server reports, inside the same
 `_MINT_READY_TIMEOUT_SECONDS` deadline, and only a server that reports ready
-counts as an open endpoint. A server that reports a failure, or asks for sign-in
+counts as an open endpoint, and only for a provider that may be one: a registry
+provider that needs an operator-registered OAuth client (`registry.is_preregistered`)
+never is, so its server reporting ready without asking for a sign-in (a server that
+challenges only at its first tool call) ends `failed` with
+`reason=mint_no_sign_in_request` and audits as an error instead of `granted`. An
+owner-added server (a `pinned` entry) keeps the open-endpoint reading. The card's
+line for that reason names the MCP sign-in by Kiro Crew switch, with a link to it,
+only on a row that turning the switch on would serve: the status feed sets
+`crewSignInOffered` beside `backendLacksOauth` when the preview is off, this build
+does not lock feature previews (`edition_locks.local_enable_locked`), chats run on a
+backend the gateway bridge reaches (`crew_oauth.serves_backend`), Crew's
+sign-in holds that provider's kind of grant, and the provider's configured entry,
+when there is one, is one the bridge would serve (`crew_oauth.bridge_serves_entry`:
+no credential header of its own). Elsewhere it says the server did not ask
+for a sign-in and that connecting again will not change that, with no link; like every
+Connect failure line it is the card's one feedback line, replaced by the next
+Connect. The chat's Connect card (`connection.connect`) keeps the mint's `reason`
+in its poll evidence, fails with the code `mint_no_sign_in_request` for that
+reason (every other failed poll keeps `authorization_not_completed`), and reads the provider's status row to choose what it offers
+(`noSignInOutcome` in `website/src/cards/ConnectionNoSignInNotice.tsx`): the
+switch's line and link on a `crewSignInOffered` row; the line that connecting
+again changes nothing, with no Try again, where a press runs the same kiro-cli
+mint again or the mint refuses it; its own recorded text with no Try again where
+the provider left the feed or got connected (the card's state check refuses the
+press); no line and Try again while the read is pending; and its recorded text
+with Try again when the read failed or Crew's own sign-in now holds the provider.
+Every refresh frame re-reads that row while the card stays shown. A server that reports a failure, or asks for sign-in
 with no usable URL, ends `failed` with `reason=mint_server_failed`; a kiro-cli
 process that exits first ends `mint_process_gone`; a server that never reports
 ends `mint_timeouterror`. When a check has disproved the stored grant, each of
@@ -505,10 +531,38 @@ the KAS engine, but the grant the row reads as Signed in is one the KAS vault do
 (a kiro-cli mint wrote it), so the row says to sign in again. Any other row has no key and no
 line.
 
+The same lists stamp `harnessSignInUnused` (`mcp_probe._annotate_harness_sign_in`) on the
+same rows (OAuth asked, Crew does not hold the sign-in) while `agent.acp_backend` names a
+backend whose capability record does not honour remote MCP OAuth
+(`honors_remote_mcp_oauth`) and that is not KAS. The row's Sign in runs on kiro-cli there,
+and neither kiro-cli's cache nor the KAS vault is read by such a chat. The value is
+`{backend, crewSignIn}`: `backend` is the chat backend's id, which the row names by its
+display name; `crewSignIn` is true when that backend is in `ACP_BACKENDS_CREW_OAUTH_BRIDGE`,
+the bridge serves the row's entry, and this build lets feature previews change
+(`edition_locks.local_enable_locked`). The row
+shows one line beside its sign-in control, in the sign-in-required and signed-in states
+alike: chats on that harness do not use this sign-in, plus, for `crewSignIn`, that turning
+on MCP sign-in by Kiro Crew gives them one that works and the "Open Kiro Crew sign-in
+setting" link to the highlighted switch. It never says the chat has no tools: a sign-in made
+in the harness itself may work. With the preview on, a bridged backend stamps no value on a
+row whose entry the bridge serves until that row reads signed in (its Sign in then runs
+through Kiro Crew), and a row that reads signed in from a grant Kiro Crew does not hold
+(`authGrantPresent` true, for example a sign-in made on kiro-cli before the preview was on)
+gets `crewSignIn` false, so the line says those chats do not use that sign-in and never
+offers a switch that is already on. An entry the bridge
+does not serve (`crew_oauth.bridge_serves_entry`, `routed_slug`'s per-entry checks without
+the preview or a held grant: for example an owner-added legacy SSE server, whose `type` is
+`sse`, one that sends its own credential header, `crew_oauth.has_credential_header`, one a
+Connections card claims under another name, or one under a name an owner-added sign-in
+cannot carry, `owner_servers.is_signable_name`) always gets `crewSignIn` false and keeps its
+line with the preview on, because any Sign in it offers still runs on kiro-cli. Kiro CLI and
+KAS chat backends and an unreadable config stamp none.
+
 The table's probe carries no token, so a server whose saved sign-in stopped working answers
 it with its challenge and reads the same as a working one: Signed in, no tools listed. A row
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
-tokens the engine could not refresh (the report table above). A row with a held grant that
+tokens the engine could not refresh (the report table above); one whose sign-in Crew holds
+(`authCrewHeld`) does not. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs
@@ -1175,8 +1229,12 @@ governed, audited agent path.
 pipx/venv install, use that environment's interpreter). `--min-exercised 1`
 reproduces the lane's gate; `--concurrency`/`--timeout` are in `--help`. Both
 `l0_probe` and `l1_smoke` send each request through the proxy
-`http_proxy.resolve_proxy` picks for its URL (HTTPS, then HTTP, honouring the
-host's bypass list), so a probe behind a corporate proxy reaches the provider.
+`http_proxy.resolve_proxy` picks for its URL (the environment's HTTPS, HTTP or
+ALL entry, else the OS settings when no proxy variable is set, honouring the
+host's bypass list; a lone `NO_PROXY` keeps the probe direct), so a probe
+behind a corporate proxy reaches the provider. A configured route whose scheme
+is not HTTP or HTTPS raises a credential-redacted `ProxyUnavailable`; neither
+probe silently connects around it.
 
 ## The registry roster
 
@@ -1401,7 +1459,11 @@ half), with the registry's own `client_id` as a last-resort default for the id
 only. `resolve_oauth_client` answers `None` when what is stored cannot attempt
 an authorization (no id, or a confidential client without a secret), and
 `oauth_client_view` is the dashboard shape, which by construction never carries
-a secret value.
+a secret value. Only the gateway reads the environment secret: each
+`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_SECRET` of a pre-registered provider is in
+`sandbox_tiers._AGENT_DENIED_ENV_KEYS`, so agent processes and cron children
+start without it, and the cron vet's by-name scan leaves these names out
+because no cron child can read them.
 
 **How it reaches kiro-cli.** kiro-cli's remote-MCP `oauth` block accepts
 `clientId`, `clientSecret` (when both are set DCR is skipped and the secret is
@@ -1452,7 +1514,11 @@ it), so Connect stays available and the grant it writes is real for kiro-cli
 chats; whether a KAS chat can use that grant is not established. So while the resolved `agent.acp_backend`
 lacks the capability (Bot threads are not read: that field resolves to KAS on every install),
 `/api/connections/status` marks every pre-registered row `backendLacksOauth`,
-connected or not. The card states it without adding a tip or heading key
+connected or not. While that backend is not KAS either (`chat_backend_is_kas`), every
+DCR card (`crew_oauth.DCR_SLUGS`) carries it too: its Connect runs on kiro-cli, whose
+grant such a chat never reads, and Claude Code's own sign-in cannot open a browser in a
+session Kiro Crew starts. A card Crew's sign-in serves (`crew_oauth.owns`) carries
+`crewHeld` and never the flag; on KAS a DCR card keeps `signInInChat` as before. The card states it without adding a tip or heading key
 (connection-card-caveat-tip): inside the tip beside Connect; on a connected row
 with a shared grant, inside the shared-grant tip beside Disconnect; on a
 connected row without one, as an "In chats" line in the status list beside
@@ -1680,7 +1746,12 @@ is a mismatch). A pre-registered provider's callback `iss` is checked the same w
 callback without `iss` is refused, and an entry with no `issuer` (GitHub, Asana, Slack) is not checked.
 All DCR card sign-ins share
 the loopback port `registry.DCR_CALLBACK_PORT` (48100, which no pre-registered
-entry may use) and `state` picks the pending sign-in. A gateway with a public
+entry may use) and `state` picks the pending sign-in. A loopback callback bind that
+fails, this shared one (`crew_oauth_dcr.listen`) or a consent's own port
+(`SignIn._bind`), logs one warning with the provider slug, the port and the OS
+`errno` (10013, WSAEACCES, or 13, EACCES: the OS refused the port, as a Windows
+excluded range does; 10048: another
+program holds it), then fails with `callback_port_busy` either way. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
 (`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a
@@ -1704,6 +1775,14 @@ the row, the audit, a log line or the page. `access_denied` covers both a user
 who declined and an organization policy that blocks the client, so the card's
 copy names both. Every listener (the shared loopback, a pre-registered card's
 own port, the public route) answers through the same `SignIn._callback`.
+A callback with a usable code holds its page until `SignIn.finish` settles: it
+says "Signed in" only once the code swap and the vault write landed, says the
+sign-in did not finish when either failed or the sign-in was shut down, and
+after `_CALLBACK_PAGE_WAIT_SECS` (45 s) points the user back to Kiro Crew for
+the result. Each page is a fixed string. The dashboard's return-address relay
+waits `_CALLBACK_STATUS_TIMEOUT_SECS` for the status line, longer than that
+hold, so a slow swap is not reported as an unreachable callback. Both waits
+live in `connections/callback_timing.py`, so the relay never loads `crew_oauth`.
 
 A registry entry with an `org_admin_guide` (a `<file>.md#<anchor>` docs
 section, DCR entries only; Atlassian today) gets `signInRedirect` on its

@@ -10,7 +10,7 @@
  * conductor's agentic `needs_you` lines, and its own `panel` note. Every value is
  * text, so a value that looks like markup must stay text.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -65,12 +65,30 @@ function publish(fields: Record<string, unknown>, agentic: string[] = ['needs_yo
   }
 }
 
+// Each mount runs the page script again in the same window; an earlier mount's
+// listeners must not draw into this one's body.
+const added: [string, EventListenerOrEventListenerObject][] = []
+
+function runPage(code: string) {
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    new Function(code)()
+  } finally {
+    for (const [type, listener] of spy.mock.calls) if (listener) added.push([type, listener])
+    spy.mockRestore()
+  }
+}
+
+afterEach(() => {
+  for (const [type, listener] of added.splice(0)) window.removeEventListener(type, listener)
+})
+
 function mount(fields: Record<string, unknown>, agentic: string[] = ['needs_you']) {
   setState(fields, agentic)
   const { code, body } = halves()
   document.body.replaceChildren(...Array.from(body.childNodes))
   publish(fields, agentic)
-  new Function(code)()
+  runPage(code)
 }
 
 /** Refill the mounted document without running its script again. */
@@ -155,7 +173,7 @@ describe('kirocrew-conductor page', () => {
     const { code, body } = halves()
     document.body.replaceChildren(...Array.from(body.childNodes))
     const ready = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
-    new Function(code)()
+    runPage(code)
 
     // The composed frame's bootstrap registered first and fills on DOMContentLoaded.
     publish(fields)

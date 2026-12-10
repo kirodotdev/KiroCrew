@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildBody, parseJobDefaults } from '../components/JobForm'
+import { buildBody, parseJobDefaults, unroundedInterval } from '../components/JobForm'
 import type { CronJob } from '../types'
 
 function makeJob(every_secs: number): CronJob {
@@ -39,6 +39,8 @@ describe('parseJobDefaults interval unit selection', () => {
     ['1 day', 86400],
     ['30 minutes', 1800],
     ['1 week', 604800],
+    ['90 seconds', 90],
+    ['1 hour 30 seconds', 3630],
   ])('round-trips %s unchanged through the editor', (_label, secs) => {
     // This is the whole defect: opening a job and saving an unrelated field
     // must not rewrite its schedule. buildBody re-serialises intVal * unit, so
@@ -85,4 +87,24 @@ it('prefers every_secs over the displayed interval when saving the editor', () =
   const parsed = parseJobDefaults({ ...makeJob(7200), schedule: 'every 90m' })
   const body = buildBody(parsed, 'UTC', noopError, true)
   expect(body?.every).toBe(7200)
+})
+
+describe('an interval the fields can only show rounded', () => {
+  it('is sent back as stored when something else is edited', () => {
+    // 90 s shows as 2 minutes; saving a rename must not store 120 s.
+    const f = { ...parseJobDefaults(makeJob(90)), name: 'renamed' }
+    expect(f.intVal).toBe(2)
+    expect(buildBody(f, 'UTC', noopError, true)?.every).toBe(90)
+  })
+
+  it('is replaced once the count or the unit is changed', () => {
+    expect(buildBody({ ...parseJobDefaults(makeJob(90)), intVal: 3 }, 'UTC', noopError, true)?.every).toBe(180)
+    expect(buildBody({ ...parseJobDefaults(makeJob(90)), intUnit: 'hours' }, 'UTC', noopError, true)?.every).toBe(7200)
+  })
+
+  it('is named as written, and a whole number of minutes is not', () => {
+    expect(unroundedInterval(90)).toBe('1m 30s')
+    expect(unroundedInterval(5430)).toBe('1h 30m 30s')
+    expect(unroundedInterval(5400)).toBeNull()
+  })
 })

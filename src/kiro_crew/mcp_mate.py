@@ -22,9 +22,13 @@ tiers that follow who owns the field:
   ``[CURRENT ASSIGNMENT]`` section it keeps for itself
   (:mod:`kiro_crew.member_notes`). Its chat runs on the conductor, which has no
   file tool, so this is how it keeps them. Admitted like the goal tools.
+* **Memory** -- ``memory_list`` reads one page of the crewmate's own facts,
+  experiences or lessons (:mod:`kiro_crew.dashboard.handlers.member_memory_self`), admitted
+  like the goal tools; ``propose_memory_changes`` is card-backed, below.
 * **Card-backed** -- ``set_model``, ``set_approval_mode``,
   ``request_capabilities``, ``set_goal`` (add or change one goal), ``set_key_results``
-  (how the goals are measured, the whole set at once): what the crewmate
+  (how the goals are measured, the whole set at once), ``propose_memory_changes``
+  (delete or edit some of its own memories, each row ticked by the user): what the crewmate
   works toward, runs on and what it may do
   without asking. These are the user's to grant, so each becomes the
   existing change card (:mod:`kiro_crew.dashboard.change_cards`) for the caller's
@@ -66,9 +70,11 @@ from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     _list_tools,
     _tool_definitions,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MCP_MATE_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_MATE_SCHEMAS
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +117,12 @@ def _off_dashboard(name: str, reason: str) -> str:
 def _error(d: dict[str, Any]) -> str | None:
     if d.get("error"):
         code = d.get("code")
-        return redact(f"Error: {d['error']}" + (f" ({code})" if code else ""))
+        text = f"Error: {d['error']}" + (f" ({code})" if code else "")
+        # The place a refusal names for the fix (``AdditionError.fix``), on its own line.
+        fix = d.get("remediation")
+        if isinstance(fix, str) and fix:
+            text += f"\n{fix}"
+        return redact(text)
     return None
 
 
@@ -121,8 +132,8 @@ def _error_for(name: str, d: dict[str, Any]) -> str | None:
     return _error(d)
 
 
-def _render(result: dict[str, Any]) -> str:
-    return redact(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
+    return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -143,6 +154,7 @@ _PROPOSALS = {
     "set_key_results": "key_results",
     "set_check_ins": "check_ins",
     "offer_dashboard_page": "dashboard_page",
+    "propose_memory_changes": "memory",
 }
 
 
@@ -151,7 +163,13 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
     if name == "goal_read":
         d = _post("/api/member/self/goals/read", {}, session_key=sk)
         refused = _error_for(name, d)
-        return refused or _render(d)
+        # Unindented, as the record is stored: the record's size cap then keeps
+        # this answer under the tool-result cut, which the indent alone can push
+        # a full record's reading history past.
+        # shortcut: the cap is measured before scrubbing, so readings the view's
+        # scrubbers lengthen (credential-shaped URLs) eat the ~34,000-char
+        # margin; bound the view itself if real readings ever approach that margin.
+        return refused or _render(d, indent=None)
     if name == "key_result_progress":
         d = _post(
             "/api/member/self/goals/key-result",
@@ -202,6 +220,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if refused:
             return f"{refused}\nYour notes were not saved; do not say they were."
         return _render({**d, "next": "Saved; they open your next turn."})
+
+    if name == "memory_list":
+        wanted = ("kind", "query", "sort", "offset", "limit")
+        d = _post(
+            "/api/member/self/memory/list",
+            {k: args[k] for k in wanted if k in args},
+            session_key=sk,
+        )
+        refused = _error_for(name, d)
+        return refused or fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
@@ -257,6 +285,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "user to turn on Dynamic capabilities for you. If they press Turn on, "
                 "your request becomes its own card on its own; do not ask again. "
                 "Refer to the card once and end your turn.",
+            }
+        )
+    if name == "propose_memory_changes":
+        return _render(
+            {
+                **d,
+                "next": "The card is in this chat above your reply. Say in one short "
+                "line how many changes you put on it for the user to review, and end "
+                "your turn.",
             }
         )
     return _render(

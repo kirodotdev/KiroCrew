@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { skillsCacheStaleTime } from '../../lib/skillsCache'
 import { matchFileToken, matchPathToken, matchSkillToken, replaceTokenAtCaret } from '../../components/composerTokens'
-import type { ComposerControl } from '../../components/composerControl'
+import type { ComposerControl, PlaceCaret } from '../../components/composerControl'
 import type { FileKind } from '../../components/FilePickerMenu'
 import { terminalCommand } from '../../hooks/useTerminalCommand'
 import { offers, pickerQueryKey, type ComposerPickerSource } from './pickerSource'
@@ -21,7 +21,7 @@ import { SLASH_MENU_QUERY, WORKFLOW_PICK_QUERY } from './slashQuery'
  *  token the picker wrote into the text. */
 export type ComposerFileSelect = (path: string, kind?: FileKind, token?: string) => void
 
-export function useComposerPickers({ source, project, onFileSelect, typedCommandMenus, hiddenCommands, terminalCommands, value, onChange, composerControl, queryClient, slotId, agentName }: {
+export function useComposerPickers({ source, project, onFileSelect, typedCommandMenus, hiddenCommands, terminalCommands, value, onChange, composerControl, placeCaret, queryClient, slotId, agentName }: {
   /** Where every menu reads from; a missing read is a menu not offered. */
   source: ComposerPickerSource
   project?: string
@@ -35,6 +35,7 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
   value: string
   onChange: (v: string) => void
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   queryClient: QueryClient
   slotId: string | null
   agentName?: string
@@ -140,8 +141,8 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
     const selection = composerControl()?.getSelection()
     const next = replaceTokenAtCaret(value, selection?.start ?? value.length, tokenRe, token)
     onChange(next.value)
-    requestAnimationFrame(() => composerControl()?.setSelection(next.caret, next.caret, { focus: true }))
-  }, [value, onChange, composerControl])
+    placeCaret(next.caret, next.caret, { focus: true })
+  }, [value, onChange, composerControl, placeCaret])
 
   return {
     source, slashOn, fileOn, skillOn, pathOn,

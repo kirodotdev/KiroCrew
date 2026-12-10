@@ -30,8 +30,10 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    OPTIMIZER_INSTRUCTIONS_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
+    coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
@@ -128,10 +130,11 @@ class AgentConfig:
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
             "here to run background / sub-agent work on it without changing the "
-            "interactive chat default. A 'subagent' pin runs each spawned "
-            "sub-agent in its own runtime (its own agent process and MCP "
-            "servers, about 0.55 GB of memory each) where it could otherwise "
-            "share the parent chat's.",
+            "interactive chat default. A 'subagent' pin still shares the parent "
+            "chat's runtime where its backend sets a model per session (kiro-cli "
+            "and codex) and no reasoning effort applies; elsewhere it runs each "
+            "spawned sub-agent in its own runtime (its own agent process and MCP "
+            "servers, about 0.55 GB of memory each).",
         ),
     )
     role_efforts: dict[str, str] = field(
@@ -142,11 +145,14 @@ class AgentConfig:
             "(keys: 'background', 'subagent', 'subagent_light', 'optimizer'). Empty for a role inherits the chat "
             "default (agent.reasoning_effort) and then the provider/model default; "
             "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
-            "Only applies on reasoning-capable models. Like a model pin, a "
-            "'subagent' effort runs each spawned sub-agent in its own runtime "
-            "(about 0.55 GB of memory each) where it could otherwise share the "
-            "parent chat's.",
+            "Only applies on reasoning-capable models. A 'subagent' effort "
+            "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
+            "memory each) where it could otherwise share the parent chat's.",
         ),
+    )
+    optimizer_instructions: str = field(
+        default="",
+        metadata=_meta("Optimize prompt instructions", OPTIMIZER_INSTRUCTIONS_HELP),
     )
     model_context_tokens: dict[str, int] = field(
         default_factory=dict,
@@ -327,8 +333,9 @@ class AgentConfig:
             "'kirocrew kas install' laid down under the data home (engines/kas/) "
             "with its own Node runtime, instead of reaching the engine through "
             "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine always takes its credential from Kiro Crew's own sign-in "
-            "(the dashboard's Sign in), never from kiro-cli's store. With nothing "
+            "engine takes its credential from Kiro Crew's own sign-in (the "
+            "dashboard's Sign in), never from kiro-cli's store, unless "
+            "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
             "installed the gateway installs the pinned engine at the first spawn. "
             "With false, KAS still takes this route when kiro-cli's relay cannot "
             "run on the host (no kiro-cli, or one that is not signed in). "
@@ -342,6 +349,30 @@ class AgentConfig:
             "is the same for every build.",
             # The running KAS runtime keeps its process across the switch, so
             # sessions move routes only once that process is replaced.
+            restart=True,
+        ),
+    )
+    kas_api_key_sign_in: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
+            "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
+            "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
+            "key set in the gateway's environment or in the data home's .env is "
+            "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
+            "cannot finish a browser sign-in, such as CI and test machines. A "
+            "stored Kiro Crew sign-in, even an expired one, still wins over the key "
+            "(remove it with 'kirocrew kas logout'), and with false a key in the "
+            "environment has no effect on this route. The agent's own commands can "
+            "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+            "and the dashboard's sign-in card name the key as the sign-in in use, the "
+            "model picker lists the models the key is served once a chat has started, "
+            "and credit usage shows the balance of the key's account when Kiro "
+            "answers for the key (otherwise it says Kiro Crew is running on a key and "
+            "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
+            "names the key. Sign out does not turn the key off: set "
+            "this to false and restart to stop using it.",
+            # A running KAS process keeps the environment it started with.
             restart=True,
         ),
     )
@@ -409,8 +440,9 @@ class AgentConfig:
             "KAS: company SSO start URL",
             "The IAM Identity Center access portal URL the Company SSO sign-in form "
             "starts filled in with, such as https://your-company.awsapps.com/start. "
-            "The form stays editable, and the URL this browser last submitted still "
-            "comes first. Empty uses the edition's default; the public build has "
+            "The form stays editable, and the URL of this browser's last successful "
+            "company sign-in still comes first. Empty uses the edition's default; "
+            "the public build has "
             "none, so the field starts empty. A URL sign-in would refuse is ignored.",
         ),
     )
@@ -635,6 +667,21 @@ class AgentConfig:
             "internal sandbox still fires on macOS if it is enabled, and a "
             "SECURITY warning is logged when neither layer is active.",
             enum=["auto", "strict", "off"],
+        ),
+    )
+    harness_sandbox: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Per-harness sandbox floor",
+            'Optional sandbox floor per harness, as {"<harness id>": "auto" or '
+            '"strict"}, for example {"antigravity": "auto"}. A session on a listed '
+            "harness starts at the stricter of agent.sandbox and its floor, with its "
+            "credential mask applied, so that harness runs in Kiro Crew's OS sandbox "
+            "while agent.sandbox stays 'off' for every other harness, cron and MCP "
+            "server. The floor only raises a tier. It is read only for the harnesses "
+            "that are refused while the sandbox is off; an entry for Kiro CLI, KAS or "
+            "Claude Code, 'off', or any other value sets no floor. Applies to sessions "
+            "started after the change. Empty by default.",
         ),
     )
     sandbox_allow_no_isolation: bool = field(
@@ -927,9 +974,13 @@ class AgentConfig:
             "Subagents reuse a shared ACP runtime instead of spawning a fresh "
             "backend process per subagent. Reduces startup from ~3-5s to ~200ms "
             "and memory from about 0.55 GB to near-zero per subagent. Default ON for the "
-            "eligible backends (kiro-cli and codex); every other ACP backend "
-            "ignores it and runs a dedicated process per subagent. Set false to "
-            "opt an eligible backend back onto per-subagent processes.",
+            "eligible backends (kiro-cli, codex and KAS; on KAS only when the "
+            "chat's own process can close a session and keep its record, runs "
+            "engine 0.66.104 or newer, and serves no other chat; the agent steps of a "
+            "workflow run started from a KAS chat share that chat's process the same "
+            "way); every other ACP "
+            "backend ignores it and runs a dedicated process per subagent. Set "
+            "false to opt an eligible backend back onto per-subagent processes.",
         ),
     )
     chat_runtime_sharing_max_sessions: int = field(
@@ -1541,7 +1592,9 @@ class AgentConfig:
             "agent engine (agent.acp_backend unset). Withheld from workers, Bot DM "
             "threads, app-owned and scheduled sessions, Temporary chats, and from "
             "every session once anyone else can reach this Crew, because the "
-            "memories are yours alone. Off by default.",
+            "memories are yours alone. Off by default: no chat on the Kiro agent "
+            "engine reads or writes those memories, whatever the engine's own "
+            "memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
         ),
     )
     session_manager_chain: bool = field(
@@ -1672,7 +1725,8 @@ class AgentConfig:
             "Delay between successive subagent spawns (initial fill and queued "
             "drain) to bound cold-start CPU/memory spikes. Starts stay "
             "serialized; the interval only decides how fast a wide fan-out "
-            "fills. Raise it if this "
+            "fills. Only a start that launches its own process waits on it or "
+            "resets it: one that shares its parent's runtime starts at once. Raise it if this "
             "host or the model provider is the bottleneck -- a spawn still has "
             "to leave spawn_min_memory_gb free after its start and clear the host "
             "budget, and the adaptive "
@@ -1709,9 +1763,9 @@ class AgentConfig:
             "agent.role_efforts.subagent_light for whichever of the two its call "
             "left unset; a model or effort the call names always wins. A spawn "
             "that names an agent, a crew or a backend is not changed. A pinned "
-            "model or effort starts the sub-agent in its own process, as any "
-            "per-spawn pin does. Off by default: with it off every spawn picks the "
-            "model and effort it always has.",
+            "model or effort decides whether the sub-agent shares its parent's "
+            "process the way any per-spawn pin does. Off by default: with it off "
+            "every spawn picks the model and effort it always has.",
         ),
     )
     subagent_light_lean_context: bool = field(
@@ -1724,6 +1778,22 @@ class AgentConfig:
             "or include_memory to true keeps that block, and a spawn that names an "
             "agent, a crew or a backend is not changed. Off by default: with it off "
             "every spawn starts with the context it always has.",
+        ),
+    )
+    subagent_memory: str = field(
+        default="full",
+        metadata=_meta(
+            "Sub-agent Memory",
+            "Whether a child the model starts gets the user's memory (preferences, "
+            "stored facts, history, episodes, memory index): a spawn_run or "
+            "spawn_sub_agents child, a workflow ctx.agent() node, or a task_run step. "
+            "'full' (default) loads it, as always. 'shadow' still loads it and logs, "
+            "per child, the size of each memory block that 'withhold' would leave out. "
+            "'withhold' leaves it out; the child is told to ask memory_recall. A call "
+            "that asks for memory (include_memory=true, ctx.agent(memory=True)) always "
+            "gets it. A spawn or task a person starts, a crew delegation and lessons "
+            "are not changed.",
+            enum=["full", "shadow", "withhold"],
         ),
     )
     subagent_max_turns: int = field(
@@ -1785,8 +1855,9 @@ class AgentConfig:
         default_factory=lambda: list(DEFAULT_CWD_ALLOWED_ROOTS),
         metadata=_meta(
             "SubAgent CWD Allowed Roots",
-            "Directory roots under which spawn_run's cwd parameter is permitted. "
-            "Values support ~ expansion. Empty list disables cwd overrides.",
+            "Directory roots under which spawn_run's cwd parameter is permitted. Values "
+            "support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned "
+            "without a cwd still continues in its own run directory.",
         ),
     )
     max_channels: int = field(
@@ -1832,6 +1903,7 @@ class AgentConfig:
         # feeds coerced input.
         self.role_models = coerce_role_models(self.role_models)
         self.role_efforts = coerce_role_efforts(self.role_efforts)
+        self.optimizer_instructions = coerce_optimizer_instructions(self.optimizer_instructions)
         self.model_context_tokens = coerce_model_context_tokens(self.model_context_tokens)
         # Call-time: bound here, the coercer would be a name this section module
         # serves, and the sections facade re-exports only names its owners define.

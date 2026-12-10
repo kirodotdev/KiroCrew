@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import (
     VERDICT_DEAD,
     VERDICT_UNKNOWN,
@@ -40,6 +41,7 @@ from kiro_crew.dashboard.state import (
     build_tool_stall_recovery_prompt,
     extract_log_redirect_target,
 )
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 # Tight windows for tests: consult the oracle almost immediately and act on
@@ -311,18 +313,47 @@ def test_build_stale_recovery_prompt_says_continue_not_restart():
 
 
 class _SilentQueue:
-    """Queue that always times out, so every poll is a watchdog tick."""
+    """Queue that always times out, so every poll is a watchdog tick.
 
-    def __init__(self, tick: float = 0.02) -> None:
+    With a ``clock`` installed on the dispatch module, each poll advances that
+    clock by ``tick`` instead of sleeping, so the watchdog's idle clocks count
+    polls and a slow runner cannot stretch one tick past a window. A frame put
+    on it (the answer to a cancel, ``_answer_the_cancel``) is read first.
+    """
+
+    def __init__(self, tick: float = 0.02, clock: ManualClock | None = None) -> None:
         self._tick = tick
+        self._clock = clock
+        self._items: list = []
 
     async def get(self):
-        await asyncio.sleep(self._tick)
+        if self._items:
+            return self._items.pop(0)
+        if self._clock is None:
+            await asyncio.sleep(self._tick)
+        else:
+            self._clock.advance(self._tick)
+            await asyncio.sleep(0)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        """Always empty — no frames accumulate in the silent queue."""
-        return 0
+        """Empty but for an answer put on it."""
+        return len(self._items)
+
+
+def _answer_the_cancel(handle: AcpSessionHandle) -> None:
+    """The engine ends the cancelled prompt (request 1), as kiro-cli does."""
+
+    async def _note(method, *args, **kwargs):
+        if method == "session/cancel":
+            handle._queue.put_nowait(
+                JsonRpcMessage(id=1, result={"stopReason": STOP_REASON_CANCELLED})
+            )
+
+    handle._runtime.send_notification.side_effect = _note
 
 
 class _SilentQueueWithBacklog:
@@ -389,6 +420,7 @@ async def test_dead_tool_verdict_cancels_within_one_tick():
         title="bash", command="long-build release > build.log 2>&1", is_shell=True
     )
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "dead",
         "shell child 4242 exited 16s ago, no result frame",
@@ -420,6 +452,7 @@ async def test_stuck_input_verdict_flagged_in_evidence():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="bash", command="ssh host", is_shell=True)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "stuck_input",
         "stuck_input: pid 7 blocked reading /dev/tty with flat subtree",
@@ -432,11 +465,14 @@ async def test_stuck_input_verdict_flagged_in_evidence():
 
 
 @pytest.mark.asyncio
-async def test_unknown_tool_verdict_waits_for_suspect_window():
+async def test_unknown_tool_verdict_waits_for_suspect_window(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """UNKNOWN tool verdicts stay in the timeout-governed class: no cancel
     before tool_stall_suspect_secs, cancel after."""
     from kiro_crew.acp.liveness import ToolCallState
 
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(
         check_after_secs=0.01, tool_stall_suspect_secs=0.2, tool_stall_hard_cap_secs=999.0
     )
@@ -444,7 +480,8 @@ async def test_unknown_tool_verdict_waits_for_suspect_window():
     handle._stale_eligible = False
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="mystery", command="", is_shell=False)
-    handle._queue = _SilentQueue()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: ("unknown", "mcp subtree flat")
 
     # Below the suspect window: no action.
@@ -481,6 +518,7 @@ async def test_established_flat_tool_verdict_narrows_to_model_silent_window():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="use_subagent", command="{}", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "unknown",
         "established_flat: mcp subtree flat (io +0B cpu +0t)",
@@ -539,6 +577,7 @@ async def test_narrowed_tool_window_never_exceeds_suspect_window():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="use_subagent", command="{}", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "unknown",
         "established_flat: mcp subtree flat (io +0B cpu +0t)",
@@ -1233,6 +1272,7 @@ async def test_hard_cap_below_suspect_window_fires_at_cap():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="mystery", command="", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: ("unknown", "mcp subtree flat")
 
     events = await _drain(handle, req_id=1, timeout=5.0)

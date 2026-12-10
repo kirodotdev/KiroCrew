@@ -317,8 +317,14 @@ async def _app_send_refused(
         return True
     if existing is not None and not getattr(existing, "_app", ""):
         return False
+    own = existing is not None and getattr(existing, "_app", "") == request_app
     return await app_names_bot(
-        request_app, agent, getattr(existing, "agent_kind", ""), "chat_send", key
+        request_app,
+        agent,
+        getattr(existing, "agent_kind", ""),
+        "chat_send",
+        key,
+        stamped_agent=getattr(existing, "agent", "") if own else "",
     )
 
 
@@ -355,8 +361,14 @@ def _app_cancel_denied(
     """
     request_app = request.get("app", "")
     denied = deny_app_slot_access(request_app, slot, slot.key, operation)
-    if denied is not None or not request_app:
+    if denied is not None:
         return denied
+    if not request_app:
+        # A sandboxed internal caller the checkpoint admitted on its own session
+        # is held to that session at the point of use, as an app is below.
+        from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+        return rebound_refusal(request, target_key, slot)
     if target_key == own_session_key(slot):
         return None
     audit_app_slot_denial(

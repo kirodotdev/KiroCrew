@@ -13,8 +13,8 @@ outcomes that must stay distinct:
   a real empty result.
 
 This is the anti-conflation rule: Zoom's native AI Companion summary is a
-vendor-side product and is NEVER the builtin Meetings app's own STT+LLM summary
-(see ``docs/system-specs/modules/connector-zoom.md`` and ``meetings.md``).
+vendor-side product and is NEVER the Meetings app's own STT+LLM summary
+(see ``docs/system-specs/modules/connector-zoom.md``).
 
 See ``docs/system-specs/modules/connector-zoom.md``.
 """
@@ -64,10 +64,9 @@ def classify_summary_state(
 
     Resolution order, tightest signal first:
 
-    1. An entitlement error code (:data:`_ENTITLEMENT_ERROR_CODES`), or a 403
-       carrying one, is :data:`SummaryState.NOT_ENTITLED` -- regardless of HTTP
-       status, because Zoom returns some of these as ``200``-coded business
-       errors.
+    1. An entitlement error code (:data:`_ENTITLEMENT_ERROR_CODES`) is
+       :data:`SummaryState.NOT_ENTITLED` -- regardless of HTTP status, because
+       Zoom returns some of these as ``200``-coded business errors.
     2. An explicit processing status decides next: a ``completed`` status is
        ``COMPLETED`` ONLY when real content is also present -- a ``completed``
        status with no body is a contradictory response and falls to ``PENDING``
@@ -79,8 +78,6 @@ def classify_summary_state(
        summary has not been produced yet), not a fake completion.
     """
     if error_code is not None and error_code in _ENTITLEMENT_ERROR_CODES:
-        return SummaryState.NOT_ENTITLED
-    if http_status == 403 and error_code in _ENTITLEMENT_ERROR_CODES:
         return SummaryState.NOT_ENTITLED
 
     if processing_status is not None:

@@ -157,6 +157,9 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
         if self._slots_push_suspend == 0 and self._slots_push_pending:
             self._slots_push_pending = False
             unwinding_over = sys.exc_info()[1]
+            # A flag, not a `return`: a return inside `finally` is a SyntaxWarning
+            # from Python 3.14 (PEP 765).
+            deferred = False
             if deferred_operation is not None and unwinding_over is None and not overlapped:
                 loop = self.serving_loop
                 if loop is not None and loop is self._running_loop():
@@ -173,16 +176,19 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
                                 if self._slots_broadcast_timer is not None:
                                     self._slots_broadcast_timer.cancel()
                                     self._slots_broadcast_timer = None
-                        return
+                        deferred = True
                     except RuntimeError:
                         # A loop closing between lookup and scheduling cannot
                         # drop the announcement. Fall back to the immediate
                         # flush below.
                         pass
-            try:
-                self.push_slots_update()
-            except Exception:
-                logger.error("Slots broadcast failed at the suspend block's exit", exc_info=True)
+            if not deferred:
+                try:
+                    self.push_slots_update()
+                except Exception:
+                    logger.error(
+                        "Slots broadcast failed at the suspend block's exit", exc_info=True
+                    )
 
 
 def _deferred_slots_flush(self: DashboardState, operation: str, retries_remaining: int) -> None:
@@ -1153,9 +1159,19 @@ def push_update_progress(self: DashboardState, step: str, detail: str = "") -> N
     )
 
 
-def clear_update_progress(self: DashboardState) -> None:
-    """Reset update progress (e.g. after cancel or completion)."""
+def clear_update_progress(self: DashboardState, *, announce: bool = False) -> None:
+    """Reset update progress (e.g. after cancel or completion).
+
+    ``announce`` also tells connected clients, with an ``update_progress`` frame
+    whose step is ``cleared``: an apply that ended without a terminal frame of
+    its own (it was deferred, stopped or found incompatible) would otherwise
+    leave its last ``pulling`` or ``building`` frame on every open tab, and the
+    dashboard would show an install that is not running. A tab opened later
+    reads the cleared value from the status read.
+    """
     self._update_progress = None
+    if announce:
+        self._broadcast({"_type": "update_progress", "step": "cleared", "detail": ""})
 
 
 def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
@@ -1442,8 +1458,18 @@ def broadcast_ws_subagent_subscribers(self: DashboardState, msg_type: str, data:
 
 
 async def close_all_ws(self: DashboardState) -> None:
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_all_ws()
+
+
+async def close_ws_for_shutdown(self: DashboardState) -> None:
+    """Close the sockets at the start of a stop; ``close_all_ws`` still runs later."""
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_ws_for_shutdown()
+
+
+def _send_pending_refreshes(self: DashboardState) -> None:
     # Send any pending coalesced refresh frame before the sockets close.
     for coalescer in (self._refresh_coalescer, self._history_coalescer):
         if coalescer is not None:
             coalescer.shutdown()
-    await _websocket_for(self).close_all_ws()

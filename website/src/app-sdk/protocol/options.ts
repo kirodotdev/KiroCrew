@@ -7,6 +7,7 @@ import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { findLastOptionMarker, stripMarkersForDisplay, optionsOf } from './optionMarker'
 import { extractInlineThinking } from './inlineThinking'
 import { hasGrillCard } from './grillMarker'
+import { optionActionsOf, type OfferedActions } from './optionActionTag'
 
 /** A message split into the prose the user reads and the choices offered alongside it. */
 export interface ParsedOptions {
@@ -64,13 +65,17 @@ export interface FollowUpDerivation {
    * options are on offer, so a caller that ignores it keeps multi-select.
    */
   followUpMulti: boolean
+  /** The labels the same row's `note=` control tags offer, in reading order. */
+  followUpNotes: readonly string[]
 }
 
 /** The one "no options on offer" array. A fresh `[]` per derivation changes
  *  identity on every streamed chunk and re-renders every memoized consumer of
  *  `followUpOptions`, so every empty result returns this same frozen array. */
 const NO_FOLLOW_UPS: readonly string[] = Object.freeze([])
-const NONE: FollowUpDerivation = Object.freeze({ followUpOptions: NO_FOLLOW_UPS, followUpSourceKey: null, followUpMulti: true })
+const NO_NOTES: readonly string[] = Object.freeze([])
+const NO_ACTIONS: OfferedActions = Object.freeze({ notes: NO_NOTES })
+const NONE: FollowUpDerivation = Object.freeze({ followUpOptions: NO_FOLLOW_UPS, followUpSourceKey: null, followUpMulti: true, followUpNotes: NO_NOTES })
 
 /**
  * Identity of the transcript row *m* sits at index *i* of, stable across
@@ -103,14 +108,11 @@ const rowIdentity = (m: ChatMessage, i: number): string =>
  *
  * Three messages short-circuit the scan:
  *  - a `user` message ends the previous turn, so its options no longer apply →
- *    return none. UNLESS the turn it began failed: see `sawError` below.
+ *    return none. UNLESS that turn ended unanswered: see `unanswered` below.
  *  - a `queued` message means the user already acted (Quick Send while the
  *    slot was busy). The optimistic user bubble was suppressed, but the intent
  *    is identical — hide options immediately so they don't linger until the
- *    queue drains. This stop is UNCONDITIONAL: no failed-turn exception.
- *  - a `stop_event` card is an UNCONDITIONAL stop too. A deliberate Stop ends
- *    the turn rather than interrupting it, so the question is closed by the
- *    user's own cancellation and no error may license reaching back past it.
+ *    queue drains. This stop is UNCONDITIONAL: no unanswered-turn exception.
  *  - a `compaction` notice is skipped. Auto-compaction appends a
  *    "✅ Conversation compacted" message with the `assistant` role but tagged
  *    `kind="compaction"` (see `chat_utils._broadcast_compaction_result`). It
@@ -120,25 +122,35 @@ const rowIdentity = (m: ChatMessage, i: number): string =>
  *    frame and the history reload; a top-level `kind` is still honoured.
  *
  * A `user`/`queued` row is only a valid stop because it means "the user has
- * answered, so the question is closed". A `user` row whose turn FAILED answered
- * nothing — the question is still open and the choices still apply — but the
- * row stays in the feed forever, so an unconditional stop hid the pills
- * permanently and the user had to retype the choice by hand. `sawError` tracks
- * an error row seen while scanning backward and lets exactly ONE such row be
- * crossed, re-arming per error so repeated failed attempts each get crossed.
- * A `queued` row is NEVER crossed: unlike a `user` row it leaves a live entry
- * in `slot._queue`, which only a hard kill clears, so the choice still runs
- * when the queue drains — re-offering the pill would run it a second time.
+ * answered, so the question is closed". A `user` row whose turn FAILED or was
+ * STOPPED answered nothing — the question is still open and the choices still
+ * apply — but the row stays in the feed forever, so an unconditional stop hid
+ * the pills permanently and the user had to retype the choice by hand.
+ * `unanswered` tracks a terminal error row or a `stop_event` card seen while
+ * scanning backward and lets exactly ONE such row be crossed, re-armed per
+ * error or Stop so repeated failed or stopped attempts each get crossed.
+ * Picking again after a Stop is safe: the next turn carries
+ * `cancelled_turn_preamble`, which tells the agent the earlier attempt was
+ * cancelled. A `queued` row is NEVER crossed: unlike a `user` row it leaves a
+ * live entry in `slot._queue`, which only a hard kill clears, so the choice
+ * still runs when the queue drains — re-offering the pill would run it a
+ * second time.
  * `error` is the role to key on, but NOT on its own: the backend reaches the feed
  * with role `error` for a terminal failure AND for an auto-retry notice whose
  * recovery is already queued, so only a row without `TRANSIENT_RETRY_KIND` may
  * license a crossing — otherwise the pill re-runs a choice already re-running.
  * A failed turn can also flush the text it streamed as a real assistant row
- * before the error, so an option-less assistant row under a live `sawError` is
- * crossed too — otherwise a partial answer shadows the question that is still
- * open. The trade is deliberate: nothing on the row marks it partial rather
- * than complete, so an error arriving after a genuinely finished option-less
- * reply reads the same way and can re-offer the previous turn's choices.
+ * before the error card, so an option-less assistant row under a live
+ * `unanswered` from an ERROR is crossed too — otherwise a partial answer
+ * shadows the question that is still open. The trade is deliberate: nothing on
+ * the row marks it partial rather than complete, so an error arriving after a
+ * genuinely finished option-less reply reads the same way and can re-offer the
+ * previous turn's choices.
+ * A Stop licenses crossing the `user` row only, never an option-less assistant
+ * row: chips are read from the newest assistant reply alone
+ * (docs/decisions/2026-09-13-options-are-read-from-the-newest-reply-only.md),
+ * so a stopped turn re-offers them only when it saved no reply text, and offers
+ * nothing when its partial reply, before or after the Stop card, is the newest.
  *
  * `questionPending` suppresses the pills while an `ask_question` card is on
  * screen for the same slot, so the user is never offered the same choice twice
@@ -165,28 +177,36 @@ export function deriveFollowUpOptions(
   movedOnRow?: (m: ChatMessage) => boolean,
 ): FollowUpDerivation {
   if (isStreaming || questionPending) return NONE
-  // Errors were already transparent here (no branch matched them); the flag is
-  // what makes that transparency mean something.
-  let sawError = false
+  // The newest turn ended in a terminal error or a Stop, so the user row that began
+  // it answered nothing and may be crossed once.
+  let unanswered = false
+  // The licence came from a Stop, which may cross the user row but no assistant row.
+  let stopped = false
   // A row newer than the offering row that shows the running turn moved on.
   let movedOn = false
+  // A crossed user turn is still owed an answer, so no action from before it is offered.
+  let crossedUser = false
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (movedOnRow?.(m)) { movedOn = true; continue }
-    // A deliberate Stop ENDS the turn rather than interrupting it, so the choice is closed
-    // by the user's own cancellation — the error licence below must not reach back past it.
-    if (isStopEvent(m)) return NONE
+    // A Stop leaves the question open: the stopped turn answered nothing, and the next
+    // turn carries `cancelled_turn_preamble`, so picking again does not run the choice twice.
+    // Its licence crosses the user row only: chips come from the newest assistant reply
+    // (docs/decisions/2026-09-13-options-are-read-from-the-newest-reply-only.md).
+    if (isStopEvent(m)) { unanswered = true; stopped = true; continue }
     // Only a TERMINAL error licenses a crossing. A retry notice means the recovery is
     // already queued, so re-offering the pill would run the same choice a second time.
-    if (m.role === 'error') { if (!isRetryNotice(m)) sawError = true; continue }
-    // `queued` is an UNCONDITIONAL stop: its queue entry OUTLIVES the error (only a hard
-    // kill clears the queue), so re-offering the pill would run the choice a second time.
+    if (m.role === 'error') { if (!isRetryNotice(m)) unanswered = true; continue }
+    // `queued` is an UNCONDITIONAL stop: its queue entry OUTLIVES the error or Stop (only
+    // a hard kill clears the queue), so re-offering the pill would run the choice a second time.
     if (m.role === 'queued') return NONE
     if (m.role === 'user') {
-      if (!sawError) return NONE
-      // Cross this failed turn and keep looking. Re-armed only by another error,
-      // so a SUCCESSFUL turn further back still stops the scan.
-      sawError = false
+      if (!unanswered) return NONE
+      // Cross this unanswered turn and keep looking. Re-armed only by another error or
+      // Stop, so a SUCCESSFUL turn further back still stops the scan.
+      unanswered = false
+      stopped = false
+      crossedUser = true
       continue
     }
     if (isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined))) continue
@@ -198,13 +218,16 @@ export function deriveFollowUpOptions(
     if (isHiddenInvisibleAssistantRow(m, { steerChip: false })) continue
     // A note may carry options, so a zero-token cron can offer an action without an LLM turn.
     // `isNoteRow` also matches a rehydrated note, whose class the history format drops.
+    // A note a `note=` chip wrote is the person's answer to the offer above it, as a sent
+    // reply is: nothing above it is on offer any more.
+    if (m.role === 'inject' && isNoteRow(m) && m.meta?.optionAction === 'note') return NONE
     if (m.role === 'inject' && isNoteRow(m) && m.content) {
       const parsed = parseOptions(m.content)
       if (parsed.options.length) {
         if (movedOn) return NONE
         // A note row still gets an identity: the bar keys its render off it, and a note whose
         // options never re-key would let a later identical note reuse the earlier row's key.
-        return { followUpOptions: parsed.options, followUpSourceKey: rowIdentity(m, i), followUpMulti: parsed.multi }
+        return { followUpOptions: parsed.options, followUpSourceKey: rowIdentity(m, i), followUpMulti: parsed.multi, followUpNotes: NO_NOTES }
       }
       continue
     }
@@ -218,12 +241,17 @@ export function deriveFollowUpOptions(
       // offer, so no error may reach back past it to an older turn's chips.
       if (hasGrillCard(cleaned)) return NONE
       const { options, multi } = parseOptions(cleaned)
+      // A row the unanswered turn flushed is under a live `unanswered`: that turn ended in
+      // an error or a Stop, so its option-action tags are no offer.
+      const actions = crossedUser || unanswered ? NO_ACTIONS : optionActionsOf(cleaned)
+      const offers = options.length > 0 || actions.notes.length > 0
       // A failed turn can flush the text it streamed as a real assistant row before the
-      // error, and that option-less row shadowed the question exactly as the `user` row did.
-      // Crossing does NOT consume the error licence: the `user` row below still needs it.
-      if (!options.length && sawError) continue
-      if (!options.length || movedOn) return NONE
-      return { followUpOptions: options, followUpSourceKey: rowIdentity(m, i), followUpMulti: multi }
+      // error card, and that option-less row shadowed the question exactly as the `user`
+      // row did. Crossing does NOT consume the licence: the `user` row below still needs
+      // it. A Stop's licence does not cross it: that row is the newest reply, and it offers nothing.
+      if (!offers && unanswered && !stopped) continue
+      if (!offers || movedOn) return NONE
+      return { followUpOptions: options.length ? options : NO_FOLLOW_UPS, followUpSourceKey: rowIdentity(m, i), followUpMulti: multi, followUpNotes: actions.notes }
     }
   }
   return NONE

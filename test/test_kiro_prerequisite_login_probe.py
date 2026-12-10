@@ -19,6 +19,7 @@ backend" the way ``test_sandbox_first_party_exec.py`` pins it.
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import sys
 from pathlib import Path
@@ -99,7 +100,7 @@ class _Host:
             f'echo "$1" >> "{self.log}"\n'
             'case "$1" in\n'
             '  --version) echo "kiro-cli 9.9.9" ;;\n'
-            f"  whoami) {whoami.format(pidfile=self.pidfile)} ;;\n"
+            f"  whoami) {whoami.format(pidfile=shlex.quote(str(self.pidfile)))} ;;\n"
             "esac\n",
             encoding="utf-8",
         )
@@ -335,7 +336,6 @@ async def test_oss_never_takes_the_carve_out(
     assert host.runs() == []
 
 
-# --------------------------------------------------------------------------- #
 # Reaping is opt-in on _run_process, default off
 
 

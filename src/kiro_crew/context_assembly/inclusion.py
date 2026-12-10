@@ -1,8 +1,9 @@
 """What a session's context includes: context-group scope, skills and steering.
 
-A spawning parent narrows the switchable context groups for its sub-agent and the
-operator's toggles narrow them further; :func:`_build_context_scope_section` names
-what a parent withheld. :func:`_render_folder_steering_section` is the one folder
+A spawning parent narrows the switchable context groups for its sub-agent, the
+agent's own spec can drop the memory and lessons groups (:func:`_spec_scoped_groups`)
+and the operator's toggles narrow them further; :func:`_build_context_scope_section`
+names what a parent withheld. :func:`_render_folder_steering_section` is the one folder
 steering renderer, :func:`skill_parts` the one loader call, and
 :func:`steering_resources_part` the one steering-resources gate for a harness that
 reads no agent ``resources`` (Claude Code, Codex, OpenCode and Pi), that session start and
@@ -21,21 +22,27 @@ belong here.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import budget as _budgets
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
 
+logger = logging.getLogger("kiro_crew.context")
+
 # ── Switchable context groups ──
 #
 # A spawning parent decides which of these groups its sub-agent inherits (the
 # ``include_memory`` / ``include_lessons`` / ``include_project`` flags on
-# spawn_run). ``None`` means every group and is what every other caller passes,
-# so the dashboard / Slack / cron / eval paths are unaffected.
+# spawn_run); for a child the model starts whose call left memory unset,
+# ``agent.subagent_memory`` decides (``child_groups``). ``None``
+# means every group and is what every other caller passes, so the dashboard /
+# Slack / cron / eval paths are unaffected.
 #
 # The unlisted fourth group is conduct — critical rules, date, agent identity,
 # runtime, UI language, workspace identity, skills index. It is not switchable:
@@ -49,6 +56,100 @@ SWITCHABLE_CONTEXT_GROUPS = (
     CONTEXT_GROUP_LESSONS,
     CONTEXT_GROUP_PROJECT,
 )
+
+#: The scope a child runs with when ``agent.subagent_memory`` withholds memory:
+#: lessons and project are kept as a full scope would give them.
+CHILD_GROUPS_WITHOUT_MEMORY = frozenset({CONTEXT_GROUP_LESSONS, CONTEXT_GROUP_PROJECT})
+
+# ``agent.subagent_memory``: what a child the model starts gets when its call left
+# memory unset (a spawn tool child, a workflow node, a task_run step).
+CHILD_MEMORY_FULL = "full"
+CHILD_MEMORY_SHADOW = "shadow"
+CHILD_MEMORY_WITHHOLD = "withhold"
+
+#: ``context_blocks`` labels of the memory group's blocks, measured in shadow mode.
+_MEMORY_BLOCK_LABELS = (
+    "memory",
+    "memory_tools",
+    "semantic_memory",
+    "task_facts",
+    "episodic_memory",
+)
+
+
+def child_memory_mode() -> str:
+    """The configured ``agent.subagent_memory``; ``full`` when it cannot be read."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        mode = KiroCrewConfig.load().agent.subagent_memory
+    except Exception:
+        return CHILD_MEMORY_FULL
+    if mode in (CHILD_MEMORY_SHADOW, CHILD_MEMORY_WITHHOLD):
+        return mode
+    return CHILD_MEMORY_FULL
+
+
+def child_groups(asked: bool) -> tuple[frozenset[str] | None, bool]:
+    """``(context_groups, shadow)`` for a workflow node or task step.
+
+    *asked* is a call that asked for memory: every group, never shadowed. Otherwise
+    ``withhold`` drops the memory group and ``shadow`` keeps it and asks the caller
+    to log it (:func:`log_memory_shadow`).
+    """
+    if asked:
+        return None, False
+    mode = child_memory_mode()
+    if mode == CHILD_MEMORY_WITHHOLD:
+        return CHILD_GROUPS_WITHOUT_MEMORY, False
+    return None, mode == CHILD_MEMORY_SHADOW
+
+
+def run_scope(include_memory: bool, memory_default: bool) -> tuple[frozenset[str] | None, bool]:
+    """``(context_groups, shadow)`` for every turn of a task run, plan and steps alike.
+
+    A run started with ``include_memory`` false never gets memory; one the model's
+    ``task_run`` started without naming it (*memory_default*) follows the setting.
+    """
+    if not include_memory:
+        return CHILD_GROUPS_WITHOUT_MEMORY, False
+    return child_groups(not memory_default)
+
+
+def shadow_span_kwargs(text: str, out: list[int], shadow: bool) -> dict[str, Any]:
+    """``build_message`` keywords that write *text*'s bounds in the built message to *out*.
+
+    ``build_message`` is the only code that sees every transform of the turn (a
+    rewriting hook, the multibyte fold), so it reports the exact span. Empty when
+    *shadow* is off, so a call outside ``shadow`` is unchanged.
+    """
+    return {"user_text_range": (0, len(text)), "user_span_out": out} if shadow else {}
+
+
+def log_memory_shadow(door: str, key: str, message: str, span: list[int]) -> dict[str, int]:
+    """Log what ``withhold`` would leave out of *message*: each memory block's chars.
+
+    Measured on the message already built, so the child's prompt is unchanged. The
+    request's own *span* in *message* (``[start, end]``, as ``build_message`` reports
+    it through ``shadow_span_kwargs``) is excluded, so a task that quotes memory
+    markers is not counted. The size estimate is chars / 4. Returns the per-block sizes.
+    """
+    from kiro_crew.context_blocks import split_blocks
+
+    bounds = (span[0], span[1]) if len(span) == 2 else (0, 0)
+    blocks = split_blocks(message, user_span=bounds)
+    sizes = {label: blocks[label] for label in _MEMORY_BLOCK_LABELS if blocks.get(label)}
+    total = sum(sizes.values())
+    logger.info(
+        "Child memory shadow: %s %s: withhold would leave out %d chars (~%d model units): %s",
+        door,
+        key,
+        total,
+        total // 4,
+        ", ".join(f"{label}={size}" for label, size in sizes.items()) or "none",
+    )
+    return sizes
+
 
 _GROUP_DESCRIPTIONS = {
     CONTEXT_GROUP_MEMORY: "memory (user preferences, projects, prior sessions)",
@@ -75,12 +176,68 @@ def _build_context_scope_section(groups: frozenset[str] | None) -> str:
     missing = [g for g in SWITCHABLE_CONTEXT_GROUPS if g not in groups]
     if not missing:
         return ""
+    recall = (
+        "If you have memory_recall, ask it one specific question.\n"
+        if CONTEXT_GROUP_MEMORY in missing
+        else ""
+    )
     return (
         "[CONTEXT SCOPE] Your parent withheld: "
         + "; ".join(_GROUP_DESCRIPTIONS[g] for g in missing)
-        + ".\nIf the task needs any of it, say it was not provided and ask the "
+        + ".\n"
+        + recall
+        + "If the task needs any of it, say it was not provided and ask the "
         "parent — do not guess.\n[End of context scope]\n\n"
     )
+
+
+def _agent_includes_cross_session_context(
+    agent: str | None, project: str | None = None, session_key: str | None = None
+) -> bool:
+    """Whether this session of *agent* gets the memory and lessons kept from other sessions.
+
+    ``False`` only for a custom agent whose effective spec sets
+    ``includeCrossSessionContext`` to anything but ``true``, or cannot be read
+    (:func:`_agent_spec._read_include_cross_session_context`). *project* is where
+    the session's agent template is looked up ahead of the global directories, and
+    *session_key* finds the file a pinned session runs from. No agent and a
+    built-in agent always answer ``True``: its spec is generated, so it has no
+    author to opt out.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+
+    if not agent or is_kirocrew_default_agent(agent):
+        return True
+    return _agent_spec._read_include_cross_session_context(
+        agent, project, spec_path=ctx.pinned_session_skill_spec(session_key)
+    )
+
+
+def _spec_scoped_groups(
+    keeps_stored: bool, context_groups: frozenset[str] | None
+) -> frozenset[str] | None:
+    """The caller-passed scope, minus the memory and lessons groups unless *keeps_stored*.
+
+    *keeps_stored* is :func:`_agent_includes_cross_session_context`'s answer for
+    the session. An agent that sets ``includeCrossSessionContext: false`` loses
+    the two groups that carry content from the user's other sessions: stored
+    memory, the activity index, recent-session snippets, a memory provider's
+    blocks, learned corrections and experience, per-message lessons and the user
+    profile. The result feeds the same group gates the operator's
+    ``memory.inject_memory`` / ``memory.inject_lessons`` toggles feed
+    (``_config_scoped_groups``), so the spec key is those two toggles for one agent.
+    It can only remove groups, never add one back, and it leaves the project group
+    and this conversation's own history alone. On-demand recall tools are not
+    context injection and are not touched.
+
+    Callers keep the caller-passed value for the ``[CONTEXT SCOPE]`` block, whose
+    "your parent withheld" text is about a spawn's choice, not the agent's own.
+    """
+    if keeps_stored:
+        return context_groups
+    base = SWITCHABLE_CONTEXT_GROUPS if context_groups is None else context_groups
+    return frozenset(base) - {CONTEXT_GROUP_MEMORY, CONTEXT_GROUP_LESSONS}
 
 
 def _render_folder_steering_section(
@@ -162,7 +319,7 @@ def _folder_steering_delivery_snapshot(
     skip_delivered_roots = ctx._project_steering_delivered(
         provider_type, native_steering, project, agent=agent
     )
-    if skip_delivered_roots or provider_type != ctx.PROVIDER_ACP:
+    if skip_delivered_roots or not ctx.label_inherits_kiro_defaults(provider_type):
         return skip_delivered_roots, ()
     return skip_delivered_roots, native_launch_sources
 
@@ -181,14 +338,12 @@ def skill_parts(
     cannot drift in budget, scoping or the discovery-only choice: a mapped agent
     receives only its mapped set, and a pinned body is never sliced.
     """
-    from kiro_crew import context as ctx  # circular import: the facade imports this owner
-
     required_skills: list[str] = []
     skills_ctx = builder.skills.get_context(
         budget=caps.skills,
         only=globs or None,
         project_dir=project,
-        project_body_budget=ctx._PINNED_PROJECT_BODY_CAP,
+        project_body_budget=caps.project_skill_bodies,
         discovery_only=not lazy_skills and not globs,
         required_parts_out=required_skills,
     )
@@ -203,6 +358,7 @@ def steering_resources_part(
     context_groups: frozenset[str] | None,
     project: str | None = None,
     steering_off: Collection[str] = frozenset(),
+    loads_project_memory: bool = False,
 ) -> str:
     """The agent config's ``file://`` steering text for this session, or ``""``.
 
@@ -221,9 +377,13 @@ def steering_resources_part(
     *project* is the session's project: relative entries anchor there, as
     kiro-cli anchors them at its working directory, and it adds the project's
     steering and ``AGENTS.md`` that kiro-cli inherits. A harness that reads that
-    ``AGENTS.md`` itself from its working directory (Codex, OpenCode, Pi) does not get it from
-    this load. *steering_off* holds the resolved paths this chat switched off;
-    only a harness whose capability record says it honours the switch
+    ``AGENTS.md`` itself does not get it from this load
+    (:func:`~kiro_crew.context_assembly.agent_spec.harness_reads_agents_md`): Codex,
+    OpenCode and Pi from their working directory, and Claude Code when
+    *loads_project_memory* (the live provider's record that this session loads the
+    project's memory files) holds and the project's ``CLAUDE.md`` imports or links to
+    it. *steering_off* holds the resolved paths this chat switched off; only a harness
+    whose capability record says it honours the switch
     (``SessionCapabilities.honors_chat_steering_off``, Claude Code today) leaves
     them out, and a chat with none takes exactly the old call.
     """
@@ -237,7 +397,9 @@ def steering_resources_part(
         return ""
     if not _group_included(context_groups, CONTEXT_GROUP_PROJECT):
         return ""
-    reads_agents_md = ctx.acp_driver.reads_project_agents_md(provider_type)
+    reads_agents_md = _agent_spec.harness_reads_agents_md(
+        provider_type, project, loads_project_memory=loads_project_memory
+    )
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
             project, steering_off, harness_reads_agents_md=reads_agents_md

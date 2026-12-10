@@ -113,8 +113,10 @@ from kiro_crew.agent_sdk.drivers.acp import (
     kas_engine_start_verdict,
     kas_engine_unsupported_reason,
     kas_engine_verdict,
+    kas_session_spec,
     kas_start_was_refused,
     spec_with_default_crew_servers,
+    spec_withholds_server_whole,
 )
 from kiro_crew.agent_sdk.host_auth import (
     UNKNOWN_AGENT_AUTH,
@@ -127,7 +129,7 @@ from kiro_crew.agent_sdk.host_auth import (
 from kiro_crew.agent_sdk.native_commands import NativeCommandBatch, run_kiro_native_commands
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from kiro_crew.acp.client_spawn_env import CodexCliResolution
     from kiro_crew.acp.managed_agent_shadow import AgentNameClaim
@@ -163,6 +165,15 @@ def shell_command_from_tool_params(params: dict) -> str | None:
     from kiro_crew.acp.types import _command_from_tool_params as _command
 
     return _command(params)
+
+
+def is_harness_web_fetch(tool_id: str) -> bool:
+    """Whether *tool_id* (``<backend>#<tool>``) names its harness's own web-fetch built-in."""
+    # Imported lazily for the same reason as fits_tool_result.
+    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_TABLES, split_harness_tool_id
+
+    tool = split_harness_tool_id(tool_id)
+    return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("web_fetch", ())
 
 
 def published_stderr_tail(
@@ -204,6 +215,16 @@ def take_batch_guard_refusal(client: Any, request_id: Any) -> str | None:
     return take_client_refusal(client, request_id)
 
 
+def take_floor_refusal(client: Any, request_id: Any) -> str | None:
+    """The security floor's reason for the approval *client* just refused, taken once.
+
+    The floor's twin of :func:`take_batch_guard_refusal`, read from its own store so
+    a floor refusal is never taken for a guard one. Imported lazily, as above."""
+    from kiro_crew.acp.batch_guard import FLOOR_REFUSALS, take_client_refusal
+
+    return take_client_refusal(client, request_id, store=FLOOR_REFUSALS)
+
+
 def batch_guard_refusal_outcome(reason: str | None) -> tuple[str, dict[str, str] | None]:
     """The ``(outcome, metadata)`` an audit row should carry for a refused approval:
     the guard's own labels when *reason* is a kept guard reason, the transport-floor
@@ -229,6 +250,22 @@ def harness_id_tool_name(tool_id: str) -> str:
 
     parts = split_harness_tool_id(tool_id)
     return parts[1] if parts else ""
+
+
+def claude_fused_mcp_tool(stamp: str, server: str, servers: Iterable[str]) -> str:
+    """The tool half of claude-agent-acp's ``mcp__<server>__<tool>`` *stamp*, or ""
+    when *server* is not one of *servers*. Imported lazily, as above."""
+    from kiro_crew.acp.harness_tool_names import claude_fused_mcp_tool as fused
+
+    return fused(stamp, server, servers)
+
+
+def cached_mcp_tool_names(server: str) -> list[str] | None:
+    """The tool names the MCP probe cache lists for *server*, or ``None`` when it
+    holds no list. Imported lazily, as above."""
+    from kiro_crew.acp.kas_hook_mcp import cached_mcp_tool_names as cached
+
+    return cached(server)
 
 
 def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:
@@ -257,16 +294,21 @@ class AgentTurnUsage(Protocol):
 
 __all__ = [
     "published_stderr_tail",
+    "kas_session_spec",
     "spec_with_default_crew_servers",
+    "spec_withholds_server_whole",
     "CODEX_CLI_ADAPTER_MISSING",
     "CODEX_CLI_OVERRIDE_UNUSABLE",
     "CODEX_CLI_UNRESOLVED",
     "resolve_codex_cli",
     "session_start_concurrency",
     "take_batch_guard_refusal",
+    "take_floor_refusal",
     "batch_guard_refusal_outcome",
     "mcp_call_arguments",
+    "cached_mcp_tool_names",
     "harness_id_tool_name",
+    "claude_fused_mcp_tool",
     "watch_agent_turns",
     "tool_row_text",
     "agents_dir_competing_claim",

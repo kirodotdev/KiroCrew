@@ -19,6 +19,8 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _drain_offset_writes,
     _drop_live_config_snapshot,
@@ -840,6 +842,36 @@ class TestWidgetPressBypassesActivation:
         assert getattr(msg, "from_widget", False) is True
         assert kwargs["interpret_commands"] is False
         assert kwargs["origin_tag"] == tag
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("quick_prompt_cr")
+    async def test_an_options_press_sends_its_quick_prompt_label_as_written(self, tmp_path) -> None:
+        """A label the model wrote never loads a quick prompt; the same text typed does."""
+        from kiro_crew.messaging.renderer import session_provenance_tag
+        from kiro_crew.messaging.transport import InboundMessage
+
+        d, _client, _ = _dispatcher({7})
+        builder = recording_builder(tmp_path)
+        d.ctx_builder = builder  # type: ignore[assignment]
+        tag = session_provenance_tag(d._session_key(("direct", "7")))
+        await d.on_callback(
+            SimpleNamespace(
+                callback_query_id="q",
+                user_id=7,
+                chat_id=7,
+                chat_type="private",
+                message_id=101,
+                data=f"opt:0:{tag}",
+                label=LABEL,
+                message_thread_id=None,
+            )
+        )
+        assert builder.requests() == [LABEL]
+
+        await d.handle_message(
+            InboundMessage(channel_type="telegram", user_id="7", conversation_id="7", text=LABEL)
+        )
+        assert BODY in builder.built[-1]
 
 
 async def _done_none() -> None:

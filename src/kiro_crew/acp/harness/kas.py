@@ -39,11 +39,15 @@ from kiro_crew import build_reuse
 from kiro_crew import sandbox as sandbox_mod
 from kiro_crew import session_head
 from kiro_crew.acp import kas_agents as kas_agents_mod
-from kiro_crew.acp import kas_approve_for_me, kas_build_default, kas_client_secret
+from kiro_crew.acp import (
+    kas_approve_for_me,
+    kas_build_default,
+    kas_client_secret,
+    kas_grant_batch,
+)
 from kiro_crew.acp import kas_route as kas_route_mod
 from kiro_crew.acp._dispatch import advertised_mode_origin
 from kiro_crew.acp.child_env_defaults import apply_child_env_defaults
-from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.harness._common import (
     KIRO_FAMILY_ALIASES,
     MembershipHarness,
@@ -58,10 +62,32 @@ from kiro_crew.acp.harness.base import (
     TeardownPolicy,
 )
 from kiro_crew.acp.harness.kas_missing_agent import _kiro_cli_builtin_reason, _missing_agent_reason
+from kiro_crew.acp.harness.kas_spec_projection import (
+    _skill_scope,
+    folder_hook_checkout,
+    mate_worker_projection,
+    muted_stubs,
+    resolve_projected_spec,
+    session_projects_folder_hooks,
+    withdrawn_worker_stubs,
+    withheld_servers,
+)
+from kiro_crew.acp.harness.kas_version_floors import (
+    KAS_AGENT_PROMPT_MIN_KIRO_CLI,
+    kas_agent_prompt_issue,
+    kas_client_origin_issue,
+)
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
+from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
 from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
-from kiro_crew.acp.kas_host_auth import answer_get_access_token, vault_holds_identity_off_loop
+from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
+from kiro_crew.acp.kas_host_auth import (
+    answer_get_access_token,
+    api_key_sign_in_applies_off_loop,
+    api_key_waits_on_sign_out_off_loop,
+    vault_holds_identity_off_loop,
+)
 from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
 from kiro_crew.acp.kas_member_goal_tools import with_member_goal_tools
 from kiro_crew.acp.kas_native_batch import name_left_out, native_batch
@@ -72,13 +98,14 @@ from kiro_crew.acp.kas_parent_limits import (
     projected_parent_limits,
     run_is_held,
 )
-from kiro_crew.acp.kas_prompt import prompt_unread_notice, spec_prompt
+from kiro_crew.acp.kas_prompt import prompt_unread_notice, with_managed_stub, with_rendered_prompt
 from kiro_crew.acp.kas_settings_mcp import (
     declared_servers,
     excluded_whole,
     include_mcp_json,
     stamp_settings_mcp,
 )
+from kiro_crew.acp.kas_shell_refused import shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
 from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
@@ -100,11 +127,8 @@ from kiro_crew.acp.kas_transport import (
 )
 from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
-from kiro_crew.acp.session_mcp import (
-    project_agent_spec,
-    session_mcp_disabled_servers,
-    session_mcp_disabled_tools,
-)
+from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
+from kiro_crew.acp.spec_read_remedy import spec_read_refusal
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -133,6 +157,7 @@ from kiro_crew.kiro_cli import (
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.platform.tool_names import kas_verified_releases, kas_vocabulary_drift
+from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
 
 logger = logging.getLogger(__name__)
 
@@ -149,27 +174,6 @@ __all__ = [
 #: kiro-cli is upgraded under it, so the slot is what "once per release" needs
 #: and is bounded by its own shape.
 _DRIFT_WARNED_VERSION: tuple[int, int, int] | None = None
-
-#: Oldest kiro-cli whose KAS applies a ``customAgents`` prompt: 2.33.1 ships KAS
-#: 0.66.58 (``kas/worker-kit-live.jsonl``, ``kas/markdown-agent-live.jsonl``).
-#: KAS 0.66.43 (kiro-cli 2.32.0) dropped the prompt of every custom agent.
-KAS_AGENT_PROMPT_MIN_KIRO_CLI: tuple[int, int, int] = (2, 33, 1)
-
-
-def kas_agent_prompt_issue(version: tuple[int, int, int] | None) -> str:
-    """The upgrade notice for a relay-route KAS on kiro-cli *version*, or ``""``.
-
-    Warn, never refuse: the chat still runs, without the agent's own prompt. An
-    unknown version says nothing, as for the steer floor (``steer_version_issue``).
-    """
-    if version is None or version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI:
-        return ""
-    installed, minimum = (".".join(map(str, v)) for v in (version, KAS_AGENT_PROMPT_MIN_KIRO_CLI))
-    return (
-        f"kiro-cli {installed} is older than {minimum}, so KAS drops this agent's own "
-        "prompt and the chat runs without it. Update it: run 'kiro-cli update', "
-        "then restart Kiro Crew."
-    )
 
 
 def warn_kas_vocabulary_drift(version: tuple[int, int, int] | None) -> None:
@@ -295,436 +299,6 @@ def _is_operator_override(binary: str, environ: Mapping[str, str]) -> bool:
     return kas_route_mod.is_operator_override(binary, environ)
 
 
-#: The keys a checkout's own agent spec decides for a KAS session. An allow list:
-#: each one shapes what the agent says or which tools it can SEE, and none of them
-#: grants anything. A spec inside a cloned repository is untrusted input
-#: (``acp.session_mcp._project_mcp_trusted``), and every key left out either
-#: launches a command, approves a call or reads a file on the session's behalf:
-#: ``mcpServers`` (a server is a command KAS launches at ``session/new``),
-#: ``allowedTools`` and ``permissions`` (auto-approval), ``hooks`` (commands Crew
-#: runs), ``includeMcpJson`` and ``includePowers`` (load the checkout's own server
-#: configuration), ``resources`` (files read into context) and every key added
-#: later. A tool the honoured ``tools`` list reveals still resolves to ``ask``.
-PROJECT_SPEC_HONOURED_KEYS = ("name", "description", "prompt", "tools", "excludedTools", "model")
-
-
-def _bot_owns_mate_file(agent: str) -> bool:
-    """Whether a live Bot is bound to its own ``mates/agents/<agent>.json``.
-
-    The registry rule the roster and the capability editor share
-    (``mate_capabilities.binding_is_mate``): a binding named *agent* whose
-    ``kiro_agent`` is *agent*. A file outlives its Bot's delete, so file
-    presence alone does not say a Bot owns it. Blocking (a config load).
-    """
-    from kiro_crew.mate_capabilities import binding_is_mate
-
-    return binding_is_mate(agent)
-
-
-def _crewmate_spec(mate_dir: Path, agent: str) -> dict[str, Any]:
-    """*agent*'s spec read from the crewmate folder, ready to project."""
-    from kiro_crew.mate_worker import drop_partial_platform_servers
-    from kiro_crew.template_mcp_additions import merge_at_spawn
-
-    mate_spec = kas_agents_mod.load_agent_spec(mate_dir, agent)
-    # A platform server switched on with no transport is never launched from
-    # here: the gateway supplies that server.
-    drop_partial_platform_servers(mate_spec)
-    # Trusted like a user-level spec, so its approved additions merge here too.
-    return merge_at_spawn(agent, mate_spec)
-
-
-def _keep_malformed_tool_list(own: dict[str, Any], keys: dict[str, Any]) -> dict[str, Any]:
-    """*keys* without its ``disabledTools`` when *own* carries one that is not a list.
-
-    KAS refuses a session whose spec holds a malformed ``disabledTools``. Joining a
-    checkout's list onto it would replace it with a valid one and start the server
-    with no exclusions, so the malformed value is left for the translator to refuse.
-    """
-    prior = own.get("disabledTools")
-    if prior is None or isinstance(prior, list):
-        return keys
-    return {key: value for key, value in keys.items() if key != "disabledTools"}
-
-
-def _with_project_switch_offs(spec: dict[str, Any], project: dict[str, Any]) -> dict[str, Any]:
-    """*spec* with the checkout spec's switch-off keys layered on its own servers.
-
-    Only narrows: a mute or switched-off tools from *project* reach a server *spec*
-    already declares, and nothing else of the checkout does. A name *spec* does not
-    declare is skipped, so the checkout can add no entry. The same keys the
-    mirrored hosts layer on (``session_mcp._with_restrictions``).
-    """
-    from kiro_crew.acp.session_mcp import _project_restrictions, _with_restrictions
-
-    declared = spec.get("mcpServers")
-    if not isinstance(declared, dict):
-        return spec
-    kept = {
-        name: _keep_malformed_tool_list(declared[name], keys)
-        for name, keys in _project_restrictions(project).items()
-        if isinstance(declared.get(name), dict)
-    }
-    return _with_restrictions(spec, kept)
-
-
-def session_projects_folder_hooks(session_key: str) -> bool:
-    """Whether a session keyed *session_key* projects a folder agent's own hooks.
-
-    False for a ``cron:``-keyed session unless a person's turn claims it
-    (``kas_project_hooks.PERSON_TURN``): a scheduled turn never fires them, so every
-    projection of that session (its own agent and each native sub-agent target)
-    keeps its auto-approvals. The answer is recorded on the handle
-    (:meth:`KasHarness.record_session_projection`) for ``kas_hook_checkout``.
-    """
-    # Deferred: agent_sdk imports this package at load time.
-    from kiro_crew.agent_sdk.kas_project_hooks import CRON_SESSION_KEY_PREFIX, PERSON_TURN
-
-    return not session_key.startswith(CRON_SESSION_KEY_PREFIX) or PERSON_TURN.get()
-
-
-def resolve_projected_spec(
-    agents_dir: Path,
-    agent: str,
-    work_dir: str | Path | None,
-    notices: list[str] | None = None,
-    *,
-    project_hooks: bool = True,
-) -> tuple[dict[str, Any], Path]:
-    """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
-
-    A name the user level declares resolves to the user-level spec in
-    *agents_dir*; a checkout spec of the same name adds only its switch-off keys
-    (a mute, switched-off tools) for the servers that spec declares or Crew adds
-    to it, as the mirrored hosts do (:func:`_with_project_switch_offs`). Only a
-    name the user level does NOT declare is looked up in
-    ``<work_dir>/.kiro/agents/``, through the resolver the mirrored hosts use
-    (``acp.session_mcp.project_agent_spec``).
-
-    A checkout is untrusted input, so a project-only agent's spec is its
-    :data:`PROJECT_SPEC_HONOURED_KEYS` and nothing else, with no servers. Its
-    ``file://`` prompt anchors to the checkout's agents directory and may not
-    leave it: a rooted path is refused, because the resolved text is shipped
-    over the wire and a cloned repository must not choose which of the user's
-    files that is.
-
-    Either way the servers a session runs are user-level, which is why the
-    broker-overlay lookup stays unscoped for this host
-    (``agent_sdk.backends.overlay_project_scope``). Its hooks are user-level too,
-    except a project-only agent's own ``hooks``, kept when the folder's
-    project-hooks choice is on and *project_hooks* is true (below; Crew fires them
-    through ``agent_sdk.kas_project_hooks``).
-
-    A project-only spec that exists but cannot be read raises
-    :class:`KasAgentTranslationError`: there is no other spec of that name to run.
-    A name no spec declares at either level raises its subclass
-    :class:`~kiro_crew.acp.kas_agents.KasAgentSpecAbsent`, so a caller can say
-    what is missing rather than quote a failed file open.
-
-    A name the user level does not declare resolves to a file in the crewmate
-    folder before the checkout only while a live Bot is bound to that file
-    (:func:`_bot_owns_mate_file`); a file no Bot owns yields to a checkout spec
-    of the same name.
-
-    *notices* gets one session-start line where this differs from kiro-cli, which
-    runs a checkout's spec over the user's: when a user-level spec or a live
-    Bot's file wins over a checkout spec of the same name, and when a checkout
-    spec's keys are dropped.
-    """
-    from kiro_crew.agent_files import is_mate_service_agent
-
-    if is_mate_service_agent(agent):
-        # The mate conductor and worker are generated into the crewmate folder,
-        # not the user level (``agent_files.MATE_SERVICE_AGENT_FILENAMES``), and
-        # read there FIRST: a spec an older build left at the user level is not
-        # the one the gateway governs.
-        service_dir = paths_mod.mate_agents_dir()
-        if not kas_agents_mod.agent_spec_absent(service_dir, agent):
-            return kas_agents_mod.load_agent_spec(service_dir, agent), service_dir
-    if not kas_agents_mod.agent_spec_absent(agents_dir, agent):
-        # A user-level template Crew does not own gets the servers the user approved
-        # for it merged here, at spawn, and never written into its file
-        # (``template_mcp_additions.merge_at_spawn``; a Crew-owned spec already
-        # carries them from its installer, so it comes back unchanged).
-        from kiro_crew.template_mcp_additions import merge_at_spawn
-
-        spec = merge_at_spawn(agent, kas_agents_mod.load_agent_spec(agents_dir, agent))
-        if agent == Path(LITE_AGENT_FILENAME).stem:
-            # Crew sends this spec, so an injection another tool writes into the file
-            # (and a registered filter removes exactly) is left out: the template is
-            # sent instead, as the knowledge worker's view is built.
-            spec = agent_mod.lite_view_without_registered_injection(spec)
-        declared, project = project_agent_spec(agent, work_dir) if work_dir else (False, None)
-        if declared and notices is not None:
-            notices.append(
-                f"ℹ Agent {agent} is defined in this folder's .kiro/agents and in "
-                "your own agents folder. Your own one runs here. kiro-cli would run "
-                "the folder's, but Crew does not let a cloned folder replace your agent."
-            )
-        # A user-level custom agent gets Crew's default servers, through the helper
-        # the kiro-cli skill view applies too, so the two paths cannot drift. Added
-        # first, so the checkout's switch-offs reach them as well.
-        spec = with_default_crew_servers(agent, spec)
-        if isinstance(project, dict):
-            spec = _with_project_switch_offs(spec, project)
-        return spec, agents_dir
-    # Crewmate scope. A name the user level does NOT declare may be a crewmate's
-    # own config in ``~/.kiro/mates/agents/`` (``rfc-mate-owned-agent-config``
-    # §5.3): resolution reads this folder, the session agent picker does not, so
-    # the folder is the privacy boundary. It is a full custom-agent spec Crew
-    # wrote, trusted like a user-level one (not key-restricted like the untrusted
-    # project checkout below) because the governance ceiling re-applies at
-    # projection regardless. Its prompt anchors to the crewmate folder.
-    mate_dir = paths_mod.mate_agents_dir()
-    mate_file = not kas_agents_mod.agent_spec_absent(mate_dir, agent)
-    if mate_file and _bot_owns_mate_file(agent):
-        # A live Bot's file is checked BEFORE the project scope, so a Bot id never
-        # resolves to a same-named spec a checkout happens to carry.
-        if notices is not None and work_dir and project_agent_spec(agent, work_dir)[0]:
-            notices.append(
-                f"ℹ Agent {agent} is defined in this folder's .kiro/agents and is "
-                f"also your Bot {agent}. The Bot's own agent runs here, because a "
-                "cloned folder does not replace a Bot."
-            )
-        return _crewmate_spec(mate_dir, agent), mate_dir
-    declared, project = project_agent_spec(agent, work_dir)
-    if mate_file and not declared:
-        # A file no Bot is bound to (a deleted Bot's leftover) answers only a name
-        # the checkout does not declare: it never replaces a folder agent.
-        return _crewmate_spec(mate_dir, agent), mate_dir
-    # Every branch below hands its spec through ``merge_at_spawn``: the servers the
-    # user approved for this template reach whichever spec KAS is given.
-    from kiro_crew.template_mcp_additions import merge_at_spawn
-
-    if not declared:
-        try:
-            spec = merge_at_spawn(agent, kas_agents_mod.load_agent_spec(agents_dir, agent))
-            return with_default_crew_servers(agent, spec), agents_dir
-        except KasAgentTranslationError as exc:
-            # Asked again after the read failed, so a spec that appeared meanwhile
-            # and cannot be read keeps its own reason.
-            if kas_agents_mod.agent_spec_absent(agents_dir, agent):
-                raise kas_agents_mod.KasAgentSpecAbsent(agent, agents_dir) from exc
-            raise
-    if project is None:
-        raise KasAgentTranslationError(
-            f"agent {agent!r} is declared by {work_dir}/.kiro/agents but that spec is unreadable"
-        )
-    prompt = spec_prompt(project)
-    if "prompt" not in project and prompt is not None:
-        # kiro-cli's ``systemPrompt`` spelling, carried as ``prompt`` so the path
-        # rules below and the honoured-keys filter apply to it.
-        project = {**project, "prompt": prompt}
-    if isinstance(prompt, str) and prompt.startswith(kas_agents_mod._PROMPT_FILE_SCHEME):
-        ref = prompt[len(kas_agents_mod._PROMPT_FILE_SCHEME) :]
-        # ``anchor``, not ``is_absolute``: on Windows ``/etc/x`` is rooted without a
-        # drive, so it is not absolute there yet still names a file outside the checkout.
-        # A leading ``$`` is rooted too: kiro-cli reads ``$HOME/x`` as an absolute path.
-        # So is a leading ``~`` (``~user`` too), checked without expanding it.
-        if ref.startswith(("$", "~")) or Path(ref).anchor:
-            raise KasAgentTranslationError(
-                f"agent {agent!r} is declared by a project checkout, so its prompt must be "
-                f"a path inside that checkout's .kiro/agents, not {ref!r}"
-            )
-        # A relative ref is resolved (symlinks followed) and must stay inside the
-        # checkout's agents directory. ``resolve_prompt`` lets a TRUSTED spec use
-        # ``..``; a cloned repository must not choose which of the user's files
-        # is shipped over the wire.
-        try:
-            base = paths_mod.project_agents_dir(work_dir or ".").resolve()
-            target = (base / ref).resolve()
-        except (OSError, RuntimeError) as exc:  # a symlink loop in the checkout
-            raise KasAgentTranslationError(
-                f"agent {agent!r} is declared by a project checkout whose prompt path "
-                f"{ref!r} cannot be resolved: {exc}"
-            ) from exc
-        if target != base and base not in target.parents:
-            raise KasAgentTranslationError(
-                f"agent {agent!r} is declared by a project checkout, so its relative prompt "
-                f"{ref!r} escapes the agent directory"
-            )
-        # Hand on the target that was checked, not the ref: resolving the ref again
-        # at read time would follow a link the checkout repointed in between.
-        project = {**project, "prompt": kas_agents_mod._PROMPT_FILE_SCHEME + target.as_posix()}
-    # ``systemPrompt`` is not dropped: it was carried as ``prompt`` above.
-    honoured: tuple[str, ...] = PROJECT_SPEC_HONOURED_KEYS
-    # A scheduled-kind cron projection (*project_hooks* false) keeps none: a
-    # scheduled run never fires a folder agent's own hooks, so none may withhold
-    # its auto-approvals.
-    if project_hooks and project.get("hooks"):
-        from kiro_crew.project_hooks_consent import hooks_enabled
-
-        if hooks_enabled(work_dir)[0]:
-            # The folder's hooks run (the owner's choice, or kiro-cli's trust). They
-            # are kept so the projection withholds auto-approval for what their
-            # PreToolUse matchers cover (``kas_agents.pre_tool_hook_matchers``);
-            # KAS itself never receives them (``kas_agents.UNSUPPORTED_SPEC_KEYS``),
-            # Crew fires them (``agent_sdk.spec_hooks._consented_kas_project_hooks``).
-            honoured = (*PROJECT_SPEC_HONOURED_KEYS, "hooks")
-    dropped = sorted(k for k in project if k not in honoured and k != "systemPrompt")
-    if dropped:
-        logger.info(
-            "agent %r: the project checkout's spec is not trusted to grant; ignored keys: %s",
-            agent,
-            ", ".join(dropped),
-        )
-        if notices is not None:
-            # Key names only, never values: they come from a cloned folder.
-            names = ", ".join(k for k in dropped if k.isidentifier()) or "some keys"
-            notices.append(
-                f"ℹ Agent {agent} comes from this folder's .kiro/agents, so it runs "
-                f"without {names}. Crew takes only a folder agent's name, description, "
-                "prompt, tools and model. Copy it to your own agents folder to use the rest."
-            )
-    spec = {k: project[k] for k in honoured if k in project}
-    # The checkout's keys are filtered above; the approved additions come from the
-    # user's own record, never from the checkout. The checkout's switch-off keys for
-    # an approved server (a mute, switched-off tools) are kept, and only those, and
-    # are layered onto the servers that one merge produced, so the record is read
-    # once and a server approved meanwhile cannot launch unmuted.
-    spec = _with_project_switch_offs(merge_at_spawn(agent, spec), project)
-    if work_dir is None:  # unreachable: ``project_agent_spec`` declares nothing without one
-        return spec, agents_dir
-    return spec, paths_mod.project_agents_dir(work_dir)
-
-
-def _skill_scope(
-    agent: str,
-    spec: dict[str, Any],
-    spec_dir: Path,
-    work_dir: str | Path | None,
-    notices: list[str] | None = None,
-) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
-    """The ``skill`` deny rules and the extra ``skill://`` resources that give this
-    KAS session its kiro-cli skill set.
-
-    KAS loads ``~/.kiro/skills`` and the workspace's ``.kiro/skills`` for every
-    session on top of the agent's ``resources``; kiro-cli under Crew loads only the
-    scope Crew resolves (``acp/kas_skill_scope.py``). The resources are fixed
-    copies of in-scope skills KAS would drop (``refused_skill_copies``). A failure
-    here never costs the session, but it never widens the skill set either: when
-    the scope or its rules cannot be worked out, every skill is denied except the
-    copies already made, the error is logged, and *notices* gets one line.
-    """
-    from kiro_crew.acp import kas_skill_scope
-
-    def _failed(copy_names: list[str]) -> tuple[dict[str, Any], ...]:
-        logger.warning(
-            "KAS skill scope for %r failed; the session gets no skill but its copies",
-            agent,
-            exc_info=True,
-        )
-        if notices is not None:
-            notices.append(
-                f"⚠ Crew could not work out which skills agent {agent} may use, "
-                "so its skills are off for this session. Start a new chat to try again."
-            )
-        rule: dict[str, Any] = {"capability": kas_skill_scope.SKILL_CAPABILITY, "effect": "deny"}
-        # Only literal names can be ``exclude`` entries, and one rule holds a bounded
-        # list (``skill_scope_rules``); past it, the copies are denied too.
-        kept = sorted(n for n in copy_names if kas_skill_scope._literal(n))
-        if 0 < len(kept) <= kas_skill_scope._MAX_PATTERNS_PER_RULE:
-            rule["exclude"] = kept
-        return (rule,)
-
-    try:
-        globs = kas_skill_scope.scope_globs(agent, spec, agents_dir=spec_dir, work_dir=work_dir)
-    except Exception:  # see the docstring: no scope, so no copies and no skill
-        return _failed([]), ()
-    try:
-        copies = kas_skill_scope.refused_skill_copies(
-            agent, spec, globs, agents_dir=spec_dir, work_dir=work_dir
-        )
-    except Exception:  # see the docstring: the session runs without the copies
-        logger.warning("KAS skill copies for %r failed", agent, exc_info=True)
-        copies = []
-    try:
-        rules = kas_skill_scope.skill_scope_rules(
-            globs, work_dir=work_dir, also_allowed=frozenset(c.name for c in copies)
-        )
-    except Exception:  # see the docstring: only the copies stay usable
-        return _failed([c.name for c in copies]), tuple(c.uri for c in copies)
-    return tuple(rules), tuple(c.uri for c in copies)
-
-
-def mate_worker_projection(
-    base: dict[str, Any], prompt_dir: Path, session_key: str
-) -> dict[str, Any]:
-    """The worker spec a crewmate's worker session on *session_key* is handed.
-
-    *base* is the source-defined ``kirocrew-mate-worker`` spec. KAS's own part is
-    the prompt, resolved the way KAS resolves every prompt; the kit is the
-    harness-neutral seam :func:`kiro_crew.mate_worker.worker_session_spec`, which
-    reads the crewmate from the session's own execution record. Blocking file
-    I/O; runs inside the projection's worker thread.
-    """
-    from kiro_crew.mate_worker import worker_session_spec
-
-    literal = dict(base)
-    literal["prompt"] = kas_agents_mod.resolve_prompt(
-        base, agent_id=MATE_WORKER_AGENT, agents_dir=prompt_dir
-    )
-    return worker_session_spec(literal, session_key)
-
-
-def withdrawn_worker_stubs(
-    spec: dict[str, Any],
-    stub_names: frozenset[str],
-    *,
-    scope_muted: frozenset[str] | None = None,
-) -> frozenset[str]:
-    """The names in *stub_names* whose server *spec* does not mount unmuted.
-
-    *spec* is the governed worker spec the KAS payload is built from. A stub
-    whose server it drops, mutes, or marks registry-governed
-    (``mcp_cleanup.mcp_entry_is_registry_governed``) is withdrawn, so a mute or a
-    ``type: registry`` saved after the stubs were selected still takes effect. The
-    mute is the entry's own or a config scope's
-    (``mcp_cleanup.mcp_scope_muted_aliases``): MCP Management writes it to a scope
-    file, never into a spec it does not own.
-    """
-    from kiro_crew.mcp_cleanup import (
-        mcp_entry_is_muted,
-        mcp_entry_is_registry_governed,
-        mcp_scope_muted_aliases,
-    )
-    from kiro_crew.mcp_utils import mcp_server_alias
-
-    servers = spec.get("mcpServers")
-    if not isinstance(servers, dict):
-        return frozenset(stub_names)
-    if scope_muted is None:
-        scope_muted = mcp_scope_muted_aliases()
-    return frozenset(
-        name
-        for name in stub_names
-        if not isinstance(servers.get(name), dict)
-        or mcp_entry_is_muted(servers[name])
-        or mcp_server_alias(name) in scope_muted
-        or mcp_entry_is_registry_governed(servers[name])
-    )
-
-
-def muted_stubs(spec: dict[str, Any], stub_names: frozenset[str]) -> frozenset[str]:
-    """The names in *stub_names* whose ``mcpServers`` entry in *spec* is muted.
-
-    Narrower than :func:`withdrawn_worker_stubs`: a stub whose server *spec* does
-    not declare is kept, because an ordinary agent's stubs come from the same
-    user-level spec this payload reads and only a mute layered on it since
-    (a checkout's switch-off) can disagree.
-    """
-    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-
-    servers = spec.get("mcpServers")
-    if not isinstance(servers, dict):
-        return frozenset()
-    return frozenset(
-        name
-        for name in stub_names
-        if isinstance(servers.get(name), dict) and mcp_entry_is_muted(servers[name])
-    )
-
-
 def _kiro_cli_sandbox_owns_relay() -> bool:
     """Whether kiro-cli's internal sandbox confines a KAS relay spawn on this host.
 
@@ -751,13 +325,22 @@ class KasHarness(MembershipHarness):
 
     backend = ACP_BACKEND_KAS
 
+    #: Whether a spawn declares ``_meta.kiro.mcpApps`` (:mod:`kiro_crew.acp.kas_mcp_apps`),
+    #: so the engine names MCP Apps for the servers it connects itself and a view's
+    #: calls reach them through ``_kiro/mcp/callTool``.
+    renders_mcp_apps = True
+
     #: :func:`kas_agent_prompt_issue` for the process this harness last spawned:
     #: set at each spawn, so it describes the engine running, not the one on disk.
     agent_prompt_notice = ""
     #: Whether that process is known to apply a custom agent's prompt: a relay
-    #: kiro-cli at or above the floor. Crew's bundled engine and an unknown release
-    #: are not: no capture shows either applying it.
+    #: kiro-cli at or above the floor, or Crew's own engine at or above the engine
+    #: release that floor ships (``kas_engine_prompt``). An unknown release is not.
     agent_prompt_applied = False
+    #: Whether that process is sent the session head (``session_head.py``): a relay
+    #: kiro-cli at or above the floor, the route the head was measured on. Crew's
+    #: own engine keeps those blocks in the first message.
+    session_head_sent = False
     #: The sandbox tier the process this harness last spawned was asked for, so
     #: the launch's SSH forward verdict is re-judged on the engine's own tier, never
     #: on a later config. None until a spawn: then no socket is relayed.
@@ -766,6 +349,11 @@ class KasHarness(MembershipHarness):
     #: (``agent_sdk/kas_machine.py``), or None for Crew's own sign-in. Set at each
     #: spawn, so the same launch's environment and catalog stamp follow its argv.
     spawn_machine_auth: kas_machine.MachineAuth | None = None
+    #: The account key of the ``KIRO_API_KEY`` the process this harness last spawned
+    #: was handed on Crew's own engine (``engine_sign_in.api_key_identity``), ``""``
+    #: for any other sign-in. Set at each launch, so a retained engine keeps
+    #: recording under the key it still holds after the key or the vault changes.
+    spawn_api_key_identity = ""
     #: The engine version of the process this harness last spawned, when Crew
     #: knows it: its own bundle's. ``""`` on the relay, whose ``initialize``
     #: names no engine version.
@@ -777,6 +365,9 @@ class KasHarness(MembershipHarness):
     #: kiro-cli a relay spawn ran under, set at each spawn; "" on Crew's own bundle,
     #: whose engine is the pinned one (``acp/kas_pin.py``).
     untested_version_notice = ""
+    #: :func:`kas_client_origin_issue` for the kiro-cli a relay spawn ran under, set
+    #: at each spawn; "" on Crew's own bundle, whose pinned engine names its client.
+    client_origin_notice = ""
     #: The route the process this harness last spawned took, set at each spawn.
     #: The sign-in messages for THIS runtime read it, never the process-wide
     #: ``kas_route.last_spawn_route``, which another chat's spawn may have moved.
@@ -801,10 +392,12 @@ class KasHarness(MembershipHarness):
 
         **Bundle** (``agent.kas_bundle`` true, or the relay cannot run): Crew's
         own installed engine and Node runtime, spawned directly. Crew is the auth
-        owner unconditionally -- there is no kiro-cli whose store could answer
-        instead -- so the plan carries ``host_auth=True`` whatever the vault
-        holds; an empty vault is the engine's own sign-in failure at prompt time,
-        which the runtime maps to the Kiro sign-in prompt. A missing engine is
+        owner -- there is no kiro-cli whose store could answer instead -- so the
+        plan carries ``host_auth=True`` whatever the vault holds; an empty vault is
+        the engine's own sign-in failure at prompt time, which the runtime maps to
+        the Kiro sign-in prompt. The one exception is ``agent.kas_api_key_sign_in``
+        with an empty vault and ``KIRO_API_KEY`` set: that plan is cli-owned and the
+        engine signs in with the key itself. A missing engine is
         installed here, in the gateway, one install at a time
         (:mod:`kiro_crew.acp.kas_engine_install`); a failed install is a refusal
         naming the cause and the retry command, and a host that cannot run the
@@ -846,6 +439,7 @@ class KasHarness(MembershipHarness):
         self.bundle_engine_version = ""
         self.relay_engine_version = ""
         self.untested_version_notice = ""
+        self.client_origin_notice = ""
         self.engine_fallback_notice = ""
         # The route reason of this spawn's bundle plan ("" on the relay): the
         # runtime reads it when the start fails (``runtime_spawn_entry``).
@@ -966,9 +560,11 @@ class KasHarness(MembershipHarness):
             if spawned_version is not None
             else ""
         )
+        self.client_origin_notice = kas_client_origin_issue(spawned_version)
         self.agent_prompt_applied = (
             kiro_cli_version is not None and kiro_cli_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
         )
+        self.session_head_sent = self.agent_prompt_applied
 
         if host_auth is None:
             # Reads the vault off the loop and never raises.
@@ -1066,6 +662,10 @@ class KasHarness(MembershipHarness):
         from kiro_crew.acp.session_handle import AcpRuntimeError
         from kiro_crew.config.loader import KiroCrewConfig
 
+        # A stored sign-in that wins over a key the operator turned on: recorded
+        # on the route, so a sign-in message for this engine names the sign-out.
+        if await api_key_waits_on_sign_out_off_loop(ctx.environ):
+            route = replace(route, key_waits=True)
         kas_route_mod.note_spawn_route(route)
         self.spawn_route = route
         bundle = await asyncio.to_thread(kas_bundle_mod.installed_bundle)
@@ -1090,15 +690,20 @@ class KasHarness(MembershipHarness):
                     _PROBED_BUNDLE_NODES.add(key)
             except kas_bundle_mod.KasBundleError as exc:
                 raise AcpRuntimeError(f"{route.describe()}. {exc}") from exc
+        # agent.kas_api_key_sign_in with an empty vault: the engine signs in with
+        # KIRO_API_KEY itself, so the plan is cli-owned and the launch hands it the key.
+        key_signs_in = await api_key_sign_in_applies_off_loop(ctx.environ)
         logger.info(
-            "KAS auth owner=crew — spawning Crew's own engine bundle %s (node %s, agent=%s)",
+            "KAS auth owner=%s — spawning Crew's own engine bundle %s (node %s, agent=%s)",
+            "KIRO_API_KEY" if key_signs_in else "crew",
             bundle.version,
             bundle.node_version or "?",
             ctx.agent or "<none>",
         )
-        # Crew's own engine: kiro-cli's release says nothing about it.
+        # Crew's own engine: kiro-cli's release says nothing about it, its own does.
         self.agent_prompt_notice = ""
-        self.agent_prompt_applied = False
+        self.agent_prompt_applied = engine_applies_agent_prompt(bundle.version)
+        self.session_head_sent = False
         self.untested_version_notice = ""
         self.bundle_engine_version = bundle.version
         if getattr(self, "_sharing_preview_on", False):
@@ -1108,7 +713,7 @@ class KasHarness(MembershipHarness):
         argv = build_kas_bundle_argv(
             str(bundle.node_bin), str(bundle.acp_server), environ=ctx.environ
         )
-        await asyncio.to_thread(ensure_engine_bundle_cache, argv)
+        await asyncio.to_thread(ensure_engine_bundle_cache, argv, node_version=bundle.node_version)
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)
@@ -1117,7 +722,8 @@ class KasHarness(MembershipHarness):
             spawn_label=KAS_BUNDLE_SPAWN_LABEL,
             stderr_label=KAS_BUNDLE_SPAWN_LABEL,
             # Machine mode: the engine reads its token file and asks Crew for none.
-            host_auth=machine is None,
+            # Neither does an engine signing in with KIRO_API_KEY.
+            host_auth=machine is None and not key_signs_in,
             engine_bundle=True,
             machine_auth=machine,
         )
@@ -1143,6 +749,7 @@ class KasHarness(MembershipHarness):
         start without some sign-in, and the v3 engine sends the key as its own
         ``api_key`` token type. So the key is handed over exactly as the kiro
         harness hands it: inherited, or re-read from the data home's ``.env``.
+        So is Crew's own engine bundle under ``agent.kas_api_key_sign_in``.
 
         The KAS engine reads the same Tool Search never-defer variable on either
         route. On Crew's own engine bundle, :func:`defer_mandatory_mcps_env`
@@ -1161,16 +768,32 @@ class KasHarness(MembershipHarness):
         (``apply_node_system_ca_env`` in its ``launch.rs``), so the relay needs
         nothing from Crew.
 
+        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` and
+        ``MALLOC_MMAP_THRESHOLD_=32768`` on Linux, each unless the operator
+        already set it or its ``glibc.malloc.*`` tunable
+        (:func:`kiro_crew.platform_compat_metrics.engine_malloc_arena_env`). The
+        relay is a kiro-cli, so its route is left to it.
+
         Both routes get ``KIRO_DISABLE_SESSION_TITLE_LLM=true`` unless the
         inherited env already sets it (``false`` included): it stops the engine's
         own title request at a session's first prompt, a title Crew never reads
         (acp-client.md, "No engine session titles on KAS").
         """
-        from kiro_crew.config.loader import inject_kiro_cli_api_key, strip_kiro_cli_api_key
+        from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
+        from kiro_crew.config.loader import (
+            CRED_KIRO_API_KEY,
+            inject_kiro_cli_api_key,
+            strip_kiro_cli_api_key,
+        )
 
         machine = getattr(self, "spawn_machine_auth", None)
+        engine_bundle = _runs_crew_engine_bundle(spawned_binary)
+        self.spawn_api_key_identity = ""
         if cli_owned_auth and machine is None:
             inject_kiro_cli_api_key(env)
+            if engine_bundle:
+                # The key this engine signs in with is the account its model list is.
+                self.spawn_api_key_identity = api_key_identity(env.get(CRED_KIRO_API_KEY) or "")
         else:
             # Machine mode answers no callback either (``host_auth`` False), yet the
             # engine reads the token file alone: no API key, whatever the plan says.
@@ -1178,7 +801,14 @@ class KasHarness(MembershipHarness):
         if machine is not None:
             # None of the names the host's config drops.
             kas_machine.drop_engine_env(env, machine)
-        engine_bundle = _runs_crew_engine_bundle(spawned_binary)
+        # Where this gateway serves the registry loopback site, the engine dials it
+        # directly, so the site's peer check sees the engine and not a proxy.
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
+
+        if loopback.host_is_registry_governed():
+            from kiro_crew.browser_harness.env import add_loopback_bypass  # noqa: PLC0415
+
+            add_loopback_bypass(env)
         if engine_bundle:
             # The validated argv owns this endpoint, including after agent.env is merged.
             env.pop(CLOUD_CONFIG_ENDPOINT_ENV, None)
@@ -1190,6 +820,9 @@ class KasHarness(MembershipHarness):
         # person opted in (``kas_approve_for_me.apply_runtime_env``).
         kas_approve_for_me.force_off(env)
         apply_child_env_defaults(env)
+        if engine_bundle:
+            # After the operator's child_env_defaults, so a configured value wins.
+            engine_malloc_arena_env(env)
         env.setdefault("KIRO_DISABLE_SESSION_TITLE_LLM", "true")
         apply_node_compile_cache(env, engine_bundle=engine_bundle)
 
@@ -1297,6 +930,7 @@ class KasHarness(MembershipHarness):
         handle.kas_bundle_engine_version = self.bundle_engine_version
         handle.kas_relay_engine_version = self.relay_engine_version
         handle.kas_untested_version_notice = self.untested_version_notice
+        handle.kas_client_origin_notice = self.client_origin_notice
         handle.kas_engine_fallback_notice = self.engine_fallback_notice
         # A Bot's own chat: its app snapshot follows the native session id.
         from kiro_crew.acp.harness.kas_bot_chat import bind_bot_chat_snapshot
@@ -1341,9 +975,21 @@ class KasHarness(MembershipHarness):
         # the loop, and carried on the payload for the catalog recorder.
         # Under the settings this process was started with, not the configured ones,
         # which may have changed since without a restart.
-        vault_identity = await asyncio.to_thread(
-            kas_model_catalog.vault_identity, getattr(self, "spawn_machine_auth", None)
-        )
+        vault_identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self)
+        # A run that requires a harness guarantee (``required_harness``): the session's
+        # own route and engine version are checked before anything is projected.
+        from kiro_crew import required_harness
+
+        required = required_harness.session_pick(session_key)
+        if required is not None:
+            try:
+                required_harness.check_session_engine(
+                    required,
+                    bundle=bool(getattr(self.spawn_route, "bundle", False)),
+                    engine_version=self.bundle_engine_version,
+                )
+            except required_harness.RequiredHarnessUnavailable as exc:
+                raise AcpRuntimeError(str(exc)) from None
         if not agent:
             # No entry is built for this session, so a parent's denies have no carrier.
             if session_key.startswith("subagent:") and await asyncio.to_thread(
@@ -1358,6 +1004,9 @@ class KasHarness(MembershipHarness):
 
         # Filled by the projection of the session's own agent, read after the build.
         prereg_clients: dict[str, str] = {}
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
+
+        marks_pointers = loopback.harness_marks_pointers(self)
 
         def _build() -> tuple[
             list[dict[str, Any]],
@@ -1367,6 +1016,7 @@ class KasHarness(MembershipHarness):
             frozenset[str],
             str,
             str,
+            tuple[tuple[str, str], ...],
         ]:
             helper_for: list[str] = []
             agent_mod.require_fork_governance(agent, work_dir)
@@ -1411,6 +1061,8 @@ class KasHarness(MembershipHarness):
 
                 spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
             else:
+                kas_agents_mod.refuse_held_spec(paths_mod.spec_dir_for(agent, agents_dir), agent)
+                read_from: list[Path] = []
                 try:
                     spec, prompt_dir = resolve_projected_spec(
                         agents_dir,
@@ -1421,6 +1073,7 @@ class KasHarness(MembershipHarness):
                         session_cwd or work_dir,
                         spec_notices,
                         project_hooks=session_projects_folder_hooks(session_key),
+                        read_from=read_from,
                     )
                 except kas_agents_mod.KasAgentSpecAbsent as exc:
                     # Nothing defines the agent, so name what removed it (an app
@@ -1435,6 +1088,9 @@ class KasHarness(MembershipHarness):
                     else:
                         reason = _missing_agent_reason(agent, session_key)
                     raise AcpAgentUnavailable(reason, agent=agent) from exc
+                # The file the read took, so the line names that file and no other.
+                spec_file = read_from[0] if read_from else None
+                spec_notices.extend(n for n in (shell_refused_notice(agent, spec, spec_file),) if n)
             # Preview on, a sub-agent run: approved as the chat that founded it is.
             spec, founding = founding_grants_spec(
                 spec, agent, session_key, spec_notices, session_cwd or work_dir
@@ -1446,7 +1102,12 @@ class KasHarness(MembershipHarness):
                 from kiro_crew.mate_worker import WorkerKitUnreadable
 
                 try:
-                    spec = mate_worker_projection(spec, prompt_dir, session_key)
+                    # The kit follows this start's mount, so a load that mounts no
+                    # session control (the re-inject of a worker that started plain)
+                    # carries no conductor verbs either.
+                    spec = mate_worker_projection(
+                        spec, prompt_dir, session_key, mounted=member_dispatch
+                    )
                 except WorkerKitUnreadable as exc:
                     # Refused, never the bare base: what could not be read may
                     # hold the crewmate's own limits.
@@ -1514,6 +1175,8 @@ class KasHarness(MembershipHarness):
 
             scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
             withdrawn: frozenset[str] = frozenset()
+            # The worker stubs withdrawn below, the only withdrawal recorded as one.
+            worker_withdrawn: frozenset[str] = frozenset()
             if worker_stub_names is not None and agent == MATE_WORKER_AGENT:
                 # A crewmate's worker: the names of the stubs its session/new
                 # carries, from the caller's one overlay lookup
@@ -1525,6 +1188,7 @@ class KasHarness(MembershipHarness):
                 # so a server muted or removed in between is withdrawn from the
                 # session-level array too: this payload is the later reading.
                 withdrawn = withdrawn_worker_stubs(spec, worker_stub_names, scope_muted=scope_muted)
+                worker_withdrawn = withdrawn
             elif agent == Path(LITE_AGENT_FILENAME).stem:
                 # The background helper mounts nothing, so every stub its spec does
                 # not mount unmuted is withdrawn: its stubs are looked up by name
@@ -1558,10 +1222,19 @@ class KasHarness(MembershipHarness):
             # did not change has to compare against this snapshot rather than against a
             # fresh read of the file.
             withheld: kas_agents_mod.WithheldOut = {}
+            # The session's own agent only: a sub-agent target's drops are not its.
+            dropped: dict[str, str] = {}
             prompt_unread: list[Path] = []
             scope_rules, skill_copies = _skill_scope(
-                agent, spec, prompt_dir, work_dir, spec_notices
+                agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
             )
+            if required is not None:
+                # The spec rules again, on the spec object this session projects: an
+                # edit to the agent file since the spawn check cannot widen the run.
+                try:
+                    required_harness.check_session_spec(spec)
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
             projected = spec
             if skill_copies:
                 # Crew's own copies of the spec's skills, not a widening of the
@@ -1587,12 +1260,16 @@ class KasHarness(MembershipHarness):
                 session_key=session_key,
                 skill_scope_rules=scope_rules,
                 withheld_out=withheld,
+                dropped_out=dropped,
                 prompt_unread_out=prompt_unread,
                 engine_features=engine_features,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 governance_app=governance_app,
                 scope_muted=scope_muted,
                 prereg_out=prereg_clients,
+                # The folder whose own .kiro/hooks files the session fires
+                # (``spec_hooks.kas_hook_checkout``); none for a scheduled turn's batch.
+                hook_checkout=folder_hook_checkout(session_cwd or work_dir, session_key),
             )
             from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -1628,6 +1305,7 @@ class KasHarness(MembershipHarness):
             # mcp.json servers the stamp adds): its server still runs, so say so.
             unmatched = {pair for pair in switched_off if kas_globs(pair[1]) is None}
             unmatched.update(unmatched_disabled_globs(projected.get("mcpServers")))
+            registry_files: set[str] = set()
             # The mcp.json / cli.json reads the wire envelope finishes the block
             # from, read here off the loop and beside the session's own directory.
             custom_agents = stamp_settings_mcp(
@@ -1644,6 +1322,7 @@ class KasHarness(MembershipHarness):
                 unmatched=unmatched,
                 # From the spec: the projected entry never carries a ``true``.
                 opted_in=include_mcp_json(spec) is True,
+                registry_out=registry_files,
             )
             # A server KAS does not start at all (muted in the spec, so never
             # declared, or an mcp.json server the agent does not load) needs no
@@ -1699,10 +1378,17 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                # A required run gets no engine-mounted tool on its own entry,
+                # whatever the preview and ``engine_subagents_on`` say.
+                mount_nothing=required is not None,
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
             custom_agents = name_left_out(custom_agents, agent, refused - listed)
+            custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
+            custom_agents = with_rendered_prompt(
+                custom_agents, agent, session_key, PROVIDER_LABEL_KAS
+            )
             # Resolved HERE, in this thread, for the runtime's hoist: the managed
             # launch it stamps the session token onto comes from the ``kirocrew``
             # launcher lookup, which probes the filesystem and PATH.
@@ -1716,26 +1402,66 @@ class KasHarness(MembershipHarness):
                     *spec_notices,
                     prompt_unread_notice(agent, prompt_unread),
                     targets_notice,
-                    withheld_credentials_notice(withheld),
+                    # Marked as registry pointers, Crew's own servers run wherever the
+                    # catalog lists them or no registry governs: the session names the
+                    # ones its start found dropped (``AcpProvider.withheld_credentials_notice``).
+                    withheld_credentials_notice(
+                        withheld, own_registry=not marks_pointers, from_file=registry_files
+                    ),
                 )
                 if n
             )
-            # Only an engine known to apply a client prompt carries the session head.
-            if self.agent_prompt_applied:
+            # Only the route the session head was measured on carries it.
+            if self.session_head_sent:
                 head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
                 custom_agents = session_head.with_head(custom_agents, head)
             folder = session_cwd or work_dir
-            if gated or (folder and prompt_dir == paths_mod.project_agents_dir(folder)):
-                from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
+            from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
+            from kiro_crew.agent_sdk.project_hook_files import project_files_pre_tool
 
-                custom_agents = with_folder_pre_tool_mark(custom_agents, agent, spec, bool(gated))
+            # A PreToolUse hook in the folder's .kiro/hooks files marks the batch as a
+            # folder agent's own one does, so a scheduled turn re-projects without it.
+            files_gate = project_files_pre_tool(folder_hook_checkout(folder, session_key))
+            if (
+                gated
+                or files_gate
+                or (folder and prompt_dir == paths_mod.project_agents_dir(folder))
+            ):
+                custom_agents = with_folder_pre_tool_mark(
+                    custom_agents, agent, spec, bool(gated or files_gate)
+                )
             try:
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
                 custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
+                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
+                custom_agents = without_subagent_refused_servers(custom_agents, session_key)
             except ParentLimitsUnreadable as exc:
                 # Refused, never started without its parents' denies.
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
+            # Last, over the finished batch: a grant's session asks for every call.
+            custom_agents = kas_grant_batch.batch_for_session(custom_agents, agent, session_key)
+            if required is not None:
+                # The sent-entry check: the session agent's finished entry holds only
+                # what ``_project_tools`` returned for the spec. Any tool added after
+                # the projection closes the start.
+                # shortcut: the read-only memory tool ``attach_kas_custom_agents`` adds
+                # at wire time is not seen here; move this check there if it must be.
+                try:
+                    required_harness.check_sent_entry(
+                        custom_agents, agent, kas_agents_mod._project_tools(projected, agent)
+                    )
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
+            held = withheld_servers(
+                agent,
+                spec,
+                dropped,
+                worker_withdrawn,
+                custom_agents,
+                registry_files,
+                kas_agents_mod._registry_governed(),
+            )
             return (
                 custom_agents,
                 snapshot,
@@ -1744,6 +1470,7 @@ class KasHarness(MembershipHarness):
                 withdrawn,
                 notice,
                 "".join(helper_for[-1:]),
+                held,
             )
 
         try:
@@ -1755,6 +1482,7 @@ class KasHarness(MembershipHarness):
                 withdrawn_stubs,
                 withheld_notice,
                 helper_parent,
+                held_servers,
             ) = await asyncio.to_thread(
                 # The session's agent and each of its sub-agent targets read the same
                 # app manifests, skill files and agent specs: one start reads each once.
@@ -1768,6 +1496,7 @@ class KasHarness(MembershipHarness):
                 managed_entries=managed_entries,
                 app_launches=app_launches,
                 withdrawn_stub_names=withdrawn_stubs,
+                withheld_servers=held_servers,
                 withheld_credentials_notice=withheld_notice,
                 shipped_helper_parent=helper_parent,
                 mcp_prereg_clients=kas_client_secret.declared_clients(built, agent, prereg_clients),
@@ -1775,7 +1504,8 @@ class KasHarness(MembershipHarness):
         except ForkGovernanceUnresolved as exc:
             raise AcpRuntimeError(str(exc)) from exc
         except KasAgentTranslationError as exc:
-            raise AcpRuntimeError(f"cannot project agent {agent!r} onto KAS: {exc}") from exc
+            msg = await asyncio.to_thread(spec_read_refusal, agent, "Kiro Agent", exc)
+            raise AcpRuntimeError(msg) from exc
 
     def session_request(
         self,
@@ -1802,7 +1532,8 @@ class KasHarness(MembershipHarness):
         (:mod:`~kiro_crew.acp.kas_subagent_targets`) follow it. *agent* comes back
         unchanged, so ``set_mode`` and the activation guards still run.
 
-        When that agent declares MCP servers of its own, the session starts in
+        When that agent's block still declares MCP servers of its own (one the
+        hoist moved onto the session does not count), the session starts in
         the start agent instead (:mod:`~kiro_crew.acp.kas_start_agent`), added
         after the batch's entries, so the ``set_mode`` that follows is what
         queues the agent's servers, behind Kiro Crew's.
@@ -1907,14 +1638,19 @@ class KasHarness(MembershipHarness):
         *,
         agent_capabilities: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        """The caller's list, unchanged.
+        """The caller's list; under an MCP registry, Crew's own servers as pointers.
 
         This host reads its own agent spec, so the session-level array is an
         override of same-named entries rather than the whole tool surface, and it
-        accepts every transport Crew injects. Returning the same object is what
-        makes the request byte-identical to one built without this seam.
+        accepts every transport Crew injects. The same object comes back,
+        byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
+        this session's pointers would reach Crew's loopback site.
         """
-        return requested
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
+
+        if not loopback.harness_marks_pointers(self):
+            return requested
+        return loopback.mark_control_plane_pointers(requested)
 
     # ── Seam 4: inbound requests the host answers ──
 
@@ -1930,7 +1666,7 @@ class KasHarness(MembershipHarness):
         return (METHOD_KAS_AUTH_GET_ACCESS_TOKEN,)
 
     async def answer_request(self, method: str) -> dict[str, Any]:
-        """Build the access-token response from Crew's vault.
+        """Build the access-token response from Crew's vault (a pod host's: bundle only).
 
         The result is never cached here and never logged. Raises
         ``HostAuthCallbackError`` with a token-free message, which the runtime
@@ -1939,7 +1675,7 @@ class KasHarness(MembershipHarness):
         """
         if method != METHOD_KAS_AUTH_GET_ACCESS_TOKEN:
             raise NotImplementedError(f"KAS harness does not answer {method!r}")
-        return await answer_get_access_token()
+        return await answer_get_access_token(bundle=getattr(self.spawn_route, "bundle", False))
 
     # ── Seam 5: notification aliases ──
 

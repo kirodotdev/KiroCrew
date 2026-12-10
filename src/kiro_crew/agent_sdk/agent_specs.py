@@ -5,8 +5,10 @@ The crewmate modules (``mate_config``, ``mate_worker``, ``mate_worker_kit``,
 custom-agent specs the way a session would: the hardened reader in
 ``acp.kas_agents`` and the per-session MCP switch-off in ``acp.session_mcp``.
 The shared execution-prompt reader (``context_assembly.agent_spec``) takes KAS's
-prompt spelling, ``file://`` expansion and path check here too, and a script cron's
-MCP client (``cron_script_mcp``) reads how KAS's header bridge dials a remote entry.
+prompt spelling, ``file://`` expansion and path check here too, the dashboard's
+unread-prompt notice its wording and backend gate, and a script cron's MCP client
+(``cron_script_mcp``) reads how KAS's header bridge dials a remote entry, and a channel
+turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec.
 Application code may not import ``kiro_crew.acp``
 (``scripts/check_agent_sdk_boundary.py``), so this module is the one seam they
 reach those reads through.
@@ -86,6 +88,29 @@ def is_unsafe_prompt_path(path: Path) -> bool:
     return kas_prompt_paths.is_unsafe_prompt_path(path)
 
 
+def prompt_unread_notice(agent: str, paths: list[Path]) -> str:
+    """The session-start notice for a ``file://`` prompt the session runs without (``acp.kas_prompt``)."""
+    from kiro_crew.acp import kas_prompt
+
+    return kas_prompt.prompt_unread_notice(agent, paths)
+
+
+def prompt_only_in_context_block(provider: object) -> bool:
+    """Whether *provider*'s harness gets a custom agent's prompt from the ``[AGENT SYSTEM PROMPT]`` block alone.
+
+    True for a ``mirror`` projection, whose mirror rules ``prompt`` withheld, and a
+    ``broker-only`` one (pi), which is handed no spec. False for ``native`` (kiro-cli
+    reads the spec's prompt itself), ``external`` (KAS is sent the prompt in its wire
+    spec and names an unread file itself) and a backend whose declaration
+    ``backend_mcp_ability`` cannot read, about which nothing is established.
+    """
+    from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+
+    projection = ability_for(capabilities_of(provider).backend).projection
+    return projection in ("mirror", "broker-only")
+
+
 def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     """Whether *agents_dir* holds no spec at all for *agent_id*. Blocking.
 
@@ -97,15 +122,44 @@ def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     return kas_agents.agent_spec_absent(agents_dir, agent_id)
 
 
-def session_mcp_server_is_disabled(name: str, agent: str | None) -> bool:
+def turn_spec_declared(provider: object, agent: str) -> bool:
+    """Whether the spec read a turn on *provider* makes for *agent*'s hooks finds one. Blocking.
+
+    The read ``spec_hooks.turn_spec_hooks`` makes: a crewmate session's merged spec,
+    a trusted checkout spec, the user level, then on KAS the crewmate file the session
+    is handed or a consented folder agent. A spec that exists but cannot be read
+    answers ``True``; that read refuses on it.
+    """
+    from kiro_crew.agent_sdk import spec_hooks
+
+    try:
+        spec = spec_hooks._agent_spec(
+            agent,
+            spec_hooks.spec_project_dir(provider),
+            spec_hooks.provider_session_key(provider),
+            kas_checkout=spec_hooks.kas_hook_checkout(provider),
+            kas_folder=spec_hooks.kas_session_folder(provider),
+        )
+    except Exception:  # noqa: BLE001 - the turn's own read fails closed on it
+        return True
+    return bool(spec)
+
+
+def session_mcp_server_is_disabled(
+    name: str, agent: str | None, *, work_dir: str | Path | None = None, session_key: str = ""
+) -> bool:
     """Whether MCP server *name* is switched off whole for a session as *agent*.
 
     ``acp.session_mcp.session_mcp_server_is_disabled``: blocking, and never
-    raises (an unreadable source switches nothing off).
+    raises (an unreadable source switches nothing off). *work_dir* is the checkout
+    the agent's spec is read from, and *session_key* the session, so a crewmate's
+    worker is read from the spec built for it, as that reader takes them.
     """
     from kiro_crew.acp import session_mcp
 
-    return session_mcp.session_mcp_server_is_disabled(name, agent)
+    return session_mcp.session_mcp_server_is_disabled(
+        name, agent, work_dir=work_dir, session_key=session_key
+    )
 
 
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
@@ -318,6 +372,18 @@ def plain_http_headers_refused(url: str) -> bool:
         and not kas_env_launch.kas_accepts_url(url)
         and kas_env_launch.refuses_plain_http_headers()
     )
+
+
+def declares_session_label(entry: Any) -> bool:
+    """Whether an MCP server *entry* opts into the per-session label (only a literal ``true``).
+
+    The gateway's declaration census (``mcp_gateway.folder_use``) reads the opt-in
+    the way every harness does (``acp.session_label``), so an opted-in server is
+    never pooled: a shared backend could carry no session's label.
+    """
+    from kiro_crew.acp.session_label import declares_session_label as _declares
+
+    return _declares(entry)
 
 
 def stamp_session_label(entry: dict[str, Any], label: str) -> dict[str, Any]:

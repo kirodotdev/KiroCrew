@@ -2,8 +2,12 @@ import { useEffect, useRef } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import { setSettingsDeepLinkTarget } from '../components/settings'
+import { settingsRoute } from '../components/commandPalette/settingsRoute'
+import { parsePathSegments } from '../components/subNavParams'
 import { i18nT } from '../i18n/t'
 import { inUntrustedContent } from '../guide/guideMarkers'
+import { useRenderedLocationIsCurrent } from './useRenderedLocationIsCurrent'
+import { attachUserScrollIntent, pollRowSettled } from '../utils/searchScroll'
 import type { SettingEntry } from '../components/commandPalette/settingsTypes'
 
 /**
@@ -42,11 +46,11 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   // sessions") folded into "Chat on a crew": one switch now holds both halves.
   'developer.remote-instance-sessions': 'developer.chat-on-a-crew',
   'developer.remote-crew-sessions': 'developer.chat-on-a-crew',
-  // The two About update switches shared one "Auto-update on restart" label,
-  // and the gateway's row was registered under its notify wording; each is now
-  // labelled by what it does.
-  'about.auto-update-on-restart': 'about.install-app-updates-automatically',
-  'about.update-notifications': 'about.update-the-gateway-automatically',
+  // The About tab's earlier update switches, folded into "Update overnight".
+  'about.auto-update-on-restart': 'about.update-overnight',
+  'about.update-notifications': 'about.update-overnight',
+  'about.install-app-updates-automatically': 'about.update-overnight',
+  'about.update-the-gateway-automatically': 'about.update-overnight',
   // WeChat's access select took WhatsApp's "agent" wording in place of "bot".
   'channels.who-can-message-the-bot-wechat': 'channels.who-can-message-the-agent-wechat',
   // The Crew-owned sign-in preview covers every MCP server, not only GitHub.
@@ -70,6 +74,29 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   // The engine switch left Developer > Feature previews for the KAS row on
   // Agent Harness, as a two-way choice.
   'developer.run-kas-on-kiro-crew-s-own-engine': 'agent.engine',
+  // Display's View page split: these rows moved to General.
+  'display.language': 'general.language',
+  'display.touch-screen-layout': 'general.touch-screen-layout',
+  'display.show-search-in-the-top-bar': 'general.show-search-in-the-top-bar',
+  'display.reopen-where-i-left-off': 'general.reopen-where-i-left-off',
+  'display.reverse-trackpad-swipe': 'general.reverse-trackpad-swipe',
+  'display.use-command-bar': 'general.use-command-bar',
+  'display.explore': 'general.explore',
+  'display.keep-running-in-the-background-after-closing-the-window':
+    'general.keep-running-in-the-background-after-closing-the-window',
+  'display.show-tray-icon': 'general.show-tray-icon',
+  'display.minimize-to-tray': 'general.minimize-to-tray',
+  // Chat or CLI moved to Chat > Transcript.
+  'display.interface': 'chat.interface',
+  // Display's Sidebar colors page moved to the foot of Chat > Sessions.
+  'display.palette': 'chat.palette',
+  'display.intensity': 'chat.intensity',
+  'display.display-mode': 'chat.display-mode',
+  'display.color-the-thread-header': 'chat.color-the-thread-header',
+  'display.highlight-recent-sessions': 'chat.highlight-recent-sessions',
+  'display.default-for-new-sessions': 'chat.default-for-new-sessions',
+  'display.show-unread-dot-on-session-cards': 'chat.show-unread-dot-on-session-cards',
+  'display.show-linked-items-expanded-on-session-cards': 'chat.show-linked-items-expanded-on-session-cards',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */
@@ -184,16 +211,17 @@ const LATE_MOUNT_ANCHORS: ReadonlySet<string> = new Set([
  *
  * Reads `?highlight=<id>` from the URL, resolves the id to the label rendered
  * in the active locale via SETTINGS_REGISTRY, finds the element by
- * `data-setting-label`, scrolls it into view, applies a temporary 2s ring
- * flash, then strips the param.
+ * `data-setting-label` (waiting for it while its panel has not mounted yet),
+ * scrolls it into view, applies a temporary 2s ring flash, then strips the param.
  * Entries with an explicit settingId instead wait for that data-setting-id
- * row, so a cold panel cannot highlight a different same-label control.
+ * row, so a cold panel cannot highlight a different same-label control, and
+ * an entry with a configKey takes its own `data-setting-key` row first.
  *
  * Also accepts `?highlight=key:<configKey>` — first tries direct DOM lookup
  * via `data-setting-key` attribute (zero round-trip), waiting for the element
- * when it is the late-mounting sign-in anchor; falls back to resolving
- * the dotted config key to the registry entry's id via the configKey field,
- * then proceeds with the standard label-based DOM highlight.
+ * when it is a late-mounting anchor (LATE_MOUNT_ANCHORS); falls back to
+ * resolving the dotted config key to the registry entry's id via the
+ * configKey field, then proceeds with the same label lookup.
  */
 /**
  * Build a `[data-setting-*="…"]` attribute selector from a settings DOM anchor
@@ -208,6 +236,30 @@ export function settingAnchorSelector(
   value: string,
 ): string {
   return `[${attr}="${CSS.escape(value)}"]`
+}
+
+const routeSegments = (entry: SettingEntry): string[] => parsePathSegments('/settings', settingsRoute(entry).split('?')[0])
+const renderedLabel = (entry: SettingEntry): string => entry.labelKey ? i18nT(entry.labelKey) : entry.label
+
+/**
+ * Whether the page shows a different Settings pane from the one a link to *id*
+ * opens, for an entry with no settingId. A pane or tab click keeps `highlight`,
+ * and one label repeats on sibling panes (every channel's "Folder name"). A
+ * location naming no pane shows its tab's list, or its first pane in the wide
+ * layout, so it is another pane only for a label that repeats; a legacy `?tab=`
+ * URL names its tab in the query. A mismatch only holds the link back; the
+ * param stays for the pane it names.
+ */
+function showsOtherPane(id: string, pathname: string, legacyTab: string | null): boolean {
+  const entry = SETTINGS_REGISTRY.find(e => e.id === id)
+  if (!entry || entry.settingId) return false
+  const [tab = legacyTab, sub] = parsePathSegments('/settings', pathname)
+  const [entryTab, entrySub] = routeSegments(entry)
+  if (tab !== entryTab) return true
+  if (!entrySub) return false
+  if (sub) return sub !== entrySub
+  const label = renderedLabel(entry)
+  return SETTINGS_REGISTRY.some(o => o.tab === entry.tab && renderedLabel(o) === label && routeSegments(o)[1] !== entrySub)
 }
 
 /** How long the outline shows before it fades, and how long the fade takes. */
@@ -247,6 +299,61 @@ function flashSetting(pending: Map<HTMLElement, ReturnType<typeof setTimeout>>, 
   }, HIGHLIGHT_HOLD_MS))
 }
 
+const nextFrame = (cb: () => void): number =>
+  typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : (setTimeout(cb, 16) as unknown as number)
+
+const dropFrame = (id: number): void => {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+  else clearTimeout(id)
+}
+
+/** Where *el* sits in the page's layout; scrolling leaves it unchanged. */
+function layoutTop(el: HTMLElement): number {
+  let top = 0
+  for (let node: HTMLElement | null = el; node; node = node.offsetParent as HTMLElement | null) top += node.offsetTop
+  return top
+}
+
+/**
+ * Center *el*, then keep it centered while the page is still laying out. A
+ * panel opened for the link, or a card still loading above the row, can push
+ * the row down after the first scroll took its aim, leaving it below the fold.
+ * The poll re-centers only when the row's layout position moves, stops once it
+ * holds still (or at the poll's backstop), and gives way at once to the
+ * reader's own scrolling. Returns a cancel.
+ */
+export function centerWhileSettling(
+  el: HTMLElement,
+  clock: { raf?: (cb: () => void) => number; caf?: (id: number) => void; now?: () => number } = {},
+): () => void {
+  const { raf = nextFrame, caf = dropFrame, now } = clock
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  let aimed = layoutTop(el)
+  let detach: () => void = () => {}
+  // The poll does not cancel its own next frame, so an ended settle drops it
+  // here: nothing of it may outlive the page.
+  let frame: number | null = null
+  const stop = pollRowSettled({
+    measure: () => (el.isConnected ? layoutTop(el) : null),
+    step: () => {
+      const top = layoutTop(el)
+      if (Math.abs(top - aimed) < 1) return
+      aimed = top
+      // A correction snaps: re-issuing a smooth scroll restarts the glide
+      // (see glideOnceStep).
+      el.scrollIntoView({ block: 'center', behavior: 'auto' })
+    },
+    raf: cb => (frame = raf(cb)),
+    ...(now ? { now } : {}),
+    onEnd: () => {
+      if (frame !== null) caf(frame)
+      detach()
+    },
+  })
+  detach = attachUserScrollIntent(typeof window === 'undefined' ? undefined : window, () => stop())
+  return stop
+}
+
 /**
  * @param owns Whether the mounting page currently owns the URL's `highlight`.
  *   Default `true` (Settings, which is the only element under its route). A
@@ -263,11 +370,19 @@ export function useSettingHighlight(owns: boolean = true): void {
    * purpose: that effect re-runs as soon as it strips `?highlight`, so its own
    * cleanup would cancel every fade the moment the outline appeared. */
   const fades = useRef(new Map<HTMLElement, ReturnType<typeof setTimeout>>())
+  // The outlined row's running settle, kept outside the probe effect like `fades`.
+  const settle = useRef<(() => void) | null>(null)
+
+  /* A probe must not resolve while history is on another entry than the one it
+   * was armed for (a pane click that committed first, or a navigation still
+   * pending): its strip is a replace built from the armed location. */
+  const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
 
   // On unmount, cancel every pending fade and take the outline down now.
   useEffect(() => {
     const pending = fades.current
     return () => {
+      settle.current?.()
       for (const [el, timer] of pending) {
         clearTimeout(timer)
         clearHighlightStyles(el)
@@ -291,6 +406,7 @@ export function useSettingHighlight(owns: boolean = true): void {
       highlightId = resolveLegacyHighlightId(rawHighlightId)
     }
   }
+  const onOtherPane = !!highlightId && !directConfigKey && showsOtherPane(highlightId, location.pathname, params.get('tab'))
 
   useEffect(() => {
     /* Announce the pending link BEFORE the probe, and withdraw it as soon as
@@ -301,6 +417,8 @@ export function useSettingHighlight(owns: boolean = true): void {
      * already causes: resolved, unknown and not-ours all arrive here as "no
      * highlight", which is the one condition that means nothing is pending. */
     if (!owns || !highlightId) { setSettingsDeepLinkTarget(null); return }
+    // Another pane's same-label row is not this link's; it waits for its own.
+    if (onOtherPane) { setSettingsDeepLinkTarget(null); return }
 
     const entry = SETTINGS_REGISTRY.find(e => e.id === highlightId)
     const settingId = entry?.settingId
@@ -318,11 +436,12 @@ export function useSettingHighlight(owns: boolean = true): void {
           ? settingAnchorSelector('data-setting-label', entry.labelKey ? i18nT(entry.labelKey) : entry.label)
           : null
     setSettingsDeepLinkTarget(containmentSelector)
-    // Explicit UI identities and schema keys both survive an async panel load.
-    if (settingId || directConfigKey) {
+    // Registry entries and known schema keys survive an async panel load.
+    if (entry || directConfigKey) {
       const findDirectTarget = (): HTMLElement | null => {
         if (settingId) return document.querySelector<HTMLElement>(`[data-setting-id="${CSS.escape(settingId)}"]`)
-        if (directConfigKey) return document.querySelector<HTMLElement>(`[data-setting-key="${CSS.escape(directConfigKey)}"]`)
+        const key = directConfigKey ?? entry?.configKey
+        if (key) return document.querySelector<HTMLElement>(`[data-setting-key="${CSS.escape(key)}"]`)
         return null
       }
       const findTarget = (): HTMLElement | null => {
@@ -330,12 +449,16 @@ export function useSettingHighlight(owns: boolean = true): void {
         // A declared UI identity is authoritative even before it mounts.
         if (direct || settingId) return direct
         if (!entry) return null
-        // Keep legacy unidentified controls reachable, but another setting's
-        // schema key or UI identity must never satisfy a same-label request.
         const label = entry.labelKey ? i18nT(entry.labelKey) : entry.label
         const matches = document.querySelectorAll<HTMLElement>(`[data-setting-label="${CSS.escape(label)}"]`)
         const candidate = matches[entry.occurrence - 1] ?? matches[0]
-        return candidate && !candidate.hasAttribute('data-setting-key') && !candidate.hasAttribute('data-setting-id') ? candidate : null
+        // Keep legacy unidentified controls reachable, but another setting's UI
+        // identity never satisfies a same-label request. An entry with its own
+        // key was matched by it above, so only an unkeyed row stands in for it;
+        // one that records none may take a keyed row, since the registry misses
+        // keys a panel computes.
+        const key = candidate?.getAttribute('data-setting-key')
+        return candidate && !candidate.hasAttribute('data-setting-id') && (key == null || !entry.configKey) ? candidate : null
       }
       // A declared identity -- a registry entry, or a late-mounting anchor
       // (LATE_MOUNT_ANCHORS) -- is authoritative even before it mounts, so the probe waits
@@ -344,10 +467,12 @@ export function useSettingHighlight(owns: boolean = true): void {
       if (entry || (directConfigKey && LATE_MOUNT_ANCHORS.has(directConfigKey)) || findDirectTarget()) {
         let observer: MutationObserver | null = null
         const highlightTarget = (): boolean => {
+          if (!renderedLocationIsCurrent()) return false
           const el = findTarget()
           if (!el) return false
           observer?.disconnect()
-          el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          settle.current?.()
+          settle.current = centerWhileSettling(el)
           flashSetting(fades.current, el)
 
           setParams(prev => {
@@ -372,48 +497,20 @@ export function useSettingHighlight(owns: boolean = true): void {
           setSettingsDeepLinkTarget(null)
         }
       }
-      // Unknown keys retain the legacy parameter-cleanup behavior below.
     }
 
-    // Resolve id → label (legacy path)
-    if (!entry) {
-      // Unknown id, strip param
-      setParams(prev => {
-        const next = new URLSearchParams(prev)
-        next.delete('highlight')
-        return next
-      }, { replace: true })
-      return
-    }
-
-    // Wait a tick for the panel to render
-    const timer = setTimeout(() => {
-      // Use querySelectorAll to handle duplicate labels within a tab.
-      // entry.occurrence (1-based) identifies which DOM match to highlight.
-      const renderedLabel = entry.labelKey ? i18nT(entry.labelKey) : entry.label
-      const matches = document.querySelectorAll(`[data-setting-label="${CSS.escape(renderedLabel)}"]`)
-      const el = matches[entry.occurrence - 1] ?? matches[0]
-      if (el) {
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        // Apply a temporary ring highlight using existing Tailwind tokens
-        flashSetting(fades.current, el as HTMLElement)
-      }
-
-      // Strip the highlight param
-      setParams(prev => {
-        const next = new URLSearchParams(prev)
-        next.delete('highlight')
-        return next
-      }, { replace: true })
-    }, 100)
-
-    return () => { clearTimeout(timer); setSettingsDeepLinkTarget(null) }
-    // location.key: every navigation re-arms the probe. Without it, the
+    // An unknown id or key: strip the param.
+    setParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.delete('highlight')
+      return next
+    }, { replace: true })
+    // location.key: every navigation re-arms the probe, which must happen
+    // because a probe armed for an earlier location matches nothing. So the
     // legacy-URL translation (SettingsPage replace-navigates ?tab=X onto the
-    // path form, mounting the target panel one commit LATER) would race this
-    // effect's 100ms timer, which strips the param even when no element was
-    // found — the re-run today only happens because react-router's
-    // setParams identity churns with the search string, an implementation
+    // path form, mounting the target panel one commit LATER) starts a fresh
+    // probe on the tree it lands on, rather than relying on react-router's
+    // setParams identity churning with the search string, an implementation
     // detail nothing pins.
-  }, [owns, highlightId, directConfigKey, setParams, location.key])
+  }, [owns, highlightId, directConfigKey, onOtherPane, setParams, location.key, renderedLocationIsCurrent])
 }

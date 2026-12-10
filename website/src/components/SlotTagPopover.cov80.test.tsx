@@ -5,6 +5,7 @@ import { sseSlots, sseConnected } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import type { ChatSlot, ChatTag } from '../types'
+import { pressMouse } from '../test/mousePress'
 
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
@@ -515,7 +516,7 @@ describe('SlotTagPopover', () => {
     await screen.findByText('zzq-alpha')
     search().focus()
     const alpha = options()[0]
-    expect(fireEvent.mouseDown(alpha)).toBe(false)
+    expect(pressMouse(alpha)).toBe(false)
     fireEvent.click(alpha)
     await waitFor(() => expect(lastWrite()).toEqual(['zzq-slot', ['t1']]))
   })

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.task_planner import decompose_yaml
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 from kiro_crew.testing.wait import await_until
 
@@ -213,32 +214,27 @@ class TestUpdatePlan:
             await runner.update_plan("nonexistent", [{"title": "X"}])
 
     @pytest.mark.asyncio
-    async def test_update_cancelled_project_resets_to_planned(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "status, replan_count, title",
+        [
+            pytest.param("cancelled", 3, "New Step", id="cancelled"),
+            pytest.param("failed", 2, "Retry Step", id="failed"),
+        ],
+    )
+    async def test_update_ended_project_resets_to_planned(
+        self, tmp_path: Path, status: str, replan_count: int, title: str
+    ) -> None:
         runner = _make_runner(tmp_path)
         run = _planned_run(runner)
-        run.status = "cancelled"
+        run.status = status
         run.error = "old error"
-        run.replan_count = 3
-        await runner.update_plan("plan_test", [{"title": "New Step"}])
+        run.replan_count = replan_count
+        await runner.update_plan("plan_test", [{"title": title}])
         assert run.status == "planned"
         assert run.error == ""
         assert run.replan_count == 0
         assert len(run.tasks) == 1
-        assert run.tasks[0].title == "New Step"
-
-    @pytest.mark.asyncio
-    async def test_update_failed_project_resets_to_planned(self, tmp_path: Path) -> None:
-        runner = _make_runner(tmp_path)
-        run = _planned_run(runner)
-        run.status = "failed"
-        run.error = "old error"
-        run.replan_count = 2
-        await runner.update_plan("plan_test", [{"title": "Retry Step"}])
-        assert run.status == "planned"
-        assert run.error == ""
-        assert run.replan_count == 0
-        assert len(run.tasks) == 1
-        assert run.tasks[0].title == "Retry Step"
+        assert run.tasks[0].title == title
 
     @pytest.mark.asyncio
     async def test_update_rejects_empty_steps(self, tmp_path: Path) -> None:
@@ -284,40 +280,28 @@ class TestExecutePlan:
             await runner.execute_plan("plan_test")
 
     @pytest.mark.asyncio
-    async def test_execute_cancelled_project_resets_pending(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "status, step_error, step_result, run_error",
+        [
+            pytest.param(
+                "cancelled", "old error", "old result", "Shutdown signal received", id="cancelled"
+            ),
+            pytest.param(
+                "failed", "previous failure", "partial output", "Task 2 failed", id="failed"
+            ),
+        ],
+    )
+    async def test_execute_ended_project_resets_pending(
+        self, tmp_path: Path, status: str, step_error: str, step_result: str, run_error: str
+    ) -> None:
         runner = _make_runner(tmp_path)
         run = _planned_run(runner)
-        run.status = "cancelled"
+        run.status = status
         run.tasks[0].status = StepStatus.PASSED
         run.tasks[1].status = StepStatus.FAILED
-        run.tasks[1].error = "old error"
-        run.tasks[1].result = "old result"
-        run.error = "Shutdown signal received"
-        with patch("kiro_crew.taskrunner.git_coord"):
-            await runner.execute_plan("plan_test")
-            task = runner._tasks["plan_test"]
-            try:
-                # Reset happens synchronously before async execution starts.
-                assert run.tasks[0].status == StepStatus.PASSED  # preserved
-                assert run.tasks[1].status == StepStatus.PENDING
-                assert run.tasks[1].error == ""
-                assert run.tasks[1].result == ""
-                assert run.error == ""
-            finally:
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-
-    @pytest.mark.asyncio
-    async def test_execute_failed_project_resets_pending(self, tmp_path: Path) -> None:
-        runner = _make_runner(tmp_path)
-        run = _planned_run(runner)
-        run.status = "failed"
-        run.tasks[0].status = StepStatus.PASSED
-        run.tasks[1].status = StepStatus.FAILED
-        run.tasks[1].error = "previous failure"
-        run.tasks[1].result = "partial output"
-        run.error = "Task 2 failed"
+        run.tasks[1].error = step_error
+        run.tasks[1].result = step_result
+        run.error = run_error
         with patch("kiro_crew.taskrunner.git_coord"):
             await runner.execute_plan("plan_test")
             task = runner._tasks["plan_test"]
@@ -564,7 +548,14 @@ class TestEnhancedStepPrompt:
             assert f"Desc {i}" in prompt
 
     @pytest.mark.asyncio
-    async def test_includes_dependency_info(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "current, text",
+        [
+            pytest.param(2, "depends on: 1, 2", id="dependency_info"),
+            pytest.param(0, "Group 1 (parallel)", id="parallel_grouping"),
+        ],
+    )
+    async def test_includes_step_plan(self, tmp_path: Path, current: int, text: str) -> None:
         runner = _make_runner(tmp_path)
         run = TaskRun(spec_path="t.md", spec_content="spec")
         run.tasks = [
@@ -572,8 +563,8 @@ class TestEnhancedStepPrompt:
             Step(index=2, title="B", description="DB"),
             Step(index=3, title="C", description="DC", depends_on=[1, 2]),
         ]
-        prompt = await runner._build_task_prompt(run, run.tasks[2], attempt=1)
-        assert "depends on: 1, 2" in prompt
+        prompt = await runner._build_task_prompt(run, run.tasks[current], attempt=1)
+        assert text in prompt
 
     @pytest.mark.asyncio
     async def test_includes_you_are_here_marker(self, tmp_path: Path) -> None:
@@ -585,18 +576,6 @@ class TestEnhancedStepPrompt:
         ]
         prompt = await runner._build_task_prompt(run, run.tasks[1], attempt=1)
         assert "← YOU ARE HERE" in prompt
-
-    @pytest.mark.asyncio
-    async def test_includes_parallel_grouping(self, tmp_path: Path) -> None:
-        runner = _make_runner(tmp_path)
-        run = TaskRun(spec_path="t.md", spec_content="spec")
-        run.tasks = [
-            Step(index=1, title="A", description="DA"),
-            Step(index=2, title="B", description="DB"),
-            Step(index=3, title="C", description="DC", depends_on=[1, 2]),
-        ]
-        prompt = await runner._build_task_prompt(run, run.tasks[0], attempt=1)
-        assert "Group 1 (parallel)" in prompt
 
     @pytest.mark.asyncio
     async def test_includes_original_context(self, tmp_path: Path) -> None:
@@ -792,6 +771,29 @@ class TestCrossGroupDependencyNormalization:
             )
         )
         assert steps[4].depends_on == [3, 4]
+
+    def test_expansion_adds_no_later_step_and_keeps_declared_deps(self, tmp_path: Path) -> None:
+        """A wave member indexed at or after the step is unrelated work, not a dep;
+        a declared dep (a YAML plan may name a later agent) is kept."""
+        runner = _make_runner(tmp_path)
+        steps = runner._parse_tasks(
+            json.dumps(
+                [
+                    {"title": "A", "depends_on": []},
+                    {"title": "B", "depends_on": [1]},
+                    {"title": "C", "depends_on": [1]},
+                    {"title": "D", "depends_on": [2]},  # wave {2, 3, 5}
+                    {"title": "E", "depends_on": [1]},
+                ]
+            )
+        )
+        assert steps[3].depends_on == [2, 3]
+        assert all(d < s.index for s in steps for d in s.depends_on)
+        yaml_steps = decompose_yaml(
+            "agents:\n  a:\n    prompt: x\n    depends_on: [c]\n"
+            "  b:\n    prompt: x\n  c:\n    prompt: x\n"
+        )
+        assert yaml_steps[0].depends_on == [3]
 
     @pytest.mark.asyncio
     async def test_update_plan_preserves_user_deps(self, tmp_path: Path) -> None:

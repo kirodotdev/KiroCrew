@@ -40,6 +40,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
     goose_side_home_supported,
 )
 from kiro_crew.agent_sdk.host_auth import signed_out_message
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
 from kiro_crew.dashboard.chat_utils import (
     blocked_links_for_workspace,
@@ -192,6 +193,7 @@ _SIDECAR_FULL_FALLBACK = (
     "This chat has no room for more thread replies. Start a new chat to keep discussing."
 )
 _GONE_FALLBACK = "This chat is gone, so the reply was not kept."
+_CLOSED_WORKER_FALLBACK = "This chat was closed, so the reply was not answered."
 _PARENT_GONE_FALLBACK = "That message is no longer in this chat, so the reply was not kept."
 _UNANSWERED_FALLBACK = "This reply was stored but not answered: Kiro Crew stopped. Send it again."
 
@@ -507,7 +509,7 @@ def _resolve_slot(
 def _valid_mid(mid: str) -> bool:
     """A minted row id (``mint_row_mid``) and nothing else -- the one shape a
     thread key may have, at the route and in the store alike."""
-    return bool(THREAD_MID_RE.match(mid or ""))
+    return bool(THREAD_MID_RE.fullmatch(mid or ""))
 
 
 async def _read_threads(
@@ -620,7 +622,7 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
         )
     reply_id = body.get("reply_id")
     if reply_id is not None and not (
-        isinstance(reply_id, str) and THREAD_REPLY_ID_RE.match(reply_id)
+        isinstance(reply_id, str) and THREAD_REPLY_ID_RE.fullmatch(reply_id)
     ):
         return web.json_response(
             {"error": "invalid reply_id", "code": "invalid_reply_id"}, status=400
@@ -1078,6 +1080,13 @@ async def _thread_turn_body(
         if log is None:
             _final(_FAILED_FALLBACK, is_error=True)
             return
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        # A Bot worker's close cleanup may be removing the folder its project names.
+        if not await settle_worker_project(state, slot):
+            logger.info("Thread turn: Bot worker's chat was closed slot=%s mid=%s", slot.key, mid)
+            _final(_CLOSED_WORKER_FALLBACK, is_error=True)
+            return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         kiro_agent: str | None = None
@@ -1208,6 +1217,8 @@ async def _thread_turn_body(
                         agent=slot_agent or "kirocrew",
                         app=slot._app or "",
                         on_chunk=_on_chunk,
+                        # The spec PreToolUse hooks, asked first as on a Side Chat turn.
+                        spec_hooks=SessionSpecGate(provider, session_key),
                     )
                 ),
             )

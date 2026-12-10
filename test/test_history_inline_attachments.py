@@ -12,6 +12,7 @@ import json
 import os
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.chat_attachments import attachments_dir
 from kiro_crew.history import ConversationLog
@@ -24,7 +25,7 @@ PNG_BYTES = bytes.fromhex(
 
 
 def _dest(path):
-    """A stored path as a persisted markdown destination spells it.
+    """A stored path as the text a persisted destination holds inside any ``<...>``.
 
     Identity on POSIX; forward slashes on Windows, because the native spelling
     is not a fixed point of the markdown parser that reads the row back. The
@@ -51,12 +52,12 @@ def _rows(path):
 
 def test_appended_assistant_row_names_the_stored_copy(tmp_path, png):
     log = ConversationLog(base_dir=tmp_path)
-    log.append("thread1", "assistant", f"done:\n\n![shot]({png})")
+    log.append("thread1", "assistant", f"done:\n\n![shot]({md_image_dest(png)})")
 
     (row,) = _rows(tmp_path / "thread1.jsonl")
     stored = next(attachments_dir(tmp_path, "thread1").iterdir())
     assert _dest(stored) in row["content"]
-    assert str(png) not in row["content"]
+    assert md_image_dest(png, angle_wrapped=True) not in row["content"]
     assert stored.read_bytes() == PNG_BYTES
     assert png.read_bytes() == PNG_BYTES
 
@@ -64,7 +65,7 @@ def test_appended_assistant_row_names_the_stored_copy(tmp_path, png):
 def test_user_rows_are_left_alone(tmp_path, png):
     """A path the user typed names a file of their own, not ours to duplicate."""
     log = ConversationLog(base_dir=tmp_path)
-    text = f"look at ![mine]({png})"
+    text = f"look at ![mine]({md_image_dest(png)})"
     log.append("thread1", "user", text)
 
     (row,) = _rows(tmp_path / "thread1.jsonl")
@@ -80,7 +81,7 @@ def test_append_if_absent_still_dedups_after_the_rewrite(tmp_path, png):
     append the same message twice.
     """
     log = ConversationLog(base_dir=tmp_path)
-    text = f"![shot]({png})"
+    text = f"![shot]({md_image_dest(png)})"
 
     assert log.append_if_absent("thread1", "assistant", text) is True
     assert log.append_if_absent("thread1", "assistant", text) is False
@@ -97,7 +98,7 @@ def test_an_id_carrying_append_is_deduped_by_id_when_the_image_is_gone(tmp_path,
     plus the text matching modulo the image identifies the row.
     """
     log = ConversationLog(base_dir=tmp_path)
-    text = f"![shot]({png})"
+    text = f"![shot]({md_image_dest(png)})"
     mid = "m-0123456789abcdef"
 
     log.append("thread1", "assistant", text, mid=mid)  # the slot save's landing
@@ -107,7 +108,8 @@ def test_an_id_carrying_append_is_deduped_by_id_when_the_image_is_gone(tmp_path,
 
     rows = _rows(tmp_path / "thread1.jsonl")
     assert len(rows) == 1
-    assert str(png) not in rows[0]["content"]  # the stored row keeps the durable path
+    # the stored row keeps the durable path
+    assert md_image_dest(png, angle_wrapped=True) not in rows[0]["content"]
 
 
 def test_an_id_carrying_append_with_different_text_still_lands(tmp_path, png):
@@ -116,15 +118,20 @@ def test_an_id_carrying_append_with_different_text_still_lands(tmp_path, png):
     """
     log = ConversationLog(base_dir=tmp_path)
     mid = "m-0123456789abcdef"
-    log.append("thread1", "assistant", f"first ![shot]({png})", mid=mid)
-    assert log.append_if_absent("thread1", "assistant", f"second ![shot]({png})", mid=mid) is True
+    log.append("thread1", "assistant", f"first ![shot]({md_image_dest(png)})", mid=mid)
+    assert (
+        log.append_if_absent(
+            "thread1", "assistant", f"second ![shot]({md_image_dest(png)})", mid=mid
+        )
+        is True
+    )
     assert len(_rows(tmp_path / "thread1.jsonl")) == 2
 
 
 def test_an_id_carrying_append_under_another_id_still_lands(tmp_path, png):
     """Identity-based dedup skips only the SAME id; a new occurrence still lands."""
     log = ConversationLog(base_dir=tmp_path)
-    text = f"![shot]({png})"
+    text = f"![shot]({md_image_dest(png)})"
 
     log.append("thread1", "assistant", text, mid="m-earlier0000000001")
     assert log.append_if_absent("thread1", "assistant", text, mid="m-newer000000000002") is True
@@ -136,7 +143,7 @@ def test_an_id_carrying_append_under_another_id_still_lands(tmp_path, png):
 
 def test_delete_session_removes_the_attachments(tmp_path, png):
     log = ConversationLog(base_dir=tmp_path)
-    log.append("thread1", "assistant", f"![shot]({png})")
+    log.append("thread1", "assistant", f"![shot]({md_image_dest(png)})")
     target = attachments_dir(tmp_path, "thread1")
     assert target.is_dir()
 
@@ -167,7 +174,7 @@ def test_the_copy_runs_under_the_session_lock(tmp_path, png, monkeypatch):
         return real(self, key, role, content)
 
     monkeypatch.setattr(history_mod.ConversationLog, "_persist_inline_attachments", spy)
-    log.append("thread1", "assistant", f"![shot]({png})")
+    log.append("thread1", "assistant", f"![shot]({md_image_dest(png)})")
 
     assert held and all(held), held
 
@@ -178,7 +185,7 @@ def test_delete_is_refused_when_attachments_cannot_be_moved_aside(tmp_path, png)
     import kiro_crew.history_projection as projection
 
     log = ConversationLog(base_dir=tmp_path)
-    log.append("thread1", "assistant", f"![shot]({png})")
+    log.append("thread1", "assistant", f"![shot]({md_image_dest(png)})")
 
     def refuse(*_a, **_k):
         raise PermissionError("busy")
@@ -200,7 +207,7 @@ def test_a_failed_transcript_unlink_puts_the_attachments_back(tmp_path, png, mon
     from pathlib import Path
 
     log = ConversationLog(base_dir=tmp_path)
-    log.append("thread1", "assistant", f"![shot]({png})")
+    log.append("thread1", "assistant", f"![shot]({md_image_dest(png)})")
     before = sorted(p.name for p in attachments_dir(tmp_path, "thread1").iterdir())
     real_unlink = Path.unlink
 
@@ -224,7 +231,7 @@ def test_a_purge_residue_does_not_fail_the_delete(tmp_path, png, monkeypatch):
     import kiro_crew.chat_attachments as mod
 
     log = ConversationLog(base_dir=tmp_path)
-    log.append("thread1", "assistant", f"![shot]({png})")
+    log.append("thread1", "assistant", f"![shot]({md_image_dest(png)})")
     monkeypatch.setattr(mod.shutil, "rmtree", lambda *_a, **_k: None)
 
     assert log.delete_session("thread1") is True
@@ -238,8 +245,8 @@ def test_a_purge_residue_does_not_fail_the_delete(tmp_path, png, monkeypatch):
 def test_two_sessions_referencing_one_image_keep_separate_copies(tmp_path, png):
     """Attachments are per session, so one session's delete cannot blank another's."""
     log = ConversationLog(base_dir=tmp_path)
-    log.append("thread1", "assistant", f"![shot]({png})")
-    log.append("thread2", "assistant", f"![shot]({png})")
+    log.append("thread1", "assistant", f"![shot]({md_image_dest(png)})")
+    log.append("thread2", "assistant", f"![shot]({md_image_dest(png)})")
 
     assert log.delete_session("thread1") is True
 

@@ -27,9 +27,9 @@
  *  - search filters tiles.
  *
  * Radix DropdownMenu cannot be driven in happy-dom, so the suite routes it
- * through the repo's stateful mock (same pattern as
- * FileExplorerPageCoverage.test.tsx): Trigger click toggles, items render
- * inline with role="menuitem" and respond to fireEvent.click.
+ * through the repo's stateful mock (same pattern as AppsPageDiscover.test.tsx):
+ * Trigger click toggles, items render inline with role="menuitem" and respond to
+ * fireEvent.click.
  *
  * `AppsPageW3Coverage.test.tsx` owns the action FAILURE branches, the
  * uninstall dialog internals, and the updates hint row; the sidebar side of
@@ -181,6 +181,15 @@ describe('LibraryPage — launchpad grid', () => {
     expect(scope.queryByRole('button', { name: 'Open' })).toBeNull()
     expect(scope.queryByRole('button', { name: /the sidebar$/ })).toBeNull()
     expect(scope.getByRole('button', { name: 'Secretary' })).toBeInTheDocument()
+  })
+})
+
+describe('LibraryPage — Discover apps header button', () => {
+  it('opens Discover at /apps from the page header', async () => {
+    renderLibrary()
+    await tile('secretary')
+    fireEvent.click(screen.getByRole('button', { name: 'Discover apps' }))
+    expect(await screen.findByTestId('route-probe')).toHaveAttribute('data-path', '/apps')
   })
 })
 

@@ -104,8 +104,7 @@ class TestSuggestFollowupApplier:
         card's first button is 'Start in new chat' rather than the worktree
         route (FollowUpCard.tsx gates on projectDir). The confirmation is the
         model's only window into that, so it must name the button the user
-        sees (Research Lab worker slots are always unscoped:
-        auto_research/handlers.py)."""
+        sees."""
 
         async def deliver_ws_owners(event, payload):
             return 1

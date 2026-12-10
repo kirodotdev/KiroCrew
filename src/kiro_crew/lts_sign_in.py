@@ -46,10 +46,14 @@ import shlex
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
+
+from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
 logger = logging.getLogger(__name__)
 
@@ -100,10 +104,10 @@ _PS_BARE_RE = re.compile(r"^[A-Za-z0-9_\-./:=@]+$")
 
 
 def _ps_quote(arg: str) -> str:
-    """One PowerShell argument: bare when plain, else single-quoted with ``'`` doubled."""
+    """One PowerShell argument: bare when plain, else :func:`powershell_single_quoted`."""
     if arg and _PS_BARE_RE.fullmatch(arg):
         return arg
-    return "'" + arg.replace("'", "''") + "'"
+    return powershell_single_quoted(arg)
 
 
 def render_command(argv: "list[str] | tuple[str, ...]", *, platform: str | None = None) -> str:
@@ -111,7 +115,7 @@ def render_command(argv: "list[str] | tuple[str, ...]", *, platform: str | None 
 
     POSIX shells get :func:`shlex.join`. Windows gets the PowerShell form: the call
     operator ``&`` so a quoted launcher path runs, then each argument single-quoted
-    when it needs it, with any ``'`` doubled.
+    when it needs it, with every single-quote character doubled.
     """
     if (platform or sys.platform) == "win32":
         return "& " + " ".join(_ps_quote(arg) for arg in argv)
@@ -457,7 +461,45 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
     return entries
 
 
+#: Inside :func:`one_kiro_cli_store_read`: the answer of the first read of kiro-cli's
+#: store that returned, once there is one. ``None`` outside every such block.
+_STORE_READ: ContextVar[Optional[list[Optional[_CliEntry]]]] = ContextVar(
+    "kiro_cli_store_read", default=None
+)
+
+
+@contextmanager
+def one_kiro_cli_store_read() -> Iterator[None]:
+    """Read kiro-cli's store at most once inside the block, for one answer built from it.
+
+    A reply that asks several sign-in questions (``GET /api/kas-bundle``, which the
+    dashboard polls) would otherwise read the store, and write its SEL audit row,
+    once per question. Inside the block the first read that returns is the answer for
+    every later one: that read is audited as every read is, and a later question reads
+    nothing. A read that raises is not kept, so the next question reads and audits
+    again. Nothing outlives the block. Only for one short answer: a sign-in that
+    changes inside the block is not seen.
+    """
+    token = _STORE_READ.set([])
+    try:
+        yield
+    finally:
+        _STORE_READ.reset(token)
+
+
 def _kiro_cli_entry() -> Optional[_CliEntry]:
+    """kiro-cli's stored sign-in (:func:`_read_kiro_cli_entry`), read once per
+    :func:`one_kiro_cli_store_read` block."""
+    kept = _STORE_READ.get()
+    if kept:
+        return kept[0]
+    entry = _read_kiro_cli_entry()
+    if kept is not None:
+        kept.append(entry)
+    return entry
+
+
+def _read_kiro_cli_entry() -> Optional[_CliEntry]:
     """kiro-cli's stored sign-in, ``None`` when it stores none, or raise (fail closed).
 
     ``None`` only for a store that is not there or holds no token row. A store that
@@ -700,6 +742,23 @@ def profile_eligible(profile_arn: str, policy: Policy = LTS) -> bool:
     surface that must not offer a sign-in the resolver would then refuse.
     """
     return bool(profile_arn) or not policy.require_profile
+
+
+#: The one sign-in that yields an organisation profile the rules fetch accepts:
+#: company SSO (IAM Identity Center).
+ORGANISATION_PROVIDER = "idc"
+
+
+def provider_eligible(provider: str, policy: Policy = LTS) -> bool:
+    """May a sign-in with *provider* start under *policy*?
+
+    Under a policy that requires a profile, only :data:`ORGANISATION_PROVIDER`. A
+    Builder ID sign-in stores no profile, so once it is the vault's sign-in
+    :func:`select` refuses it as ``not_eligible`` and the LTS gate closes; a social
+    one is a personal account. For the surfaces that start a sign-in, so none
+    starts one the LTS checks would then refuse.
+    """
+    return provider == ORGANISATION_PROVIDER or not policy.require_profile
 
 
 def _select(policy: Policy) -> Tuple[Selection, Optional[_CliEntry]]:

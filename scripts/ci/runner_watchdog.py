@@ -418,6 +418,8 @@ RATE_LIMIT_MARKER_ID = 0
 # clean tick. Negative, so it can never collide with a run id or with the marker
 # above.
 LISTING_TRUNCATED_MARKER_ID = -1
+# And for listed queued runs left without a verdict past the cap (``OUTCOME_UNJUDGED_PAST_CAP``).
+UNJUDGED_MARKER_ID = -4
 # The key of the one unread candidate standing for the young runs the pre-cancel
 # re-read's evidence page did not list. Never a run id: GitHub run ids are positive.
 YOUNG_BAND_UNREAD_ID = -3
@@ -527,6 +529,20 @@ LIVE_CLASSIFY_READS = 50
 # runs could -- young enough to speak about the fleet now, old enough for a slow
 # start to show.
 LIVE_EVIDENCE_RESERVE = 10
+# Classify reads held, inside the same bound, for the runs only a person can recover:
+# a run of a workflow that is not declared heal-safe for its event, whose attempt
+# started at least ``orphan_after`` ago. The rest of the bound serves heal-eligible
+# runs first, and a saturated fleet fills it with those (46 and 52 past the threshold
+# measured in one hour), so without these a stuck run of an exempt workflow gets no
+# read, no verdict and no `needs a human`, and the tick exits 0 with it still queued.
+# Runs in status `queued` are taken first (no job of the attempt has started), then
+# the oldest attempt start. Five covers what was measured: at most two exempt orphans
+# a tick over seven days, seven once. No read is added: these displace reads of the
+# same bound.
+LIVE_EXEMPT_CLASSIFY_READS = 5
+# How many run ids the per-tick line about unjudged queued runs spells out before it
+# summarises the rest (``unjudged_line``).
+UNJUDGED_IDS_NAMED = 20
 # The bound above is spent on EVERY tick, orphan or not, so it is sized for the
 # common tick. It leaves the runs past it unread, and an unread run that is old
 # enough to hold a slow start holds every heal (``SKIPPED_PARTIAL_EVIDENCE``). On a
@@ -635,6 +651,8 @@ TICK_ABORTED_RATE_LIMITED = "tick-aborted-rate-limited"
 # logs a `::warning::`, which nobody is required to read, so the truncation also
 # carries a verdict and a failed outcome.
 TICK_LISTING_TRUNCATED = "tick-listing-truncated"
+# Tick-level too: the carrier of ``OUTCOME_UNJUDGED_PAST_CAP``, naming the runs.
+TICK_UNJUDGED_PAST_CAP = "tick-unjudged-past-cap"
 
 # Outcomes of acting on a run.
 OUTCOME_DRY_RUN = "dry-run"
@@ -682,6 +700,13 @@ OUTCOME_RERUN_ATTEMPT_LEFT = "rerun-attempt-superseded-left-untouched"
 # passing scheduled run nobody watches would leave that incident's own shape --
 # a stuck run nobody is told about -- intact for the majority of the repo.
 OUTCOME_HUMAN_REQUIRED = "human-required-heal-exempt-workflow"
+# The same stuck run while the fleet is SATURATED: a CodeBuild start served after its
+# job queued waited ``saturation_wait`` or more, so the job may only be slow. Not a
+# failed outcome, because a saturated hour would otherwise name every exempt run past
+# the threshold (27 measured in one tick) and bury the ones that are lost. It is a
+# `::warning::`, counted per tick, and it ends at ``Policy.exempt_saturation_cap``: a
+# job queued that long is reported as `OUTCOME_HUMAN_REQUIRED` whatever the fleet does.
+OUTCOME_HUMAN_HELD_SATURATED = "human-held-heal-exempt-fleet-saturated"
 # The run's own revision could not be read, so its heal safety is UNKNOWN rather
 # than unsafe. A failed outcome, because a cancelled run near the end of its
 # recovery window would otherwise age out behind a green tick on the strength of
@@ -707,6 +732,14 @@ OUTCOME_QUOTA_EXHAUSTED = "aborted-quota-exhausted"
 # not look that far is not a clean tick, so this is a FAILURE like the abort
 # above, rather than only the `::warning::` the paging logs and nobody must read.
 OUTCOME_LISTING_TRUNCATED = "listing-truncated"
+# A listed run in status `queued`, not a fork's, got no verdict although its attempt
+# started ``Policy.exempt_saturation_cap`` or more ago: the read bound went to other
+# runs, and nothing in the row tells it from a lost run. A failed outcome, so it
+# cannot sit behind a green tick; the cap is the age past which saturation no longer
+# holds a judged heal-exempt orphan as a warning. Younger unjudged runs stay on the
+# per-tick line only: over three weekdays of readings (#42674) every one of them
+# started on its own. The attempt start is read off the row, so no call is added.
+OUTCOME_UNJUDGED_PAST_CAP = "unjudged-queued-past-saturation-cap"
 
 # Outcomes that mean a verdict may have been lost: the tick exits 1 on any of them
 # so the workflow run goes red and its log names the run and the command to type.
@@ -721,6 +754,7 @@ FAILED_OUTCOMES = frozenset(
         OUTCOME_LOOKUP_FAILED,
         OUTCOME_ABORTED_RATE_LIMITED,
         OUTCOME_LISTING_TRUNCATED,
+        OUTCOME_UNJUDGED_PAST_CAP,
         OUTCOME_HEAL_SAFETY_UNKNOWN,
         OUTCOME_HUMAN_REQUIRED,
         OUTCOME_RERUN_ATTEMPT_LEFT,
@@ -875,9 +909,12 @@ from runner_watchdog_parts.heal import (  # noqa: E402,F401
     _restore_successor,
     _status_or_unknown,
     _withdraw,
+    exempt_held_line,
     heal_runs,
+    report_exempt_orphans,
     resolve_hold,
     sample_completed_runs,
+    saturation_holding_exempt_orphan,
 )
 from runner_watchdog_parts.heal_safety import (  # noqa: E402,F401
     _mark_heal_exempt,
@@ -891,9 +928,11 @@ from runner_watchdog_parts.heal_safety import (  # noqa: E402,F401
     workflow_text_is_heal_safe,
 )
 from runner_watchdog_parts.listing import (  # noqa: E402,F401
+    _attempt_started,
     _can_carry_a_slow_start,
     _evidence_reserve,
     _heal_eligible_shape,
+    _human_only_shape,
     _is_watched,
     _iter_actionable_runs,
     _iter_repo_runs,
@@ -906,6 +945,9 @@ from runner_watchdog_parts.listing import (  # noqa: E402,F401
     list_runs,
     live_runs_within_read_bound,
     top_up_unread_evidence,
+    unjudged_line,
+    unjudged_past_cap_note,
+    unjudged_queued_runs,
 )
 from runner_watchdog_parts.recovery import (  # noqa: E402,F401
     _flag_unclassified_near_expiry,
@@ -949,8 +991,12 @@ def render_summary(verdicts: list[RunVerdict], outcomes: dict[int, str], policy:
     lines.append(f"Mode: {'dry run' if policy.dry_run else 'live'}.")
     aborted_markers = [v for v in verdicts if v.verdict == TICK_ABORTED_RATE_LIMITED]
     truncated_markers = [v for v in verdicts if v.verdict == TICK_LISTING_TRUNCATED]
+    unjudged_markers = [v for v in verdicts if v.verdict == TICK_UNJUDGED_PAST_CAP]
     real = [
-        v for v in verdicts if v.verdict not in (TICK_ABORTED_RATE_LIMITED, TICK_LISTING_TRUNCATED)
+        v
+        for v in verdicts
+        if v.verdict
+        not in (TICK_ABORTED_RATE_LIMITED, TICK_LISTING_TRUNCATED, TICK_UNJUDGED_PAST_CAP)
     ]
     lines.append(f"Inspected {len(real)} run(s).")
     if aborted_markers:
@@ -969,6 +1015,9 @@ def render_summary(verdicts: list[RunVerdict], outcomes: dict[int, str], policy:
             f"never classified, so an orphan among them was not seen. The cap is already the API's "
             f"reachable window; narrow the listing instead."
         )
+    if unjudged_markers:
+        lines.append("")
+        lines.append(f"Not judged: {_md(unjudged_markers[0].detail)}.")
     lines.append("")
     acted = [v for v in real if v.actionable]
     reported = [
@@ -1070,6 +1119,17 @@ def run_watchdog(
             raise
 
     listing_truncated: list[str] = []
+    candidate_runs: list[dict[str, Any]] = []
+
+    def judge(run: dict[str, Any], jobs: list[dict[str, Any]]) -> None:
+        verdict = _mark_heal_exempt(classify_run(run, jobs, policy), exempt_workflows)
+        log(f"{_label(verdict)}: {verdict.verdict} -- {verdict.detail}")
+        for orphan in verdict.orphans:
+            log(
+                f"  queued {_fmt_delta(orphan.queued_for)} with no runner: {orphan.name} {list(orphan.labels)}"
+            )
+        verdicts.append(verdict)
+
     try:
         # The sweep lists only runs old enough to hold a slow start (and so every
         # orphan) in full, so a burst of younger runs cannot push an orphan past the
@@ -1098,13 +1158,7 @@ def run_watchdog(
                 return list_jobs(api, policy.repo, int(run["id"]))
 
             jobs = cheap_retry(read_jobs)
-            verdict = _mark_heal_exempt(classify_run(run, jobs, policy), exempt_workflows)
-            log(f"{_label(verdict)}: {verdict.verdict} -- {verdict.detail}")
-            for orphan in verdict.orphans:
-                log(
-                    f"  queued {_fmt_delta(orphan.queued_for)} with no runner: {orphan.name} {list(orphan.labels)}"
-                )
-            verdicts.append(verdict)
+            judge(run, jobs)
             evidence.absorb(jobs, policy)
 
         if listing_abort is not None:
@@ -1118,7 +1172,17 @@ def run_watchdog(
             def read_unread_jobs(run_id: int) -> list[dict[str, Any]]:
                 return cheap_retry(lambda: list_jobs(api, policy.repo, run_id))
 
-            top_up_unread_evidence(api, policy, evidence, log, read_jobs=read_unread_jobs)
+            # The top-up reads these runs' jobs for evidence; the same read judges
+            # the run, so a run read here is never left without a verdict.
+            listed = {int(run["id"]): run for run in candidate_runs}
+
+            def judge_unread(run_id: int, jobs: list[dict[str, Any]]) -> None:
+                if run_id in listed:
+                    judge(listed[run_id], jobs)
+
+            top_up_unread_evidence(
+                api, policy, evidence, log, read_jobs=read_unread_jobs, on_read=judge_unread
+            )
 
         # The hold is judged per run, relative to when its NEWEST orphaned job
         # queued: a start that postdates an older orphan may still predate a
@@ -1178,6 +1242,21 @@ def run_watchdog(
             f"::warning::the tick hit a GitHub rate limit while gathering ({exc}); it stops listing, "
             f"acts on the {len(verdicts)} run(s) already classified, and the next tick re-lists"
         )
+    # What the tick listed and did not judge, from rows already in hand. The line itself
+    # carries no outcome; a run on it past the cap does (``OUTCOME_UNJUDGED_PAST_CAP``),
+    # except a fork's, which is never failed when read either, and except when a rate
+    # limit stopped the gathering above, which already says why it stopped reading.
+    unjudged = unjudged_queued_runs(candidate_runs, {v.run_id for v in verdicts}, policy)
+    log(unjudged_line(unjudged, policy))
+    past_cap = [
+        run
+        for run in unjudged
+        if aborted is None
+        and not is_fork_run(run, policy.repo)
+        and policy.now - _attempt_started(run) >= policy.exempt_saturation_cap
+    ]
+    if past_cap:
+        log(f"::error::{unjudged_past_cap_note(past_cap, policy)}")
 
     # Recovery goes FIRST and takes the per-tick cap before live heals do. A
     # cancelled orphan has already lost its verdict and only a re-run brings it
@@ -1223,9 +1302,11 @@ def run_watchdog(
     # request's next push. Oldest first across both would spend a burst's cap on
     # pull-request runs and leave `main` held. When both kinds wait and at least
     # two slots are free, the last slot goes to the oldest other run, so push
-    # orphans that are left untouched every tick cannot starve the rest.
+    # orphans that are left untouched every tick cannot starve the rest. Age is in
+    # the key, not left to the order the verdicts arrived in: the top-up's verdicts
+    # follow the bound's, and the runs it reads are the older ones.
     orphaned = sorted(
-        (v for v in verdicts if v.verdict == ORPHANED), key=lambda v: v.event != "push"
+        (v for v in verdicts if v.verdict == ORPHANED), key=lambda v: (v.event != "push", -v.age)
     )
     oldest_other = next((v for v in orphaned if v.event != "push"), None)
     if oldest_other is not None and slots_left >= 2 and oldest_other not in orphaned[:slots_left]:
@@ -1344,20 +1425,7 @@ def run_watchdog(
             return None
         return None if hold is None else (*hold, None)
 
-    outcomes: dict[int, str] = {}
-    for verdict in verdicts:
-        if verdict.verdict != HEAL_EXEMPT:
-            continue
-        outcomes[verdict.run_id] = OUTCOME_HUMAN_REQUIRED
-        # A failed outcome, so the tick goes red: FAILED_OUTCOMES promises the log
-        # then names the run and the command to type. Without this line a red tick
-        # carries only the plain verdict line, and every tick stays red with no
-        # `::error::` saying which run a human has to recover.
-        log(
-            f"::error::{_label(verdict)} needs a human: {verdict.detail} Recover it by hand "
-            f"(`gh run cancel {verdict.run_id}`, then `gh run rerun {verdict.run_id}` if its "
-            f"verdict is still needed)."
-        )
+    outcomes = report_exempt_orphans(verdicts, evidence, policy, log)
     outcomes.update(
         heal_runs(
             api,
@@ -1420,6 +1488,23 @@ def run_watchdog(
             )
         )
         outcomes[LISTING_TRUNCATED_MARKER_ID] = OUTCOME_LISTING_TRUNCATED
+    if past_cap:
+        verdicts.append(
+            RunVerdict(
+                run_id=UNJUDGED_MARKER_ID,
+                run_attempt=0,
+                head_branch="",
+                head_repo="",
+                event="",
+                status="",
+                url="",
+                age=timedelta(0),
+                verdict=TICK_UNJUDGED_PAST_CAP,
+                workflow="",
+                detail=unjudged_past_cap_note(past_cap, policy),
+            )
+        )
+        outcomes[UNJUDGED_MARKER_ID] = OUTCOME_UNJUDGED_PAST_CAP
     return verdicts, outcomes
 
 
@@ -1553,6 +1638,23 @@ def stand_down(
     log("kicked tick: the self-cancel was accepted but has not stopped this step; exiting")
 
 
+def kick_failure_note(failed: list[str]) -> str:
+    """What a kicked tick that exits 1 says about itself, in its log and its summary.
+
+    The kick's step is ``continue-on-error``, so its job and its run read green
+    whatever the step did: a red kick would attach to the pull request whose Fast
+    Gate set it off. The exit code therefore reaches nobody, and the only place a
+    failed kick can say so is its own output.
+    """
+    return (
+        f"this kicked tick FAILED (exit 1, failed outcome(s): {', '.join(failed)}). Its job "
+        "shows green by design: the step is continue-on-error on a kick, so that a failed "
+        "kick cannot put a red check on the pull request whose Fast Gate set it off. The "
+        "runs to act on are named in this log and in the summary; a scheduled tick that "
+        "meets the same condition fails its run"
+    )
+
+
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
@@ -1610,6 +1712,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
     verdicts, outcomes = run_watchdog(api, policy)
     summary = render_summary(verdicts, outcomes, policy)
+    failed = sorted(FAILED_OUTCOMES & set(outcomes.values()))
+    failed_kick = bool(failed) and os.environ.get("GITHUB_EVENT_NAME", "") == KICK_EVENT
+    if failed_kick:
+        summary += f"\n### Kicked tick failed\n\n{_md(kick_failure_note(failed))}.\n"
     # Its own footprint against the quota whose exhaustion started all this. Logged
     # rather than enforced: a cap here would silently stop healing, which is the
     # failure this script exists to end. Read these across a few scheduled ticks to
@@ -1646,7 +1752,9 @@ def main(argv: list[str] | None = None) -> int:
             "window up to REPO_LISTING_MAX_WINDOWS, so the remedy is more windows or a narrower "
             "split (branch or event) rather than paging deeper"
         )
-    return 1 if FAILED_OUTCOMES & set(outcomes.values()) else 0
+    if failed_kick:
+        print(f"::error::{kick_failure_note(failed)}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

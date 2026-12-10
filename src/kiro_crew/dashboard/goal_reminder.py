@@ -1,6 +1,7 @@
 """A crewmate's check-ins: Daily Goal Reminder, Weekly report, Monthly review, Heartbeat.
 
-The Goals tab's four switches (``PUT /api/members/{slug}/goals/schedules``) are
+The four switches in a crewmate's Proactive section (its Schedules tab,
+``PUT /api/members/{slug}/goals/schedules``) are
 stored in the goal record (:mod:`kiro_crew.member_goals`), and each switch keeps
 exactly ONE gateway-owned schedule in step with it, through the cron store's
 installer key (``managed_by``, ``goal-<cadence>:<slug>``), so no switch can ever
@@ -107,9 +108,9 @@ def cadence_of(job: Any) -> str | None:
 def is_reminder_job(job: Any) -> bool:
     """Whether *job* is one of a crewmate's goal check-ins (daily, weekly, monthly, heartbeat).
 
-    The one predicate every list that leaves them out reads: the Goals tab's
-    switches are their only control, so ``GET /api/crons`` (the Schedule page and
-    a crewmate's Schedules tab, which filters that same list) omits them while
+    The one predicate every list that leaves them out reads: the Proactive
+    section's switches are their only control, so ``GET /api/crons`` (the
+    Schedule page and a crewmate's schedule list, which filters it) omits them while
     the cron store keeps running them.
     """
     return cadence_of(job) is not None
@@ -221,6 +222,14 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             timezone=tz,
             silent=True,
             hide_in_chat=True,
+            # Stored only, never read: the cron callback hands this job to
+            # fire(), which runs it as a full turn in the Bot's own thread
+            # (its context, its history), so neither flag shapes the wake or
+            # its cost. They stay so the job does not read as a persistent,
+            # full-context agent job to the Schedule board and the
+            # cron-cost-optimize scan, which would then advise flipping a
+            # flag the gateway owns. test_cron_flags_by_job_kind.py pins that
+            # a check-in runs in the Bot's thread whatever these flags say.
             persistent_session=False,
             minimal_context=True,
         )
@@ -801,6 +810,12 @@ async def fire(state: Any, job: Any) -> str:
     if not rec["schedules"].get(cadence) or not member_goals.has_goal(rec):
         return "skipped: switch off or no goal"
     slot_key = binding.get("slot_key", "")
+    from kiro_crew import bot_pause, crew_pause
+
+    await crew_pause.ensure_loaded()
+    if crew_pause.root_paused(slot_key):
+        # Recorded as the run's result; nothing is owed, so Resume runs nothing.
+        return bot_pause.PAUSED_SKIP
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
@@ -875,12 +890,15 @@ async def fire(state: Any, job: Any) -> str:
         return skip
     if again is not slot:
         return "skipped: the Bot's thread is not open"
+    if crew_pause.holds_slot(slot):
+        return bot_pause.PAUSED_SKIP  # a Pause that landed during the reads above
     dispatch_hidden_turn(
         state,
         slot,
         with_language(prompt, language, in_thread=True),
         human_seen=False,
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
+        sound_automation=True,
     )
     return "started"
 
@@ -896,15 +914,19 @@ def _monitor_loop_drives(slot_key: str) -> bool:
     """Whether a monitor loop that will fire again is bound to *slot_key*'s thread.
 
     Between two of its cycles the thread is idle, so the idle check alone would
-    let a heartbeat wake into work the loop already drives. The answer is the
-    work ledger's own (``ledger_wake.worker_looping``: the bare, ``dashboard_``
-    and channel keys, an active loop with budget left); anything unreadable
+    let a gateway wake (the heartbeat here, the stale-fields wake in
+    ``stale_wake``) into work the loop already drives. The answer is the work
+    ledger's own (``ledger_wake.worker_loop_will_fire``: the bare, ``dashboard_``
+    and channel keys, an active bounded loop with budget left and not in its
+    person-wait hold). A work-ledger patrol whose open items all wait on a person
+    fires nothing until the ledger moves, with no bound on the hold, so it drives
+    no work the wake would duplicate and does not count. Anything unreadable
     reads as no loop, so the wake runs as it would without one.
     """
     from kiro_crew import ledger_wake
     from kiro_crew.autonudge import get_instance
 
-    return ledger_wake.worker_looping(get_instance(), slot_key)
+    return ledger_wake.worker_loop_will_fire(get_instance(), slot_key)
 
 
 async def milestones_card_waiting(state: Any, slot_key: str) -> bool:

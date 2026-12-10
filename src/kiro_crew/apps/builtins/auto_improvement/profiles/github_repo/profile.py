@@ -83,6 +83,7 @@ from typing import Callable
 from kiro_crew import platform_compat
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.sandbox import run_limited, sandboxed_spawn_argv
+from kiro_crew.shell_quoting import shell_quoted
 
 from ...spine import agent_discovery
 from ...spine import scope as scope_util
@@ -1182,9 +1183,8 @@ class PytestBugRunner:
         """The exact test command the gate itself uses, handed to the fix-authoring
         agent. Without it the agent burns ~20 minutes per candidate hunting for an
         interpreter that has the dependencies — this one already does."""
-        return (
-            f"cd {_repo_root(Path(worktree) / 'src')} && {sys.executable} -m pytest -q <test_path>"
-        )
+        root = shell_quoted(_repo_root(Path(worktree) / "src"))
+        return f"cd {root} && {shell_quoted(sys.executable)} -m pytest -q <test_path>"
 
 
 # ── ③ the edit allowlist: source in, tests-of-record out ────────────────────

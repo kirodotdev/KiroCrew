@@ -23,9 +23,12 @@ import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import ErrorNotice from '../components/ErrorNotice'
+import { useConfirm } from '../components/ConfirmDialog'
+import { useGuardedLeave, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
+import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 type Mode = 'compose' | 'spec' | 'yaml'
 
 /** Human text for a caught failure: the `ApiError` / `Error` message, else the value itself. */
@@ -97,10 +100,10 @@ export default function ProjectsPage() {
   // The run a header action is for, read by `runAction` after its await.
   const selectedRunIdRef = useRef<string | null>(null)
   useEffect(() => { selectedRunIdRef.current = selectedRun?.task_id ?? null }, [selectedRun?.task_id])
-  const [mode, setMode] = useState<Mode>(() => (sessionStorage.getItem('tr-mode') as Mode) || 'compose')
-  const [userInput, setUserInput] = useState(() => sessionStorage.getItem('tr-input') || '')
-  const [specText, setSpecText] = useState(() => sessionStorage.getItem('tr-spec') || '')
-  const [yamlText, setYamlText] = useState(() => sessionStorage.getItem('tr-yaml') || '')
+  const [mode, setMode] = useState<Mode>(() => (safeGetSessionItem('tr-mode') as Mode) || 'compose')
+  const [userInput, setUserInput] = useState(() => safeGetSessionItem('tr-input') || '')
+  const [specText, setSpecText] = useState(() => safeGetSessionItem('tr-spec') || '')
+  const [yamlText, setYamlText] = useState(() => safeGetSessionItem('tr-yaml') || '')
   const [agent, setAgent] = useState('')
   // The shared roster hook, not a direct `/api/agents` fetch: the hook is where
   // a failed fetch becomes readable state (`error`) instead of a silently empty
@@ -129,7 +132,7 @@ export default function ProjectsPage() {
   // default is shown as a placeholder only (defaultWorkspaceDir), never as a value.
   const [workspaceDir, setWorkspaceDir] = useState('')
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('')
-  const [isPlanning, setIsPlanning] = useState(() => sessionStorage.getItem('tr-planning') === '1')
+  const [isPlanning, setIsPlanning] = useState(() => safeGetSessionItem('tr-planning') === '1')
   const [planError, setPlanError] = useState('')
   const [editingName, setEditingName] = useState(false)
   const [editNameValue, setEditNameValue] = useState('')
@@ -201,11 +204,23 @@ export default function ProjectsPage() {
   // scripts that break per character collapse into a ribbon at the same width and
   // report no overflow at all.
   const railBar = isMobile && rail.collapsed
-  const selectRun = useCallback((next: ProjectRun | null) => {
+  // The open run's detail page reports whether it holds unsaved task edits;
+  // opening another run or New task replaces it, so that asks first.
+  const detailDirtyRef = useRef(false)
+  const onDetailDirtyChange = useCallback((dirty: boolean) => { detailDirtyRef.current = dirty }, [])
+  const { confirm, confirmDialog } = useConfirm()
+  const guardedLeave = useGuardedLeave()
+  // Asked again after a Chat request resolves: edits typed while it ran are at stake too.
+  const mayLeave = useMayLeaveForNavigation()
+  const selectRun = useCallback(async (next: ProjectRun | null) => {
+    if (detailDirtyRef.current && next?.task_id !== selectedRun?.task_id && !(await confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }))) return
     setSelectedRun(next)
     setEditingName(false)
     if (isMobile) rail.collapse()
-  }, [isMobile, rail])
+  }, [isMobile, rail, selectedRun?.task_id, confirm])
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
@@ -286,12 +301,12 @@ export default function ProjectsPage() {
           if (!mountedRef.current || cancelled) return
           setData(d)
           const found = d.runs?.findLast((r: ProjectRun) => r.status === 'planned')
-          if (found) { setSelectedRun(found); setIsPlanning(false); sessionStorage.removeItem('tr-planning'); return }
+          if (found) { setSelectedRun(found); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
           const latest = d.runs?.[d.runs.length - 1]
-          if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setIsPlanning(false); sessionStorage.removeItem('tr-planning'); return }
+          if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
         } catch { /* retry */ }
       }
-      if (!cancelled && mountedRef.current) { setIsPlanning(false); setPlanError(i18nT('pages.projectsPage.planning_timed_out_try_again')); sessionStorage.removeItem('tr-planning') }
+      if (!cancelled && mountedRef.current) { setIsPlanning(false); setPlanError(i18nT('pages.projectsPage.planning_timed_out_try_again')); safeRemoveSessionItem('tr-planning') }
     }
     poll()
     return () => { cancelled = true }
@@ -310,7 +325,7 @@ export default function ProjectsPage() {
     if (!loadingRef.current) load()
   }, [searchParams, setSearchParams, load])
 
-  useEffect(() => { sessionStorage.setItem('tr-mode', mode) }, [mode])
+  useEffect(() => { safeSetSessionItem('tr-mode', mode) }, [mode])
   // Reset the compose-panel auto-approve intent whenever the user switches
   // mode. The checkbox is only rendered inside `mode === 'compose'`, but
   // `composeAutoApprove` is component-scoped state that would otherwise
@@ -343,9 +358,9 @@ export default function ProjectsPage() {
   // paused/planned run — whose grant was torn down — shows unchecked and requires an
   // affirmative re-grant rather than a single click on a pre-checked box.
   useEffect(() => { setAutoApprove((selectedRun?.auto_approve_remaining_secs ?? 0) > 0) }, [selectedRun?.task_id, selectedRun?.auto_approve_remaining_secs])
-  useEffect(() => { sessionStorage.setItem('tr-input', userInput) }, [userInput])
-  useEffect(() => { sessionStorage.setItem('tr-spec', specText) }, [specText])
-  useEffect(() => { sessionStorage.setItem('tr-yaml', yamlText) }, [yamlText])
+  useEffect(() => { safeSetSessionItem('tr-input', userInput) }, [userInput])
+  useEffect(() => { safeSetSessionItem('tr-spec', specText) }, [specText])
+  useEffect(() => { safeSetSessionItem('tr-yaml', yamlText) }, [yamlText])
 
   const doPlan = async (
     input: string,
@@ -354,7 +369,7 @@ export default function ProjectsPage() {
     autoRun: boolean,
     composeAutoApproveIntent: boolean = false,
   ) => {
-    setIsPlanning(true); setPlanError(''); sessionStorage.setItem('tr-planning', '1'); activePlanRef.current = true
+    setIsPlanning(true); setPlanError(''); safeSetSessionItem('tr-planning', '1'); activePlanRef.current = true
     try {
       const r = await api.planTask(input, source, spec, agent, workspaceDir)
       if (r.ok) {
@@ -378,7 +393,7 @@ export default function ProjectsPage() {
         if (planned) setSelectedRun(planned)
       } else setPlanError(r.error || i18nT('pages.projectsPage.failed_to_generate_plan'))
     } catch (e) { setPlanError(e instanceof Error ? e.message : i18nT('pages.projectsPage.planning_request_failed'))
-    } finally { sessionStorage.removeItem('tr-planning'); activePlanRef.current = false; if (mountedRef.current) setIsPlanning(false) }
+    } finally { safeRemoveSessionItem('tr-planning'); activePlanRef.current = false; if (mountedRef.current) setIsPlanning(false) }
   }
 
   const generatePlan = (input: string, source: string, spec?: string) => {
@@ -406,7 +421,7 @@ export default function ProjectsPage() {
     let r: ActionResult
     try { r = await api.cancelPlan() } catch (e) { setPlanError(errText(e)); return }
     if (r && r.ok === false) { setPlanError(r.error || i18nT('pages.projectsPage.action_failed')); return }
-    setIsPlanning(false); sessionStorage.removeItem('tr-planning')
+    setIsPlanning(false); safeRemoveSessionItem('tr-planning')
   }
 
   const handleRun = (input: string, source: string) => {
@@ -664,6 +679,7 @@ export default function ProjectsPage() {
   const runBusy = !!selectedRun && busyRuns.has(selectedRun.task_id)
   return (
     <div className={`flex h-full bg-bg text-text ${railBar ? 'flex-col' : ''}`}>
+      {confirmDialog}
       {rail.collapsed ? (
         <CollapsedRail width={rail.width} onExpand={rail.expand} horizontal={railBar} />
       ) : (
@@ -706,7 +722,7 @@ export default function ProjectsPage() {
         />
       )}
 
-      <main className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
+      <div className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
         {/* No hand-off: below this sit the `workspaceDir` override / `refined`
             edits (compose) or the run's task-edit drafts (`pendingEdits` in the
             detail pane) — unsaved local state the hand-off would unmount. */}
@@ -790,14 +806,15 @@ export default function ProjectsPage() {
                   {i18nT('pages.projectsPage.auto_approve_tool_calls')}
                 </label>
                 <button className="btn-sweep bg-accent text-accent-fg border-none rounded-lg px-4 h-8 text-[13px] font-semibold cursor-pointer hover:bg-accent-hover transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.executePlan(selectedRun.task_id, agent, autoApprove), load)}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.execute')}</button>
-                <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(async () => {
+                <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
                   const res = await api.planContext(selectedRun.task_id)
                   // A body without the context is a failed hand-off, not a
                   // different kind of success — there is nothing to open chat with.
                   if (!res.ok || !res.context) return { ok: false, error: res.error }
+                  if (!mayLeave()) return res
                   dispatch(setPendingInput("Let's optimize this plan:\n\n" + res.context)); navigate('/chat?autoSend=1&newSession=1')
                   return res
-                })}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
+                }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.deleteTaskRun(selectedRun.task_id), () => { setSelectedRun(null); load() })}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
               </>}
               {selectedRun.status === 'planning' && <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.cancelPlan(), () => setSelectedRun(null))}><X className="lucide-inline" /> {i18nT('pages.projectsPage.cancel')}</button>}
@@ -814,14 +831,17 @@ export default function ProjectsPage() {
                   </>
                 )}
                 {(selectedRun.status === 'completed' || selectedRun.status === 'cancelled') && (
-                  <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(async () => {
+                  <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
                     const res = await api.taskRunToChat(selectedRun.task_id)
                     // No slot means the run was NOT moved — the user clicked and
                     // nothing happened, which is a failure, not a quiet no-op.
                     if (!res.slot) return { ok: false, error: res.error }
-                    openCreatedSlot(dispatch, res.slot); navigate('/chat')
+                    // The run is already moved to this chat, so the chat is opened either way;
+                    // only showing it waits on edits typed while the move ran.
+                    openCreatedSlot(dispatch, res.slot)
+                    if (mayLeave()) navigate('/chat')
                     return res
-                  })}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
+                  }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 )}
                 {selectedRun.status !== 'paused' && <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.retryTaskRun(selectedRun.task_id, 1), load)}><RotateCcw className="lucide-inline" /> {i18nT('pages.projectsPage.restart')}</button>}
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => {
@@ -841,7 +861,7 @@ export default function ProjectsPage() {
               </>}
             </div>
             <div className="flex-1 min-h-0 min-w-0 flex">
-              <ProjectDetailPage run={selectedRun} onRetry={(idx) => runAction(() => api.retryTaskRun(selectedRun.task_id, idx), load)} onRefresh={load} />
+              <ProjectDetailPage run={selectedRun} onRetry={(idx) => runAction(() => api.retryTaskRun(selectedRun.task_id, idx), load)} onRefresh={load} onDirtyChange={onDetailDirtyChange} />
             </div>
           </>
         ) : (
@@ -849,7 +869,7 @@ export default function ProjectsPage() {
             {composePanel}
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }

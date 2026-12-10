@@ -6,6 +6,7 @@ import asyncio
 import logging
 import threading
 import unicodedata
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -423,6 +424,24 @@ async def test_generate_title_discards_prose_reply(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_title_calls_are_stamped_as_chat_titles(monkeypatch):
+    """A new title and a refreshed one both write a ``bg:chat_title`` spend row,
+    which the Spend tab files under its titles kind."""
+    seen: list[str] = []
+
+    async def _fake_oneliner(*_a, **kw):
+        seen.append(kw["sel_source"])
+        return "Kiro Crew launch blog"
+
+    monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
+    state = SimpleNamespace(sessions=SimpleNamespace())
+    msgs = [{"role": "user", "content": "this is the launch blog https://example.com/Intro"}]
+    await chat_title._generate_title_via_kiro(state, msgs)
+    await chat_title._generate_refreshed_title(state, msgs, "Old title")
+    assert seen == ["chat_title", "chat_title"]
+
+
+@pytest.mark.asyncio
 async def test_generate_title_keeps_real_reply(monkeypatch):
     """Revert guard: the same path must still return a well-formed title."""
 
@@ -547,7 +566,7 @@ def test_ui_language_failure_does_not_break_titling(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ui_language_is_read_off_the_event_loop(monkeypatch):
+async def test_title_settings_are_read_off_the_event_loop(monkeypatch):
     """`KiroCrewConfig.load()` is synchronous file IO, which AUTOSDE's
     no-blocking-call-on-event-loop rule forbids on the gateway's single loop.
     Assert the resolution actually reaches a worker thread rather than trusting
@@ -555,14 +574,14 @@ async def test_ui_language_is_read_off_the_event_loop(monkeypatch):
     loop_thread = threading.get_ident()
     seen: dict[str, int] = {}
 
-    def _record() -> str:
+    def _record() -> chat_title._TitleCallSettings:
         seen["thread"] = threading.get_ident()
-        return "ja"
+        return replace(chat_title._UNCONFIGURED_TITLE_CALL, ui_language="ja")
 
     async def _fake_oneliner(*_a, **_kw):
         return "チャットタイトルの言語"
 
-    monkeypatch.setattr(chat_title, "_ui_language", _record)
+    monkeypatch.setattr(chat_title, "_title_call_settings", _record)
     monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
     await chat_title._generate_title_via_kiro(
         SimpleNamespace(sessions=SimpleNamespace()), _msgs()
@@ -580,7 +599,11 @@ async def test_generate_title_applies_the_configured_language(monkeypatch):
         return "修复会话标题语言"
 
     monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
-    monkeypatch.setattr(chat_title, "_ui_language", lambda: "zh-CN")
+    monkeypatch.setattr(
+        chat_title,
+        "_title_call_settings",
+        lambda: replace(chat_title._UNCONFIGURED_TITLE_CALL, ui_language="zh-CN"),
+    )
     title = await chat_title._generate_title_via_kiro(
         SimpleNamespace(sessions=SimpleNamespace()), _msgs()
     )
@@ -1144,8 +1167,12 @@ _PARTIAL_TITLE = "Fix the cron history leak in remove"
 
 @pytest.fixture
 def _title_inputs(monkeypatch):
-    monkeypatch.setattr(chat_title, "_ui_language", lambda: "en")
-    monkeypatch.setattr(chat_title, "_build_title_prompt", lambda m, ui_language=None: "Title it.")
+    monkeypatch.setattr(
+        chat_title,
+        "_title_call_settings",
+        lambda: replace(chat_title._UNCONFIGURED_TITLE_CALL, ui_language="en"),
+    )
+    monkeypatch.setattr(chat_title, "_build_title_prompt", lambda m, **_prompt_kw: "Title it.")
 
 
 class TestTitleCallBounds:
@@ -1179,3 +1206,48 @@ class TestTitleCallBounds:
         sessions = _StubBgSessions(STOP_REASON_END_TURN)
         title = await chat_title._generate_title_via_kiro(SimpleNamespace(sessions=sessions), [{}])
         assert title == _PARTIAL_TITLE
+
+
+class TestTitleCallSettings:
+    """``dashboard.title_instructions`` reaches every title call, which runs on ``"auto"``."""
+
+    @staticmethod
+    def _use_config(monkeypatch, *, title_instructions=""):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections import DashboardConfig
+
+        cfg = KiroCrewConfig(dashboard=DashboardConfig(title_instructions=title_instructions))
+        monkeypatch.setattr(chat_title.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", ["first", "refresh"])
+    async def test_the_instructions_reach_the_one_liner(self, monkeypatch, call):
+        instructions = "Lead with the repo name"
+        self._use_config(monkeypatch, title_instructions=instructions)
+        seen: dict = {}
+
+        async def _fake_oneliner(_sessions, prompt, **kw):
+            seen.update(prompt=prompt, model=kw["model"])
+            return "Dictation caret fix"
+
+        monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
+        state = SimpleNamespace(sessions=SimpleNamespace())
+        if call == "first":
+            await chat_title._generate_title_via_kiro(state, _msgs())
+        else:
+            await chat_title._generate_refreshed_title(state, _msgs(), "Old title")
+        assert seen["model"] == "auto"
+        assert instructions in seen["prompt"].split("===== CONVERSATION TO NAME =====", 1)[0]
+
+    def test_unset_instructions_use_the_built_in_ones(self, monkeypatch):
+        from kiro_crew.dashboard.chat_title_prompt import DEFAULT_TITLE_INSTRUCTIONS
+
+        self._use_config(monkeypatch)
+        assert chat_title._title_call_settings().instructions == DEFAULT_TITLE_INSTRUCTIONS
+
+    def test_a_failed_config_read_titles_as_an_unconfigured_install(self, monkeypatch):
+        def _broken_load():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(chat_title.KiroCrewConfig, "load", staticmethod(_broken_load))
+        assert chat_title._title_call_settings() == chat_title._UNCONFIGURED_TITLE_CALL

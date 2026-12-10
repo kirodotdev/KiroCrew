@@ -33,6 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.display_safety import joins_to_a_credential, safe_split_offset
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
@@ -287,11 +288,32 @@ class WeComRenderer(Renderer):
             )
         self._last_send = time.monotonic()
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._buf.append(text)
         self._tool = ""  # text resumed -> drop the transient tool footer
         self._reasoning.clear()  # the answer supersedes the reasoning preview
         await self._push(force=False)
+
+    async def retract_text(self) -> None:
+        """Drop the forming text, so the bubble's next frame carries the replay's.
+
+        A stream frame REPLACES its bubble, so the replay's first frame, or the
+        final one, takes the notices off screen, unless the bubble ages or is
+        sealed before then: the rotation freezes it as it stands. No frame is sent from here: the
+        per-minute quota is spent by ``_push`` and ``on_done``. The delivered
+        offsets go back to zero with the text they index, or a later rotation
+        would resume the replay's answer past text never sent. Only while the
+        answer started in this bubble: once a rotation carried part of it, that
+        part sits in a sealed bubble and stays.
+        """
+        if self._carried:
+            return
+        self._buf.clear()
+        self._reasoning.clear()
+        self._prev_sent_abs = self._sent_abs = 0
 
     async def on_thinking(self, text: str) -> None:
         """Surface reasoning in WeCom's own collapsed ``<think>`` block.
@@ -365,7 +387,9 @@ class WeComRenderer(Renderer):
             # at all about a turn that failed, while the inbound msgid stays deduped
             # against WeCom's retry. That combination is what makes a lost message
             # look like silence.
-            content = "…" if ok else "⚠️ 出错了，请重试"
+            content = empty_turn_notice_zh(self.empty_turn_notice) or (
+                "…" if ok else "⚠️ 出错了，请重试"
+            )
             if not (self._stream_ok and await self._send_final_chunk(content)):
                 await self._client.send_reply(self._response_url, content)
             return

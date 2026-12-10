@@ -44,8 +44,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -63,10 +64,21 @@ from kiro_crew.cron import (
     format_schedule,
     get_local_tz,
     job_zone_name,
+    never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
+from kiro_crew.cron_service.removed_runs import end_removed_runs
+from kiro_crew.messaging.empty_turn_copy import (
+    EMPTY_TURN_NOTICE,
+    EMPTY_TURN_NOTICE_AFTER_WORK,
+    EMPTY_TURN_NOTICE_ERROR,
+    EMPTY_TURN_NOTICE_ERROR_AFTER_WORK,
+    EMPTY_TURN_NOTICE_REFUSAL,
+    EMPTY_TURN_NOTICE_UNCLOSED,
+    EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+)
 from kiro_crew.messaging.queue_drain import entries_queued_by
-from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface
+from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, short
 from kiro_crew.messaging.turn_bracket import arm_cancelled_turn
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
 from kiro_crew.security import redact
@@ -105,16 +117,25 @@ STOP_REPLY_IDLE = "🛑 Nothing was running — queue cleared."
 STOP_REPLY_COMPACTING = STOP_DECLINED_COMPACTING_TEXT
 
 
-def note_user_stop(sessions: Any, session_key: str) -> None:
-    """Record a user Stop for *session_key* on the session manager.
+async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
+    """Record a user Stop for *session_key*, and end the caller's waiting messages.
 
     Every channel Stop path that cancels the provider directly (rather than
     through ``SessionManager.stop_turn``, which records on its own) calls this
-    FIRST, before checking whether anything is running: a turn that is between
-    its abandoned attempt and its replay (``drive_turn``'s transient-compaction
-    retry) has no live session at that moment, reads as idle, and would
+    BEFORE its busy check: a turn whose attempt was abandoned after a transient
+    compaction failure is between attempts at that moment (no session, nothing
+    running), and the replay reads this record to stay dropped -- it would
     otherwise replay the very prompt this Stop was aimed at. The manager keeps
     the record only for keys that have a session or sit in such a replay gap.
+
+    A message still waiting for Shared Crew fair admission holds no session
+    either, so it is ended here at once, ``cancelled_by_user``
+    (``turn_gate.cancel_waiting_channel_turns``). **That is the CALLER's, not
+    the session's**, like :func:`stop_running_turn`'s queue clear: *owner* is
+    the token :func:`kiro_crew.messaging.queue_drain.owner_token` builds for
+    the person who typed the Stop, the one their channel's queue clear uses,
+    and only waiting messages carrying it end. REQUIRED, with no default; a
+    channel that cannot name its principal passes ``""``, which ends none.
 
     Probed with ``getattr`` like the rest of this seam: ``sessions`` is typed
     ``Any`` and the focused doubles in the channel suites predate the method.
@@ -122,6 +143,10 @@ def note_user_stop(sessions: Any, session_key: str) -> None:
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)
+    # Imported here: the gate module loads the admission service.
+    from kiro_crew.shared_crew.turn_gate import cancel_waiting_channel_turns
+
+    await cancel_waiting_channel_turns(session_key, owner)
 
 
 async def stop_running_turn(
@@ -201,7 +226,7 @@ async def stop_running_turn(
             await decline_stop(session_key, owner, _say_declined)
             return STOP_REPLY_COMPACTING
         force = True
-    note_user_stop(sessions, session_key)
+    await note_user_stop(sessions, session_key, owner)
     cancelled_turn = False
     if force:
         if getattr(sessions, "stop_turn", None) is not None:
@@ -293,11 +318,39 @@ def parse_yolo_action(arg: str) -> str:
     return words[0] if words else ""
 
 
+#: The reply to someone other than the owner who tries to change the grant.
+YOLO_OWNER_ONLY = "⛔ Only the owner can change YOLO."
+
+
+def is_channel_owner(
+    identities: Iterable[object], *, owner: object, allowed: Iterable[object]
+) -> bool:
+    """Whether any of *identities* is this channel's owner. Case-insensitive.
+
+    The owner is the identity the channel's own owner setting names
+    (``telegram.owner_user_id``, ``teams.owner_id``, ``webex.owner_email``). With
+    that unset, it is the one identity on the allow-list, the rule the channels'
+    session resume already uses; with several and none named, nobody is.
+    """
+
+    def _norm(value: object) -> str:
+        return "" if value in (None, 0) else str(value).strip().lower()
+
+    named = _norm(owner)
+    if not named:
+        roster = {v for v in map(_norm, allowed) if v}
+        if len(roster) != 1:
+            return False
+        named = next(iter(roster))
+    return named in {v for v in map(_norm, identities) if v}
+
+
 async def run_yolo_command(
     arg: str,
     *,
     source: str,
     caller: str,
+    caller_is_owner: bool,
     phrasing: YoloPhrasing,
 ) -> str:
     """Report or change the process-wide auto-approve grant; return the reply.
@@ -317,6 +370,10 @@ async def run_yolo_command(
     latency on the gateway's single event loop and stall every other
     conversation and heartbeat task on a slow disk.
 
+    Only the owner changes the grant: *caller_is_owner* is the channel's answer
+    (see :func:`is_channel_owner`), and anyone else is refused and audited. Any
+    allow-listed caller may still read the status.
+
     The SEL row is written HERE so its shape cannot drift per channel. A caller
     that wants the outcome should read the reply rather than re-audit.
     """
@@ -326,6 +383,17 @@ async def run_yolo_command(
     if action not in YOLO_ACTIONS:
         status = f"ON 🟢 ({describe_grant_lifetime()})" if so.is_active() else "OFF 🔴"
         return f"YOLO is {status}.\nUsage: {phrasing.usage}"
+
+    if not caller_is_owner:
+        sel().log_api_access(
+            caller=caller,
+            operation=f"{source}.yolo_mode",
+            outcome="denied",
+            source=source,
+            resources=f"yolo_{action}",
+            error="not_owner",
+        )
+        return YOLO_OWNER_ONLY
 
     outcome = "allowed"
     if action == YOLO_ON:
@@ -383,8 +451,8 @@ DEFAULT_DASHBOARD_TTL_SECS = 3600
 #: Clamping rather than falling back to the default is what keeps the reply
 #: honest: the caller renders the GRANTED value with :func:`format_ttl`, which can
 #: then never print ``0m``. Enforced HERE, in the shared parser, so it holds for
-#: every channel that mints a link rather than for whichever one last had it
-#: audited.
+#: every channel that resolves its TTL through :func:`parse_dashboard_ttl` rather
+#: than for whichever one last had it audited.
 MIN_DASHBOARD_TTL_SECS = 60
 
 #: ``"<N>h"`` / ``"<N>m"`` -> seconds, or None. Injected, see below.
@@ -440,17 +508,32 @@ def format_ttl(ttl_secs: int) -> str:
 
 COMPACT_FOCUS_LIMIT = 500
 
+#: Seconds a channel waits for ``provider.compact()`` (the ``/compact`` prompt turn)
+#: to end while it holds the session semaphore. ``wait_for_compaction`` keeps its
+#: own deadline, so it is not nested inside this one.
+COMPACT_PROMPT_TIMEOUT_SECS = 120.0
+
+
+async def start_compaction(provider: Any) -> None:
+    """Send ``/compact`` and wait for its prompt turn to end, bounded.
+
+    Without the bound a backend that streams without ending the turn holds the
+    conversation's semaphore for the provider's own multi-hour prompt deadline.
+    """
+    await asyncio.wait_for(provider.compact(), timeout=COMPACT_PROMPT_TIMEOUT_SECS)
+
 
 def clean_compact_focus(text: str, limit: int = COMPACT_FOCUS_LIMIT) -> str:
     """One clean line of what a person typed after ``/compact``, or ``""`` when nothing.
 
-    Every channel reads the words after its command token and hands them to
-    ``provider.compact(...)`` as the focus the compaction should keep. Runs of
+    A channel that takes a focus reads the words after its command token and
+    hands them to ``provider.compact(...)`` as the focus the compaction should
+    keep; a channel that does not calls ``provider.compact()`` bare. Runs of
     whitespace (newlines and tabs included) collapse to single spaces, other
     control characters are dropped, and the result is cut at *limit* characters
     so a pasted wall of text cannot become the compaction prompt. An empty result
     means a bare ``/compact``: the caller then calls ``provider.compact()`` with
-    no argument, exactly as before.
+    no argument.
     """
     line = " ".join(text.split())
     return "".join(ch for ch in line if ch.isprintable())[: max(limit, 0)].rstrip()
@@ -729,6 +812,53 @@ COMPACT_ACCOUNT_CHANGED_REPLY_ZH = (
     "ℹ️ Kiro 账号已变更，这段对话会在你发下一条消息时重新开始，在此之前没有可压缩的内容。"
 )
 
+_EMPTY_TURN_RESEND_ZH = "请重新发送你的消息以继续。"
+_EMPTY_TURN_CONTINUE_ZH = "发一条消息即可从中断处继续，已完成的步骤不会重新运行。"
+#: The empty-turn notices the channel driver can post, for the three
+#: Chinese-language surfaces, keyed by the English sentence it states.
+_EMPTY_TURN_NOTICES_ZH: dict[str, str] = {
+    EMPTY_TURN_NOTICE: f"ℹ 模型这一轮没有返回任何内容。{_EMPTY_TURN_RESEND_ZH}",
+    EMPTY_TURN_NOTICE_AFTER_WORK: f"ℹ 这一轮没有给出最后的回复就结束了。{_EMPTY_TURN_CONTINUE_ZH}",
+    EMPTY_TURN_NOTICE_REFUSAL: "⚠ 模型拒绝了这个请求，没有回复。请换个说法再试。",
+    EMPTY_TURN_NOTICE_UNCLOSED: f"⚠ 这一轮没有回复就结束了。{_EMPTY_TURN_RESEND_ZH}",
+    EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK: (
+        f"⚠ 这一轮没有给出最后的回复就结束了。{_EMPTY_TURN_CONTINUE_ZH}"
+    ),
+}
+#: The two ``error:``-family templates, each with its ``{reason}`` slot.
+_EMPTY_TURN_ERROR_NOTICES_ZH: dict[str, str] = {
+    EMPTY_TURN_NOTICE_ERROR: f"⚠ 这一轮在给出回复前因出错而结束（{{reason}}）。{_EMPTY_TURN_RESEND_ZH}",
+    EMPTY_TURN_NOTICE_ERROR_AFTER_WORK: (
+        f"⚠ 这一轮在给出最后的回复前因出错而结束（{{reason}}）。{_EMPTY_TURN_CONTINUE_ZH}"
+    ),
+}
+#: The driver's fixed ``{reason}`` labels, keyed by their English words. A label
+#: missing here reads as the generic one.
+_EMPTY_TURN_ERROR_LABELS_ZH: dict[str, str] = {
+    "tool stall": "工具卡住",
+    "compaction failed": "压缩失败",
+    "backend error": "后端错误",
+}
+
+
+def empty_turn_notice_zh(notice: str) -> str:
+    """The driver's empty-turn *notice* for the three Chinese-language surfaces.
+
+    The driver states the verdict once, in English, and the dispatcher records
+    that sentence; only the bubble on these surfaces reads it in Chinese. ``""``
+    stays ``""``, and a sentence with no Chinese copy is returned unchanged
+    rather than dropped.
+    """
+    if notice in _EMPTY_TURN_NOTICES_ZH:
+        return _EMPTY_TURN_NOTICES_ZH[notice]
+    for template, template_zh in _EMPTY_TURN_ERROR_NOTICES_ZH.items():
+        head, tail = template.split("{reason}")
+        if notice.startswith(head) and notice.endswith(tail):
+            label = notice[len(head) : len(notice) - len(tail)]
+            generic = _EMPTY_TURN_ERROR_LABELS_ZH["backend error"]
+            return template_zh.format(reason=_EMPTY_TURN_ERROR_LABELS_ZH.get(label, generic))
+    return notice
+
 
 #: How much of a cron job's message body a list row shows.
 _CRON_MESSAGE_PREVIEW_CHARS = 50
@@ -736,6 +866,8 @@ _CRON_MESSAGE_PREVIEW_CHARS = 50
 _SPAWN_TASK_PREVIEW_CHARS = 60
 #: How much of the spawned task the confirmation echoes back.
 _SPAWN_ECHO_CHARS = 100
+#: The backtick run that opens or closes a code fence.
+_FENCE_RUN = re.compile(r"`{3,}")
 
 #: The retryable answer for a store another writer currently holds. One string,
 #: because a caller that sees a different wording per verb cannot tell "retry
@@ -768,6 +900,19 @@ def _redact(text: str) -> str:
     persists it, so the scan runs before the string leaves this module.
     """
     return redact(text or "")
+
+
+def _preview(text: str, limit: int) -> str:
+    """*text* as the one-line preview a list row or a ``/spawn`` echo quotes.
+
+    The text is redacted whole, then each fence becomes a space: on one line a fence
+    has no line of its own to close on, so Telegram pairs it with a fence on a later
+    row and draws every row between them as one code block. :func:`short` then puts
+    the rest on one line, since a line break would end the row early. It is given
+    room for its ``…``, so a cut text keeps its first *limit* characters and a text
+    that fits that room shows whole.
+    """
+    return short(_FENCE_RUN.sub(" ", _redact(text)), limit + 1)
 
 
 # ── spawn / bg ─────────────────────────────────────────────────────────────
@@ -894,7 +1039,7 @@ async def spawn_task_reply(
         for agent in running:
             elapsed = int(now - agent.started)
             lines.append(
-                f"🔹 `{agent.id}` | {elapsed}s | {_redact(agent.task)[:_SPAWN_TASK_PREVIEW_CHARS]}"
+                f"🔹 `{agent.id}` | {elapsed}s | {_preview(agent.task, _SPAWN_TASK_PREVIEW_CHARS)}"
             )
         return "\n".join(lines)
     from kiro_crew.memory_stores import UnknownMemoryStore
@@ -926,9 +1071,9 @@ async def spawn_task_reply(
         detail = _redact(str(getattr(info, "queued_reason_detail", "") or queued_reason))
         return (
             f"⏳ Queued subagent `{info.id}` — not started yet: {detail}\n"
-            f"_{_redact(task)[:_SPAWN_ECHO_CHARS]}_"
+            f"_{_preview(task, _SPAWN_ECHO_CHARS)}_"
         )
-    return f"🚀 Spawned subagent `{info.id}`\n_{_redact(task)[:_SPAWN_ECHO_CHARS]}_"
+    return f"🚀 Spawned subagent `{info.id}`\n_{_preview(task, _SPAWN_ECHO_CHARS)}_"
 
 
 # ── cron ───────────────────────────────────────────────────────────────────
@@ -948,13 +1093,28 @@ def _relative(delta: float) -> str:
 
 def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> str:
     jobs = cron_service.list_jobs(include_disabled=True)
+    # A corrupt store lists as empty: name it, as cron_remove_all_reply does.
+    probe = getattr(cron_service, "raise_if_store_unreadable", None)
+    if callable(probe):
+        try:
+            probe()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable(exc)
     if not jobs:
         return "No cron jobs scheduled."
     now = time.time()
     tz_name, _ = get_local_tz()
     lines = ["*Your cron jobs:*"]
     for job in jobs:
-        status = "✅" if job.enabled else "⏸️"
+        # A cron that matches no calendar date (`0 0 31 2 *`) saves as given and
+        # never runs: ⚠ in place of ✅, as `kirocrew cron list` shows it.
+        dateless = job.enabled and never_fires(job.schedule)
+        if not job.enabled:
+            status = "⏸️"
+        elif dateless:
+            status = "⚠"
+        else:
+            status = "✅"
         schedule = _redact(format_schedule(job.schedule, tz_name=job_zone_name(job) or tz_name))
         last = ""
         if job.last_status == "ok":
@@ -964,9 +1124,14 @@ def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> 
         started = running.get(job.id)
         if started:
             last += f" {running_note(started)}"
-        nxt = compute_next_run_ts(job, now=now)
-        next_part = f" | ⏭ {_relative(nxt - now)}" if nxt is not None else ""
-        message = _redact(job.message)[:_CRON_MESSAGE_PREVIEW_CHARS]
+        if dateless:
+            # Not compute_next_run_ts: it would repeat the failed date search
+            # and log the no-next-run line a second time.
+            next_part = " | never runs: cron matches no calendar date"
+        else:
+            nxt = compute_next_run_ts(job, now=now)
+            next_part = f" | ⏭ {_relative(nxt - now)}" if nxt is not None else ""
+        message = _preview(job.message, _CRON_MESSAGE_PREVIEW_CHARS)
         lines.append(f"{status} `{job.id}` | `{schedule}` | {message}{last}{next_part}")
     return "\n".join(lines)
 
@@ -1012,6 +1177,7 @@ async def cron_remove_all_reply(
         return _CRON_BUSY
     except CronStoreUnreadable as exc:
         return _cron_unreadable(exc)
+    await end_removed_runs(cron_service, removed)
     # The listing above is cache-only; ``removed`` is what the store re-read
     # and actually deleted, so only those jobs are reported.
     gone = set(removed)
@@ -1063,6 +1229,8 @@ async def cron_command_reply(
             # Same "nothing happened, so nothing to audit" reasoning, minus the
             # retry: the store will not become readable by itself.
             return _cron_unreadable(exc)
+        if removed:
+            await end_removed_runs(cron_service, [job_id])
         return f"✅ Removed cron job `{job_id}`" if removed else f"❌ Job `{job_id}` not found"
     if action in ("pause", "resume"):
         enabled = action == "resume"
@@ -1118,12 +1286,12 @@ async def task_arg_reply(
     which cannot exist — so a leading ``run`` is absorbed HERE, once, rather than
     at each channel's call site.
 
-    ``session_key`` is keyword-only and defaults to empty so the positional
-    signature every existing caller uses is unchanged. It names the conversation
+    ``session_key`` is keyword-only and defaults to empty, so
+    ``task_arg_reply(arg, runner)`` is a complete call. It names the conversation
     the command arrived in and is forwarded to the runner, which hands it to its
     notify sink; that is what lets an approval notice go back to the channel the
-    operator is watching rather than only to the Slack owner DM. A caller that
-    omits it keeps exactly the previous behaviour.
+    operator is watching rather than only to the Slack owner DM. Empty, it is not
+    passed to ``start_background`` at all; the comment at that call says why.
 
     Reads ``runner.running``, ``runner.status()``, ``runner.cancel()`` and
     ``runner.start_background(path, source=, session_key=)``.

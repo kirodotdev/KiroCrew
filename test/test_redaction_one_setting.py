@@ -158,6 +158,12 @@ class _Log:
     def read_messages(self, session_key: str) -> list[dict]:
         return list(self._rows)
 
+    def read_newest_first(self, session_key, consume, *, chained=False):
+        return consume(reversed(self._rows))
+
+    def read_oldest_first(self, session_key, consume, *, chained=False):
+        return consume(iter(self._rows))
+
 
 class TestAcpPromptSeam:
     def _replay(self, text: str) -> str:
@@ -1409,13 +1415,15 @@ class TestEveryOutputSiteIsListed:
         ("rel", "function", "seam"),
         [
             ("slack/code_channels/surface.py", "display_text", redaction_seams.CHANNELS),
-            ("dashboard/chat_turn/tool_rows.py", "_on_tool_call", redaction_seams.CHANNELS),
+            ("apps/slack_sdk.py", "_scrub", redaction_seams.CHANNELS),
+            ("dashboard/chat_turn/tool_rows.py", "_mirror_step_title", redaction_seams.CHANNELS),
             ("mcp_core_parts/history.py", "_redact_history_output", redaction_seams.CHAT),
         ],
     )
     def test_a_shared_sink_opens_its_seam_for_every_caller(self, rel, function, seam):
-        """The code channel's display sink and the chat-history tool's output pass open
-        the seam inside the sink, so each of their callers follows the setting."""
+        """The code channel's display sink, ``ctx.slack``'s sink and the chat-history tool's
+        output pass open the seam inside the sink, so each of their callers follows the
+        setting."""
         tree = _source_modules(function)[rel]
         (fn,) = [
             n

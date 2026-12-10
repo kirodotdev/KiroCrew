@@ -56,6 +56,8 @@ from kiro_crew.mcp_discovery_probe_state import (
 from kiro_crew.mcp_discovery_remote import _probe_remote
 from kiro_crew.mcp_discovery_server_info import McpServerInfo
 from kiro_crew.mcp_entry import lists_before_handlers
+from kiro_crew.mcp_gateway.apps import strip_model_hidden_tools
+from kiro_crew.mcp_gateway.backend_mcp_apps import _inject_client_extensions
 from kiro_crew.mcp_gateway.read_limits import resolve_read_buffer_limit
 from kiro_crew.mcp_npm_sign_in import npm_sign_in_hint
 from kiro_crew.sandbox import (
@@ -545,9 +547,11 @@ async def probe_server(
     proc = None
     sandbox_cleanup: str | None = None
     probe_tmp: "Path | None" = None
+    # The child-facing half of ``probe_tmp``; the finally block reads its length.
+    probe_scratch: "Path | None" = None
     # The non-JSON stdout lines both handshake reads skip, for a failed probe's error.
     stdout_skipped: list[str] = []
-    # A tools/list failure returns from inside the try; its cache write waits for the
+    # A handshake failure returns from inside the try; its cache write waits for the
     # finally block, so the cached error carries the stdout and stderr tails too.
     cache_on_exit = False
     # A failed probe's whole redacted stderr, read for an npm sign-in refusal last.
@@ -584,6 +588,14 @@ async def probe_server(
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
         # resulting failure to the dashboard reader.
         env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # A server whose list its gateway relayed answers ``ping`` itself and loads its
+        # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
+        # so that server's answer to the ping ``_handlers_answer`` sends would not show
+        # they load. With no session token a server never relays, and builds its own
+        # list as it boots.
+        from kiro_crew.mcp_listing_relay import SESSION_TOKEN_ENV
+
+        env.pop(SESSION_TOKEN_ENV, None)
 
         # Resolve command to absolute path using the merged env PATH
         effective_path = env.get("PATH") or ""
@@ -605,7 +617,7 @@ async def probe_server(
         if (
             os.path.isabs(_command)
             and await asyncio.to_thread(os.path.isfile, _command)
-            and os.access(_command, os.X_OK)
+            and await asyncio.to_thread(os.access, _command, os.X_OK)
         ):
             resolved = saved_command_casing(_command)
         else:
@@ -615,6 +627,12 @@ async def probe_server(
             server.error = _unresolved_error(server.command, reported_path)
             _warn_unresolvable_once(server.name, server.command, reported_path)
             return server
+        if not os.path.isabs(resolved):
+            # A command with a directory part (``./bin/srv``), or one found through
+            # a relative PATH entry, comes back as spelled: ``which`` checked it
+            # against this process's cwd, so pin it there. The child starts in
+            # its own scratch below and would not find the relative name.
+            resolved = os.path.abspath(resolved)
 
         # The command resolved, so forget any prior "not found" report — keyed on
         # resolvability, NOT on handshake health. Clearing this at the end of the
@@ -713,7 +731,6 @@ async def probe_server(
                         )
                     ),
                 )
-        probe_scratch: "Path | None" = None
         if not _declared_temp_upper:
             try:
                 from kiro_crew.mcp_gateway.backend_tmp import (
@@ -856,6 +873,15 @@ async def probe_server(
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
+                # The child starts in its own scratch, never in the gateway's
+                # working directory (usually the home): a server that walks
+                # its cwd on start would otherwise pay for the whole home tree
+                # on every probe and drift toward the timeout. The scratch is
+                # already carved writable out of the sandbox seal and lives
+                # until the outer ``finally`` sweeps it. With no managed
+                # scratch (declared temp, or allocation failed) the spawn
+                # inherits the gateway's cwd as before.
+                cwd=str(probe_scratch) if probe_scratch is not None else None,
                 # The gateway's per-line ceiling, so a server it can serve
                 # does not probe as an error on a large ``tools/list``.
                 limit=resolve_read_buffer_limit(),
@@ -894,26 +920,27 @@ async def probe_server(
         # gets one retry on the same pipe with the newest older one it lists,
         # the step-down the HTTP probe takes (``mcp_discovery_remote``).
         protocol_version = MCP_CLIENT_PROTOCOL_VERSION
+        # Sessions reach a gateway-served server through a stub whose backend declares
+        # the MCP Apps UI extension and withholds app-only tools; probe it the same way.
+        gateway_served = await asyncio.to_thread(_served_by_gateway, server.name)
         while True:
-            init_req = (
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "protocolVersion": protocol_version,
-                            "capabilities": {},
-                            "clientInfo": (
-                                dict(client_info)
-                                if client_info
-                                else {"name": "kirocrew-probe", "version": "1.0.0"}
-                            ),
-                        },
-                    }
-                )
-                + "\n"
-            )
+            init_frame: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": protocol_version,
+                    "capabilities": {},
+                    "clientInfo": (
+                        dict(client_info)
+                        if client_info
+                        else {"name": "kirocrew-probe", "version": "1.0.0"}
+                    ),
+                },
+            }
+            if gateway_served:
+                init_frame = _inject_client_extensions(init_frame)
+            init_req = json.dumps(init_frame) + "\n"
             proc.stdin.write(init_req.encode())
             await proc.stdin.drain()
 
@@ -933,6 +960,9 @@ async def probe_server(
             server.status = "error"
             server.error = await _stopped_or(proc, "no response")
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
+            # Cached by the finally block, as a tools/list failure is: an uncached
+            # failure leaves the earlier "ok" in force for the cache's lifetime.
+            cache_on_exit = client_info is None
             return server
 
         if isinstance(resp, dict) and resp.get("error"):
@@ -944,6 +974,7 @@ async def probe_server(
             server.error = (
                 err.get("message", "unknown error") if isinstance(err, dict) else str(err)
             )
+            cache_on_exit = client_info is None
             return server
 
         # Keep the handshake metadata the probe already paid for. Read from the
@@ -1020,6 +1051,10 @@ async def probe_server(
             cache_on_exit = client_info is None
             return server
         result = resp2.get("result", {}) if isinstance(resp2, dict) else {}
+        if gateway_served and isinstance(result, dict):
+            # The gateway withholds an app-only tool from every session's listing,
+            # so the probe does not report it as one of the server's tools.
+            strip_model_hidden_tools(result)
         tools_data = result.get("tools") if isinstance(result, dict) else None
         if not isinstance(tools_data, list):
             # A response without a tools LIST is malformed, not "no tools":
@@ -1321,6 +1356,11 @@ async def probe_server(
                     await asyncio.to_thread(sweep_all_backend_tmp)
                 except Exception:
                     logger.debug("probe-side backend-tmp sweep failed", exc_info=True)
+        if server.status == "error" and probe_scratch is not None:
+            from kiro_crew.mcp_gateway.backend_tmp import socket_room_hint
+
+            if room_hint := socket_room_hint(probe_scratch):
+                server.error = f"{server.error}\nhint: {room_hint}"
         if redacted_stderr and (hint := await npm_sign_in_hint(redacted_stderr, env, _spawn_args)):
             server.error = f"{hint}\n{server.error}"
         if cache_on_exit:

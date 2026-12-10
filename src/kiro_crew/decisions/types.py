@@ -11,22 +11,13 @@ a guarantee of correctness or a selection threshold.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Union
 
-#: The one shape a provider model id may take on the wire. ``provider.model``
-#: lives in the agent-writable ``config.json`` and ``_to_wire`` sends it verbatim,
-#: so without a bound it is a channel for anything an agent can write into that
-#: file -- a credential it read, a message it wants to exfiltrate. A model id is a
-#: short word of letters, digits, dots, dashes and underscores; nothing else is
-#: sent, and the gate scrubs the word like the rest of the request besides.
-MODEL_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-
-
-def is_model_id(value: object) -> bool:
-    """Whether *value* is a string :data:`MODEL_ID_RE` accepts."""
-    return isinstance(value, str) and MODEL_ID_RE.fullmatch(value) is not None
+# The one shape a provider model id may take on the wire, and its check. They live
+# in a leaf module so that boot can hold an edition's entry to the same rule without
+# loading this package (``decision_models.validate_registry``).
+from kiro_crew.decision_model_id import MODEL_ID_RE, is_model_id  # noqa: F401
 
 
 @dataclass

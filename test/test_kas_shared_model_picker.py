@@ -384,9 +384,10 @@ class TestReaderLoopRouting:
         assert catalog.recorded_hidden_models_snapshot(_ID) == ["claude-haiku-4.5", "glm-5"]
         assert drops == {}
 
-    async def test_a_session_view_a_rowless_view_and_a_non_serving_engine_are_counted_drops(
+    async def test_a_session_view_a_rowless_view_and_a_non_serving_engine_are_not_drops(
         self, monkeypatch
     ):
+        """None of these holds a row Crew reads, so none is a counted drop."""
         from acp_runtime_helpers import _make_runtime
 
         monkeypatch.setattr(catalog, "vault_identity", lambda machine=None: _ID)
@@ -401,13 +402,13 @@ class TestReaderLoopRouting:
             ],
         )
         assert catalog.recorded_hidden_models_snapshot(_ID) is None
-        assert drops == {("-", picker.STATE_NOTIFICATION): 2}
+        assert drops == {}
 
         rt2, reader2, _ = _make_runtime()
         rt2._agent_capabilities = {"_meta": {"kiro": {"extensionMethods": []}}}
         drops = await self._run(rt2, reader2, [self._state_frame("connection", [_HIDDEN_ROW])])
         assert catalog.recorded_hidden_models_snapshot(_ID) is None
-        assert drops == {("-", picker.STATE_NOTIFICATION): 1}
+        assert drops == {}
 
     async def test_a_push_past_the_answer_task_cap_is_a_counted_drop(self, monkeypatch):
         from acp_runtime_helpers import _make_runtime
@@ -416,7 +417,15 @@ class TestReaderLoopRouting:
         rt, reader, _ = _make_runtime()
         rt._agent_capabilities = _SERVING
         rt._max_answer_tasks = 0
-        drops = await self._run(rt, reader, [self._state_frame("connection", [_HIDDEN_ROW])])
+        drops = await self._run(
+            rt,
+            reader,
+            [
+                self._state_frame("connection", [_HIDDEN_ROW]),
+                # A rowless view at the cap has no row to lose, so it stays uncounted.
+                self._state_frame("connection", [_OTHER_ROW]),
+            ],
+        )
         assert catalog.recorded_hidden_models_snapshot(_ID) is None
         assert drops == {("-", picker.STATE_NOTIFICATION): 1}
 
@@ -426,7 +435,7 @@ class TestBundlePickerRows:
     @pytest.fixture(autouse=True)
     def _ready(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
-        _floor_monkeypatch.setattr(bundle, "_vault_signed_in", lambda: True)
+        _floor_monkeypatch.setattr(bundle, "_engine_signed_in", lambda: True)
         _floor_monkeypatch.setattr(catalog, "vault_identity", lambda machine=None: _ID)
 
     async def test_hidden_models_stay_listed_with_the_flag(self):

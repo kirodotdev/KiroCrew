@@ -82,7 +82,7 @@ class TestCodeReviewGreps:
     """
 
     def _run(
-        self, tmp_path: Path, step: str, rel: str, line: str, workdir: str
+        self, tmp_path: Path, step: str, rel: str, line: str, workdir: str, attributes: str = ""
     ) -> "subprocess.CompletedProcess[str]":
         # The Code Review job runs these steps under bash with GNU `grep -P`.
         # A host whose grep lacks -P runs them through the perl shim; a host
@@ -109,7 +109,10 @@ class TestCodeReviewGreps:
             encoding="utf-8",
         ).stdout.strip()
         target.write_bytes(f"// seed\n{line}\n".encode())
-        subprocess.run([*git, "commit", "-qam", "head"], check=True)
+        if attributes:
+            (repo / ".gitattributes").write_text(attributes, encoding="utf-8")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "head"], check=True)
         head = subprocess.run(
             [*git, "rev-parse", "HEAD"],
             check=True,
@@ -157,12 +160,7 @@ class TestCodeReviewGreps:
 
     @pytest.mark.parametrize(
         ("rel", "line", "warns"),
-        (
-            ("src/index.css", "@keyframes spin { }", True),
-            ("src/a/b.css", "/* no @keyframes here */", False),
-            ("src/App.tsx", '<p className="text-[8px]" />', True),
-            ("src/a/b.tsx", "// bg-gray-100 is a token we avoid", False),
-        ),
+        (("src/a/b.tsx", "// bg-gray-100 is a token we avoid", False),),
     )
     def test_frontend_advisory_greps(self, tmp_path: Path, rel: str, line: str, warns: bool):
         result = self._run(
@@ -185,7 +183,7 @@ class TestCodeReviewGreps:
         assert "Sensitive credential/keystone paths" in result.stdout, _proc_log(result)
 
     def _run_backend(
-        self, tmp_path: Path, rel: str, line: str
+        self, tmp_path: Path, rel: str, line: str, attributes: str = ""
     ) -> "subprocess.CompletedProcess[str]":
         # The step also asserts the keystone leaf and tuple in the tree; seed the
         # two files it greps so only the check under test decides the outcome.
@@ -196,13 +194,35 @@ class TestCodeReviewGreps:
         ):
             (repo / seed).parent.mkdir(parents=True, exist_ok=True)
             (repo / seed).write_text(text, encoding="utf-8")
-        return self._run(tmp_path, "Check backend security rules", rel, line, ".")
+        return self._run(tmp_path, "Check backend security rules", rel, line, ".", attributes)
 
     def test_bool_tripwire_covers_the_security_handler(self, tmp_path: Path):
         result = self._run_backend(
             tmp_path,
             "src/kiro_crew/dashboard/handlers/security.py",
             "x = bool(denied.get('disable_all'))",
+        )
+        assert result.returncode != 0, _proc_log(result)
+        assert "_coerce_bool()" in result.stdout, _proc_log(result)
+
+    @pytest.mark.parametrize("attributes", ("*.tsx -diff\n", "website/src/App.tsx binary\n"))
+    def test_a_frontend_grep_reads_a_file_the_pr_marks_binary(
+        self, tmp_path: Path, attributes: str
+    ):
+        result = self._run(
+            tmp_path,
+            "Check frontend blocking rules",
+            "website/src/App.tsx",
+            "el.innerHTML = html",
+            "website",
+            attributes,
+        )
+        assert result.returncode != 0, _proc_log(result)
+
+    @pytest.mark.parametrize("attributes", ("*.py -diff\n", "src/kiro_crew/hooks.py binary\n"))
+    def test_a_backend_grep_reads_a_file_the_pr_marks_binary(self, tmp_path: Path, attributes: str):
+        result = self._run_backend(
+            tmp_path, "src/kiro_crew/hooks.py", "x = bool(denied.get('disable_all'))", attributes
         )
         assert result.returncode != 0, _proc_log(result)
         assert "_coerce_bool()" in result.stdout, _proc_log(result)

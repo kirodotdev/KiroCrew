@@ -60,9 +60,14 @@ Then select it in **Settings → Agent Harness**, or set it in
 Use `"pi"` for Pi or `"goose"` for goose. The switch takes effect on the
 **next** session; an existing chat keeps the backend it started on. The Agent
 Harness tab reports a harness whose binary is missing, with the install
-command to run. (`kirocrew doctor` shows each selected harness's sign-in state,
-but it checks the installed binary only for kiro-cli, Claude, and Codex, so use the
-Agent Harness tab to confirm an OpenCode, Pi, or goose binary is present.) A
+command to run. (`kirocrew doctor` shows the sign-in state only of the harnesses
+on the host identity store: Kiro CLI, and KAS, whose row also reflects Kiro
+Crew's own sign-in vault. Every other harness row names its credential store,
+ends in "(not checked here)" and prints the sign-in advice instead of a state:
+Claude, Codex, OpenCode, Pi and goose keep their sign-in in a file of their own,
+and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for kiro-cli,
+Claude, and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
+goose binary is present.) A
 chat started on a `pi` too old for the adapter fails with a message that names
 the update command.
 
@@ -76,6 +81,18 @@ them selected, Bots run on KAS and the log says why. A stored
 dispatch tools, but the Bot's workers are refused on that harness, and a Bot
 with a saved agent spec is refused there.
 
+On all three harnesses every model request carries the tool specs of Kiro
+Crew's own core and cron servers, about 130-180 KB (none of the three defers
+them yet), so pick a model with a large context window: one of about 32K tokens
+does not fit them. The small models this guide uses as examples
+(`google/gemma-3n-e4b`, `llama3.2:3b`) only show the setup. To run a small
+model without those tools in a chat and the sub-agents it opens, remove
+`@kirocrew-core` and `@kirocrew-cron` from that agent's `tools` list (a
+sub-agent that names no agent runs the chat's agent); workers copy the default
+agent's spec, so for them remove the refs from the default agent. Sessions
+whose tools list Kiro Crew builds itself, for example heartbeat tasks and
+conductor chats, keep the core server.
+
 ## 2. LM Studio
 
 ### Start the LM Studio server
@@ -85,7 +102,8 @@ with a saved agent spec is refused there.
    ([LM Studio server docs](https://lmstudio.ai/docs/developer/core/server)).
 2. Load the model you want to use. An agent harness calls tools on most turns,
    so pick a model that supports
-   [tool use](https://lmstudio.ai/docs/developer/openai-compat/tools).
+   [tool use](https://lmstudio.ai/docs/developer/openai-compat/tools) and has a
+   large context window (see the end of section 1).
 3. Confirm the OpenAI-compatible endpoint answers and note the model's
    identifier:
 
@@ -454,7 +472,7 @@ Reach for **Pi** when you want its own model picker and sign-in flow
 Reach for **goose** when you would rather not manage an npm global and prefer
 a standalone binary, or you already use goose's own configuration and
 extension ecosystem for Ollama or another OpenAI-compatible endpoint. Kiro Crew
-tested goose on the 1.50.x line; a goose outside it still runs, with a warning
+tested goose on the 1.61.x line; a goose outside it still runs, with a warning
 row in the chat that names the installed version and the tested range.
 
 All three reach the same providers the same way underneath, so you can try one

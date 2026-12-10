@@ -258,8 +258,13 @@ export function parkActiveTranscript(state: ChatState): void {
   if (!slot || isUnsafeKey(slot) || state.messages.length === 0) return
   const viewIsProvisional = state.slotSwitchRequestId !== null && state.slotSwitchTarget === slot
   const k = safeKey(slot)
+  // Rows a failed open kept on screen are described only by a cursor that open
+  // installed from the cache's marker. With none keyed to them, no page ever
+  // described their head, so the park leaves it undescribed instead of taking
+  // the flag the previous chat's page left behind.
+  const keptUndescribed = state.slotOpenFailed === slot && state.slotCursorKey !== slot
   writeSlotPage(state, slot, state.messages,
-    viewIsProvisional ? undefined : state.slotHasMore,
+    viewIsProvisional || keptUndescribed ? undefined : state.slotHasMore,
     viewIsProvisional ? state.slotPaneBounded?.[k] : undefined,
     // The active cursor travels with the view it addresses, so the parked
     // pane can keep paging from where the full page left off.

@@ -10,10 +10,17 @@ root; ``remove_run_worktree`` removes it only while it is clean, and
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 
 import pytest
-from test_crewmate_worktree import _commit_in, _git, _init, git_here  # noqa: F401
+from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
+    _commit_in,
+    _git,
+    _init,
+    _not_a_worktree_reason,
+    git_here_fixture,
+)
 
 from kiro_crew import crewmate_worktree as cw
 
@@ -195,6 +202,35 @@ def test_a_flagged_file_with_a_name_that_is_not_utf8_keeps_the_worktree(projects
         assert fh.read() == b"unsaved work\n"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the 260-character path limit is Windows'")
+def test_a_flagged_file_past_the_windows_path_limit_keeps_the_worktree(tmp_path, monkeypatch):
+    """Spelled plainly, a file past 260 characters cannot be seen on Windows, so a flagged
+    deep file read as absent and `git worktree remove` would delete its unsaved edit."""
+    from test_worktree_create import _passthrough_spawn
+
+    monkeypatch.setattr(cw._wt(), "sandboxed_spawn_argv", _passthrough_spawn)
+    root = tmp_path / "projects"
+    repo = root / "tasklog"
+    if len(str(repo)) > 200:
+        pytest.skip("the temp folder leaves no room for a deep name under 260 characters")
+    _init(repo)
+    name = "d/" + "x" * (250 - len(str(repo)) - 3)  # fits in the repository, not beside it
+    (repo / "d").mkdir()
+    (repo / name).write_text("deep\n", encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", "deep")
+    dest = _dest(str(repo), RUN_A)
+    _git(repo, "-c", "core.longpaths=true", "worktree", "add", "-q", "--detach", dest, "HEAD")
+    _git(dest, "-c", "core.longpaths=true", "update-index", "--skip-worktree", name)
+    deep = "\\\\?\\" + os.path.join(dest, *name.split("/"))
+    with open(deep, "w", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+    report = cw.remove_run_worktree(dest, _git(repo, "rev-parse", "HEAD"), RUN_A)
+    assert not report.removed and name in report.kept_because
+    with open(deep, encoding="utf-8") as fh:
+        assert fh.read() == "unsaved work\n"
+
+
 def test_a_path_that_is_not_this_runs_folder_is_never_removed(projects):
     root, repo = projects
     made = cw.make_run_worktree(repo, RUN_A, [root])
@@ -282,8 +318,28 @@ def test_the_unwind_with_no_branch_touches_no_ref(projects, monkeypatch):
 
     monkeypatch.setattr(wt, "_run_git", spy)
     wt._cleanup_partial(repo, _dest(repo, RUN_A), "", claimed=False, created=False)
-    assert calls == [["worktree", "prune"]]
+    # The deregistration reads the listing back (and a lock reason when the
+    # remove is refused); those read nothing a ref could notice.
+    writes = [c for c in calls if c[:2] != ["worktree", "list"]]
+    assert writes == [["worktree", "remove", _dest(repo, RUN_A)]]
     assert _git(repo, "for-each-ref") == refs
+
+
+def test_a_stale_registration_goes_without_pruning_a_sibling_git_cannot_see(projects, tmp_path):
+    """Another session's scratch worktree of the same repository is hidden from this
+    gateway's sandboxed git and reads as prunable; rebuilding this run's worktree
+    after its folder was deleted must drop only this run's registration."""
+    root, repo = projects
+    other_session = tmp_path / "scratch-of-another-session"
+    sibling = other_session / "wt"
+    _git(repo, "worktree", "add", "--detach", str(sibling), "HEAD")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    shutil.rmtree(made.path)
+    other_session.rename(tmp_path / "masked")
+    again = cw.make_run_worktree(repo, RUN_A, [root])
+    (tmp_path / "masked").rename(other_session)
+    assert again.path == made.path
+    assert _not_a_worktree_reason(str(sibling)) == ""
 
 
 def test_a_symlinked_allowed_root_works(projects, tmp_path):

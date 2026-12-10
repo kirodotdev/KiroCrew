@@ -149,6 +149,23 @@ describe('useRefreshScheduler', () => {
     expect(fetchMock.mock.calls.length).toBe(callsAfter)
   })
 
+  it('backs off one step per failed /api/auth/me read, a failed refresh inside it included: 1m, then 4m', async () => {
+    // The access cookie is gone and every refresh fails (5xx): the refresh's own
+    // error and the empty answer it leaves are one failure, so one back-off.
+    fetchMock.mockImplementation(async (url: string) => url === '/api/auth/refresh' ? status(500) : status(401, { error: 'session_expired' }))
+    const tries = () => refreshCalls(fetchMock).length
+    // One second at a time, so the effects of each answer run before the next timer.
+    const seconds = async (n: number) => { for (let i = 0; i < n; i++) await advance(1000) }
+    renderProbe()
+    await seconds(1)
+    expect(tries()).toBe(1)
+    // The first failure waits 1 minute, not 4: it backed off once.
+    await seconds(62)
+    expect(tries()).toBe(2)
+    await seconds(242)
+    expect(tries()).toBe(3)
+  })
+
   it('TR-F-07: cleanup clears pending timer on unmount', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     fetchMock.mockResolvedValueOnce(okJson({ user_id: 'alice', session_exp: nowSec + TWENTY_H, refresh_exp: 0 }))

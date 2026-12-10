@@ -12,6 +12,7 @@ import { queryPendingApprovalAction } from '../pages/chat/composerFocus'
 import { sseSubagentPending, sseSubagentSpawn, sseSubagentTool } from '../store/chatSlice'
 import type { RootState } from '../store'
 import { reconcileGoneSubagent, sseChatMessage } from '../store/chatSlice'
+import { registerToolPill } from '../store/toolPillRegistry'
 
 vi.mock('../api/client', () => {
   // Declared INSIDE the factory: vi.mock is hoisted above module-level
@@ -145,6 +146,15 @@ describe('ChatInput approval flow', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     expect(screen.getByRole('button', { name: 'Trust' })).toBeEnabled()
     // A card that can take Trust needs no line explaining its absence.
+  })
+
+  it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const row = screen.getByTestId('approval-actions-row')
+    expect(row).toHaveClass('flex-wrap')
+    // With no floor the label shrinks to a few characters beside the buttons on a phone.
+    expect(within(row).getByText('List files in tmp')).toHaveClass('truncate', 'min-w-[10rem]')
   })
 
   it('offers both rejection tiers behind ONE Reject trigger', () => {
@@ -386,6 +396,9 @@ describe('ChatInput approval flow', () => {
     fireEvent.click(screen.getAllByRole('menuitem').find(b => b.textContent?.startsWith(`Trust ${cmd} for an hour`))!)
     const chip = await screen.findByText(cmd, { selector: '[role="status"] span' })
     expect(chip.closest('[role="status"]')!.textContent).toMatch(/^Trusted echo “hi” until .+, then it asks again$/)
+    // The plain pane: a grant is not a warning, so no warn tint.
+    expect(chip.closest('[role="status"]')!.className).toMatch(/\bglass-thick\b/)
+    expect(chip.closest('[role="status"]')!.className).not.toMatch(/glass-(warn|danger|accent)/)
   })
 
   it('Trust dropdown timed family row names the family it trusted', async () => {
@@ -530,6 +543,39 @@ describe('ChatInput approval flow', () => {
     // that ran past the 1000ms default under load in one of four full runs. A
     // named ceiling for that chain, not a longer guess (website/docs/testing.md).
     await waitFor(() => expect(screen.getByText(/command/)).toBeInTheDocument(), { timeout: 5000 })
+  })
+
+  it('a first-use AWS card keeps its text beside the choices, with its tool row in view or with none', () => {
+    const text = 'First use of this AWS account and role\nAccount: 000000000000\nRole: MadeUpVerifyRole'
+    const withMeta = (extra: Record<string, unknown>) => {
+      const state = stateWithApproval()
+      const row = (state.chat!.messages as unknown as { meta: Record<string, unknown> }[])[1]
+      row.meta = { ...row.meta, tool_input: text, ...extra }
+      return createTestStore(state)
+    }
+    // The call's own row is on screen, which folds any other card's details out of the bar.
+    const pill = document.createElement('button')
+    pill.getBoundingClientRect = () => ({ top: 100, bottom: 120 }) as DOMRect
+    const unregister = registerToolPill('tc-1', pill)
+    try {
+      const plain = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta({}) })
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.queryByText(/Account: 000000000000/)).not.toBeInTheDocument()
+      plain.unmount()
+      const own = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta({ aws_first_use: '1' }) })
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
+      own.unmount()
+    } finally {
+      unregister()
+    }
+    // A sub-agent's card: a coordinator row, which names no tool row at all.
+    const target = { origin: 'coordinator', id: 'ap-123', slot: 'slot-1', instance: 'inst-123' }
+    renderWithProviders(<ChatInput {...defaultProps} />, {
+      store: withMeta({ aws_first_use: '1', mid: undefined, tool_call_id: undefined, registry: 'coordinator', approval_target: target }),
+    })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+    expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
   })
 
   it('uses approvalFullCommand for TrustDropdown', () => {
@@ -752,6 +798,7 @@ describe('ChatInput orphaned approval (404)', () => {
     await waitFor(() => {
       expect(screen.getByRole('status')).toHaveTextContent('Already rejected elsewhere')
     })
+    expect(screen.getByRole('status').className).toMatch(/\bglass-thick\b.*\bglass-warn\b/)
     expect(screen.queryByText(/local-app/)).toBeNull()
     expect(store.getState().chat.messages[1].meta!.resolved).toBe('rejected')
   })
@@ -832,6 +879,11 @@ describe('ChatInput orphaned approval (404)', () => {
       expect(screen.getByTestId('approval-decision-error')).toBeInTheDocument()
     })
     expect(screen.getByTestId('approval-decision-error')).toHaveAttribute('role', 'alert')
+    // On its own thick danger pane, so the transcript under the dock does not
+    // show through; nested, so the notice draws no second box on it.
+    const pane = screen.getByTestId('approval-decision-error').parentElement!
+    expect(pane.className).toMatch(/\bglass-thick\b.*\bglass-danger\b/)
+    expect(screen.getByTestId('approval-decision-error').className).not.toContain('rounded-lg')
     // A transient server error is not evidence the approval is gone — the
     // buttons must remain live rather than dismissing a still-valid request.
     expect(screen.getByText('Allow once')).toBeInTheDocument()
@@ -1166,6 +1218,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
       )
     })
     expect(screen.getByTestId('spawn-liveness-error')).toHaveAttribute('role', 'alert')
+    expect(screen.getByTestId('spawn-liveness-error').parentElement!.className).toMatch(/\bglass-thick\b.*\bglass-danger\b/)
     // Beside the refusal, not over it: the failed read lands a microtask after
     // the refusal is shown, and one shared notice would leave no surface
     // reporting the refusal this banner sent.

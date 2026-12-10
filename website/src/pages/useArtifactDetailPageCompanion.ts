@@ -14,6 +14,7 @@ import {
   type SetStateAction,
 } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppStore } from '../store'
 import { deleteSlot, switchSlot } from '../store/chatSlice'
 import { fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold } from '../store/dashboardSlice'
@@ -107,18 +108,20 @@ export function useArtifactDetailPageCompanion({
   // `?? []` mirrors TaskProgressBar: the slots array is typed non-optional but
   // the store hydrates from localStorage, so a stale persisted shape can hand
   // back undefined and a bare .filter() would crash the whole artifact page.
-  const slots = useAppSelector((s) => s.dashboard.slots)
-  // `slots` is `[]` BOTH before the first fetch and when nothing is bound, so the
-  // empty array alone cannot be read as "no bound session" — see openCompanionChat.
-  const slotsLoaded = useAppSelector((s) => s.dashboard.slotsLoaded)
   // The winner drives the panel; the full set matters when archiving, because a
   // two-window creation race can leave more than one slot bound to this slug and
-  // archiving only the winner lets pickBoundSlot reopen the leftover.
-  const boundSlots = useMemo(
-    () => (slots ?? []).filter((x) => x.artifact === slug),
-    [slots, slug],
+  // archiving only the winner lets pickBoundSlot reopen the leftover. Only the
+  // bound rows are selected: a write to any other session's row leaves them
+  // shallow-equal, so it does not re-render the page this hook runs in.
+  const boundSlots = useAppSelector(
+    (s) => (s.dashboard.slots ?? []).filter((x) => x.artifact === slug),
+    shallowEqual,
   )
-  const boundSlot = useMemo(() => pickBoundSlot(slots, slug), [slots, slug])
+  // The slots list is `[]` BOTH before the first fetch and when nothing is bound,
+  // so an empty `boundSlots` alone cannot be read as "no bound session" — see
+  // openCompanionChat.
+  const slotsLoaded = useAppSelector((s) => s.dashboard.slotsLoaded)
+  const boundSlot = useMemo(() => pickBoundSlot(boundSlots, slug), [boundSlots, slug])
   const [chatCreating, setChatCreating] = useState(false)
   // Gateway connection flag: the chat send path refuses silently while it is
   // false, so the batch submit is disabled (and bails) there — same gating as

@@ -25,7 +25,7 @@ import shutil
 import socket
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -76,12 +76,11 @@ _GIT_SUMMARY_LINES = 2
 
 
 def _git_stderr_summary(stderr: str | None) -> str:
-    """git's last diagnostic stderr lines, with the access-rights advisory removed.
+    """git's diagnosis from stderr, advisory removed; callers redact it before bounding it.
 
-    Blank lines, the advisory block and the clone progress line are dropped, then
-    the last ``_GIT_SUMMARY_LINES`` remaining lines are joined with a space. A
-    stream that holds nothing but those falls back to its last line. Callers redact
-    the result before bounding it, so the bound can never cut a credential mid-match.
+    Blank lines, the advisory block and the clone progress line are dropped. A first
+    ``fatal:`` line outside the last ``_GIT_SUMMARY_LINES`` left is returned alone (a failed
+    checkout ends on a recovery hint); else those are space-joined, or the raw last line kept.
     """
     lines = [ln.strip() for ln in (stderr or "").strip().splitlines()]
     kept = [
@@ -89,9 +88,9 @@ def _git_stderr_summary(stderr: str | None) -> str:
         for ln in lines
         if ln and not _GIT_ADVISORY.match(ln) and not _GIT_CLONE_PROGRESS.match(ln)
     ]
-    if not kept:
-        return lines[-1] if lines else ""
-    return " ".join(kept[-_GIT_SUMMARY_LINES:])
+    tail = kept[-_GIT_SUMMARY_LINES:] or lines[-1:]
+    fatal = next((ln for ln in kept if ln.startswith("fatal:") and ln not in tail), "")
+    return fatal or " ".join(tail)
 
 
 def _git_cwd(repo: Path | str) -> str:
@@ -711,14 +710,19 @@ def _repository_is_isolated(repo: Path) -> bool:
 #: agent-run Bash in the clone cannot read the real remote from git (see `_ok`).
 _CLONE_IDENTITY_KEY = "kirocrew.cloneidentity"
 
+#: Local git config key a clone carries when it was made over HTTPS after ssh refused to
+#: authenticate, so reusing it keeps giving the HTTPS url to later fetches and pushes. Any
+#: value it holds only picks between the two urls of the same validated repository.
+_CLONE_TRANSPORT_KEY = "kirocrew.clonetransport"
+
 
 def _clone_identity(spec: CloneSpec) -> str:
     """The digest a clone of ``spec`` records. Lower-cased: both forges fold case."""
     return hashlib.sha256(f"{spec.host}/{spec.path}".lower().encode("utf-8")).hexdigest()
 
 
-def _record_clone_identity(repo: Path, identity: str) -> bool:
-    """Write ``identity`` as the clone's only identity value. True on success."""
+def _record_local_value(repo: Path, key: str, value: str) -> bool:
+    """Write ``value`` as the clone's only local value of ``key``. True on success."""
     where = _git_cwd(repo)
     try:
         proc = subprocess.run(
@@ -731,8 +735,8 @@ def _record_clone_identity(repo: Path, identity: str) -> bool:
                 "--local",
                 "--no-includes",
                 "--replace-all",
-                _CLONE_IDENTITY_KEY,
-                identity,
+                key,
+                value,
             ],
             capture_output=True,
             timeout=30,
@@ -744,9 +748,7 @@ def _record_clone_identity(repo: Path, identity: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     try:
-        return proc.returncode == 0 and _local_config_values(repo, _CLONE_IDENTITY_KEY) == [
-            identity
-        ]
+        return proc.returncode == 0 and _local_config_values(repo, key) == [value]
     except IsolationProbeError:
         return False
 
@@ -859,6 +861,34 @@ def _gh_prefers_ssh() -> bool:
     return False
 
 
+def _https_clone_url(host: str, path: str) -> str:
+    """The HTTPS clone address of a validated forge host and project path."""
+    return f"https://{host}/{path}.git"
+
+
+#: ssh's own refusals: the server took none of the keys offered, or its host key could not
+#: be verified. Either way ssh cannot authenticate from this host, while the same
+#: repository may still clone over HTTPS (any public repo, or a private one through the
+#: CLI's HTTPS login). Other ssh failures (no network, no such repository) are reported
+#: as they are.
+_SSH_AUTH_REFUSED = re.compile(
+    r"^\S+: Permission denied \([\w,-]+\)\.\s*$|^Host key verification failed\.\s*$",
+    re.MULTILINE,
+)
+
+
+def _clone_attempts(spec: CloneSpec) -> list[str]:
+    """The urls a fresh clone tries, in order: ``spec.clone_url``, then HTTPS for ssh.
+
+    The ssh address exists only because ``gh`` or ``glab`` prefers ssh, and the person
+    typed an HTTPS one, so after an ssh refusal the clone is tried once over HTTPS. Both
+    are built from the same validated host and path, so neither can retarget the clone.
+    """
+    if spec.clone_url.startswith("git@"):
+        return [spec.clone_url, _https_clone_url(spec.host, spec.path)]
+    return [spec.clone_url]
+
+
 def _host_is_blocked(host: str) -> bool:
     """SSRF defense-in-depth: refuse a host that resolves to a private/loopback/
     metadata address, even though the allowlist already excludes it by name. Guards
@@ -932,7 +962,7 @@ def validate_target_url(url: str) -> tuple[CloneSpec | None, str]:
         if _gh_prefers_ssh():
             clone_url = f"git@github.com:{path}.git"
         else:
-            clone_url = f"https://github.com/{path}.git"
+            clone_url = _https_clone_url("github.com", path)
         return (
             CloneSpec(
                 display=path,
@@ -974,7 +1004,7 @@ def validate_target_url(url: str) -> tuple[CloneSpec | None, str]:
         if ":" not in gl_host and _glab_prefers_ssh(gl_host):
             clone_url = f"git@{gl_host}:{path}.git"
         else:
-            clone_url = f"https://{gl_host}/{path}.git"
+            clone_url = _https_clone_url(gl_host, path)
         return (
             CloneSpec(
                 # The host is part of a GitLab project's name here: the same path on
@@ -1077,8 +1107,12 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
                 f"Existing clone at {dest} has origin {actual_origin!r}, which does not "
                 f"match the requested {spec.clone_url!r} — refusing to reuse it."
             )
-        if not recorded and not _record_clone_identity(dest, identity):
+        if not recorded and not _record_local_value(dest, _CLONE_IDENTITY_KEY, identity):
             return {}, f"Could not record the identity of the clone at {dest} — refusing reuse."
+        if spec.clone_url.startswith("git@") and _local_config_values(
+            dest, _CLONE_TRANSPORT_KEY
+        ) == ["https"]:
+            spec = replace(spec, clone_url=_https_clone_url(spec.host, spec.path))
         _disable_push(dest)
         result = _ok(spec, dest, reused=True)
         if not result.get("push_disabled"):
@@ -1088,58 +1122,82 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
     if dest.exists():
         return {}, f"Destination already exists and is not a git repo: {dest}"
 
-    protocol = "ssh" if spec.clone_url.startswith("git@") else urlparse(spec.clone_url).scheme
-    if protocol not in {"file", "https", "ssh"}:
-        return {}, "validated clone URL has no supported transport"
     # ``clone`` has no ``-C`` to pin the child's working directory, so the destination's
     # parent (the scratch root, created above) is named as ``cwd``; the operand is made
     # absolute so it is not re-resolved against that cwd.
     dest_where = _git_cwd(dest)
-    # The credential helper belongs to the target's forge: `glab` holds GitLab logins,
-    # `gh` GitHub ones. Global/system git config is disabled above, so this one helper
-    # is the only way a private https clone authenticates. The glab helper runs under
-    # the same host pin as every other glab child, so an ambient gitlab.com token never
-    # answers a self-managed host's credential request.
-    clone_env = _git_env(network_protocol=protocol)
-    if spec.provider == PROVIDER_GITLAB:
-        helper = "credential.helper=!glab auth git-credential"
-        clone_env = _glab_host_pinned_env(clone_env, spec.host)
-    else:
-        helper = "credential.helper=!gh auth git-credential"
-    try:
-        proc = subprocess.run(
-            [
-                "git",
-                *_GIT_SAFE_CONFIG,
-                "-c",
-                helper,
-                "clone",
-                "--origin",
-                "origin",
-                spec.clone_url,
-                dest_where,
-            ],
-            capture_output=True,
-            timeout=timeout_s,
-            shell=False,
-            env=clone_env,
-            cwd=os.path.dirname(dest_where),
-            **UTF8_TEXT,
-        )
-    except subprocess.TimeoutExpired:
+    failures: list[tuple[str, str]] = []
+    cloned = ""
+    for clone_url in _clone_attempts(spec):
+        protocol = "ssh" if clone_url.startswith("git@") else urlparse(clone_url).scheme
+        if protocol not in {"file", "https", "ssh"}:
+            return {}, "validated clone URL has no supported transport"
+        # A retry is a new connection, so the host is resolved and checked again. Only an
+        # ssh url is retried, and it never carries a port.
+        if failures and _host_is_blocked(spec.host):
+            failures.append((protocol, "URL host is not allowed (blocked address)."))
+            break
+        # The credential helper belongs to the target's forge (`glab` for GitLab, `gh` for
+        # GitHub) and, with global/system git config disabled, is a private clone's only
+        # login; glab runs host-pinned so an ambient gitlab.com token never answers a
+        # self-managed host. The isolation also drops a user's `core.longpaths`, so on
+        # Windows the clone writes it into its own config, which the checkout and every
+        # later git call in the clone honour.
+        clone_env = _git_env(network_protocol=protocol)
+        if spec.provider == PROVIDER_GITLAB:
+            helper = "credential.helper=!glab auth git-credential"
+            clone_env = _glab_host_pinned_env(clone_env, spec.host)
+        else:
+            helper = "credential.helper=!gh auth git-credential"
+        try:
+            proc = subprocess.run(
+                [
+                    "git",
+                    *_GIT_SAFE_CONFIG,
+                    "-c",
+                    helper,
+                    "clone",
+                    *(["--config", "core.longpaths=true"] if IS_WINDOWS else []),
+                    "--origin",
+                    "origin",
+                    clone_url,
+                    dest_where,
+                ],
+                capture_output=True,
+                timeout=timeout_s,
+                shell=False,
+                env=clone_env,
+                cwd=os.path.dirname(dest_where),
+                **UTF8_TEXT,
+            )
+        except subprocess.TimeoutExpired:
+            rmtree_force(dest)
+            if not failures:
+                return {}, f"git clone timed out after {timeout_s}s."
+            failures.append((protocol, f"timed out after {timeout_s}s."))
+            break
+        except OSError as exc:
+            # No child started, so this setup attempt cannot own anything at `dest`.
+            # Do not race-delete a path another same-UID process may have created.
+            if not failures:
+                return {}, f"git clone could not start: {exc}"
+            failures.append((protocol, f"could not start: {exc}"))
+            break
+        if proc.returncode == 0:
+            cloned = clone_url
+            break
+        # Redact BEFORE the bound (here and at every sibling site below): a slice can cut
+        # a credential in the echoed URL mid-match. 500, not 200: a checkout fatal names a
+        # tracked path, which alone can pass Windows' 260-character path limit.
+        detail = redact_via_context(_git_stderr_summary(proc.stderr))[:500]
+        failures.append((protocol, detail))
         rmtree_force(dest)
-        return {}, f"git clone timed out after {timeout_s}s."
-    except OSError as exc:
-        # No child started, so this setup attempt cannot own anything at `dest`.
-        # Do not race-delete a path another same-UID process may have created.
-        return {}, f"git clone could not start: {exc}"
-    if proc.returncode != 0:
-        detail = _git_stderr_summary(proc.stderr)
-        rmtree_force(dest)
-        # Redact BEFORE the bound (here and at every sibling site below): the slice
-        # can cut a credential in the echoed remote URL mid-match, leaving a fragment
-        # no downstream redaction pass recognises.
-        return {}, f"git clone failed: {redact_via_context(detail)[:200]}"
+        if not (protocol == "ssh" and _SSH_AUTH_REFUSED.search(proc.stderr or "")):
+            break
+    if not cloned:
+        if len(failures) == 1:
+            return {}, f"git clone failed: {failures[0][1]}"
+        return {}, "git clone failed: " + "; ".join(f"over {p}: {d}" for p, d in failures)
     try:
         safe = _repository_is_safe(dest)
     except IsolationProbeError:
@@ -1151,9 +1209,15 @@ def _setup_safe_clone(url: str, scratch_root: Path, *, timeout_s: int = 300) -> 
     if not safe:
         rmtree_force(dest)
         return {}, "cloned repository failed Git metadata safety verification"
-    if not _record_clone_identity(dest, _clone_identity(spec)):
+    if not _record_local_value(dest, _CLONE_IDENTITY_KEY, _clone_identity(spec)):
         rmtree_force(dest)
         return {}, "could not record the clone's identity — refusing"
+    if cloned != spec.clone_url:
+        # Later fetches and pushes are given the url that cloned. The mark keeps it on a
+        # reuse; losing it costs only that, so a failed write is logged, not fatal.
+        if not _record_local_value(dest, _CLONE_TRANSPORT_KEY, "https"):
+            logger.warning("could not record the https fallback of the clone at %s", dest)
+        spec = replace(spec, clone_url=cloned)
 
     _disable_push(dest)
     result = _ok(spec, dest, reused=False)
@@ -1183,6 +1247,20 @@ def is_valid_branch_name(name: str) -> bool:
     )
 
 
+def _branch_choice(refname: str) -> str:
+    """The picker's name for a full ref: ``origin/<branch>``, or ``<branch>`` for a local one.
+
+    Built from the full name, never git's short form: beside a local branch called
+    ``origin/main``, git shortens the remote's ``refs/remotes/origin/main`` to
+    ``remotes/origin/main``, which ``normalize_branch`` and ``checkout_branch`` do not
+    map back to the remote's branch.
+    """
+    for prefix in ("refs/remotes/", "refs/heads/"):
+        if refname.startswith(prefix):
+            return refname[len(prefix) :]
+    return refname
+
+
 def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str], str]:
     """Enumerate an existing clone's branches, default/HEAD first. Read-only, no
     network fetch, operates only on the server-controlled clone dir."""
@@ -1204,7 +1282,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
             "-C",
             where,
             "for-each-ref",
-            "--format=%(refname:short)",
+            "--format=%(refname)",
             "refs/remotes/origin",
             "refs/heads",
         ],
@@ -1221,10 +1299,10 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
     names: list[str] = []
     seen: set[str] = set()
     for raw in (proc.stdout or "").splitlines():
-        b = raw.strip()
+        b = _branch_choice(raw.strip())
         if not b or b.endswith("/HEAD"):
             continue
-        # Skip the spine's own throwaway candidate branches and the bare origin ref.
+        # Skip the spine's own throwaway candidate branches and a local branch named `origin`.
         if b == "origin" or b.startswith("cand/") or "/cand/" in b:
             continue
         if b in seen or not is_valid_branch_name(b):
@@ -1234,7 +1312,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
     if not names:
         return [], "no branches found in the clone"
     head = subprocess.run(
-        ["git", "-C", where, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+        ["git", "-C", where, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
         capture_output=True,
         timeout=timeout_s,
         shell=False,
@@ -1242,7 +1320,7 @@ def list_clone_branches(clone: Path, *, timeout_s: int = 30) -> tuple[list[str],
         cwd=where,
         **UTF8_TEXT,
     )
-    default = (head.stdout or "").strip()
+    default = _branch_choice((head.stdout or "").strip())
     ordered = ([default] if default in names else []) + sorted(n for n in names if n != default)
     return ordered, ""
 
@@ -1609,7 +1687,7 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
     finally:
         reap_stale_tmp_packs(str(clone))
     if fetched.returncode == 0:
-        co = _run("checkout", "-B", bare, f"origin/{bare}")
+        co = _run("checkout", "-B", bare, f"refs/remotes/origin/{bare}")
         if co.returncode == 0:
             return True, f"checked out {bare} @ origin/{bare}"
         detail = _git_stderr_summary(co.stderr)
@@ -1629,11 +1707,11 @@ def checkout_branch(clone: Path, branch: str, *, timeout_s: int = 120) -> tuple[
     # Same root cause as the one-click-commit fetch in `commit.py`: code inside a
     # deliberately push-disabled clone cannot
     # reach the remote for READS either.
-    remote_ref = f"origin/{bare}"
+    remote_ref = f"refs/remotes/origin/{bare}"
     if _run("rev-parse", "--verify", "--quiet", remote_ref, tmo=30).returncode == 0:
         co = _run("checkout", "-B", bare, remote_ref)
         if co.returncode == 0:
-            return True, f"checked out {bare} @ {remote_ref} (no fetch — origin is disabled)"
+            return True, f"checked out {bare} @ origin/{bare} (no fetch — origin is disabled)"
 
     # Then a local branch, so an already-fetched branch still runs offline.
     local = _run("rev-parse", "--verify", "--quiet", bare, tmo=30)

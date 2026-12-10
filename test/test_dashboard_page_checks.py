@@ -234,9 +234,12 @@ def test_rules_are_read_in_one_pass_including_nested_and_a_long_brace_free_tail(
 
 def test_style_bodies_and_alpha_are_read_in_one_pass():
     html = "<STYLE media=x>.a{color:#fff}</style><p></p><style>.b{}</style>"
-    assert checks._style_bodies(html) == ".a{color:#fff} .b{}"
+    assert checks._split_styles(html) == (
+        [".a{color:#fff}", ".b{}"],
+        "<STYLE media=x></style><p></p><style></style>",
+    )
     # Many unclosed <style> tags, and a long run inside one colour function.
-    checks._style_bodies("<style>" * 200_000)
+    checks._split_styles("<style>" * 200_000)
     assert checks._opaque("rgba(0, 0, 0, 0.04)") is False
     assert checks._opaque("rgb(0 0 0 / 30%)") is False
     assert checks._opaque("rgba(0, 0, 0, 0.9)") is True
@@ -371,4 +374,4 @@ def test_many_undefined_variables_are_named_once_and_summarised():
 
 def test_a_character_whose_casefold_is_longer_does_not_shift_the_style_text():
     html = "<title>Straße</title><style>body{background:#111;color:#eee}</style>"
-    assert checks._style_bodies(html) == "body{background:#111;color:#eee}"
+    assert checks._split_styles(html)[0] == ["body{background:#111;color:#eee}"]

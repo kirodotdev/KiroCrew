@@ -21,8 +21,9 @@ from chat_test_helpers import _make_state
 from kiro_crew import mcp_cron, member_memory_auth
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service import fields
 from kiro_crew.dashboard.agent_ipc import GRANT_KEY
-from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+from kiro_crew.dashboard.cron_inject import ensure_cron_slot, inject_cron_result_to_dashboard
 from kiro_crew.dashboard.handlers import cron
 from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
 from kiro_crew.session_surface import set_dashboard_surfaced
@@ -169,14 +170,32 @@ async def test_a_non_string_is_refused(state) -> None:
 
 
 async def test_a_stateless_job_gets_the_store_s_persistent_only_message(state) -> None:
-    from kiro_crew.cron import _CHAT_FOLDER_NEEDS_PERSISTENT
-
     result = await _tool(
         state, "cron_add", {**_JOB, "persistent_session": False, "chat_folder_id": FOLDER}
     )
 
-    assert result == f"Error: {_CHAT_FOLDER_NEEDS_PERSISTENT}"
+    assert result == f"Error: {fields._CHAT_FOLDER_NEEDS_PERSISTENT}"
     assert _stored(state) == []
+
+
+async def test_a_new_chat_per_run_job_files_each_run_s_new_tab(state) -> None:
+    daily = {"name": "brief", "message": "Write the brief.", "cron_expr": "0 9 * * *"}
+    result = await _tool(
+        state, "cron_add", {**daily, "new_chat_per_run": True, "chat_folder_id": FOLDER}
+    )
+    assert result.startswith("Added job: "), result
+
+    (job,) = _stored(state)
+    assert (job.new_chat_per_run, job.persistent_session) == (True, False)
+    assert job.chat_folder_id == FOLDER
+    inject_cron_result_to_dashboard(
+        state, job, "the brief", history=None, session_key=f"cron:{job.id}:run1"
+    )
+    if state._background_tasks:
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._background_tasks)), FALLBACK_TIMEOUT_SECS
+        )
+    assert state.get_slot(f"cron-{job.id}-run1").folder_id == FOLDER
 
 
 # 3. A Bot's home, for a job on another store
@@ -205,7 +224,12 @@ async def test_an_app_s_refused_bot_home_row_names_the_app(state, monkeypatch) -
     sink = SimpleNamespace(log_api_access=lambda **row: rows.append(row))
     monkeypatch.setattr(cron, "_sel", lambda: sink)
 
-    result = await _tool(state, "cron_add", {**_JOB, "chat_folder_id": BOT_HOME}, app_claim="shop")
+    result = await _tool(
+        state,
+        "cron_add",
+        {**_JOB, "agent": "shop-agent", "chat_folder_id": BOT_HOME},
+        app_claim="shop",
+    )
 
     assert result == (
         "Error: That chat folder belongs to a Bot, so this schedule's runs cannot be "

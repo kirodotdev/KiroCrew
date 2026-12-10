@@ -49,19 +49,6 @@ operator-configured rather than agent-selected in the finding's sense):
 repo, and ``sync/*`` push/pull. Routing these would also need their real-git
 unit tests to tolerate the sandbox wrapper.
 
-The Design Tweak builtin (``apps/builtins/design_tweak/backend/server.py``)
-adds three spawns in the same non-agent-selected categories:
-``_lsof_fields`` (fixed-argv ``lsof`` on numeric pids the backend discovered —
-a system probe like the sysctl/ps ones above), ``_h_pick_folder`` (fixed-argv
-``osascript`` running a hardcoded AppleScript for the macOS folder picker — a
-desktop-UI spawn), and ``_start_dev_proc`` (the user's OWN registered project
-dev server: cwd is the user-selected project dir and the argv is that project's
-package-manager dev script — operator/user-configured, reached only via the
-HMAC-signed gateway proxy, not agent-prompt-selected). ``_start_dev_proc`` is
-directly analogous to ``code_reviewer/git.py`` and is a follow-up sandbox-routing
-candidate; routing a long-lived dev server would need the resource/filesystem
-wrapper not to starve it.
-
 OUT OF SCOPE BY SHAPE: a skill's own helper scripts, under ``builtin_skills/**``
 or ``apps/builtins/<app>/skills/**`` (see ``_is_bundled_skill_asset``). These are
 scripts an agent runs in a shell, gated by the shell approval path, not
@@ -130,7 +117,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
 def _is_container_image_asset(path: Path) -> bool:
     """True for a container image's own source rather than gateway runtime code.
 
-    ``apps/builtins/<app>/crew/runtime/**`` is the build context of a Linux image: a
+    ``crew_image/runtime/**`` is the build context of a Linux image: a
     Dockerfile, the processes that image runs, and their tests. The gateway does not
     import it, which ``test_container_image_assets_are_not_imported`` pins and which the
     tree itself enforces by assuming an installed layout where ``kiro_crew`` is absent.
@@ -141,7 +128,7 @@ def _is_container_image_asset(path: Path) -> bool:
     ``_is_bundled_skill_asset`` above, applied to a different shape.
     """
     parts = path.relative_to(_SRC_ROOT).parts
-    return parts[:2] == ("apps", "builtins") and "crew" in parts and "runtime" in parts
+    return parts[:2] == ("crew_image", "runtime")
 
 
 # Attribute names that actually spawn a child process.
@@ -244,14 +231,6 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
         # futex, never exec'd, never exited, and pinned every fd it inherited --
         # including gateway.lock and the dashboard listener.
         "kiro_prerequisite_process.py::_run_process",
-        # Spawns NOTHING. It PATCHES `sandboxed_spawn_argv` and raises from the
-        # replacement, so the argv is captured at the boundary and no child is ever
-        # created -- but the name appears in the function body, which is what this scan
-        # matches on. A resource ceiling has nothing to apply to. Deliberately NOT in
-        # BENIGN_SPAWNS: that set is for an UNROUTED spawn, and the staleness check
-        # correctly rejects this key there.
-        "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py"
-        "::test_every_git_invocation_carries_the_identity",
     }
 )
 

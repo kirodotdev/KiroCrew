@@ -25,6 +25,7 @@ Dependency direction is ``imessage -> messaging`` (allowed).
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
@@ -45,6 +46,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -287,6 +289,8 @@ class IMessageDispatcher:
             ChannelTurn(
                 start_priority=person_priority(inbound.person_origin),
                 channel_type="imessage",
+                # The token ``/stop`` names this sender by.
+                owner=owner_token("imessage", (handle,)),
                 session_key=session_key,
                 inbound_route=inbound_route,
                 # Session-directive consumer: monitor_start / autonudge_stop /
@@ -329,6 +333,7 @@ class IMessageDispatcher:
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
         )
+        self._conv.record_turn_end(handle, time.time())
 
     async def _handle_busy(self, inbound: Any, session_key: str) -> None:
         """Mid-turn message: fold into the running turn via steer.
@@ -371,6 +376,7 @@ class IMessageDispatcher:
         refused), so the running turn is all ``/stop`` owns here.
         """
         session_key = self._session_key(handle)
+        owner = owner_token("imessage", (handle,))
         # Before the Stop record: a Stop the automatic compaction declines ends
         # nothing and must record nothing. A repeat within the window forces.
         if compaction_in_flight(self.sessions, session_key):
@@ -381,14 +387,14 @@ class IMessageDispatcher:
                     lambda: self._notify(handle, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Under a unified ``dm_scope`` the key is shared with channels
                 # that queue; the hard reset keeps their entries.
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("imessage", (handle,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning(
@@ -399,7 +405,7 @@ class IMessageDispatcher:
             return
         # Recorded before the busy check, so a Stop landing between an abandoned
         # attempt and its replay still counts (see ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         ack = _NOTHING_RUNNING
         if self.sessions.is_busy(session_key):
             # Branch on the RETURNED outcome: ``cancel`` reports its own failures
@@ -511,7 +517,7 @@ class IMessageDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(handle)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -568,7 +574,7 @@ class IMessageDispatcher:
             if unsupported:
                 await self._notify(handle, _compact_refusal_text(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

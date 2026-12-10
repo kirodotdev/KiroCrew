@@ -6,7 +6,9 @@ import { api, type ProjectAwsProfile } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { isDeadlineError, refetchWhileFailed, retryThroughRestart } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
+import { uiLocation } from '../uiLocations/uiLocation'
 import ErrorNotice from './ErrorNotice'
+import TruncatedText from './TruncatedText'
 
 /** The AWS profile-name charset the server enforces (`AWS_PROFILE_NAME_RE`). A UX hint only:
  *  the PUT re-validates and refuses anything else. */
@@ -204,6 +206,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
   return (
     <div className="px-3 py-1.5 border-t border-border flex flex-col gap-1 text-[12px] max-h-[55%] overflow-y-auto shrink-0" data-testid="pp-aws-profile">
       <button
+        {...uiLocation('composer.project-aws-profile')}
         type="button"
         aria-expanded={expanded}
         aria-controls={listId}
@@ -229,7 +232,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
               {i18nT('components.projectAwsProfile.inherited_note', { dir: data.boundDir })}
             </div>
           )}
-          <div className="text-[11px] font-mono text-muted truncate" title={data.path}>{data.path}</div>
+          <TruncatedText full={data.path} className="block text-[11px] font-mono text-muted" />
           {warn && (
             <div className="flex gap-1.5 items-start text-[11px] leading-snug text-warn">
               <TriangleAlert size={12} className="shrink-0 mt-px" aria-hidden="true" />

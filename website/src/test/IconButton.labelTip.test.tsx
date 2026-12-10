@@ -52,6 +52,38 @@ describe('IconButton label tip', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
+  it('fits the open hint to the viewport again when a press changes the name', () => {
+    // The hint is fitted when it opens. A toggle near the right edge whose
+    // press swaps a short name for a long one keeps the hint open, so the
+    // long name must be fitted afresh or it runs off-screen.
+    const saved = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() { return (this as HTMLElement).textContent?.startsWith('Long') ? 300 : 100 },
+    })
+    const savedInner = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
+    try {
+      const { rerender } = render(<IconButton aria-label="Short">*</IconButton>)
+      const btn = screen.getByRole('button')
+      // Anchor at 900: the 100px name fits (900 + 100 <= 1016), the 300px one does not.
+      btn.getBoundingClientRect = () => ({ top: 200, left: 900, right: 924, bottom: 224, width: 24, height: 24, x: 900, y: 200, toJSON: () => ({}) }) as DOMRect
+      act(() => { btn.focus() })
+      expect(parseFloat(screen.getByRole('tooltip').style.left)).toBe(900)
+      rerender(<IconButton aria-label="Long name">*</IconButton>)
+      const long = screen.getByRole('tooltip')
+      expect(long).toHaveTextContent('Long name')
+      expect(parseFloat(long.style.left)).toBe(1024 - 8 - 300)
+      // ...and back: the long name's fit must not strand the short one.
+      rerender(<IconButton aria-label="Short">*</IconButton>)
+      expect(parseFloat(screen.getByRole('tooltip').style.left)).toBe(900)
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: savedInner, configurable: true })
+      if (saved) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', saved)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
+    }
+  })
+
   it('still runs the caller handlers for the same events', () => {
     const onFocus = vi.fn()
     const onMouseEnter = vi.fn()

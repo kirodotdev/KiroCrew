@@ -610,7 +610,11 @@ class TestDeliverResult:
         # The heartbeat seeds the slot's title from the task summary.
         assert slot.title == "task"
         ds.notify.assert_called_once_with(
-            "heartbeat", "Title", "task\n\nresult", meta={"slot": "new-slot"}
+            "heartbeat",
+            "Title",
+            "task\n\nresult",
+            meta={"slot": "new-slot"},
+            i18n={"id": "heartbeat_result"},
         )
 
     @pytest.mark.asyncio
@@ -628,7 +632,11 @@ class TestDeliverResult:
             ("assistant", "Title\n\nresult")
         ]
         ds.notify.assert_called_once_with(
-            "heartbeat", "Title", "task\n\nresult", meta={"slot": "my-slot"}
+            "heartbeat",
+            "Title",
+            "task\n\nresult",
+            meta={"slot": "my-slot"},
+            i18n={"id": "heartbeat_result"},
         )
 
     @pytest.mark.asyncio
@@ -724,7 +732,11 @@ class TestDeliverResult:
         assert prompt == "Title\n\nresult"
         assert state is ds
         ds.notify.assert_called_once_with(
-            "heartbeat", "Title", "task\n\nresult", meta={"slot": "s1"}
+            "heartbeat",
+            "Title",
+            "task\n\nresult",
+            meta={"slot": "s1"},
+            i18n={"id": "heartbeat_result"},
         )
 
     @pytest.mark.asyncio

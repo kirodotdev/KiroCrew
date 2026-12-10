@@ -114,7 +114,7 @@ def test_a_covering_daemon_is_silent(caplog) -> None:
     mgr = _manager({"KIROCREW_MCP_TARGET_PDF": "npx -y server-pdf --stdio"})
     with caplog.at_level(logging.WARNING):
         assert mgr._adoption_drift({"type": "pong", "targets": ["PDF"]}) == []
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == "kiro_crew.mcp_gateway.manager"] == []
 
 
 def test_a_superset_daemon_is_also_silent(caplog) -> None:
@@ -126,7 +126,7 @@ def test_a_superset_daemon_is_also_silent(caplog) -> None:
             mgr._adoption_drift({"type": "pong", "targets": ["PDF", "EXCALIDRAW", "KIROCREW_CORE"]})
             == []
         )
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == "kiro_crew.mcp_gateway.manager"] == []
 
 
 def test_a_daemon_that_cannot_report_is_flagged_as_unverifiable(caplog) -> None:
@@ -145,7 +145,7 @@ def test_nothing_configured_means_nothing_to_verify(caplog) -> None:
     mgr = _manager({})
     with caplog.at_level(logging.WARNING):
         assert mgr._adoption_drift({"type": "pong"}) == []
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == "kiro_crew.mcp_gateway.manager"] == []
 
 
 # ------------------------------------------- the legacy daemon (untagged reply)

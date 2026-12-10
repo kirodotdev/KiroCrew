@@ -277,15 +277,18 @@ def test_a_list_value_stays_refused_on_a_card_for_the_extra_paths():
         assert exc.value.code == "invalid_param"
 
 
-def test_a_scalar_or_a_list_op_is_refused_for_the_extra_paths():
-    target = cards.resolve_setting({"path": _EXTRA_PATHS})
-    assert target["spec"] == _EXTRA_PATHS_SPEC
-    with pytest.raises(catalog.CardCatalogError) as exc:
-        cards.check_target_params(target, {"value": "/a"})
-    assert exc.value.code == "invalid_value"
-    with pytest.raises(catalog.CardCatalogError) as exc:
-        cards.check_target_params(target, {"op": "add", "item": "/a"})
-    assert exc.value.code == "not_a_list"
+def test_no_card_target_resolves_for_the_extra_paths_and_find_setting_says_so(monkeypatch):
+    # Either route is refused before any value or op is read, pointing at the
+    # Settings page, and find_setting answers not writable, so an agent offers
+    # that page instead of trying card shapes that all fail.
+    for params in ({"path": _EXTRA_PATHS}, {"setting_id": "skills.extra-skill-paths"}):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.resolve_setting(params)
+        assert exc.value.code == "no_write_path" and "settings.show" in exc.value.message
+    monkeypatch.setattr(cards, "read_setting_value", lambda target: None)
+    rows = {r["setting_id"]: r for r in cards.find_settings("extra skill paths")}
+    row = rows["skills.extra-skill-paths"]
+    assert row["writable"] is False and "value_type" not in row and "ops" not in row
     # The catalog refuses the op on its own too, without the gateway's pre-check.
     p = catalog.validate_params("setting.change", {"path": _EXTRA_PATHS, "op": "add", "item": "/a"})
     with pytest.raises(catalog.CardCatalogError) as exc:
@@ -310,8 +313,15 @@ def test_find_setting_reports_a_string_list_with_its_items(monkeypatch):
         ("how do I change the verbosity", "chat.response-verbosity"),
         ("when does auto compact kick in", "chat.auto-compact-threshold"),
         ("how do I restore my sessions on startup", "chat.restore-sessions"),
-        ("how do I turn off automatic updates", "about.update-the-gateway-automatically"),
+        # The About page's two update settings: the gateway's is named for
+        # when it updates, the apps' for what it updates.
+        ("how do I turn off the overnight update", "about.update-overnight"),
+        ("how do I turn off automatic app updates", "about.update-apps-automatically"),
         ("verbosity", "chat.response-verbosity"),
+        # Settings > Agent's Subagent Settings rows, which the dashboard draws from
+        # raw inputs and lists through hand-written registry entries.
+        ("how do I raise the subagent max turns", "agent.max-turns-per-subagent"),
+        ("max concurrent subagents", "agent.max-concurrent-subagents"),
     ],
 )
 def test_find_setting_ranks_the_setting_a_plain_question_is_about_first(monkeypatch, query, top):

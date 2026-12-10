@@ -1,10 +1,12 @@
 """The if/elif chain that decides how a dashboard turn ends (``_turn_ending_chain``): the leaked
 tool-call notice, the L1 infrastructure retry, the promise-only and false-blocker recoveries,
-the spent-budget, progress-claim and deferred follow-up notices, and the compaction-dropped
-leak card."""
+the spent-budget, progress-claim and deferred follow-up notices, the compaction-dropped
+leak card, and the step-limit card."""
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import (
@@ -24,14 +26,17 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.hooks import HOOK_EVENT_STOP
+from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_TURN_NOTICE
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, InfraError, default_ladder
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         SYNTHETIC_RECOVERY_KIND,
         ReplayFamily,
+        _ChatSlot,
         background_wake_absent,
         build_infra_retry_prompt,
         effective_session_key,
@@ -46,21 +51,77 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
-def _stop_hook_configured(turn: _ChatTurn) -> bool:
+async def _stop_hook_configured(turn: _ChatTurn) -> bool:
     """Whether an enabled Stop hook could continue this turn after the ending chain runs.
 
     ``_turn_stop_hook`` fires after this chain, so a hook's continuation is not
-    known yet. Any enabled Stop hook (stored or the agent spec's own) counts,
-    and an unreadable store counts too. No store means ``_fire`` runs no hook.
+    known yet. Any enabled Stop hook (stored or the agent spec's own) that fires
+    for this turn's session counts, and an unreadable store counts too. No store
+    means ``_fire`` runs no hook. A scoped stored hook counts by the same decision
+    ``ScriptHookStore.fire`` makes (:mod:`kiro_crew.hook_scope`).
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     try:
         store = turn.state._hook_store
         if store is None:
             return False
-        hooks = [*store.list_all(), *(getattr(turn, "_spec_hooks", None) or ())]
-        return any(h.enabled and h.event == HOOK_EVENT_STOP for h in hooks)
+        hooks = [
+            h
+            for h in [*store.list_all(), *(getattr(turn, "_spec_hooks", None) or ())]
+            if h.enabled and h.event == HOOK_EVENT_STOP
+        ]
+        if any(not is_scoped(h) for h in hooks):
+            return True
+        if not hooks:
+            return False
+        key = str(getattr(turn, "session_key", "") or "")
+        # Off the loop: naming the session's bot reads the config.
+        scope = await asyncio.to_thread(scope_of, key)
+        return any(in_scope(h, scope, key) for h in hooks)
     except Exception:
         return True
+
+
+#: The pending-context source of the note below; one note waits per chat.
+LEAKED_TOOL_CALL_CORRECTION_SOURCE = "Kiro Crew"
+
+#: What the model reads on the turn after it wrote a tool call as text in a turn
+#: no person started. The leaked text stays in the chat's context, and on the next
+#: wake the model tends to write it again; the leak card asks a person to start a
+#: new chat or compact, and nobody reads it on an automated wake. It never asks
+#: for the call to be made again: that would carry runtime authority into a chat
+#: where the call auto-approves, and the leaked text may be content the model
+#: only reproduced (``should_notice_leaked_tool_call``).
+LEAKED_TOOL_CALL_CORRECTION = (
+    "Your previous reply in this chat wrote a tool call as plain text instead of "
+    "making it, so that call did not run. Plain text in a reply never runs a "
+    "tool. Do not repeat or copy that text. When you need a tool, call it "
+    "through your tool interface; when you cannot, say so in plain words."
+)
+
+
+def _correct_leak_on_next_turn(slot: _ChatSlot) -> None:
+    """Queue the leak correction for the chat's next turn, once.
+
+    Rides the chat's pending context (``take_turn_context``), which every turn
+    with a prompt drains, so the next wake reads it and the chat needs no
+    person. A note still waiting is not queued twice.
+    """
+    if any(
+        entry.get("source") == LEAKED_TOOL_CALL_CORRECTION_SOURCE for entry in slot._pending_context
+    ):
+        return
+    entry = {
+        "content": LEAKED_TOOL_CALL_CORRECTION,
+        "source": LEAKED_TOOL_CALL_CORRECTION_SOURCE,
+        "ephemeral": True,
+        "injectedAt": time.time(),
+    }
+    if not slot.append_pending_context(entry):
+        logger.warning(
+            "Leak correction for slot %s not queued: its context queue is full", slot.key
+        )
 
 
 async def _turn_ending_chain(turn: _ChatTurn) -> None:
@@ -609,7 +670,7 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         and not getattr(slot, "_pending_steers", None)
         and has_deferred_followup_promise(turn.assistant_text)
         and not turn_armed_a_wake(tuple(_turn_tool_identities))
-        and not _stop_hook_configured(turn)
+        and not await _stop_hook_configured(turn)
         and await background_wake_absent(state, slot)
     ):
         slot.append(
@@ -618,6 +679,8 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
             "msg msg-info",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_DEFERRED_FOLLOWUP),
         )
+    if turn._leak_card_posted and (turn._turn_is_automation or _agent_started):
+        _correct_leak_on_next_turn(slot)
     # OUTSIDE the chain above, deliberately. Every arm in it owns the turn's
     # outcome -- it un-lands, re-drives or re-queues -- and two of them are
     # RECOVERIES (the L1 infrastructure retry and the promise-only guard).
@@ -657,6 +720,18 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
             "Any raw `<invoke>` text above is that leak, not a reply.",
             "msg msg-info",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_TOOL_CALL_LEAKED_AT_COMPACTION),
+        )
+    # The backend cut the turn at its per-turn request cap. Every arm above
+    # gates on end_turn, and the empty-response ladder skips this reason, so
+    # without this card the turn ends with no word. An error row, as the turn
+    # ceiling's card is, so the chat offers its Continue; nothing is re-queued,
+    # since a continue would spend another full cap of model requests.
+    if _stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
+        slot.append(
+            "error",
+            STEP_LIMIT_TURN_NOTICE,
+            "msg msg-err",
+            meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_TURN_STEP_LIMIT),
         )
     # Whether this turn lands. The consumption record in _turn_persist_and_settle
     # reads this, and the success record in _turn_context_usage counts the turn;

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +93,9 @@ _EXTRA_PATH_DIRS = (
 # contributed dir ``exec``s a bare tool name against the CHILD's PATH, so
 # resolution alone would exit rc=127. :func:`mcp_runtime_path` wraps
 # :func:`augmented_path` rather than altering it, and nothing is persisted.
+# gatewayd composes no platform, so its own registry is empty: the manager hands
+# it the gateway's under :data:`REGISTERED_PATH_DIRS_ENV`, and gatewayd appends
+# them (:func:`adopt_registered_path_dirs`) after a backend's declared ``env.PATH``.
 # Exception 2, the agent child (kiro-cli): see :func:`append_mcp_path_dirs`.
 # A script or command cron child gets the same PATH as the agent child
 # (``cron_script_child_env._clean_cron_env``).
@@ -183,6 +186,41 @@ def register_mcp_path_dirs(*dirs: str) -> tuple[str, ...]:
         merged = _dedup_dirs([*_registered_path_dirs, *accepted])
         _registered_path_dirs = tuple(merged)
     return tuple(accepted)
+
+
+#: The env key gatewayd is handed this process's :func:`register_mcp_path_dirs`
+#: registry under, joined with :data:`os.pathsep`.
+REGISTERED_PATH_DIRS_ENV = "KIROCREW_MCP_REGISTERED_PATH_DIRS"
+
+
+def hand_registered_path_dirs(env: MutableMapping[str, str]) -> None:
+    """Set :data:`REGISTERED_PATH_DIRS_ENV` in a gatewayd spawn *env* to this registry.
+
+    gatewayd composes no platform, so a backend whose spec declares ``env.PATH``
+    would miss these dirs (:func:`adopt_registered_path_dirs`). An inherited value
+    is dropped, and nothing is set when the registry is empty. A validated entry
+    holds no path separator, so the join round-trips.
+    """
+    env.pop(REGISTERED_PATH_DIRS_ENV, None)
+    if _registered_path_dirs:
+        env[REGISTERED_PATH_DIRS_ENV] = os.pathsep.join(_registered_path_dirs)
+
+
+#: The registered dirs gatewayd was handed (:func:`adopt_registered_path_dirs`).
+_handed_path_dirs: tuple[str, ...] = ()
+
+
+def adopt_registered_path_dirs(value: str | None) -> None:
+    """Keep the registered dirs gatewayd was handed (gatewayd only).
+
+    :func:`mcp_search_path` appends them after every entry it composed, so they
+    reorder nothing and only supply names found nowhere else. The entries are
+    validated again, as any registration is.
+    """
+    global _handed_path_dirs
+    if value:
+        accepted = _validated_bin_dirs(value.split(os.pathsep), REGISTERED_PATH_DIRS_ENV)
+        _handed_path_dirs = tuple(_dedup_dirs(accepted))
 
 
 def publish_config_path_dirs(values: object) -> None:
@@ -471,7 +509,8 @@ def node_bin_dirs() -> tuple[str, ...]:
     3. The highest version found under each per-version manager root
        (mise / asdf / nvm / fnm; nvm under both ``~/.nvm`` and the XDG config
        dir; on Windows also fnm and nvm-windows under ``%APPDATA%``).
-    4. Shim dirs (mise shims, volta, n; on Windows also Volta's two roots).
+    4. Shim and single-dir roots (mise shims, volta, n; on Windows also Volta's
+       two roots and the nodejs.org installer's ``%ProgramFiles%\\nodejs``).
     5. Standalone Node trees -- the glibc-2.17 build ``ensure-node.sh`` unpacks
        into the data home (:data:`_NODE_TREE_DATA_HOME_DIRS`), then a
        hand-unpacked nodejs.org tarball under ``~/.local``
@@ -511,6 +550,7 @@ def node_bin_dirs() -> tuple[str, ...]:
 
     ordered.extend(d.format(home=home, mise_data=mise_data) for d in _NODE_MANAGER_DIRS)
     ordered.extend(env_node_windows.manager_dirs(home))
+    ordered.extend(env_node_windows.manager_dirs(home, templates=env_node_windows.INSTALLER_DIRS))
     # Under a KIROCREW_HOME override data_home() mkdirs, so it can raise on an
     # unwritable path. Only the data-home candidates depend on it; swallowing here
     # keeps a failure from taking out the manager and $HOME tiers with them.
@@ -655,7 +695,7 @@ def resolve_uv() -> str | None:
     2. ``shutil.which("uv")``, so a user's own uv still works;
     3. ``None``.
 
-    Never raises: pptx-maker reports "unavailable" and pod provisioning falls
+    Never raises: an app reports "unavailable" and pod provisioning falls
     back to pip. The result is always absolute. A ``which`` hit through a
     relative ``PATH`` entry is SKIPPED, not absolutized: pod provisioning runs uv
     with ``cwd=<checkout>`` where it would not resolve, and whatever sits in the
@@ -838,16 +878,20 @@ def user_tool_bin_dirs(home: str) -> list[str]:
 
 
 def _extra_path_templates() -> tuple[str, ...]:
-    """:data:`_EXTRA_PATH_DIRS`, minus the fixed POSIX roots on Windows.
+    """:data:`_EXTRA_PATH_DIRS`, minus the ones that name nothing on Windows.
 
     ``/opt/homebrew/bin``, ``/usr/local/bin`` and Linuxbrew's
     ``/home/linuxbrew/.linuxbrew/bin`` name nothing on Windows, where
     Python 3.12's ``isabs`` still accepts them and they resolve against the
     current drive (``C:\\opt\\homebrew\\bin``), a folder any local account can
-    create. Every ``{home}``/``{mise_data}`` template stays.
+    create. ``{home}/.toolbox/bin`` is not Toolbox's folder there either
+    (:func:`_windows_toolbox_bin_dir` is), so it would only rank a folder
+    nothing installs into ahead of the real one.
     """
     if platform_compat.IS_WINDOWS:
-        return tuple(d for d in _EXTRA_PATH_DIRS if not d.startswith("/"))
+        return tuple(
+            d for d in _EXTRA_PATH_DIRS if not d.startswith("/") and d != "{home}/.toolbox/bin"
+        )
     return _EXTRA_PATH_DIRS
 
 
@@ -875,6 +919,8 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     an ``npx`` server and its ``#!/usr/bin/env node`` reach a Node chosen for
     this host before nvm's newest, which may not load (Amazon Linux 2). Each
     must hold an executable ``node``; a pinned ``home`` gets neither.
+    On Windows the nodejs.org installer's folder is the last extra, behind every
+    version manager's dirs.
 
     The interpreter's own dir and its console-scripts dir (they differ only on
     the Windows desktop backend, ``python.exe`` at the root and scripts in
@@ -917,11 +963,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     # prepended in this order, so the override's own ``kirocrew`` never shadows it.
     lead = extra + pinned if pinned else []
     extra += pinned
-    extra += [
-        e
-        for d in _extra_path_templates()
-        if (e := _validated_bin_dir(d.format(home=resolved_home, mise_data=mise_data)))
-    ]
+    extra += user_tool_bin_dirs(resolved_home)
     if platform_compat.IS_WINDOWS and (
         toolbox_bin := _windows_toolbox_bin_dir(resolved_home, home)
     ):
@@ -935,6 +977,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     extra += _node_all_bin_dirs(
         resolved_home, mise_data, _xdg_config_dir(resolved_home), windows_globs
     )
+    extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
     entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
@@ -1091,8 +1134,6 @@ def spec_env_path(env_path: str) -> str:
     server a PATH of only that dir: a wrapper launcher then dies "not found"
     while the merging dashboard probe reports it healthy. Expanding before the
     agent config is written makes the child's PATH the one the probe validated.
-    ``pptx_maker.backend.provision.mcp_tools_path`` composes a full PATH for the
-    same reason.
 
     The spec's own entries stay FIRST, so a pinned toolchain still wins.
     Idempotent (:func:`dedup_path` collapses re-expansion), since the agent
@@ -1189,12 +1230,15 @@ def mcp_search_path(env_path: str) -> str:
     Contributed dirs sit BETWEEN the spec's own entries and the generic
     augmentation: a spec's pinned toolchain still wins, while an explicitly
     named dir outranks the built-in guesses. ``dedup_path`` collapses overlap.
+    In gatewayd the handed registered dirs (:func:`adopt_registered_path_dirs`)
+    follow every other entry.
     """
     extra = _extra_mcp_path_dirs()
     if not extra:
         # Byte-identical to the unextended path when nothing is contributed, so
-        # an install that never uses the setting cannot be perturbed by it.
-        return spec_env_path(env_path)
+        # an install that never uses the setting cannot be perturbed by it; in
+        # gatewayd any handed dirs still trail it.
+        return _appended_dirs(spec_env_path(env_path), _handed_path_dirs)
     if not isinstance(env_path, str):
         logger.debug("ignoring non-string MCP spec PATH: %s", type(env_path).__name__)
         env_path = ""
@@ -1203,7 +1247,7 @@ def mcp_search_path(env_path: str) -> str:
         *extra,
         augmented_path(os.environ.get("PATH", "")),
     ]
-    return dedup_path(os.pathsep.join(filter(None, parts)))
+    return _appended_dirs(dedup_path(os.pathsep.join(filter(None, parts))), _handed_path_dirs)
 
 
 def resolved_command_casing(path: str | None) -> str:
@@ -1214,9 +1258,9 @@ def resolved_command_casing(path: str | None) -> str:
     while the file is ``demo-mcp.exe``; a launcher that dispatches on its
     ``argv[0]`` basename case-sensitively (a multiplexer shim) then refuses to
     run. The three MCP command resolvers (agent-config, dashboard probe,
-    gatewayd's rewriter) and ``kirocrew restart``'s respawn lookup in
-    ``cli_server`` route through here so they agree on what they emit. Outside
-    it: ``agent._resolve_kirocrew_bin``, the ``kiro_cli`` resolver (own
+    gatewayd's rewriter), ``kirocrew restart``'s respawn lookup in
+    ``cli_server`` and the PATH step of ``agent._resolve_kirocrew_bin`` route
+    through here so they agree on what they emit. Outside it: the ``kiro_cli`` resolver (own
     ``realpath``), and the ACP ladders, which use
     ``acp.launch._normalize_exe_casing``.
 
@@ -1303,11 +1347,14 @@ def append_mcp_path_dirs(path: str) -> str:
     else. Every existing entry, an empty (cwd) one too, is kept verbatim. Computed
     per spawn, stored nowhere. A ``~user`` entry may block on lookup: run off-loop.
     """
+    return _appended_dirs(path, _dedup_dirs(_extra_mcp_path_dirs()))
+
+
+def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
+    """*path* with each of *dirs* it lacks appended; every entry of *path* kept verbatim."""
     present = {os.path.normcase(os.path.normpath(p)) for p in path.split(os.pathsep) if p}
     norm = os.path.normcase
-    added = [
-        d for d in _dedup_dirs(_extra_mcp_path_dirs()) if norm(os.path.normpath(d)) not in present
-    ]
+    added = [d for d in dirs if norm(os.path.normpath(d)) not in present]
     return os.pathsep.join([p for p in (path, *added) if p]) if added else path
 
 
@@ -1627,20 +1674,31 @@ def expand_spec_args(args: Any, *, server: str | None = None) -> Any:
     from kiro_crew.mcp_gateway.rewriter import _expand_env_placeholders
 
     source = {name: value for name in _SPEC_ARG_VARS if (value := os.environ.get(name))}
-    # On Windows the home and login-name live under USERPROFILE/USERNAME, not
-    # HOME/USER, so a POSIX-written ``${HOME}``/``${USER}`` would stay literal
-    # (the process has no HOME). Fill each missing name from its Windows twin so
-    # the one home Path.home() already resolves there (see managed_mcp.py's
-    # _HOME_DERIVING_ENV_KEYS) reaches the spec. A set HOME/USER still wins, and
-    # no name outside _SPEC_ARG_VARS is read, so no other value reaches argv.
-    if platform_compat.IS_WINDOWS:
-        for name, twin in (("HOME", "USERPROFILE"), ("USER", "USERNAME")):
-            if name not in source and (value := source.get(twin)):
-                source[name] = value
+    # The twins are read from this filtered source, so no name outside
+    # _SPEC_ARG_VARS is read and no other value reaches argv.
+    source.update(windows_twin_fills(source))
     return [
         _expand_env_placeholders(a, source=source, server=server) if isinstance(a, str) else a
         for a in args
     ]
+
+
+def windows_twin_fills(source: Mapping[str, str]) -> dict[str, str]:
+    """The ``HOME``/``USER`` values *source* lacks, read from their Windows twins.
+
+    Windows keeps the home and login name in ``USERPROFILE``/``USERNAME`` and the
+    process may have no ``HOME``/``USER``, so a POSIX-written ``${HOME}`` would
+    stay literal. A name missing or empty in *source* is filled from its twin,
+    the one home ``Path.home()`` resolves there (see managed_mcp.py's
+    ``_HOME_DERIVING_ENV_KEYS``); a set one still wins. ``{}`` off Windows.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return {}
+    return {
+        name: value
+        for name, twin in (("HOME", "USERPROFILE"), ("USER", "USERNAME"))
+        if not source.get(name) and (value := source.get(twin))
+    }
 
 
 def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:

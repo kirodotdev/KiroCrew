@@ -24,6 +24,10 @@ vi.mock('../../components/crew/CrewMonitoredAvatar', () => ({
   ),
 }))
 
+vi.mock('./CrewHeldLimits', () => ({
+  default: ({ member }: { member: { name: string } }) => <section data-testid="held-limits-stub">{member.name}</section>,
+}))
+
 vi.mock('./CrewExportView', () => ({
   default: ({ slug, member, name, mode, onDirtyChange }: { slug: string; member: string; name?: string; mode?: string; onDirtyChange?: (d: boolean) => void }) => (
     <div data-testid="export-view-stub" data-mode={mode ?? 'export'} data-name={name ?? ''}>
@@ -35,7 +39,9 @@ vi.mock('./CrewExportView', () => ({
 
 import { useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { i18nT } from '../../i18n/t'
 import CrewProfilePanel, { PROFILE_TABS, ProfilePagePushContext } from './CrewProfilePanel'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 
 /** The export view is `React.lazy`: the first open waits on its import. */
 const EXPORT_VIEW_WAIT_MS = 5000
@@ -145,6 +151,25 @@ describe('CrewProfilePanel rail (Tablist labels="active")', () => {
 })
 
 describe('CrewProfilePanel Profile tab', () => {
+  it('has one Credits used row, in its own box under the tiles, that pushes the spend page', () => {
+    setup({ spendBody: <div data-testid="host-spend">host spend</div>, spendValue: '42.4 credits' })
+    const row = screen.getByTestId('crew-profile-spend')
+    expect(row).toHaveTextContent('Credits used')
+    expect(row).toHaveTextContent('42.4 credits')
+    expect(screen.getByTestId('crew-profile-workspace').compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Its own box: the Notes group is a different one.
+    expect(row.parentElement).not.toContainElement(screen.getByTestId('crew-profile-notes'))
+    expect(screen.queryByTestId('host-spend')).toBeNull()
+    fireEvent.click(row)
+    expect(within(screen.getByTestId('crew-profile-page-spend')).getByTestId('host-spend')).toBeInTheDocument()
+    expect(screen.getByTestId('crew-profile-pushed-title')).toHaveTextContent('Credits used')
+  })
+
+  it('shows no Credits used row without a spend page', () => {
+    setup()
+    expect(screen.queryByTestId('crew-profile-spend')).toBeNull()
+  })
+
   it('is a summary with doors: description, memory, workspace folder, notes', () => {
     const h = setup()
     expect(screen.getByTestId('crew-profile-name')).toHaveTextContent('oncall')
@@ -225,6 +250,12 @@ describe('CrewProfilePanel Profile tab', () => {
     ])
     for (const el of marked) expect(el).toHaveAttribute('role', 'tab')
     expect(marked[3]).toBe(screen.getByRole('tab', { name: 'Profile' }))
+  })
+
+  it('puts the bot\'s held limits directly under About', () => {
+    setup()
+    const held = screen.getByTestId('held-limits-stub')
+    expect(screen.getByTestId('crew-profile-about').nextElementSibling).toBe(held)
   })
 
   it('says there is no description instead of rendering an empty card', () => {
@@ -330,6 +361,13 @@ describe('CrewProfilePanel Profile tab', () => {
     expect(document.activeElement).toBe(screen.getByTestId('crew-profile-back'))
   })
 
+  it('hands the copy view the first Bot by the name the roster shows, not its key', async () => {
+    setup({ canCopy: true, member: member({ name: 'mate', slug: 'mate', slot_key: 'member-mate' }) })
+    fireEvent.click(screen.getByTestId('crew-profile-copy'))
+    const stub = await screen.findByTestId('export-view-stub', {}, { timeout: EXPORT_VIEW_WAIT_MS })
+    expect(stub).toHaveAttribute('data-name', i18nT('components.assistantWelcome.default_name'))
+  })
+
   it('shows Make a copy only where the host passes the copy door', () => {
     setup({ canCopy: true })
     expect(screen.getByTestId('crew-profile-copy')).toBeInTheDocument()
@@ -375,7 +413,7 @@ describe('CrewProfilePanel Schedules tab', () => {
     const order = Array.from(pane.querySelectorAll('[data-testid]')).map((el) => el.getAttribute('data-testid'))
     const at = (id: string) => order.indexOf(id)
     expect(at('crew-schedule-heading-self')).toBeGreaterThanOrEqual(0)
-    // The Heartbeat keeps the first row (decided 2026-10-22); the patrol follows it.
+    // The Heartbeat and check-ins lead the Proactive section (decided 2026-12-02); the patrol follows.
     expect(at('crew-schedule-heading-self')).toBeLessThan(at('host-heartbeat-row'))
     expect(at('host-heartbeat-row')).toBeLessThan(at('host-self-row'))
     expect(at('host-self-row')).toBeLessThan(at('crew-schedule-heading-yours'))
@@ -383,7 +421,7 @@ describe('CrewProfilePanel Schedules tab', () => {
     expect(within(pane).getByTestId('crew-schedule-empty')).toHaveTextContent('No schedules yet.')
     expect(within(pane).getByTestId('crew-schedule-empty')).not.toHaveTextContent('Nothing wakes')
     expect(at('crew-schedule-heading-yours')).toBeLessThan(at('crew-schedule-list'))
-    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('On its own')
+    expect(within(pane).getByTestId('crew-schedule-heading-self')).toHaveTextContent('Proactive')
     expect(within(pane).getByTestId('crew-schedule-heading-yours')).toHaveTextContent('Your schedules')
   })
 
@@ -452,6 +490,27 @@ describe('CrewProfilePanel closing', () => {
     expect(h.onClose).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(h.onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('one Escape inside the card pops or closes only the card, not a layer under it (#25202)', async () => {
+    const below: string[] = []
+    // A lower layer on the Escape stack, as the sidebar flyout registers one.
+    function Below() {
+      useEscapeLayer(true, () => { below.push('flyout'); return 'take' }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    render(<Below />)
+    const h = setup()
+    fireEvent.click(screen.getByTestId('crew-profile-read-more'))
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-page-about')).toBeNull())
+    fireEvent.keyDown(screen.getByTestId('crew-profile-panel'), { key: 'Escape' })
+    expect(h.onClose).toHaveBeenCalledTimes(1)
+    expect(below).toEqual([])
+    // A press outside the card is not the card's: it reaches the layer below.
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(below).toEqual(['flyout'])
+    expect(h.onClose).toHaveBeenCalledTimes(1)
   })
 
   it('pushing Notes lands focus on the back control, so Escape still pops; popping returns focus to the opener', async () => {
@@ -687,5 +746,24 @@ describe('CrewProfilePanel tab pages', () => {
     expect(h.onRequestBack).toHaveBeenCalledTimes(1)
     expect(onPop).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByTestId('crew-profile-pushed-title')).toBeNull())
+  })
+})
+
+describe('CrewProfilePanel pause control', () => {
+  afterEach(() => cleanup())
+
+  it("puts the Bot's Pause control in the head beside Fresh start", () => {
+    setup({ onFreshStart: vi.fn(), pauseControl: <button type="button" data-testid="host-pause">Pause</button> })
+    const pills = screen.getByTestId('crew-profile-head-pills')
+    expect(within(pills).getByTestId('crew-profile-fresh-start')).toBeTruthy()
+    expect(within(pills).getByTestId('host-pause')).toBeTruthy()
+  })
+
+  it('shows the Schedules notice above the lists on the Schedules tab only', () => {
+    setup({ initialTab: 'schedule', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.getByTestId('host-paused-line')).toBeTruthy()
+    cleanup()
+    setup({ initialTab: 'profile', schedulesNotice: <p data-testid="host-paused-line">paused</p> })
+    expect(screen.queryByTestId('host-paused-line')).toBeNull()
   })
 })

@@ -53,9 +53,11 @@ from datetime import datetime
 from pathlib import Path
 
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactStore
+from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.sel import sel
 
+from .extractor import _is_harness_refusal
 from .ingestion import (
     DUPLICATE_JOB_STATUS,
     FileTooLargeError,
@@ -352,6 +354,8 @@ async def ingest_artifact(
     slug: str,
     source_id: str,
     kinds: set[str],
+    *,
+    embed_priority: int = PRIORITY_NORMAL,
 ) -> str | None:
     """Ingest (or re-ingest) one artifact into the aggregate Artifacts source.
 
@@ -359,6 +363,10 @@ async def ingest_artifact(
     the ingestion job id, or ``None`` when skipped (ineligible kind, empty
     body, sensitive file-backed path, or unchanged content). Reads live content
     via ``art_store.get`` so file-backed artifacts pick up their on-disk source.
+
+    ``embed_priority`` is the caller's attendance, as for ``ingest_file``: the
+    save event and the start-time reconcile pass ``PRIORITY_BULK``, and the
+    dashboard's manual Sync keeps the normal default.
     """
     kstore = pipeline.store
     try:
@@ -532,10 +540,15 @@ async def ingest_artifact(
             # upsert raise -- leaving the old chunks searchable and dropping the
             # sync event, a worse outcome than the cost the budget prevents.
             count_toward_import_budget=False,
+            embed_priority=embed_priority,
             # Fires inside the finalize hop, only on the fully-committed branch
             # -- the same branch that reports status 'completed' below -- and
             # persists the ownership row there (see _record_ownership).
             on_committed=_record_ownership,
+            # An item edited during this read keeps the old group, which the row
+            # then names under this content's hash: the reconcile skips the
+            # unchanged artifact, and its next change replaces the kept edit.
+            keep_edited_group=True,
             # Recorded inside the gate's own hop: by the time it reports a refusal
             # it has already committed the delete and the location claim, and a
             # cancellation between here and a post-hoc write would leave both
@@ -696,6 +709,7 @@ async def reconcile_artifacts(
     *,
     budget: int = RECONCILE_INGEST_BUDGET,
     stop: asyncio.Event | None = None,
+    embed_priority: int = PRIORITY_NORMAL,
 ) -> tuple[int, int, int]:
     """Bring the aggregate source back in line with the artifact store.
 
@@ -716,6 +730,12 @@ async def reconcile_artifacts(
     the pass ends between two ingests, never inside one, because a cancel
     landing mid-ingest skips the pipeline's finalize and ownership write and
     strands committed chunks that no artifact owns.
+
+    A harness refusal from the extraction pool defers the rest the same way: it
+    says nothing about the artifact, and no other artifact can be extracted
+    until the harness is fixed.
+
+    ``embed_priority`` reaches every :func:`ingest_artifact` of the pass.
     """
     # art_store.list walks the artifact directory and reads every metadata file;
     # the state read is SQLite. Offload both so a large store cannot freeze chat
@@ -861,12 +881,13 @@ async def reconcile_artifacts(
 
     ingested = 0
     deferred = 0
+    refused = False
     for art in artifacts:  # newest-first, per ArtifactStore.list
         if art.kind not in kinds or art.slug in emptied:
             # An artifact dropped above has nothing left to ingest: its body is
             # blank, so re-reading it would only repeat the same decision.
             continue
-        if ingested >= budget or (stop is not None and stop.is_set()):
+        if refused or ingested >= budget or (stop is not None and stop.is_set()):
             deferred += 1
             continue
         if art.slug in drifted:
@@ -893,7 +914,8 @@ async def reconcile_artifacts(
             # Returns None for unchanged content (and for ineligible / sensitive
             # / empty), so a converged artifact spends no budget and no tokens.
             job_id = await ingest_artifact(
-                pipeline, art_store, art.slug, source_id, kinds
+                pipeline, art_store, art.slug, source_id, kinds,
+                embed_priority=embed_priority,
             )
             if not job_id:
                 continue
@@ -910,7 +932,14 @@ async def reconcile_artifacts(
                 continue
             ingested += 1
         except Exception as exc:
-            if not isinstance(exc, FileTooLargeError):  # the pipeline already warned
+            if _is_harness_refusal(exc):
+                refused = True
+                logger.warning(
+                    "artifact KB reconcile: extraction refused; the remaining "
+                    "artifacts wait for the next start or Sync: %s",
+                    exc,
+                )
+            elif not isinstance(exc, FileTooLargeError):  # the pipeline already warned
                 logger.exception("artifact KB reconcile: failed to ingest %s", art.slug)
     return ingested, removed, deferred
 
@@ -1037,8 +1066,12 @@ class ArtifactKnowledgeSync:
                         removed,
                     )
                 return
+            # Nobody waits on a save's vectors. At the background class a
+            # person's embed stops the text inside the model; at the normal
+            # class it would wait for the text to finish.
             await ingest_artifact(
-                self.pipeline, self.art_store, slug, source_id, self.kinds
+                self.pipeline, self.art_store, slug, source_id, self.kinds,
+                embed_priority=PRIORITY_BULK,
             )
 
     # ── startup / reconcile ───────────────────────────────────────────────
@@ -1086,11 +1119,14 @@ class ArtifactKnowledgeSync:
 
     async def _run_reconcile(self, source_id: str) -> None:
         try:
-            await self.reconcile_now(source_id)
+            # The start-time pass is unattended, like a save event.
+            await self.reconcile_now(source_id, embed_priority=PRIORITY_BULK)
         except Exception:
             logger.exception("artifact KB reconcile failed")
 
-    async def reconcile_now(self, source_id: str) -> None:
+    async def reconcile_now(
+        self, source_id: str, *, embed_priority: int = PRIORITY_NORMAL
+    ) -> None:
         """Run the reconcile pass now and log what it changed.
 
         The start-time pass and the dashboard's manual Sync on the aggregate
@@ -1098,12 +1134,13 @@ class ArtifactKnowledgeSync:
         live change-listener, so it never interleaves with an ingest or remove
         already in flight. A failure of the pass itself propagates to the
         caller; a single artifact that fails to ingest is logged inside
-        :func:`reconcile_artifacts` and does not fail the pass.
+        :func:`reconcile_artifacts` and does not fail the pass. The start-time
+        pass sends ``PRIORITY_BULK``; the manual Sync keeps the normal default.
         """
         async with self._lock:
             ingested, removed, deferred = await reconcile_artifacts(
                 self.pipeline, self.art_store, source_id, self.kinds,
-                stop=self._stop_requested,
+                stop=self._stop_requested, embed_priority=embed_priority,
             )
         self._log_reconcile(ingested, removed, deferred)
 
@@ -1120,7 +1157,7 @@ class ArtifactKnowledgeSync:
             removed,
             deferred,
         )
-        if deferred:
+        if deferred and ingested >= RECONCILE_INGEST_BUDGET:
             logger.info(
                 "artifact KB reconcile: %d artifact(s) exceed the per-run budget of "
                 "%d and will be picked up by the next start or Sync, newest first",

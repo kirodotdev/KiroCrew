@@ -18,20 +18,27 @@ from typing import TYPE_CHECKING, Any, Optional
 from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
-from kiro_crew.mcp_gateway import socketsec
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
+from kiro_crew.mcp_gateway import control_proof, folder_scope, socketsec
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.audit import (
+    _audit_agent_binding,
     _audit_caller_claimed,
     _audit_owner_port,
+    _audit_spawn_capacity,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.identity import (
     _CONN_INDEX,
+    _bind_agents,
     _bind_token,
     _caller_from_register,
+    _confine,
     _pid_live_tenants,
+    _refresh_bound_agents,
+    _release_token,
     _session_mounts,
     _session_mounts_complete,
 )
@@ -78,6 +85,12 @@ def _pong_payload() -> dict[str, Any]:
         # tell a daemon that needs the announce again from one that has it.
         "owner_port": facade._OWNER_PORT,
         "owner_port_unverifiable": facade._OWNER_PORT_UNVERIFIABLE,
+        # Whether the owner's last verified announce said Shared Crew is off,
+        # so the owner re-sends it to a daemon that lost it (a respawn).
+        "shared_roots": _scope_hooks.shared_roots(),
+        # Whether that announce allowed the gateway's own tab calls (no bundled
+        # ceiling tier), re-sent the same way when a respawn lost it.
+        "tab_tenancy": _scope_hooks.tab_tenancy_allowed(),
         "pid": os.getpid(),
         # The daemon's own start-time identity, so a caller that decides to
         # signal this pid pins the signal on the process that ANSWERED, not on
@@ -218,7 +231,11 @@ def _apply_stand_down(frame: dict[str, Any], stop_event: Optional[asyncio.Event]
 
 
 async def _apply_claim(
-    frame: dict[str, Any], pool: Optional["BackendPool"] = None
+    frame: dict[str, Any],
+    pool: Optional["BackendPool"] = None,
+    writer: Optional[asyncio.StreamWriter] = None,
+    *,
+    folder_trusted: bool = False,
 ) -> dict[str, Any]:
     """Apply a ``claim`` frame to every indexed connection of the target PID.
 
@@ -243,6 +260,12 @@ async def _apply_claim(
     claim is pushed before its stubs are launched, so "matched zero" is the
     normal ordering, and remembering the token is how the register that follows
     resolves to the right session instead of to the runtime's tree.
+
+    ``"confined": true`` says the claimed runtime is fenced tighter than a
+    gateway backend. It is recorded (``identity._confine``) only when *writer*
+    is the daemon's owner (:func:`_owner_sender_refusal`); from any other sender
+    it is ignored and audited, and the rest of the claim applies as before. A
+    claim without the flag never clears a recorded confinement.
     """
     raw_pid = frame.get("pid")
     pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else 0
@@ -256,7 +279,16 @@ async def _apply_claim(
     session_token = raw_session_token if isinstance(raw_session_token, str) else ""
     raw_token = frame.get("pid_start_id")
     claim_token = raw_token if isinstance(raw_token, str) else None
+    if frame.get("confined") is True:
+        await _apply_confinement(writer, session_token, pid, claim_token)
     _bind_token(session_token, updated_caller, pid, claim_token)
+    # The session's own folder, Crew-authored on the claim (never the register
+    # frame). A shared backend scopes this caller's relative paths to it and
+    # may serve it as a root, so it is taken only from this daemon's owner
+    # (*folder_trusted*, ``_owner_sender_refusal``): any process at this uid
+    # can send a claim.
+    if folder_trusted:
+        folder_scope.record_session_folder(updated_caller.session_key, frame.get("work_dir"))
     # Does this runtime host more than one ACP session RIGHT NOW? The claiming
     # session is unioned in because its own stubs may not have registered yet --
     # a claim is pushed before they launch -- so the live index alone would miss
@@ -509,6 +541,146 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
     return {"type": "aborted", "cancelled": total_cancelled, "stubs": len(affected_stubs)}
 
 
+async def _apply_confinement(
+    writer: Optional[asyncio.StreamWriter], token: str, pid: int, pid_start_id: Optional[str]
+) -> None:
+    """Record a claim's ``confined`` flag when the daemon's owner sent it.
+
+    Any process at this uid can write a claim, so a flag from anyone else is
+    refused here, audited, and changes nothing. The token is never logged.
+    """
+    if writer is None:
+        peer_pid, reason = None, "no sender to attest"
+    else:
+        peer_pid, reason = await _owner_sender_refusal(writer)
+    if reason:
+        logger.warning("gatewayd: claim confinement refused: %s", reason)
+        _audit_caller_claimed("", "", f"pid:{pid}", "denied", f"confinement refused: {reason}")
+        return
+    _confine(token, pid, pid_start_id)
+    logger.info("gatewayd: runtime pid=%d confined by its owner's claim", pid)
+    _audit_caller_claimed("", "", f"pid:{pid}", "allowed", f"confined by peer pid {peer_pid}")
+
+
+async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[int], str]:
+    """``(peer pid, why the sender is not this daemon's owner)``; ``""`` when it is.
+
+    The rule every frame only the owning gateway may send is held to: the
+    daemon is owned (``_OWNER_PID > 0``), the kernel reports the sender's pid
+    (``socketsec.get_peer_pid``), and that pid is the owner or the owner is an
+    exec supervisor of it (``platform_compat.is_exec_supervisor_of``), the
+    successor an in-app restart through a supervising launcher leaves running.
+    Every connection already passed the same-uid peer gate, which any process at
+    this uid passes too, so that gate alone does not say who sent a frame.
+    """
+    owner = facade._OWNER_PID
+    peer_pid = socketsec.get_peer_pid(writer)
+    if owner <= 0:
+        return peer_pid, (
+            "this daemon was started without --owner-pid, so no gateway can prove it owns it"
+        )
+    if peer_pid is None:
+        return None, (
+            "the sender's pid cannot be read (this host's socket layer reports no peer pid)"
+        )
+    if peer_pid != owner and not await asyncio.to_thread(
+        platform_compat.is_exec_supervisor_of, owner, peer_pid
+    ):
+        return peer_pid, f"pid {peer_pid} is neither owner pid {owner} nor its exec successor"
+    return peer_pid, ""
+
+
+async def _control_sender_refusal(
+    writer: asyncio.StreamWriter,
+    *,
+    allow_orphaned: bool = False,
+    proof_frame: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[int], str]:
+    """``(peer pid, why this sender may not send a state-changing frame)``; ``""`` when it may.
+
+    The owner rule (:func:`_owner_sender_refusal`) for ``set-spawn-capacity``
+    and ``stand-down``, which only the owning gateway (or its exec successor)
+    sends. Where no sender can ever be attested the rule cannot be applied, and
+    the frame falls back to the same-uid socket gate it always had: a daemon
+    started without ``--owner-pid`` (an operator-run or older daemon, which
+    every gateway-spawned daemon is not), and a platform with no peer-pid
+    mechanism (``socketsec.PEER_IDENTITY_SUPPORTED`` is False). A pid that
+    cannot be read on a platform that has the mechanism is refused.
+
+    *allow_orphaned* (``stand-down``): a daemon whose recorded owner has exited
+    is already scheduled to stop itself (the owner sweeper), and the
+    replacement that asks it to yield is a new process, not the owner.
+
+    *proof_frame* (``claim`` and ``abort``): a sender that is not the owner is
+    still accepted when the frame carries a valid ``control_proof``, which only
+    a process outside every agent sandbox can make (a local ``kirocrew chat``,
+    ``run`` or ``eval``). See :mod:`kiro_crew.mcp_gateway.control_proof`.
+    """
+    owner = facade._OWNER_PID
+    if owner <= 0 or not socketsec.PEER_IDENTITY_SUPPORTED:
+        return socketsec.get_peer_pid(writer), ""
+    if allow_orphaned and not facade._pid_exists(owner):
+        return socketsec.get_peer_pid(writer), ""
+    peer_pid, refusal = await _owner_sender_refusal(writer)
+    if refusal and proof_frame is not None:
+        if await asyncio.to_thread(control_proof.verify, proof_frame):
+            return peer_pid, ""
+        refusal += ", and the frame carries no valid sender proof"
+    return peer_pid, refusal
+
+
+async def _apply_agent_binding(
+    frame: dict[str, Any], writer: asyncio.StreamWriter
+) -> dict[str, Any]:
+    """Record which agents one session token's stubs run (the ``agent-binding`` frame).
+
+    The gateway sends it when it hands a session its stub entries, before
+    ``session/new``, so a stub registering under that token is served the
+    declared env of an agent the gateway named rather than of whatever agent
+    its Register frame names (``connection._handle_connection``). Accepted only
+    from this daemon's owner (:func:`_owner_sender_refusal`); a refused frame
+    leaves every binding as it was. ``pid`` is the runtime the session runs in,
+    checked against the kernel-attested host chain of each registering stub
+    exactly as a claim's pid is (``identity._token_agents``). ``"confined": true``
+    records the runtime and token as confined (``identity._confine``), exactly as
+    an owner's claim does.
+    """
+    token = frame.get("stub_session_token")
+    raw_pid = frame.get("pid")
+    pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else 0
+    raw_agents = frame.get("agents")
+    if (
+        not isinstance(token, str)
+        or not token
+        or pid <= 1
+        or not isinstance(raw_agents, list)
+        or not all(isinstance(a, str) and a for a in raw_agents)
+    ):
+        reason = "malformed agent binding: needs a stub_session_token, a pid and an agent list"
+        logger.warning("gatewayd: agent binding refused: %s", reason)
+        _audit_agent_binding(socketsec.get_peer_pid(writer), "denied", raw_agents, reason)
+        return {"type": "agent-binding-rejected", "reason": reason}
+    _peer_pid, reason = await _owner_sender_refusal(writer)
+    if reason:
+        logger.warning("gatewayd: agent binding refused: %s", reason)
+        _audit_agent_binding(_peer_pid, "denied", sorted(set(raw_agents)), reason)
+        return {"type": "agent-binding-rejected", "reason": reason}
+    raw_start = frame.get("pid_start_id")
+    _bind_agents(
+        token, frozenset(raw_agents), pid, raw_start if isinstance(raw_start, str) else None
+    )
+    if frame.get("confined") is True:
+        # The sender already passed the owner check above.
+        _confine(token, pid, raw_start if isinstance(raw_start, str) else None)
+        logger.info("gatewayd: runtime pid=%d confined by its owner's agent binding", pid)
+    else:
+        _release_token(token, pid, raw_start if isinstance(raw_start, str) else None)
+    refreshed = _refresh_bound_agents(token, pid)
+    facade._wake_agent_binding_waiters()
+    _audit_agent_binding(_peer_pid, "allowed", sorted(set(raw_agents)))
+    return {"type": "agent-bound", "agents": len(set(raw_agents)), "connections": refreshed}
+
+
 async def _apply_owner_port(
     frame: dict[str, Any], writer: asyncio.StreamWriter, pool: BackendPool
 ) -> dict[str, Any]:
@@ -557,27 +729,13 @@ async def _apply_owner_port(
     """
     raw_port = frame.get("port")
     port = raw_port if _is_port_number(raw_port) else 0
-    owner = facade._OWNER_PID
-    peer_pid = socketsec.get_peer_pid(writer)
-    reason = ""
-    if owner <= 0:
-        reason = (
-            "this daemon was started without --owner-pid, so no gateway can prove "
-            "it owns it; pooled Kiro Crew backends bind from the daemon's environment"
-        )
-    elif peer_pid is None:
-        # No sender can be verified, so the daemon binds from its environment, as main does.
-        reason = (
-            "the sender's pid cannot be read (this host's socket layer reports no "
-            "peer pid), so no owner port can be accepted; pooled Kiro Crew "
-            "backends bind from the daemon's environment"
-        )
-        facade._set_owner_port_unverifiable(True)
-    elif peer_pid != owner and not await asyncio.to_thread(
-        platform_compat.is_exec_supervisor_of, owner, peer_pid
-    ):
-        reason = f"pid {peer_pid} is neither owner pid {owner} nor its exec successor"
-    elif port == 0:
+    peer_pid, reason = await _owner_sender_refusal(writer)
+    if reason and (peer_pid is None or facade._OWNER_PID <= 0):
+        reason += "; pooled Kiro Crew backends bind from the daemon's environment"
+        if facade._OWNER_PID > 0:
+            # No sender can be verified, so the daemon binds from its environment, as main does.
+            facade._set_owner_port_unverifiable(True)
+    elif not reason and port == 0:
         reason = f"not a port number: {repr(raw_port)[:32]}"
     if reason:
         logger.warning("gatewayd: owner-port announce refused: %s", reason)
@@ -609,6 +767,21 @@ async def _apply_owner_port(
                 peer_pid,
                 retired,
             )
+    # The owner's Shared Crew state, taken only from this verified announce. With
+    # Shared Crew on, sessions may belong to different people, so a backend
+    # whose roots already carry several chats' folders is retired: its next
+    # acquisitions keep one copy per chat (``backend_caller_scope``).
+    # Tab tenancy only when the owner says its ceiling has no bundled tier this
+    # daemon cannot read; a missing or unknown answer keeps it off.
+    _scope_hooks.set_tab_tenancy(frame.get("ceiling_bundled") is False)
+    was_shared = _scope_hooks.set_shared_roots(frame.get("shared_crew_off") is True)
+    if was_shared and not _scope_hooks.shared_roots():
+        retired = await pool.drain_matching_to_bluegreen(_scope_hooks.serves_shared_roots)
+        logger.info(
+            "gatewayd: Shared Crew is on for the owner; %d backend(s) serving chat-folder "
+            "roots moved to draining",
+            retired,
+        )
     _audit_owner_port(peer_pid, port, "allowed", "")
     return {"type": "owner-port-set", "port": port}
 
@@ -727,13 +900,23 @@ async def _serve_control_frame(
     # so the dashboard can show a hit rate; absent (hot_keys is None) the keys
     # simply don't appear and the card omits the metric.
     if register.get("type") == "stats":
-        snapshot = await pool.metrics_snapshot_async()
+        # The backend snapshot walks /proc for each pooled backend's RSS off the
+        # event loop. The adaptive controller samples this frame every few seconds
+        # and reads only ``admission``, so it asks for ``backends: false`` and the
+        # daemon skips that walk. Absent the key the snapshot is included, so every
+        # other caller gets it.
+        snapshot = await pool.metrics_snapshot_async() if register.get("backends", True) else {}
         if hot_keys is not None:
             snapshot.update(hot_keys.hit_stats())
         # Plain blocking file I/O (≤ ~2 MiB of JSONL under the rotation cap) —
         # off the event loop, or every concurrent gateway task stalls behind a
-        # stats poll.
-        snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
+        # stats poll. Only when the caller wants the counts: the adaptive
+        # controller samples this frame every few seconds and reads only
+        # ``admission``, so it asks for ``fallbacks: false`` and the daemon skips
+        # reading and parsing the whole stub fallback log it would drop. Absent
+        # the key the counts are included, so every other caller gets them.
+        if register.get("fallbacks", True):
+            snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
         if admission is not None:
             snapshot["admission"] = admission.snapshot()
         await _write_json_line(writer, {"type": "stats", **snapshot})
@@ -744,20 +927,49 @@ async def _serve_control_frame(
     # caller identity of every live stub connection under that PID. This is
     # the event-driven replacement for the stub-side recaller poll, whose
     # bounded budget stranded pool runtimes claimed later than the budget.
-    # Trust basis: the unix socket is uid-gated 0700 — the same gate that
-    # authenticates Register — so a claim may REPLACE a stale identity
-    # (fixes warm-pool re-claim staleness). Validation + auditing live in
-    # ``_apply_claim``.
+    # Trust basis: the owning gateway, or a sender proving it runs outside
+    # every agent sandbox (``_control_sender_refusal``), so a claim may REPLACE
+    # a stale identity (fixes warm-pool re-claim staleness). Validation +
+    # auditing live in ``_apply_claim``.
     if register.get("type") == "claim":
-        await _write_json_line(writer, await _apply_claim(register, pool))
+        peer_pid, refusal = await _control_sender_refusal(writer, proof_frame=register)
+        if refusal:
+            logger.warning("gatewayd: claim refused: %s", refusal)
+            _audit_caller_claimed("", "", f"peer:{peer_pid}", "denied", refusal)
+            await _write_json_line(writer, {"type": "claim-rejected", "reason": refusal})
+            return True
+        folder_trusted = False
+        if register.get("work_dir"):
+            _peer, refusal = await _owner_sender_refusal(writer)
+            folder_trusted = not refusal
+            if refusal:
+                logger.warning("claim folder ignored: %s", refusal)
+        await _write_json_line(
+            writer, await _apply_claim(register, pool, writer, folder_trusted=folder_trusted)
+        )
+        return True
+
+    # Agent-binding short-circuit (one-shot control connection from the owning
+    # gateway): which agents one session token's stubs run. Unlike a claim it is
+    # held to the owner check, because what it decides is whose declared env a
+    # private backend is started with. Validation lives in
+    # ``_apply_agent_binding``.
+    if register.get("type") == "agent-binding":
+        await _write_json_line(writer, await _apply_agent_binding(register, writer))
         return True
 
     # Abort-push short-circuit (one-shot control connection from the main
     # gateway process): "cancel all in-flight tool calls for runtime PIDs X"
     # — sends MCP notifications/cancelled to each backend. Backend recycle
     # happens on the subsequent stub disconnect path, not here. Trust basis:
-    # same uid-gated 0700 socket as Register/Claim.
+    # the same sender check as Claim.
     if register.get("type") == "abort":
+        _peer, refusal = await _control_sender_refusal(writer, proof_frame=register)
+        if refusal:
+            logger.warning("gatewayd: abort refused: %s", refusal)
+            facade._audit_abort_applied([], refusal, "denied")
+            await _write_json_line(writer, {"type": "abort-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, await _apply_abort(register, pool))
         return True
 
@@ -782,7 +994,18 @@ async def _serve_control_frame(
         return True
 
     if register.get("type") == "set-spawn-capacity":
-        await _write_json_line(writer, _apply_set_spawn_capacity(register, admission))
+        peer_pid, refusal = await _control_sender_refusal(writer)
+        if refusal:
+            logger.warning("gatewayd: set-spawn-capacity refused: %s", refusal)
+            _audit_spawn_capacity(peer_pid, "denied", refusal)
+            await _write_json_line(writer, {"type": "spawn-capacity-rejected", "reason": refusal})
+            return True
+        reply = _apply_set_spawn_capacity(register, admission)
+        if reply.get("type") == "spawn-capacity":
+            _audit_spawn_capacity(peer_pid, "allowed", f"capacity={reply.get('capacity')}")
+        else:
+            _audit_spawn_capacity(peer_pid, "denied", str(reply.get("reason", "")))
+        await _write_json_line(writer, reply)
         return True
 
     # Owner-port announce (one-shot control connection from the gateway that
@@ -798,10 +1021,16 @@ async def _serve_control_frame(
     # gateway): "your baked target map cannot resolve what my config needs --
     # yield the socket". The only frame that ends the daemon, and the mechanism
     # that turns _adoption_drift's warning into an actual repair. Trust
-    # basis: same uid-gated owner-only socket as Register/Claim/Abort.
-    # Validation, the already-covers refusal and auditing live in
+    # basis: the owner check (``_control_sender_refusal``), not the socket
+    # gate alone. Validation, the already-covers refusal and auditing live in
     # ``_apply_stand_down``.
     if register.get("type") == "stand-down":
+        _peer, refusal = await _control_sender_refusal(writer, allow_orphaned=True)
+        if refusal:
+            logger.warning("gatewayd: stand-down refused: %s", refusal)
+            _audit_stand_down(refusal, "denied")
+            await _write_json_line(writer, {"type": "stand-down-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, _apply_stand_down(register, stop_event))
         return True
 

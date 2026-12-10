@@ -238,6 +238,16 @@ export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-
 export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 
 /**
+ * Test pods use this computer's sign-in: a test pod's bundled KAS engine gets short-lived
+ * access tokens from this host's own Kiro Crew sign-in, so the pod needs no
+ * sign-in of its own. Server-only: the host gateway reads
+ * `dashboard.feature_previews.pod_host_sign_in` on each request
+ * (`kiro_crew/pod_host_sign_in.py`), so nothing in the dashboard reads this key.
+ * Default OFF, and OFF is a pod that signs in by itself as before.
+ */
+export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
+
+/**
  * Worker grill: a conductor may offer to let two or three workers grill a costly
  * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
  * and dispatch one moderator worker that runs the fast talk
@@ -282,6 +292,17 @@ export const PREVIEW_VISUAL_REFRESH = `${PREVIEW_FLAG_PREFIX}visual-refresh`
 export const PREVIEW_CREW_CLIENT = `${PREVIEW_FLAG_PREFIX}crew-client`
 
 /**
+ * Worker status under the reply: one line under a conductor's latest finished
+ * reply saying how many of its workers need the person, have stalled, run or
+ * wait; a click opens the side panel on Workers (`CrewReplyStatus`). For a
+ * reader who cannot see the sidebar's conductor row: sidebar closed, a phone,
+ * split view. Dashboard-only: it reads the worker list the sidebar row already
+ * reads, so it adds no route and no poll. Default OFF, and OFF is the
+ * transcript as it is on `main`.
+ */
+export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-status`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -305,11 +326,13 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
+  PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_WORKER_GRILL,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
+  PREVIEW_CREW_REPLY_STATUS,
 ]
 
 /**

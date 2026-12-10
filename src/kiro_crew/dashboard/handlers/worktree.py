@@ -59,6 +59,10 @@ Other input protections
   it does not control.
 * The destination is *derived* by this module (never supplied by the caller) and
   must not already exist, so the endpoint cannot be aimed at an existing tree.
+  The only existing tree it ever deletes is one its own failed create for the
+  same branch recorded, when the cleanup's delete was refused, in a crew-home
+  leaf every sandbox seals (:func:`worktree_leftovers.write_receipt`), and only
+  while the directory's identity still matches that record.
 """
 
 from __future__ import annotations
@@ -68,19 +72,28 @@ import contextlib
 import logging
 import os
 import re
-import shutil
+import shlex
 import subprocess
-from typing import Callable
+import time
+from typing import Callable, Literal
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_handlers import deny_non_dashboard_caller
+from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
+from kiro_crew.dashboard.handlers import worktree_listing
 from kiro_crew.git_config_hooks import ConfigHookScanError, config_hook_disable_args_sandboxed
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
+from kiro_crew.git_dubious_ownership import (
+    GIT_DUBIOUS_OWNERSHIP_CODE,
+    GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
+    GIT_DUBIOUS_OWNERSHIP_MESSAGE,
+)
+from kiro_crew.git_worktree_scope import git_path_output, worktree_probe_failure_is_empty_scope
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.sel import sel
 from kiro_crew.subprocess_utf8 import utf8_path_stdout, utf8_stdout
 from kiro_crew.validation import MAX_FOLLOWUP_BRANCH, is_valid_followup_branch
@@ -124,6 +137,17 @@ def _git_no_repo_code() -> tuple[str, ...]:
     what would otherwise argue for OS-sandbox isolation on this spawn.
     """
     return ("-c", f"core.hooksPath={_HOOKS_SINK}", "-c", "core.fsmonitor=false")
+
+
+def _git_long_paths() -> tuple[str, ...]:
+    """``core.longpaths=true`` on Windows, nothing elsewhere.
+
+    Without it Git for Windows refuses a path past 260 characters ("Filename too
+    long"), so a worktree holding a deep tracked path could be neither made, read
+    nor removed, whatever the user's git config says. The key lifts a length limit,
+    nothing more.
+    """
+    return ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
 
 
 # Bound the derived directory suffix so a long branch name cannot push the
@@ -201,11 +225,12 @@ def _run_git(
     stdout_decoder: Callable[[bytes | str | None], str] = utf8_stdout,
     env: dict[str, str] | None = None,
     scan_git_stderr: bool = False,
+    stdin: bytes | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an argv list (never a shell) inside ``cwd``, OS-sandboxed.
 
     ``env`` is the environment the credential scrub starts from (default
-    ``os.environ``). The hook-config scan runs under it too, because its git can be
+    ``os.environ``). ``stdin`` is written to git's standard input. The hook-config scan runs under it too, because its git can be
     the one whose error the caller reads. A scan that fails reads as exit 128 with
     the scan's one-line error as stderr; ``scan_git_stderr`` asks instead for the
     scan git's own stderr when that git refused the listing, which is how a caller
@@ -250,7 +275,9 @@ def _run_git(
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, spawn_env, cleanup = sandboxed_spawn_argv(
-            ["git", *_git_no_repo_code(), *hook_off, *args], mode=_SANDBOX_MODE, env=env
+            ["git", *_git_no_repo_code(), *_git_long_paths(), *hook_off, *args],
+            mode=_SANDBOX_MODE,
+            env=env,
         )
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in
         raise SandboxUnavailable(str(exc)) from exc
@@ -266,6 +293,7 @@ def _run_git(
             argv,
             cwd=cwd,
             env=spawn_env,
+            input=stdin,
             capture_output=True,
             timeout=_GIT_TIMEOUT,
             check=False,
@@ -348,9 +376,9 @@ def _resolve_base_ref(root: str) -> str:
     to ``HEAD`` so a repo with no remote — or no fetched ``origin/HEAD`` — still
     works, at the cost of branching from whatever is currently checked out.
     """
-    probe = _run_git(["rev-parse", "--verify", "--quiet", "origin/HEAD"], root)
+    probe = _run_git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"], root)
     if probe.returncode == 0 and probe.stdout.strip():
-        return "origin/HEAD"
+        return "refs/remotes/origin/HEAD"
     return "HEAD"
 
 
@@ -369,7 +397,7 @@ def _toplevel_probe(repo: str) -> tuple[str | None, str]:
     """
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
     probe = _run_git(["rev-parse", "--show-toplevel"], repo, env=env, scan_git_stderr=True)
-    top = probe.stdout.strip() if probe.returncode == 0 else ""
+    top = git_path_output(probe.stdout) if probe.returncode == 0 else ""
     if not top:
         return None, probe.stderr or probe.stdout or ""
     return os.path.realpath(top), ""
@@ -394,10 +422,9 @@ _GIT_DIAGNOSTIC_PREFIXES = ("fatal:", "error:", "warning:")
 # "not a git repository (or any ...".
 _NOT_A_REPO_REASONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     (
-        "git_dubious_ownership",
-        ("detected dubious ownership",),
-        "git refuses this repository because another user owns it "
-        "(see git's safe.directory setting)",
+        GIT_DUBIOUS_OWNERSHIP_CODE,
+        (GIT_DUBIOUS_OWNERSHIP_FRAGMENT,),
+        GIT_DUBIOUS_OWNERSHIP_MESSAGE,
     ),
     (
         "git_permission_denied",
@@ -444,19 +471,63 @@ def _not_a_repo_refusal(stderr: str) -> tuple[str, str, str]:
 def _git_error(proc: subprocess.CompletedProcess[str]) -> str:
     """Condense git's stderr into a single-line message for the UI."""
     text = (proc.stderr or proc.stdout or "").strip()
-    if not text:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
         return "git failed"
-    # Keep the first meaningful line; git prefixes most failures with "fatal:".
-    for line in text.splitlines():
-        line = line.strip()
-        if line:
-            return line[:300]
-    return "git failed"
+    # git names the cause on its first "error:" or "fatal:" line, which a progress line
+    # such as `worktree add`'s "Preparing worktree (...)" can precede.
+    causes = [line for line in lines if line.startswith(("error:", "fatal:"))]
+    return (causes or lines)[0][:300]
 
 
 def _norm_path(path: str) -> str:
     """Normalized, case-folded form used to compare paths against git's output."""
     return os.path.normcase(os.path.normpath(path))
+
+
+#: The answer for a worktree list git could not give.
+_WORKTREE_LIST_FAILED = "git could not list this repository's worktrees"
+
+
+def _worktree_records(root: str) -> list[list[str]] | str:
+    """Every registered tree's ``worktree list --porcelain`` fields, or why there are none.
+
+    Each record is its fields, ``worktree <path>`` first, spelled as ``-z`` gives
+    them, except that the line form C-quotes a lock reason that needs quoting.
+    ``-z`` because a worktree path may itself contain a newline: in the line
+    form such a path splits across records. A git older than 2.36 refuses ``-z``;
+    there the line form is read instead, and only when it proves itself whole
+    (:mod:`.worktree_listing`). A line listing that does not is refused with the
+    message naming git 2.36. Any other failure is :data:`_WORKTREE_LIST_FAILED`.
+    """
+    listing = _run_git(["worktree", "list", "--porcelain", "-z"], root)
+    if listing.returncode == 0:
+        return worktree_listing.records_from_nul(listing.stdout)
+    version = worktree_listing.git_version(_run_git(["version"], root).stdout)
+    if version is None or version >= worktree_listing.Z_LISTING_GIT:
+        return _WORKTREE_LIST_FAILED
+    common = _run_git(["rev-parse", "--git-common-dir"], root, stdout_decoder=utf8_path_stdout)
+    if common.returncode != 0 or not common.stdout.endswith("\n"):
+        return _WORKTREE_LIST_FAILED
+    common_dir = os.path.join(root, common.stdout[:-1])
+    # The registry is counted on both sides of the listing: a tree added or removed
+    # in between would leave room for one record that a split path made up.
+    # shortcut: a removal and an addition that both land in that window still
+    # balance; compare the listed paths with the gitdir files if that is ever seen.
+    registered = worktree_listing.registered_linked_trees(common_dir)
+    if registered is None:
+        return _WORKTREE_LIST_FAILED
+    lines = _run_git(["worktree", "list", "--porcelain"], root)
+    if lines.returncode != 0 or worktree_listing.registered_linked_trees(common_dir) != registered:
+        return _WORKTREE_LIST_FAILED
+    records = worktree_listing.records_from_lines(lines.stdout, registered)
+    return worktree_listing.UNSAFE_LISTING.format(*version) if records is None else records
+
+
+def _worktree_list_failure(root: str) -> str:
+    """Why :func:`_worktree_branches` answered None, for the user (asked again)."""
+    records = _worktree_records(root)
+    return records if isinstance(records, str) else _WORKTREE_LIST_FAILED
 
 
 def _worktree_branches(root: str) -> dict[str, str] | None:
@@ -467,33 +538,25 @@ def _worktree_branches(root: str) -> dict[str, str] | None:
     "nothing is registered", because cleanup keys destructive decisions off this
     answer.
 
-    Parsed from ``worktree list --porcelain``, whose per-tree block carries a
-    ``branch refs/heads/<name>`` line (absent when detached, which maps to "").
+    Parsed from ``worktree list --porcelain`` (:func:`_worktree_records`), whose
+    per-tree block carries a ``branch refs/heads/<name>`` line (absent when
+    detached, which maps to "").
     The path alone is not enough to identify a worktree for reuse: ``_dir_slug``
     keeps only a branch's LAST segment, so ``feat/foo`` and ``fix/foo`` derive the
     same destination. Matching on path only would hand back the wrong branch's
     worktree as "reused".
     """
-    # `-z` because a worktree path may itself contain a newline: with the
-    # line-oriented form such a path splits across records, never matches its
-    # registered entry, and a retry 409s instead of reporting `reused`.
-    # In `-z` mode git NUL-terminates every
-    # attribute and emits an extra NUL between entries, so empty fields are
-    # simply skipped.
-    listing = _run_git(["worktree", "list", "--porcelain", "-z"], root)
-    if listing.returncode != 0:
+    records = _worktree_records(root)
+    if isinstance(records, str):
         return None
     trees: dict[str, str] = {}
-    current = ""
-    for field in listing.stdout.split("\0"):
-        if not field:
-            continue
-        if field.startswith("worktree "):
-            current = _norm_path(field[len("worktree ") :])
-            trees[current] = ""
-        elif field.startswith("branch ") and current:
-            ref = field[len("branch ") :]
-            trees[current] = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
+    for record in records:
+        current = _norm_path(record[0][len("worktree ") :])
+        trees[current] = ""
+        for field in record[1:]:
+            if field.startswith("branch "):
+                ref = field[len("branch ") :]
+                trees[current] = ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
     return trees
 
 
@@ -644,6 +707,229 @@ def _delete_ref_if_unchanged(root: str, branch: str, base_sha: str) -> bool:
     return proc.returncode == 0
 
 
+def _deregister_missing(root: str, dest: str) -> bool:
+    """Drop git's registration of ``dest`` once its folder is gone, and nothing else.
+
+    Never ``git worktree prune``. This git runs inside the sandbox, which hides
+    every session's scratch root, so a repository-wide prune reads every scratch
+    worktree of ``root`` another session keeps there as "gitdir file points to
+    non-existent location" and deletes its ``.git/worktrees/<id>`` while that
+    session is still working in it. ``git worktree remove <path>`` on a path that
+    is gone drops that one registration and exits 0; on a path git never
+    registered it exits 128 and touches nothing, so a call with nothing to drop is
+    harmless. It is only run once the folder is gone: with the folder in place git
+    would delete the tree itself, and a tree still standing here is not proven to
+    be this request's own. That check and the remove are two steps, so the caller
+    holds the lock that serializes creation at ``dest`` across them (``_repo_lock``
+    for the follow-up card, ``crewmate_worktree._lock`` for Bot and run worktrees);
+    otherwise a worktree added at ``dest`` in between would be the one removed.
+
+    A ``worktree add`` that was killed mid-way (the timeout) leaves its
+    registration LOCKED with git's own reason ``initializing``: git writes that
+    lock before it writes the tree and clears it only when the add completes, and
+    a killed process never gets there. ``worktree remove`` refuses a locked
+    registration, folder or no folder, so exactly that lock is lifted first; a
+    lock with any other reason is someone's and stays. Returns whether git lists
+    the registration no more (False when it could not be read, or is still
+    there), so a caller about to recreate the tree can refuse instead of running
+    an add that git would answer with "missing but locked worktree".
+    """
+    if os.path.lexists(dest):
+        return False
+    if _run_git(["worktree", "remove", dest], root).returncode != 0:
+        if _lock_reason(root, dest) == _GIT_ADD_LOCK_REASON:
+            _run_git(["worktree", "unlock", dest], root)
+            _run_git(["worktree", "remove", dest], root)
+    listing = _worktree_branches(root)
+    return listing is not None and _norm_path(dest) not in listing
+
+
+#: The lock reason ``git worktree add`` writes for itself while it builds a tree
+#: (``builtin/worktree.c``), and the only one :func:`_deregister_missing` lifts.
+#: Git translates it with the locale of the ADDING process, so that add runs
+#: under :func:`_c_locale_env`, where it is this word.
+_GIT_ADD_LOCK_REASON = "initializing"
+
+
+def _c_locale_env() -> dict[str, str]:
+    """The environment for a git whose words this module reads back.
+
+    Every ``worktree add`` this package runs takes it, so the lock a killed add
+    leaves reads ``initializing`` whatever the user's locale. Its cost is that
+    git's own error for a failed add, which :func:`_git_error` shows the user,
+    is English under any locale.
+    """
+    return {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
+
+
+def _lock_reason(root: str, dest: str) -> str | None:
+    """The lock reason git records for the worktree at ``dest``, "" when locked
+    without one, None when it is not locked, not listed, or the listing failed."""
+    records = _worktree_records(root)
+    if isinstance(records, str):
+        return None
+    for record in records:
+        if _norm_path(record[0][len("worktree ") :]) != _norm_path(dest):
+            continue
+        for field in record[1:]:
+            if field == "locked" or field.startswith("locked "):
+                return field[len("locked") :].strip()
+    return None
+
+
+def _dest_taken(dest: str) -> tuple[dict, int]:
+    """The 409 for a destination that is someone else's directory."""
+    return ({"error": f"Directory already exists: {dest}"}, 409)
+
+
+#: What :func:`_reclaim` found: the tree is gone and the path free; it is this
+#: route's own but still held (a coded 409); it is this route's own but has been
+#: written into since (a coded 409 that never clears on its own); nothing of ours
+#: is there (no receipt, or one that does not match; the plain 409); or the
+#: directory changed identity while being removed (the plain 409, and nothing
+#: there is to be trusted).
+_Reclaim = Literal["gone", "held", "touched", "taken", "foreign"]
+
+
+def _reclaim_leftover(root: str, branch: str, dest: str) -> tuple[dict, int] | None:
+    """:func:`_reclaim` for an unregistered destination: the answer, or None to go on."""
+    return _reclaim(root, branch, dest)[1]
+
+
+def _reclaim(root: str, branch: str, dest: str) -> tuple[_Reclaim, tuple[dict, int] | None]:
+    """Delete the tree a failed create for ``branch`` left at ``dest``, or say why not.
+
+    For an existing destination git registers to no branch, or registers to
+    ``branch`` while a receipt names it (a ``worktree add`` that timed out after
+    registering). ``"gone"`` (with ``None``) means the tree is gone and the create
+    can proceed. Otherwise the answer is the plain 409 for a tree this route
+    cannot prove it made (``"taken"``: no receipt, or a receipt for another
+    directory) or that changed under the removal (``"foreign"``), 409
+    ``worktree_leftover`` (``"held"``) naming the tree when it is this route's
+    own but a file in it is still held (the receipt stays for the next retry),
+    or 409 ``worktree_leftover_touched`` (``"touched"``) when it is this route's
+    own but not as the failed create left it.
+
+    The proof is a receipt in a crew-home leaf every sandbox seals read-only
+    matching root, branch, dest and the directory's identity (device, inode and
+    birth time, read when this route's ``mkdir`` made it): neither repository
+    content nor the sandboxed agent can write it, and a clone or any other
+    directory placed at the path later has another identity. A receipt the
+    directory at the path does not match is dropped on the spot. A receipt naming
+    the directory for another branch that derives the same destination is left
+    for that branch. The removal itself runs against a descriptor on the
+    directory whose identity was checked (:func:`worktree_leftovers.remove_leftover`),
+    so a directory swapped in under the name is left alone.
+    """
+    try:
+        if not leftovers.has_receipt(root, dest):
+            # Nothing recorded, so nothing to reclaim: the directory is not even
+            # opened, and whatever is there is someone else's.
+            return "taken", _dest_taken(dest)
+        identity = leftovers.dir_identity(dest)
+        verdict = leftovers.receipt_verdict(root, branch, dest, identity)
+    except OSError:
+        # Could not look, at the directory or at the receipt (a sharing or
+        # permission refusal): neither proof the directory is ours nor proof it
+        # is not, so the receipt stays for the next retry and this one is
+        # answered as a held leftover.
+        return "held", _leftover_refusal(dest, branch)
+    if verdict == "stale":
+        leftovers.drop_receipt(root, dest)
+    if verdict != "ours":
+        return "taken", _dest_taken(dest)
+    assert identity is not None
+    try:
+        rows = leftovers.recorded_rows(root, dest)
+    except OSError:
+        # The receipt matched a moment ago but cannot be read now: doubt keeps
+        # the receipt and refuses this retry, never the guard.
+        return "held", _leftover_refusal(dest, branch)
+    if rows is None or leftovers.tree_differs(dest, rows):
+        # A receipt with no snapshot to compare with cannot vouch for the tree
+        # any more than a differing one can.
+        # The identity cannot see work done inside the directory since; a tree
+        # that differs from the receipt's snapshot is somebody's and is not
+        # deleted. Its own code: it never clears on its own, so a retry loop
+        # must stop, and it must never be mistaken for a reusable worktree. A
+        # directory swapped in since the identity was read differs too, and is
+        # told apart by reading the identity again: that one is simply taken.
+        try:
+            still_ours = leftovers.dir_identity(dest) == identity
+        except OSError:
+            still_ours = False
+        if not still_ours:
+            return "taken", _dest_taken(dest)
+        return "touched", _touched_refusal(dest, branch)
+    outcome = leftovers.remove_leftover(dest, identity, recorded=rows)
+    if outcome == "gone":
+        leftovers.drop_receipt(root, dest)
+        return "gone", None
+    if outcome == "foreign":
+        return "foreign", _dest_taken(dest)
+    if outcome == "touched":
+        return "touched", _touched_refusal(dest, branch)
+    return "held", _leftover_refusal(dest, branch)
+
+
+#: The ``code`` of the 409 for this route's own leftover; the Slack bind retries it.
+_LEFTOVER_CODE = "worktree_leftover"
+
+
+def _leftover_refusal(dest: str, branch: str) -> tuple[dict, int]:
+    """The 409 for this route's own leftover that still cannot be removed."""
+    return (
+        {
+            "error": (
+                f"{dest} is left over from an earlier attempt to create the worktree "
+                f"for {branch} that failed, and something in it cannot be removed yet "
+                "(a file held open, or an entry without permission). Close whatever "
+                "has it open, or delete the folder, and try again."
+            ),
+            "code": _LEFTOVER_CODE,
+        },
+        409,
+    )
+
+
+#: The ``code`` of the 409 for this route's own leftover that has been written
+#: into since: never cleared by a retry, so the Slack bind settles on it.
+_TOUCHED_CODE = "worktree_leftover_touched"
+
+
+def _touched_refusal(dest: str, branch: str) -> tuple[dict, int]:
+    """The 409 for this route's own leftover that has been written into since."""
+    return (
+        {
+            "error": (
+                f"{dest} is left over from an earlier attempt to create the worktree "
+                f"for {branch} that failed, but something has been written into it "
+                "since, so it is not removed. Move anything you want to keep out of "
+                "it, delete the folder, and try again."
+            ),
+            "code": _TOUCHED_CODE,
+        },
+        409,
+    )
+
+
+def _registration_refusal(dest: str, branch: str) -> tuple[dict, int]:
+    """The 409 for a reclaimed leftover whose git registration would not go."""
+    return (
+        {
+            "error": (
+                f"{dest} was left over from an earlier attempt to create the worktree "
+                f"for {branch} that failed and has been removed, but git still lists it "
+                "as a worktree and refused to drop that entry. Run "
+                f"`git worktree remove --force --force {shlex.quote(dest)}` in the "
+                "repository, and try again."
+            ),
+            "code": _LEFTOVER_CODE,
+        },
+        409,
+    )
+
+
 def _cleanup_partial(
     root: str,
     dest: str,
@@ -652,6 +938,7 @@ def _cleanup_partial(
     claimed: bool,
     created: bool,
     base_sha: str = "",
+    made: leftovers.DirIdentity | None = None,
 ) -> None:
     """Best-effort unwind of a half-created worktree/branch pair.
 
@@ -666,7 +953,17 @@ def _cleanup_partial(
       with ``EEXIST`` if anyone else got there first. An additional guard skips it
       if git reports the path registered to a DIFFERENT branch, and if the
       listing could not be read at all (``None``) the directory is still ours by
-      the mkdir claim, so only the deregistration is best-effort.
+      the mkdir claim, so only the deregistration is best-effort. ``made`` is the
+      identity the directory had when this request's ``mkdir`` made it; with it
+      the delete runs against a descriptor on the directory of that identity
+      (:func:`worktree_leftovers.remove_leftover`), so a directory swapped in at
+      the name since is left alone, and a destination the delete leaves standing
+      (a file in it held open, on Windows) gets a receipt in a sealed crew-home
+      leaf (:func:`worktree_leftovers.write_receipt`) so the next create for the
+      same branch can try the delete again (:func:`_reclaim_leftover`); an
+      identity without a birth time still anchors the delete and writes no
+      receipt. Without any (a caller that read none) the tree goes by name and
+      no receipt is written.
     * the branch, only when ``claimed`` — :func:`_claim_branch` returned True, so
       the ref did not exist beforehand.
 
@@ -674,32 +971,58 @@ def _cleanup_partial(
     answer is also what a transient listing failure looks like, and a wrong read
     would recursively delete a directory belonging to something else.
     """
+    record_leftover = False
     if created:
         registered = _worktree_branches(root)
         foreign = registered is not None and registered.get(_norm_path(dest), branch) != branch
-        if not foreign:
+        if not foreign and made is not None:
+            # The registration, if git left one, goes with `_deregister_missing`
+            # below once the directory is gone.
+            outcome = leftovers.remove_leftover(dest, made)
+            if outcome == "held":
+                logger.warning(
+                    "worktree cleanup could not remove the new worktree for branch %s", branch
+                )
+                # Written once the branch step below has run, so the receipt
+                # records the branch tip the cleanup leaves.
+                record_leftover = True
+            elif outcome == "foreign":
+                logger.warning(
+                    "worktree cleanup left %s alone: the directory there is not the one "
+                    "this request made for branch %s",
+                    dest,
+                    branch,
+                )
+        elif not foreign:
             _run_git(["worktree", "remove", "--force", dest], root)
             if os.path.isdir(dest):
                 # `worktree remove` refused (e.g. never registered) — drop the
                 # directory we created ourselves so the retry path is clear.
-                shutil.rmtree(dest, ignore_errors=True)
-    # Prune BEFORE deleting the branch: when `worktree remove` failed and the tree
-    # was dropped with rmtree, git still lists the worktree as checked out on this
-    # branch and refuses `branch -D` ("used by worktree"). Pruning afterwards left
-    # the claimed branch behind, so the retry the docstring promises hit "branch
-    # already exists". Delete is retried once after a
-    # second prune, and a branch that survives both is logged rather than ignored.
-    _run_git(["worktree", "prune"], root)
+                left: list[str] = []
+                if not platform_compat.rmtree_force(dest, failures=left):
+                    logger.warning(
+                        "worktree cleanup could not remove %d entries of the new worktree "
+                        "for branch %s",
+                        len(left),
+                        branch,
+                    )
+    # Deregister BEFORE deleting the branch: when `worktree remove` failed and the
+    # tree was dropped with rmtree, git still lists the worktree as checked out on
+    # this branch and refuses `branch -D` ("used by worktree"), which would leave
+    # the claimed branch behind and make the retry the docstring promises hit
+    # "branch already exists". Delete is retried once after a second
+    # deregistration, and a branch that survives both is logged rather than ignored.
+    _deregister_missing(root, dest)
     if claimed:
         # A concurrent `git worktree add` (or a plain checkout) can ADOPT the
         # branch we claimed while this request was failing. `update-ref -d` has
         # none of `branch -D`'s "used by worktree" protection, so deleting here
         # would leave that worktree sitting on a dangling ref. Re-list AFTER the
-        # prune — the prune is what removes our own stale registration — and keep
-        # the branch when any surviving worktree other than our own destination
-        # holds it. An unreadable listing cannot PROVE nobody adopted it, so it
-        # keeps the branch too: a retry reporting "already exists" is recoverable,
-        # breaking someone else's worktree is not.
+        # deregistration — that is what removes our own stale registration — and
+        # keep the branch when any surviving worktree other than our own
+        # destination holds it. An unreadable listing cannot PROVE nobody adopted
+        # it, so it keeps the branch too: a retry reporting "already exists" is
+        # recoverable, breaking someone else's worktree is not.
         registered = _worktree_branches(root)
         if registered is None or any(
             held == branch and path != _norm_path(dest) for path, held in registered.items()
@@ -716,7 +1039,7 @@ def _cleanup_partial(
         # `update-ref -d <ref> <old>` deletes ONLY while the ref still points at
         # the value we claimed, so an advanced branch is left alone.
         elif _delete_ref_if_unchanged(root, branch, base_sha) is False:
-            _run_git(["worktree", "prune"], root)
+            _deregister_missing(root, dest)
             if _delete_ref_if_unchanged(root, branch, base_sha) is False:
                 logger.warning(
                     "worktree cleanup could not delete claimed branch %s in %s; "
@@ -724,6 +1047,16 @@ def _cleanup_partial(
                     branch,
                     root,
                 )
+    if record_leftover:
+        assert made is not None
+        leftovers.write_receipt(
+            root,
+            branch,
+            dest,
+            made,
+            now=time.time(),
+            branch_tip=_resolve_commit(root, f"refs/heads/{branch}"),
+        )
 
 
 _IN_USE_UNVERIFIED = "git could not confirm it is unused"
@@ -796,7 +1129,14 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
     """Blocking half of the endpoint. Returns ``(json_body, http_status)``."""
     parent = os.path.dirname(root)
     dest = os.path.join(parent, f"{os.path.basename(root)}-wt-{_dir_slug(branch)}")
-    if is_sensitive_path(dest):
+    # A `dest` that is its own realpath gives both gates the same spelling to judge, so the
+    # canonical one answers, inline on this worker: a resolver stall cooldown cannot refuse
+    # a healthy repository. A link at the derived name keeps the bounded gate.
+    try:
+        canonical = os.path.realpath(dest) == dest
+    except OSError:
+        canonical = False
+    if is_sensitive_canonical_path(dest) if canonical else is_sensitive_path(dest):
         return ({"error": "Access denied"}, 403)
 
     offending = _checkout_filter(root)
@@ -813,7 +1153,7 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
 
     registered = _worktree_branches(root)
     if registered is None:
-        return ({"error": "git could not list this repository's worktrees"}, 503)
+        return ({"error": _worktree_list_failure(root)}, 503)
 
     # Idempotent re-entry: if the destination is ALREADY the registered worktree
     # for this repo ON THIS BRANCH, this may be a retry of a request whose second
@@ -823,17 +1163,57 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
     # session's work, and the same card offered again must not open a second
     # session in it. Anything else at that path is someone else's -- including a
     # worktree for a DIFFERENT branch that happens to derive the same directory
-    # name -- and is refused.
-    if os.path.exists(dest):
-        if registered.get(_norm_path(dest)) == branch:
-            in_use = _worktree_in_use(root, dest, branch)
-            if in_use:
-                return _in_use_refusal(dest, branch, in_use)
-            return (
-                {"ok": True, "path": dest, "branch": branch, "base": "", "reused": True},
-                200,
-            )
-        return ({"error": f"Directory already exists: {dest}"}, 409)
+    # name -- and is refused. The one exception is a tree a failed create for
+    # THIS branch left behind, vouched for by the receipt `_cleanup_partial`
+    # wrote when its delete was refused. That delete is tried again here, and a
+    # tree still refusing is named as the leftover it is. Such a tree is usually
+    # unregistered, but a `worktree add` that timed out after registering leaves
+    # the registration too (the deregistration waits for the folder to go), and
+    # that registration must not pass the held tree off as a reusable worktree:
+    # with a receipt for it the reclaim runs first, and once the tree is gone
+    # the registration is dropped and the create goes on as for a free path. A
+    # receipt the registered tree does not match is dropped by the reclaim and
+    # the tree is judged as any registered worktree is. Unlike the unregistered
+    # leftover, a registered one is a working worktree someone could have taken
+    # up since the failed create, and the receipt's identity cannot see work
+    # done inside the directory. A branch ref that does not name the commit the
+    # receipt recorded (none, when the cleanup deleted the branch it claimed; the
+    # kept branch's tip for a Slack channel's own branch) means a commit was made
+    # in the tree or by hand, and sends the tree to the ordinary reuse judgement
+    # instead; a tree that is not as the failed create left it is refused by
+    # `_reclaim` itself ("touched"), never judged for reuse, since a half-built
+    # tree is not a worktree to hand anyone.
+    if os.path.lexists(dest):
+        reclaimed = False
+        if (
+            registered.get(_norm_path(dest)) == branch
+            and leftovers.has_receipt(root, dest)
+            and _resolve_commit(root, f"refs/heads/{branch}")
+            == (leftovers.recorded_branch_tip(root, dest) or "")
+        ):
+            outcome, answer = _reclaim(root, branch, dest)
+            if outcome in ("held", "touched", "foreign"):
+                assert answer is not None
+                return answer
+            reclaimed = outcome == "gone"
+            if reclaimed and not _deregister_missing(root, dest):
+                return _registration_refusal(dest, branch)
+            # "taken": the receipt did not name this tree (dropped, or another
+            # branch's); the registered tree is judged as any other below.
+        if not reclaimed:
+            if registered.get(_norm_path(dest)) == branch:
+                in_use = _worktree_in_use(root, dest, branch)
+                if in_use:
+                    return _in_use_refusal(dest, branch, in_use)
+                return (
+                    {"ok": True, "path": dest, "branch": branch, "base": "", "reused": True},
+                    200,
+                )
+            if _norm_path(dest) in registered:
+                return _dest_taken(dest)
+            refusal = _reclaim_leftover(root, branch, dest)
+            if refusal is not None:
+                return refusal
 
     base = _resolve_base_ref(root)
     base_sha = _resolve_commit(root, base)
@@ -855,26 +1235,43 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
         os.mkdir(dest)
     except FileExistsError:
         _cleanup_partial(root, dest, branch, claimed=True, created=False, base_sha=base_sha)
-        return ({"error": f"Directory already exists: {dest}"}, 409)
+        return _dest_taken(dest)
     except OSError as exc:
         _cleanup_partial(root, dest, branch, claimed=True, created=False, base_sha=base_sha)
         # The OSError detail and destination path stay server-side; the client
         # body (rendered verbatim in the UI) gets a generic message + code.
         logger.warning("worktree create failed: %s", exc)
         return ({"error": "cannot create worktree directory", "code": "worktree_mkdir_failed"}, 500)
+    # The path was free, so the directory any receipt for it recorded is gone
+    # (deleted by hand, say); the receipt must not outlive it. The identity read
+    # here, before any checkout, is the one a receipt for this directory carries.
+    leftovers.drop_receipt(root, dest)
+    try:
+        made = leftovers.dir_identity(dest)
+    except OSError:
+        made = None
 
     try:
-        proc = _run_git(["worktree", "add", dest, branch], root)
+        # Under the C locale, so the lock git writes for itself while it builds the
+        # tree reads `initializing` in every language: that is the one lock
+        # `_deregister_missing` lifts after an add the timeout killed.
+        proc = _run_git(["worktree", "add", dest, branch], root, env=_c_locale_env())
     except subprocess.TimeoutExpired:
         # A timeout can still leave a registered worktree behind.
-        _cleanup_partial(root, dest, branch, claimed=True, created=True, base_sha=base_sha)
+        _cleanup_partial(
+            root, dest, branch, claimed=True, created=True, base_sha=base_sha, made=made
+        )
         raise
     if proc.returncode != 0:
-        _cleanup_partial(root, dest, branch, claimed=True, created=True, base_sha=base_sha)
+        _cleanup_partial(
+            root, dest, branch, claimed=True, created=True, base_sha=base_sha, made=made
+        )
         return ({"error": _git_error(proc)}, 400)
     if not os.path.isdir(dest):
         # Defensive: git reported success but the tree is not there.
-        _cleanup_partial(root, dest, branch, claimed=True, created=True, base_sha=base_sha)
+        _cleanup_partial(
+            root, dest, branch, claimed=True, created=True, base_sha=base_sha, made=made
+        )
         return ({"error": "worktree add reported success but no directory was created"}, 500)
     return ({"ok": True, "path": dest, "branch": branch, "base": base, "reused": False}, 200)
 
@@ -894,8 +1291,10 @@ def _allowed_repo_roots(state: object) -> list[str]:
     roots: list[str] = []
     slots = getattr(state, "_slots", None) or {}
     for slot in list(getattr(slots, "values", list)()):
-        project = str(getattr(slot, "project", "") or "").strip()
-        if not project:
+        project = str(getattr(slot, "project", "") or "")
+        # Only blank text is skipped, never trimmed: Windows resolves "   " to the
+        # gateway's working directory, which would then pass as an allowed root.
+        if not project.strip():
             continue
         resolved = os.path.realpath(project)
         if os.path.isdir(resolved) and resolved not in roots:
@@ -963,8 +1362,9 @@ async def api_worktree_create(request: web.Request) -> web.Response:
     branch = body.get("branch")
     if not isinstance(repo, str) or not isinstance(branch, str):
         return web.json_response({"error": "repo and branch must be strings"}, status=400)
-    repo, branch = repo.strip(), branch.strip()
-    if not repo or not branch:
+    # *repo* is a chat's stored project, kept as sent: a folder name can end in a space.
+    branch = branch.strip()
+    if not repo.strip() or not branch:
         return web.json_response({"error": "repo and branch are required"}, status=400)
     if len(branch) > MAX_FOLLOWUP_BRANCH or not is_valid_followup_branch(branch):
         sel().log_api_access(
@@ -1011,7 +1411,7 @@ async def api_worktree_create(request: web.Request) -> web.Response:
 
     if not await asyncio.to_thread(os.path.isdir, repo_root):
         return web.json_response({"error": "repo is not a directory"}, status=400)
-    if await asyncio.to_thread(is_sensitive_path, repo_root):
+    if await asyncio.to_thread(is_sensitive_canonical_path, repo_root):
         sel().log_api_access(
             caller=caller,
             operation="worktree_create",
@@ -1079,7 +1479,7 @@ async def api_worktree_create(request: web.Request) -> web.Response:
             {"error": "The repository root is outside this session's project directory."},
             status=403,
         )
-    if await asyncio.to_thread(is_sensitive_path, root):
+    if await asyncio.to_thread(is_sensitive_canonical_path, root):
         sel().log_api_access(
             caller=caller,
             operation="worktree_create",

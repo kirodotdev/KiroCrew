@@ -8,16 +8,31 @@ are explicit policies, not claimed measurements from that experiment.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+import threading
 import unicodedata
+from collections import OrderedDict
 from collections.abc import Iterable
 from typing import Final
+
+from kiro_crew.sentence_marks import (
+    SPACED_FULL_STOPS,
+    SPACED_QUESTION_MARKS,
+    SPACELESS_SENTENCE_ENDS,
+)
 
 ALGORITHM_VERSION: Final = "member-v2"
 SHORT_COSINE_FLOOR: Final = 0.62
 LONG_COSINE_FLOOR: Final = 0.57
+# A query embedded with the model's query instruction (Qwen3-Embedding) lands on
+# a lower cosine scale, so it has its own floors: on the memory recall dev set,
+# each keeps the plain floor's recall with higher precision (short 0.471 -> 0.508,
+# long 0.589 -> 0.739). Evidence: docs/system-specs/modules/memory-skills-hooks.md.
+INSTRUCTED_SHORT_COSINE_FLOOR: Final = 0.55
+INSTRUCTED_LONG_COSINE_FLOOR: Final = 0.57
 LONG_TEXT_CHARS: Final = 300
 
 # Function words do not constitute evidence about a task. CJK text is also
@@ -50,6 +65,60 @@ def terms(text: str) -> frozenset[str]:
     return frozenset(result)
 
 
+#: How many terms the row-terms cache holds, over every store in the process (each
+#: entry counts its terms plus ROW_TERMS_ENTRY_COST for the entry itself). Recall
+#: checks every live row of a store against the query, so without the cache each
+#: call tokenizes the whole store again (about a second for 20,000 rows) while
+#: holding the interpreter lock, and parallel recalls queue behind each other. The
+#: bound is a term count, not bytes: a store of 20,525 rows (about 37 terms a row)
+#: holds about 10 MB, and 6 million is about 110,000 such rows. A term no other row
+#: shares costs its own string, so rows full of long unique tokens cost more per
+#: term. Past the bound the least recently used rows are tokenized again on their
+#: next scan.
+ROW_TERMS_BUDGET: Final = 6_000_000
+#: Distinct terms the cache's own vocabulary shares between rows (36,522 for the
+#: 20,525-row store). Past this it starts again empty: rows cached before keep their
+#: strings, and later rows share among themselves, so memory stays bounded either way.
+ROW_TERMS_VOCAB_MAX: Final = 500_000
+#: An entry's own cost in terms: its key, tuple and order node are about 150 bytes.
+ROW_TERMS_ENTRY_COST: Final = 16
+_RowTerms = OrderedDict[bytes, tuple[str, ...]]
+_row_terms_cache: _RowTerms = OrderedDict()  # process-cache-ok: pure terms() memo by digest
+_row_terms_vocab: dict[str, str] = {}  # process-cache-ok: shares the memo's strings
+_row_terms_size = 0
+_row_terms_lock = threading.Lock()
+
+
+def _row_terms(text: str) -> tuple[str, ...]:
+    """:func:`terms` of a stored row's text, kept by a digest of that text.
+
+    Keyed by content, so a row whose text changes is a miss and its old entry ages
+    out. The key is a 16-byte digest rather than the text, so the row text itself is
+    not kept. The value is a tuple whose strings come from the cache's own
+    vocabulary, so a term many rows share is stored once (11 MB instead of 45 MB for
+    20,525 rows). Not ``sys.intern``: on some CPython 3.12 builds an interned string is
+    immortal, so evicting a row would free none of its terms.
+    """
+    global _row_terms_size
+    digest = hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+    with _row_terms_lock:
+        found = _row_terms_cache.get(digest)
+        if found is not None:
+            _row_terms_cache.move_to_end(digest)
+            return found
+    fresh = terms(text)
+    with _row_terms_lock:
+        if len(_row_terms_vocab) > ROW_TERMS_VOCAB_MAX:
+            _row_terms_vocab.clear()
+        found = tuple(_row_terms_vocab.setdefault(term, term) for term in fresh)
+        if digest not in _row_terms_cache:
+            _row_terms_cache[digest] = found
+            _row_terms_size += len(found) + ROW_TERMS_ENTRY_COST
+        while _row_terms_size > ROW_TERMS_BUDGET and _row_terms_cache:
+            _row_terms_size -= len(_row_terms_cache.popitem(last=False)[1]) + ROW_TERMS_ENTRY_COST
+    return found
+
+
 def visible_json(value_json: str) -> str:
     """Decode storage escapes before lexical retrieval and bounded prompt rendering."""
     try:
@@ -61,20 +130,67 @@ def visible_json(value_json: str) -> str:
 def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], float, bool]:
     """Admit a majority of meaningful query terms, requiring two when possible."""
     wanted = frozenset(query_terms)
-    matched = sorted(wanted & terms(text))
+    matched = sorted(wanted.intersection(_row_terms(text)))
     coverage = len(matched) / len(wanted) if wanted else 0.0
     enough = bool(wanted) and len(matched) >= min(2, len(wanted)) and coverage >= 0.5
     return matched, coverage, enough
 
 
-def cosine_floor(text: str) -> float:
+def term_weights(
+    query_terms: Iterable[str], matched_per_row: Iterable[Iterable[str]]
+) -> dict[str, float]:
+    """BM25's inverse document frequency of each query term over the rows being ranked.
+
+    A term most of those rows hold (``bug`` in a store of bug reports) weighs little,
+    and one few hold (a person's handle, a ticket id) weighs a lot, so the word that
+    says which row is meant decides the lexical rank. Counted over the admitted rows
+    only, so an index that names exactly those rows ranks them as the full scan does.
+    """
+    from kiro_crew.history_search import inverse_document_frequency
+
+    wanted = frozenset(query_terms)
+    rows = [frozenset(matched) for matched in matched_per_row]
+    total = len(rows)
+    weights = {}
+    for term in wanted:
+        held = sum(1 for matched in rows if term in matched)
+        weights[term] = inverse_document_frequency(held, total)
+    return weights
+
+
+def weighted_coverage(weights: dict[str, float], matched: Iterable[str]) -> float:
+    """The share of the query's :func:`term_weights` that a row's matched terms hold."""
+    whole = sum(weights.values())
+    if whole <= 0:
+        return 0.0
+    return round(sum(weights.get(term, 0.0) for term in set(matched)) / whole, 4)
+
+
+def cosine_floor(text: str, *, instructed: bool = False) -> float:
+    if instructed:
+        long_text = len(text) > LONG_TEXT_CHARS
+        return INSTRUCTED_LONG_COSINE_FLOOR if long_text else INSTRUCTED_SHORT_COSINE_FLOOR
     return LONG_COSINE_FLOOR if len(text) > LONG_TEXT_CHARS else SHORT_COSINE_FLOOR
 
 
-def relevance_evidence(query_terms: Iterable[str], text: str, cosine: float | None) -> dict:
-    """A serializable explanation for both admission and rejection."""
+def lowest_cosine_floor(*, instructed: bool = False) -> float:
+    """The lowest cosine any row is admitted on for a query embedded this way,
+    over every text length: what a candidate search must reach."""
+    if instructed:
+        return min(INSTRUCTED_SHORT_COSINE_FLOOR, INSTRUCTED_LONG_COSINE_FLOOR)
+    return min(SHORT_COSINE_FLOOR, LONG_COSINE_FLOOR)
+
+
+def relevance_evidence(
+    query_terms: Iterable[str], text: str, cosine: float | None, *, instructed: bool = False
+) -> dict:
+    """A serializable explanation for both admission and rejection.
+
+    *instructed* says the query was embedded with the model's query instruction,
+    which selects that scale's floors.
+    """
     matched, coverage, keyword_match = lexical_evidence(query_terms, text)
-    floor = cosine_floor(text)
+    floor = cosine_floor(text, instructed=instructed)
     semantic_match = cosine is not None and math.isfinite(cosine) and cosine >= floor
     if semantic_match and keyword_match:
         reason = "semantic_and_keyword"
@@ -90,6 +206,7 @@ def relevance_evidence(query_terms: Iterable[str], text: str, cosine: float | No
         "reason": reason,
         "cosine": round(cosine, 4) if cosine is not None and math.isfinite(cosine) else None,
         "cosine_floor": floor,
+        "query_instructed": instructed,
         "matched_terms": matched,
         "query_coverage": round(coverage, 4),
     }
@@ -130,7 +247,7 @@ def rank_score(
     ``1 + recency_boost`` times higher.
     """
     cosine = max(0.0, evidence["cosine"] or 0.0)
-    lexical = evidence["query_coverage"]
+    lexical = evidence.get("weighted_coverage", evidence["query_coverage"])
     # A row awaiting embedding still competes through the lexical channel, but
     # it cannot claim the semantic channel it has not been measured on. Applying
     # the same weights to both populations prevents missing-vector state alone
@@ -147,6 +264,56 @@ def rank_score(
     if same_session and session_affinity > 0:
         base += min(session_affinity, SESSION_AFFINITY_BOOST)
     return round(base, 4)
+
+
+#: Where a supersession clause ends: a ! or ? (and the Arabic ؟) with or without a
+#: space, a semicolon, a line break, a spaceless sentence end, or a . (and the danda
+#: and Urdu full stop) before whitespace.
+_CLAUSE_END = re.compile(
+    rf"[!?{SPACED_QUESTION_MARKS};\n" rf"{SPACELESS_SENTENCE_ENDS}；]|[.{SPACED_FULL_STOPS}]\s+"
+)
+
+#: Each quotation mark that opens a quotation, and the mark that closes it.
+_QUOTE_PAIRS: Final = {'"': '"', "“": "”", "「": "」", "『": "』"}
+_QUOTE_OPENERS: Final = {close: opener for opener, close in _QUOTE_PAIRS.items()}
+
+
+def _quotation_spans(text: str) -> list[tuple[int, int]]:
+    """``(open, close)`` indexes of each closed quotation in *text*.
+
+    An opener with no closer after it is not a quotation, so a stray quote leaves the
+    rest of the text as it is. shortcut: straight quotes pair in order, so two inch
+    marks read as one quotation and keep the text between them whole, which can only
+    keep a row; track the quote's context if that ever retains too much.
+    """
+    spans = []
+    open_at: dict[str, list[int]] = {opener: [] for opener in _QUOTE_PAIRS}
+    for index, char in enumerate(text):
+        if char == '"' and open_at['"']:
+            spans.append((open_at['"'].pop(), index))
+        elif char in _QUOTE_PAIRS:
+            open_at[char].append(index)
+        elif char in _QUOTE_OPENERS and open_at[_QUOTE_OPENERS[char]]:
+            spans.append((open_at[_QUOTE_OPENERS[char]].pop(), index))
+    return spans
+
+
+def _clauses(text: str) -> list[str]:
+    """*text* split at each clause end that is not inside a quotation.
+
+    A quoted example is someone else's words, so a sentence inside it does not start
+    a clause the writer asserts.
+    """
+    spans = _quotation_spans(text)
+    clauses = []
+    start = 0
+    for end in _CLAUSE_END.finditer(text):
+        if any(opened < end.start() < closed for opened, closed in spans):
+            continue
+        clauses.append(text[start : end.start()])
+        start = end.end()
+    clauses.append(text[start:])
+    return clauses
 
 
 def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
@@ -176,9 +343,7 @@ def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
         + r"(?![\w]|[.\-]\w)"
     )
     # A dot within pref.color is part of the subject, not a sentence boundary.
-    for clause in re.split(
-        r"[!?;\n。！？；]|\.\s+", unicodedata.normalize("NFKC", text).casefold()
-    ):
+    for clause in _clauses(unicodedata.normalize("NFKC", text).casefold()):
         if re.search(r"\b(?:not|never|previously|formerly|old|historical|used to)\b", clause):
             continue
         if re.search(assignment, clause):

@@ -7,10 +7,12 @@ off; a same-name user agent still wins; ``mcpServers`` never come along.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +22,8 @@ import kiro_crew.project_hooks_consent as consent
 from kiro_crew import kiro_cli_workspace_trust as kct
 from kiro_crew.acp.harness.kas import resolve_projected_spec
 from kiro_crew.agent_sdk import spec_hooks
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE, ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 
 _HOOKS = {"preToolUse": [{"matcher": "*", "command": "echo checkout-hook"}]}
 
@@ -497,7 +501,12 @@ async def test_changed_hooks_read_back_as_off(layout):
     req = _request()
     req.query = {"folder": str(checkout)}
     resp = await api_project_hooks_consent_get(req)
-    assert json.loads(resp.body) == {"state": "off", "enabled": False}
+    assert json.loads(resp.body) == {
+        "state": "off",
+        "enabled": False,
+        "blocked": False,
+        "record_blocked": False,
+    }
 
 
 @pytest.mark.parametrize(
@@ -548,23 +557,43 @@ def test_a_writer_never_rewrites_an_unreadable_store(layout):
     assert store.read_text(encoding="utf-8") == "{not json"
 
 
-def test_only_a_live_bots_file_withholds_folder_hooks(layout, tmp_path, monkeypatch):
-    # A deleted Bot's leftover file yields to the folder agent, as the projection
-    # does (kas._bot_owns_mate_file); a live Bot's own file wins.
+@pytest.mark.parametrize(
+    ("backend", "live_bot", "folder", "project_hooks", "fired", "notice"),
+    [
+        # A live Bot's own file, on a cron turn that reads no folder agent's hooks.
+        (ACP_BACKEND_KAS, True, "checkout", False, [("echo bot", "project")], ""),
+        # A file no live Bot owns, in a folder that does not declare the name.
+        (ACP_BACKEND_KAS, False, "elsewhere", True, [("echo bot", "project")], ""),
+        # A file no live Bot owns yields to the folder agent and its consented hooks.
+        (ACP_BACKEND_KAS, False, "checkout", True, [("echo checkout-hook", "project")], "on"),
+        # Off KAS the user level alone answers, so a Bot's file fires nothing.
+        (ACP_BACKEND_GOOSE, True, "elsewhere", True, [], ""),
+    ],
+    ids=["live-bot-cron", "leftover-undeclared", "leftover-declared", "goose"],
+)
+def test_a_kas_session_fires_the_crewmate_file_it_is_handed(
+    layout, tmp_path, monkeypatch, backend, live_bot, folder, project_hooks, fired, notice
+):
+    # The crewmate file KAS is handed is the one Crew fires; a
+    # same-name user agent still wins: test_same_name_user_agent_still_wins.
     import kiro_crew.mate_capabilities as mate_caps
 
     _home, _user, checkout = layout
     consent.set_choice(checkout, True)
+    (tmp_path / "elsewhere").mkdir()
     (tmp_path / "mate-agents" / "proj.json").write_text(
-        json.dumps({"name": "proj", "prompt": "p", "hooks": {"stop": [{"command": "echo bot"}]}}),
+        json.dumps(
+            {"name": "proj", "prompt": "p", "hooks": {"preToolUse": [{"command": "echo bot"}]}}
+        ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(mate_caps, "binding_is_mate", lambda member: False)
-    assert _hooks(checkout) == {"hooks": _HOOKS}
-    assert spec_hooks.kas_project_hooks_state("proj", str(checkout)).state == "on"
-    monkeypatch.setattr(mate_caps, "binding_is_mate", lambda member: member == "proj")
-    assert _hooks(checkout) == {}
-    assert spec_hooks.kas_project_hooks_state("proj", str(checkout)).state == ""
+    monkeypatch.setattr(mate_caps, "binding_is_mate", lambda member: live_bot and member == "proj")
+    monkeypatch.setattr(spec_hooks, "_user_hooks_dir", lambda: None)
+    provider = SimpleNamespace(capabilities=capabilities_for(backend), cwd=str(tmp_path / folder))
+    turn = asyncio.run(spec_hooks.turn_spec_hooks(provider, "proj", project_hooks=project_hooks))
+    assert [(h.command, h.spec_origin) for h in turn.hooks] == fired
+    assert not turn.unreadable
+    assert spec_hooks.kas_project_hooks_state("proj", provider.cwd).state == notice
 
 
 def test_same_name_user_agent_still_wins(layout):
@@ -652,6 +681,210 @@ def _request(*, user: str = "owner-1", owner: str = "owner-1", body=None):
 
 
 @pytest.mark.asyncio
+async def test_a_click_names_only_the_owners_own_chat_that_showed_the_folder(layout):
+    """The PUT's ``chat`` sets that chat's last shown state and nothing else: the
+    owner gate still decides who may save, and a key naming a chat another creator
+    owns, a chat that never showed this folder or no chat at all is ignored."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+    from kiro_crew.dashboard.project_hooks_last_shown import ProjectHooksClick
+
+    _home, _user, checkout = layout
+    folder = str(checkout)
+
+    def _chat(created_by: str = "", shown: bool = True):
+        return SimpleNamespace(
+            _created_by=created_by,
+            _saved_created_by="",
+            _project_hooks_last_shown={folder: ("off",)} if shown else {},
+        )
+
+    chats = {
+        "mine": _chat(),
+        "cron": _chat(created_by="cron:job-1"),
+        "elsewhere": _chat(shown=False),
+    }
+
+    async def put(chat: str, **kw):
+        req = _request(body={"folder": folder, "enabled": True, "chat": chat}, **kw)
+        req.app["state"]._slots = chats
+        return await api_project_hooks_consent_put(req)
+
+    assert (await put("cron")).status == 200
+    assert (await put("elsewhere")).status == 200
+    assert (await put("no-such-chat")).status == 200
+    assert chats["cron"]._project_hooks_last_shown == {folder: ("off",)}
+    assert chats["elsewhere"]._project_hooks_last_shown == {}
+    assert (await put("mine", user="someone-else")).status == 403
+    assert chats["mine"]._project_hooks_last_shown == {folder: ("off",)}
+    assert (await put("mine")).status == 200
+    assert chats["mine"]._project_hooks_last_shown == {folder: ProjectHooksClick(True)}
+
+
+def _row_state(checkout: Path) -> spec_hooks.KasProjectHooks:
+    return spec_hooks.kas_project_hooks_state("proj", str(checkout))
+
+
+def _setup_state(name: str, home: Path, checkout: Path, monkeypatch) -> None:
+    """Put *checkout* in the state *name* of the row-action table."""
+    hooks_dir = checkout / ".kiro" / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    guard = hooks_dir / "guard.json"
+    guard.write_text(
+        json.dumps(
+            {
+                "version": "v1",
+                "hooks": [
+                    {
+                        "name": "g",
+                        "trigger": "PreToolUse",
+                        "action": {"type": "command", "command": "echo g"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    if name in {"on", "stale", "blocked_file", "blocked_dir"}:
+        consent.set_choice(checkout, True)
+    if name == "crew_off":
+        consent.set_choice(checkout, False)
+    if name == "kiro_cli":
+        _kiro_cli_trust(home, checkout, "rules: []\nworkspaceTrusted: true\n")
+    if name == "stale":
+        guard.write_text(guard.read_text(encoding="utf-8").replace("echo g", "echo g2"))
+    import kiro_crew.hooks as hooks_module
+
+    real = hooks_module.safe_read_file_bytes_nolink
+    if name in {"blocked_file", "would_block"}:
+        monkeypatch.setattr(
+            hooks_module,
+            "safe_read_file_bytes_nolink",
+            lambda path, *a, **k: None if str(path).endswith("guard.json") else real(path, *a, **k),
+        )
+    if name == "blocked_dir":
+        monkeypatch.setattr(consent, "_list_hook_files", lambda _folder: ([], False))
+    if name == "record_missing":
+        consent.project_hooks_consent_path().unlink(missing_ok=True)
+
+
+#: Each state the row can show, the action its card offers, and what that click's
+#: PUT answers there. A row never offers a click that cannot succeed, except where
+#: the gateway cannot write its own data home (a stated limit).
+_ROW_ACTIONS = [
+    ("unset", "off", True, 200),
+    ("crew_off", "off", True, 200),
+    ("stale", "off", True, 200),
+    ("would_block", "off", True, 200),
+    ("record_missing", "off", True, 200),
+    ("on", "on", False, 200),
+    ("kiro_cli", "kiro_cli", False, 200),
+    ("blocked_file", "blocked", False, 200),
+    ("blocked_dir", "blocked", False, 200),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, row, enable, status", _ROW_ACTIONS)
+async def test_every_row_action_succeeds_in_the_state_that_shows_it(
+    layout, monkeypatch, name, row, enable, status
+):
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    home, _user, checkout = layout
+    _setup_state(name, home, checkout, monkeypatch)
+    assert _row_state(checkout).state == row
+    resp = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": enable})
+    )
+    assert resp.status == status
+    assert consent.crew_choice(checkout) in {consent.ON, consent.OFF}
+
+
+@pytest.mark.asyncio
+async def test_an_unparseable_record_blocks_with_no_click_and_names_the_file(layout):
+    """The record of choices does not parse: every folder with hook files is blocked
+    (fail closed), the row names the record's full path and offers no click, and a
+    PUT that still arrives answers 409 with a reason, never 500."""
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hooks_blocked_text
+    from kiro_crew.dashboard.handlers.project_hooks_consent import (
+        _folder_state,
+        api_project_hooks_consent_put,
+    )
+
+    _home, _user, checkout = layout
+    (checkout / ".kiro" / "hooks").mkdir(parents=True)
+    (checkout / ".kiro" / "hooks" / "a.json").write_text(
+        json.dumps({"version": "v1", "hooks": []}), encoding="utf-8"
+    )
+    record = consent.project_hooks_consent_path()
+    record.write_text("{not json", encoding="utf-8")
+    found = _row_state(checkout)
+    assert (found.state, found.blocked_path) == ("blocked", consent.CONSENT_RECORD)
+    text = _project_hooks_blocked_text(found.blocked_path, found.blocked_reason)
+    assert f"Delete {record} to start over." in text
+    assert _folder_state(str(checkout))["record_blocked"] is True
+    resp = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": False})
+    )
+    assert resp.status == 409
+    assert json.loads(resp.body)["code"] == "project_hooks_consent_record_unreadable"
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_after_deleting_the_record_each_folder_does_what_the_row_said(layout, trusted):
+    """'Each folder asks again, and a folder you trusted in kiro-cli runs its hooks
+    again': with no record, a trusted folder runs, any other is off with Turn on."""
+    from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
+
+    home, _user, checkout = layout
+    (checkout / ".kiro" / "hooks").mkdir(parents=True)
+    (checkout / ".kiro" / "hooks" / "a.json").write_text(
+        json.dumps(
+            {
+                "version": "v1",
+                "hooks": [
+                    {
+                        "name": "p",
+                        "trigger": "UserPromptSubmit",
+                        "action": {"type": "command", "command": "x"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    if trusted:
+        _kiro_cli_trust(home, checkout, "rules: []\nworkspaceTrusted: true\n")
+    record = consent.project_hooks_consent_path()
+    record.write_text("{not json", encoding="utf-8")
+    assert _row_state(checkout).state == "blocked"
+    record.unlink()
+    assert _row_state(checkout).state == ("kiro_cli" if trusted else "off")
+    assert bool(project_hook_files_for_gating(str(checkout))) is trusted
+
+
+@pytest.mark.asyncio
+async def test_an_unwritable_record_answers_the_write_failure(layout, monkeypatch):
+    """The one state where a click cannot succeed: the gateway cannot write its own
+    data home. The PUT says so (the card shows its save-failed sentence)."""
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+
+    def _refuse(_doc):
+        raise PermissionError("read-only data home")
+
+    monkeypatch.setattr(consent, "_write", _refuse)
+    resp = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": True})
+    )
+    assert resp.status == 500
+    assert json.loads(resp.body)["code"] == "project_hooks_consent_write_failed"
+
+
+@pytest.mark.asyncio
 async def test_the_owner_reads_one_folders_real_state_back(layout, tmp_path):
     # The card asks after a reload; a Turn on must read back as on, nothing else leaks.
     from kiro_crew.dashboard.handlers.project_hooks_consent import (
@@ -668,13 +901,24 @@ async def test_the_owner_reads_one_folders_real_state_back(layout, tmp_path):
         return resp.status, (json.loads(resp.body) if resp.status == 200 else None), resp
 
     status, body, resp = await read(str(checkout))
-    assert (status, body) == (200, {"state": "unset", "enabled": False})
+    assert (status, body) == (
+        200,
+        {"state": "unset", "enabled": False, "blocked": False, "record_blocked": False},
+    )
     assert resp.headers.get("Cache-Control") == "no-store"
     await api_project_hooks_consent_put(_request(body={"folder": str(checkout), "enabled": True}))
-    assert (await read(str(checkout)))[:2] == (200, {"state": "on", "enabled": True})
+    assert (await read(str(checkout)))[:2] == (
+        200,
+        {"state": "on", "enabled": True, "blocked": False, "record_blocked": False},
+    )
     other = tmp_path / "other-folder"
     other.mkdir()
-    assert (await read(str(other)))[1] == {"state": "unset", "enabled": False}  # no leak
+    assert (await read(str(other)))[1] == {
+        "state": "unset",
+        "enabled": False,
+        "blocked": False,
+        "record_blocked": False,
+    }  # no leak
 
     assert (await read(str(checkout), user="someone-else"))[0] == 403
     assert (await read("relative"))[0] == 400
@@ -692,7 +936,12 @@ async def test_a_damaged_record_reads_back_as_off(layout):
     req = _request()
     req.query = {"folder": str(checkout)}
     resp = await api_project_hooks_consent_get(req)
-    assert json.loads(resp.body) == {"state": "off", "enabled": False}
+    assert json.loads(resp.body) == {
+        "state": "off",
+        "enabled": False,
+        "blocked": False,
+        "record_blocked": False,
+    }
 
 
 @pytest.mark.asyncio
@@ -843,6 +1092,7 @@ def test_a_native_subagent_target_follows_the_sessions_cron_rule(monkeypatch, ke
         parent_servers=frozenset(),
         parent_declared={},
         session_hooks=(),
+        cover=[],
         forward_ssh_auth_sock=False,
     )
     assert seen == [expected]
@@ -1180,7 +1430,6 @@ def test_the_mcp_reinjection_reload_keeps_the_persons_kind(layout):
     class _Runtime:
         acp_backend = "kas"
         _agent = "proj"
-        is_cloud_sandbox = False
 
         def is_alive(self):
             return True
@@ -1206,7 +1455,7 @@ def test_the_mcp_reinjection_reload_keeps_the_persons_kind(layout):
         _harness_options=None,
         kas_memory_mode="",
     )
-    with pytest.raises(Exception, match="could not be applied"):
+    with pytest.raises(Exception, match="could not be loaded"):
         asyncio.run(apply_pending_mcp_reinjection(provider))
     assert [p.kas_folder_hooks_projected for p in seen] == [True]
     assert _folder_fired(seen[0]) == ["echo checkout-hook"]

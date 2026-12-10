@@ -138,6 +138,9 @@ async def start_api_server(
     )
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # API-only gateways share the orchestrator's context builder. Standalone
     # callers may omit it; try the task runner's loader before reporting a miss.
@@ -288,6 +291,7 @@ async def start_api_server(
         local_only,
         configured_host,
         tailnet_host=_tailnet_host,
+        tailnet_https_port=_ts_cfg.https_port,
     )
     # Stashed for the same reason as in start_dashboard, and set here too even
     # though /api/tailnet/status is registered on the dashboard app: leaving one of
@@ -308,6 +312,7 @@ async def start_api_server(
         enabled=_ts_cfg.enabled,
         initial_host=_tailnet_host,
         load_enabled=_tailnet_origin_enabled,
+        https_port=_ts_cfg.https_port,
     )
 
     # Per-session internal secret for machine-to-machine (mcp-core, cron) auth.
@@ -404,8 +409,16 @@ async def start_api_server(
     # The headless gateway serves the ``browser`` tool too, so its browser plane
     # stops with it and a stray daemon is reclaimed at its start, as on the dashboard.
     _register_browser_harness_lifecycle(app, state)
+    # The computer-use driver child stops with the gateway and before a restart.
+    from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+
+    _cu_driver_lifecycle.register(app)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
+    # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
+    from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+    registry_loopback.register_shutdown(app)
 
     # Unix-socket cleanup hook — same holder pattern as start_dashboard,
     # registered before runner.setup freezes the signal lists.
@@ -422,15 +435,16 @@ async def start_api_server(
     # container override honored inside bind_address_for). Without this the
     # documented `gateway --slack-only` container path would silently bind
     # loopback and be unreachable through a published Docker port.
-    bind_addr = bind_address_for(local_only)
+    bind_addr = state._bind_asked = bind_address_for(local_only)
     site = web.TCPSite(runner, bind_addr, port)
     await _start_site(site, port)
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
+    await registry_loopback.start_if_declared(_cfg)
     # Same listener guard as start_dashboard: a headless gateway loses its
     # listener to a failed accept() exactly the same way.
     _arm_listener_guard(state, runner, site)

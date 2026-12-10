@@ -62,6 +62,7 @@ from kiro_crew.validation_parts.core_agent_schemas import (
     MONITOR_STOP_SCHEMA,
     MONITOR_UPDATE_SCHEMA,
     MONITOR_WATCH_SCHEMA,
+    PINNED_MEMORY_SCHEMA,
     RESOURCE_STATUS_SCHEMA,
     SESSION_LEDGER_READ_SCHEMA,
     SESSION_LEDGER_RECORD_SCHEMA,
@@ -72,10 +73,12 @@ from kiro_crew.validation_parts.core_agent_schemas import (
     TASK_RUN_SCHEMA,
 )
 from kiro_crew.validation_parts.core_turn_schemas import (
+    APP_STORE_SEARCH_SCHEMA,
     CHAT_RENAME_SCHEMA,
     CHAT_TAG_SCHEMA,
     DELETE_MESSAGE_SCHEMA,
     NOTHING_TO_DO_SCHEMA,
+    PROPOSE_HOOK_SCHEMA,
     REQUEST_SERVER_SCHEMA,
     RESET_CONVERSATION_SCHEMA,
     SET_PROJECT_SCHEMA,
@@ -135,6 +138,7 @@ from kiro_crew.validation_parts.messaging_session_schemas import (
     SESSION_SUMMARY_SCHEMA,
     WAIT_SCHEMA,
     WORK_DISPATCH_SCHEMA,
+    WORKER_CAPABILITIES_SCHEMA,
 )
 
 # ── Schema Registry ──
@@ -150,11 +154,13 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "learn_list": LEARN_LIST_SCHEMA,
     "learn_remove": LEARN_REMOVE_SCHEMA,
     "learn_update": LEARN_UPDATE_SCHEMA,
+    "pinned_memory": PINNED_MEMORY_SCHEMA,
     "session_ledger_read": SESSION_LEDGER_READ_SCHEMA,
     "session_ledger_record": SESSION_LEDGER_RECORD_SCHEMA,
     "skill_search": SKILL_SEARCH_SCHEMA,
     "skill_discover": SKILL_DISCOVER_SCHEMA,
     "skill_fetch": SKILL_FETCH_SCHEMA,
+    "app_store_search": APP_STORE_SEARCH_SCHEMA,
     "task_run": TASK_RUN_SCHEMA,
     "send_message": SEND_MESSAGE_SCHEMA,
     "send_notification": SEND_NOTIFICATION_SCHEMA,
@@ -187,6 +193,7 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "chat_tag": CHAT_TAG_SCHEMA,
     "chat_rename": CHAT_RENAME_SCHEMA,
     "request_server": REQUEST_SERVER_SCHEMA,
+    "propose_hook": PROPOSE_HOOK_SCHEMA,
     "suggest_followup": SUGGEST_FOLLOWUP_SCHEMA,
     "artifact_save": ARTIFACT_SAVE_SCHEMA,
     "artifact_get": ARTIFACT_GET_SCHEMA,
@@ -258,6 +265,7 @@ MCP_DASHBOARD_SCHEMAS: dict[str, ToolSchema] = {
     "work_dispatch": WORK_DISPATCH_SCHEMA,
     "session_queue": SESSION_QUEUE_SCHEMA,
     "crew_list": CREW_LIST_SCHEMA,
+    "worker_capabilities": WORKER_CAPABILITIES_SCHEMA,
     "session_run_queued": SESSION_RUN_QUEUED_SCHEMA,
     "chat_folder_tree": CHAT_FOLDER_TREE_SCHEMA,
     "chat_folder_create": CHAT_FOLDER_CREATE_SCHEMA,

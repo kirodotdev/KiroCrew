@@ -151,16 +151,21 @@ def legacy_memory_present() -> bool:
 
     Shared by the /api/memory/stats handler and the gateway's boot-time
     auto-migration so both agree on what "there is something to migrate" means:
-    any ``- `` bullet in preferences.md/projects.md, any ``history/*.md`` file,
-    or a non-trivial ``lessons.jsonl``.
+    any ``- `` bullet in preferences.md/projects.md (read ``utf-8-sig``, so a BOM
+    hides no bullet), either file when it is not UTF-8 text (a UTF-16 save: the
+    migration skips it with a warning naming it), any ``history/*.md`` file, or a
+    non-trivial ``lessons.jsonl``.
     """
     md = memory_dir()
     for name in (PREFERENCES_FILE, PROJECTS_FILE):
         f = md / name
-        if f.is_file() and any(
-            line.strip().startswith("- ")
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines()
-        ):
+        if not f.is_file():
+            continue
+        try:
+            text = f.read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return True
+        if any(line.strip().startswith("- ") for line in text.splitlines()):
             return True
     history = md / HISTORY_DIR_NAME
     if history.is_dir() and any(history.glob("*.md")):
@@ -1159,13 +1164,11 @@ class MemoryStore:
     # Each activity section is spelled once here; get_context and
     # get_activity_context both assemble their block from these.
 
-    def _projects_section(
-        self, cap: int, gate: Callable[[str, str, int], str] | None = None
-    ) -> str:
+    def _projects_section(self, cap: int, gate: Callable[[str], str] | None = None) -> str:
         """The ``## Active Projects`` section, or "" when the file is default.
 
         *gate* is the activity block's relevance gate (``get_activity_context``):
-        it takes ``("projects", text, cap)`` and returns the text to cap.
+        it takes the file's text and returns the text to cap.
 
         This is a startup INJECTION read, not a read-modify-write baseline, so
         it goes through :meth:`_guarded_entry` rather than :meth:`read_projects`:
@@ -1188,7 +1191,7 @@ class MemoryStore:
         if not projects.strip() or projects.strip() == _DEFAULT_PROJECTS.strip():
             return ""
         if gate is not None:
-            projects = gate("projects", projects, cap)
+            projects = gate(projects)
             if not projects.strip():
                 return ""
         return (
@@ -1197,10 +1200,10 @@ class MemoryStore:
             f"{_cap_text(projects, cap)}"
         )
 
-    def _history_section(self, cap: int, gate: Callable[[str, str, int], str] | None = None) -> str:
+    def _history_section(self, cap: int, gate: Callable[[str], str] | None = None) -> str:
         """The ``## Recent History`` section over 14 days, or "" when empty.
 
-        *gate* works as in :meth:`_projects_section`, named ``"history"``.
+        *gate* works as in :meth:`_projects_section`.
         """
         try:
             history = self.read_recent_history(days=14)
@@ -1214,7 +1217,7 @@ class MemoryStore:
         if not history.strip():
             return ""
         if gate is not None:
-            history = gate("history", history, cap)
+            history = gate(history)
             if not history.strip():
                 return ""
         history_scope = (
@@ -1264,25 +1267,18 @@ class MemoryStore:
         (:mod:`kiro_crew.memory_relevance_rule`). With a request, ``enforce``
         keeps only the projects and history sections that share a significant
         token with it, and gates task facts the same way the private store
-        does; ``shadow`` keeps today's block and records the section ids and
-        fact keys that would change. Without a request nothing is gated.
+        does. Without a request nothing is gated.
         """
-        from kiro_crew import injection_receipts
         from kiro_crew import memory_relevance_rule as _relevance_rule
         from kiro_crew.config.memory_sections import relevance_rule_mode_from
 
         mode = relevance_rule_mode_from(relevance_rule)
-        gate: Callable[[str, str, int], str] | None = None
-        add: list[str] = []
-        drop: list[str] = []
+        gate: Callable[[str], str] | None = None
         if mode != _relevance_rule.MODE_OFF and query:
             tokens = _relevance_rule.request_tokens(query)
 
-            def _gate(name: str, text: str, cap: int) -> str:
-                kept, would_add, would_drop = _relevance_rule.gate_document(name, text, tokens, cap)
-                add.extend(would_add)
-                drop.extend(would_drop)
-                return kept if mode == _relevance_rule.MODE_ENFORCE else text
+            def _gate(text: str) -> str:
+                return _relevance_rule.gate_document(text, tokens)
 
             gate = _gate
 
@@ -1294,16 +1290,6 @@ class MemoryStore:
             )
             if section
         ]
-        if gate is not None:
-            shadow = mode == _relevance_rule.MODE_SHADOW
-            injection_receipts.record_stage(
-                injection_receipts.RELEVANCE_RULE,
-                mode=mode,
-                policy=_relevance_rule.POLICY_VERSION,
-                would_add=add if shadow else (),
-                would_drop=drop if shadow else (),
-                part=_relevance_rule.PART_ACTIVITY,
-            )
 
         # Facts and episodes are relevance-ranked against the request. Without a
         # request (the eval runner, a bare session open) there is nothing to rank
@@ -1709,6 +1695,44 @@ class MemoryStore:
         finally:
             if conn is not None:
                 conn.close()
+
+    def notebook_is_empty(self) -> bool:
+        """Whether no notebook source file exists on disk (V1): nothing to index, not a fault."""
+        fixed = (self._preferences_file, self._projects_file)
+        return not any(self._files.exists(path) for path in fixed) and not any(
+            True for _ in self._files.glob(self._history_dir, "*.md")
+        )
+
+    @named_store_operation
+    def catch_up_index(self) -> None:
+        """Bring the notebook index up to date with its files, by the catch-up
+        :meth:`search` runs first, so a file edited on disk is read as it is now.
+
+        Raises when a path is still stale afterwards: its row differs from the file, so
+        reading the index would answer from text the file does not hold. V1 only.
+        """
+        require_memory_ready(self._memory_store_name)
+        if self._memory_version == 2:
+            raise ValueError("The notebook index belongs to a V1 store.")
+        self._mark_ondisk_drift_stale()
+        if self._index_stale:
+            self._catch_up_stale_index()
+        if self._index_stale:
+            raise ValueError("The notebook index is behind its files.")
+
+    def iter_index_documents(self) -> Iterator[tuple[str, str]]:
+        """Every indexed notebook document as ``(path, content)``, read a few at a time on
+        one connection, so only those few are held. Raises when the index cannot be
+        read; no documents is a notebook with no files, never a failed read. Run
+        :meth:`catch_up_index` first. V1 only."""
+        conn = self._get_db()
+        try:
+            cursor = conn.execute("SELECT path, content FROM memory_fts")
+            while batch := cursor.fetchmany(16):
+                for path, content in batch:
+                    yield str(path), str(content)
+        finally:
+            conn.close()
 
     @named_store_operation
     def search(

@@ -18,9 +18,9 @@ stdin (JSON):
         {"id": "item-1", "accept": {"kind": "pr_checks", "pr": 123,
                                      "repo": "owner/name"}},
         {"id": "item-2", "accept": {"kind": "pr_merged", "pr": 123,
-                                     "repo": "owner/name"}},
+                                     "repo": "owner/name", "head": "<sha>"}},
         {"id": "item-3", "accept": {"kind": "file", "path": "/abs/path",
-                                     "exists": true}},
+                                     "exists": true, "min_bytes": 1}},
         {"id": "item-4", "accept": {"kind": "human_approval"}},
         {"id": "item-5", "accept": {"kind": "edition_check",
                                      "check": "name", "ref": "ID-1"}},
@@ -30,19 +30,31 @@ stdin (JSON):
 
 Kinds:
     pr_checks       every check on a GitHub pull request is green
-                    (``gh pr checks``).
+                    (``gh pr checks``). A pass names the head commit it
+                    judged; a head that moved while the checks were read is
+                    pending.
     pr_merged       a GitHub pull request is merged (``gh pr view``; an open
                     one is pending, a closed-unmerged one fails). ``repo`` is
-                    required here.
+                    required here. A pass names the merged head and merge
+                    commit. Optional ``head`` (a hex commit id, such as the
+                    one a ``pr_checks`` pass names): a PR merged at another
+                    head fails.
     file            a path exists (or, with ``"exists": false``, does not).
+                    The evidence names its size and modification time.
+                    Optional, only with ``exists`` true: ``min_bytes`` (a
+                    regular file at least that large) and ``newer_than`` (an
+                    ISO-8601 time with a zone the file was modified after).
     human_approval  never machine-evaluated; always ``pending``.
     edition_check   an installed edition answers a named check (below).
     git_commit      a local branch carries at least one commit that its base
                     commit does not (``git rev-list --count``); none yet, or no
                     such branch yet, is pending. ``repo`` must be an absolute
                     path (a relative one is refused), ``branch`` a branch name,
-                    ``base`` the commit's hex id. Read-only and offline: only
-                    ``rev-parse`` and ``rev-list``, in an environment that
+                    ``base`` the commit's hex id. A pass's evidence also lists
+                    the files the branch changes (``diff --name-only``) and the
+                    untracked paths (``ls-files --others``). Read-only and
+                    offline: only ``rev-parse``, ``rev-list``, ``diff`` and
+                    ``ls-files``, never ``status``, in an environment that
                     refuses every transport, so a partial clone's missing
                     object is an error, never a fetch.
 
@@ -122,18 +134,21 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 #: Binaries this script itself invokes, from argv it builds. NOT a spec-facing
 #: allowlist - nothing in a spec can name a command at all. This exists so a
 #: handler that ever passes spec input into `_exec` fails closed instead of
 #: executing it, which is the regression the `cmd` kind's removal prevents.
-#: `gh` serves `pr_checks`, its draft probe and `pr_merged`'s `pr view`;
+#: `gh` serves `pr_checks`, its head and draft probes and `pr_merged`'s `pr view`;
 #: `kirocrew` serves `edition_check` and runs exactly one fixed subcommand,
 #: `acceptance-check --json <check> <ref>`; `git` serves `git_commit` and runs
-#: only `rev-parse --verify` and `rev-list --count`.
+#: only `rev-parse --verify`, `rev-list --count`, `diff --name-only` between two
+#: commits and `ls-files --others`.
 _SELF_BUILT_COMMANDS = {"gh", "kirocrew", "git"}
 
 TIMEOUT_SECS = 300
@@ -159,6 +174,10 @@ _CHECK_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 #: SHA-256, abbreviated to no fewer than 7).
 _GIT_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _GIT_BASE = re.compile(r"[0-9a-f]{7,64}")
+
+#: ``file``'s optional pins. Each tightens a presence check, so none may ride on
+#: ``"exists": false``.
+_FILE_PINS = ("min_bytes", "newer_than")
 
 
 def _git_env():
@@ -210,6 +229,27 @@ def _tail(text: str) -> str:
     return text[-EVIDENCE_TAIL_CHARS:] if len(text) > EVIDENCE_TAIL_CHARS else text
 
 
+def _run_bounded(args, **kwargs):
+    """``subprocess.run``, except that on Windows a timeout also ends the child's tree.
+
+    CPython's Windows timeout kills only the direct child and then waits, with no
+    bound, for every holder of the output pipes, so a launcher's descendant (Git
+    for Windows' ``cmd\\git.exe``, a ``.cmd`` shim's child) holds the call past
+    ``TIMEOUT_SECS``. ``platform_compat.run_killing_tree_on_timeout`` ends the
+    tree and re-raises the same ``TimeoutExpired``. Run as a bare file with no
+    ``kiro_crew`` importable, this is plain ``subprocess.run``, so the script
+    stays stdlib-only.
+    """
+    try:
+        # Imported here, not at the top: a standalone run has no kiro_crew.
+        from kiro_crew import platform_compat
+
+        run = getattr(platform_compat, "run_killing_tree_on_timeout", subprocess.run)
+    except ImportError:
+        run = subprocess.run
+    return run(args, **kwargs)  # noqa: S603 - argv array, no shell, script-built
+
+
 def _exec(argv, cwd=None):
     """Run one SCRIPT-BUILT argv without a shell; return ``(problem, proc)``.
 
@@ -233,7 +273,7 @@ def _exec(argv, cwd=None):
             None,
         )
     try:
-        proc = subprocess.run(  # noqa: S603 - argv array, no shell, script-built
+        proc = _run_bounded(
             [str(a) for a in argv],
             cwd=cwd or None,
             env=_git_env() if raw == "git" else None,
@@ -268,6 +308,11 @@ def _run(argv, cwd=None):
         return ("pass", output or "exit 0")
     if raw == "gh" and proc.returncode == _GH_PENDING_EXIT:
         return ("pending", output or "checks still running")
+    # gh exits 1 both for a failing check (the table is on stdout) and for any
+    # error (no such PR, no checks reported; stderr only), and 2 or 4 for a
+    # cancel or a missing login. Only the table is a verdict on the work.
+    if raw == "gh" and not (proc.returncode == 1 and proc.stdout.strip()):
+        return ("error", f"gh could not read the checks: exit {proc.returncode}: {output}")
     return ("fail", f"exit {proc.returncode}: {output}")
 
 
@@ -292,6 +337,24 @@ def _pr_is_draft(pr, repo=None):
     return proc.stdout.strip().lower() == "true"
 
 
+def _pr_head(pr, repo=None):
+    """The pull request's head commit id, or ``None`` when ``gh`` cannot say.
+
+    Read before and after ``gh pr checks`` so a pass can name the one head it
+    judged. Like the draft probe it is one-sided: a probe that cannot answer
+    leaves the check's verdict standing and the evidence says the head is unknown.
+    """
+    argv = ["gh", "pr", "view", str(pr)]
+    if repo:
+        argv += ["--repo", str(repo)]
+    argv += ["--json", "headRefOid", "-q", ".headRefOid"]
+    problem, proc = _exec(argv)
+    if problem is not None or proc is None or proc.returncode != 0:
+        return None
+    head = proc.stdout.strip().lower()
+    return head if _GIT_BASE.fullmatch(head) else None
+
+
 def _pr_merged(accept):
     """Has this GitHub pull request merged? ``MERGED`` passes.
 
@@ -302,6 +365,12 @@ def _pr_merged(accept):
 
     ``repo`` is required, unlike ``pr_checks``: without it ``gh`` resolves the
     number against whatever checkout the evaluator runs in.
+
+    The evidence names the PR's final head and its merge commit, so a pass says
+    which code merged. With ``head`` set, ``MERGED`` passes only when the final head
+    is that commit: a push after the check that ``head`` came from merged code no
+    check judged, so it fails. A squash or rebase merge writes a new commit, which
+    is why the PR's own head, not the merge commit's ancestry, is compared.
     """
     pr = accept.get("pr")
     # bool is an int subclass; a non-positive number would reach gh as a flag.
@@ -310,18 +379,41 @@ def _pr_merged(accept):
     repo = accept.get("repo")
     if not isinstance(repo, str) or not _GH_REPO.fullmatch(repo):
         return ("error", "pr_merged spec needs a repo of the form owner/name")
-    argv = ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state", "-q", ".state"]
+    want = accept.get("head")
+    if want is not None and (not isinstance(want, str) or not _GIT_BASE.fullmatch(want)):
+        return ("error", "pr_merged head must be a lower-case hex commit id, 7-64 chars")
+    argv = ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state,headRefOid,mergeCommit"]
     problem, proc = _exec(argv)
     if proc is None:
         return problem or ("error", "could not run")
     output = _tail(proc.stdout + "\n" + proc.stderr)
     if proc.returncode != 0:
         return ("error", f"could not read PR #{pr} in {repo}: exit {proc.returncode}: {output}")
-    state = proc.stdout.strip().upper()
+    try:
+        view = json.loads(proc.stdout)
+    except (ValueError, RecursionError):
+        view = None
+    if not isinstance(view, dict):
+        return ("error", f"PR #{pr} in {repo} reported an unreadable view: {output}")
+    state = str(view.get("state") or "").upper()
+    head = str(view.get("headRefOid") or "").lower()
+    merge = view.get("mergeCommit")
+    merge = str(merge.get("oid") or "") if isinstance(merge, dict) else ""
+    if want is not None and not head and state in ("MERGED", "OPEN"):
+        return ("error", f"PR #{pr} in {repo} reported no head commit to compare with {want}")
     if state == "MERGED":
-        return ("pass", f"PR #{pr} in {repo} is merged")
+        if want is not None and not head.startswith(want):
+            return (
+                "fail",
+                f"PR #{pr} in {repo} merged at head {head}, not the checked head {want}: "
+                "commits landed after that check",
+            )
+        return ("pass", f"PR #{pr} in {repo} is merged; head {head}, merge commit {merge}")
     if state == "OPEN":
-        return ("pending", f"PR #{pr} in {repo} is open and not merged yet")
+        moved = ""
+        if want is not None and not head.startswith(want):
+            moved = f"; its head is now {head}, not {want}, so merging it there fails"
+        return ("pending", f"PR #{pr} in {repo} is open and not merged yet{moved}")
     if state == "CLOSED":
         return ("fail", f"PR #{pr} in {repo} was closed without merging")
     return ("error", f"PR #{pr} in {repo} reported an unknown state: {output}")
@@ -416,7 +508,8 @@ def _git_commit(accept):
     """Does a local branch carry a commit its base does not?
 
     For work that ends in a local commit rather than a pull request. Passes when
-    ``git rev-list --count refs/heads/<branch> --not <base>`` is at least 1; a
+    ``git rev-list --count refs/heads/<branch> --not <base>`` is at least 1, and
+    the pass names what the commit holds (``_commit_contents``); a
     branch that does not exist yet, or holds nothing past its base, is
     ``pending``. A base that is not a commit in the repository, or a path that is
     not a repository, is ``error``: neither says anything about the work.
@@ -484,8 +577,159 @@ def _git_commit(accept):
     except ValueError:
         return ("error", f"git rev-list gave no count for {branch} in {repo}: {output}")
     if count > 0:
-        return ("pass", f"{branch} in {repo} has {count} commit(s) past {base}; head {head}")
+        found = f"{branch} in {repo} has {count} commit(s) past {base}; head {head}"
+        return ("pass", _commit_contents(found, repo, base, ref))
     return ("pending", f"{branch} in {repo} has no commit past {base} yet")
+
+
+def _name_list(label, names, room):
+    """``label (N): a, b, +K more``, as many names as fit in ``room`` characters."""
+    if not names:
+        return f"{label}: none"
+    head = f"{label} ({len(names)})"
+    shown: list = []
+    for name in names:
+        rest = len(names) - len(shown) - 1
+        line = head + ": " + ", ".join([*shown, name]) + (f", +{rest} more" if rest else "")
+        if len(line) > room:
+            break
+        shown.append(name)
+    if not shown:
+        return head
+    rest = len(names) - len(shown)
+    return head + ": " + ", ".join(shown) + (f", +{rest} more" if rest else "")
+
+
+def _commit_contents(found, repo, base, ref):
+    """``found`` plus the files the branch changes and the untracked paths beside it.
+
+    Evidence only: the verdict is already ``pass``, and neither read can change it.
+    Both reads list names and never read file content through the repo's config:
+    ``diff --name-only <base>...<ref>`` (from the merge base, so a branch rebased
+    onto a newer base lists only its own files) compares two commits and
+    touches no working tree, so no clean
+    filter runs (``--no-ext-diff --no-textconv`` rule out the other drivers), and
+    ``ls-files --others`` only lists paths. ``git status`` is never run: it
+    refreshes the index, which runs the repo's clean filters on the trusted side.
+    """
+    room = (EVIDENCE_TAIL_CHARS - len(found) - 4) // 2
+    parts = [found]
+    for label, argv in (
+        (
+            "files",
+            [
+                "git",
+                "-C",
+                repo,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{base}...{ref}",
+                "--",
+            ],
+        ),
+        (
+            "untracked",
+            ["git", "-C", repo, "ls-files", "--others", "--exclude-standard", "--directory"],
+        ),
+    ):
+        _problem, proc = _exec(argv)
+        if proc is None or proc.returncode != 0:
+            parts.append(f"{label}: unknown")
+        else:
+            parts.append(_name_list(label, proc.stdout.splitlines(), room))
+    evidence = "; ".join(parts)
+    # A long repo path and branch leave no room for even the counts: keep the
+    # commit line alone rather than run past the cap.
+    return evidence if len(evidence) <= EVIDENCE_TAIL_CHARS else found
+
+
+def _parse_instant(value):
+    """An ISO-8601 time that carries a zone, or ``None``.
+
+    A trailing ``Z`` is read as UTC, which ``fromisoformat`` accepts only from
+    Python 3.11. A time with no zone is refused rather than read as local time,
+    which would move with the evaluator's host.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment if moment.utcoffset() is not None else None
+
+
+def _file(accept):
+    """Does a path exist (or not), and, when pinned, is it the file the work made?
+
+    Presence alone passes an empty stub or a file left from an earlier round, so
+    the evidence names the size and modification time it saw, and the optional
+    pins hold the file to a floor (``min_bytes``) or a time (``newer_than``). A
+    pin with ``"exists": false`` is an ``error``: a path that must be gone has
+    nothing to pin.
+
+    Only metadata is read, never content, and through ``lstat``: the
+    ``accept_eval`` tool screens and resolves a path before this runs, so a
+    symbolic link found here was put in place afterwards, and its target's size
+    and time are not reported or judged.
+    """
+    path = accept.get("path")
+    if not isinstance(path, str) or not path:
+        return ("error", "file spec needs a path")
+    # bool() would coerce, and a truthy `{"exists": "false"}` must not
+    # invert an absence check into a presence check; reject non-booleans
+    # (including 1/0 — the pr guard already refuses bool as an int).
+    exists = accept.get("exists", True)
+    if not isinstance(exists, bool):
+        return ("error", "file spec needs a boolean exists")
+    pins = [name for name in _FILE_PINS if accept.get(name) is not None]
+    if pins and not exists:
+        return (
+            "error",
+            "file min_bytes and newer_than apply only to a path that must exist",
+        )
+    min_bytes = accept.get("min_bytes")
+    if min_bytes is not None and (
+        not isinstance(min_bytes, int) or isinstance(min_bytes, bool) or min_bytes < 0
+    ):
+        return ("error", "file min_bytes must be a non-negative integer")
+    newer_than = accept.get("newer_than")
+    since = _parse_instant(newer_than) if newer_than is not None else None
+    if newer_than is not None and since is None:
+        return ("error", "file newer_than must be an ISO-8601 time with a zone")
+
+    target = Path(path)
+    have = target.exists()
+    if not have:
+        return ("pass" if not exists else "fail", f"{path} does not exist")
+    if not exists:
+        return ("fail", f"{path} exists")
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        return ("error", f"{path} exists but could not be read: {exc}")
+    if stat.S_ISLNK(info.st_mode):
+        seen = f"{path} exists (a symbolic link)"
+        if pins:
+            return ("fail", f"{seen}; min_bytes and newer_than judge the file itself, not a link")
+        return ("pass", seen)
+    modified = datetime.fromtimestamp(info.st_mtime, timezone.utc)
+    regular = stat.S_ISREG(info.st_mode)
+    seen = f"{info.st_size} bytes" if regular else "not a regular file"
+    seen = f"{path} exists ({seen}, modified {modified.isoformat(timespec='seconds')})"
+    if not regular and min_bytes is not None:
+        return ("fail", f"{seen}; min_bytes needs a regular file")
+    if min_bytes is not None and info.st_size < min_bytes:
+        return ("fail", f"{seen}; under min_bytes {min_bytes}")
+    if since is not None and modified <= since:
+        return ("fail", f"{seen}; not modified after {newer_than}")
+    return ("pass", seen)
 
 
 def _evaluate(item):
@@ -501,7 +745,22 @@ def _evaluate(item):
         argv = ["gh", "pr", "checks", str(pr)]
         if repo:
             argv += ["--repo", str(repo)]
+        before = _pr_head(pr, repo)
         verdict, evidence = _run(argv)
+        if verdict == "pass":
+            # ``gh pr checks`` judges whatever head the PR has when it runs and
+            # does not say which, so the head is read on both sides of it: only
+            # an unchanged one is the head this pass is about.
+            after = _pr_head(pr, repo)
+            if before and after and before != after:
+                return (
+                    "pending",
+                    f"PR #{pr}'s head moved from {before} to {after} while its checks "
+                    "were read; evaluate it again",
+                )
+            if before and before == after:
+                return ("pass", f"head {before}: {evidence}")
+            return ("pass", f"head unknown (gh could not read it): {evidence}")
         # The draft probe runs only behind a pending verdict. A draft's checks
         # can still pass in repos with no check gated on the draft flag, so the
         # probe must not pre-empt `gh pr checks`, and skipping it on pass/fail
@@ -528,19 +787,7 @@ def _evaluate(item):
     if kind == "git_commit":
         return _git_commit(accept)
     if kind == "file":
-        path = accept.get("path")
-        if not isinstance(path, str) or not path:
-            return ("error", "file spec needs a path")
-        # bool() would coerce, and a truthy `{"exists": "false"}` must not
-        # invert an absence check into a presence check; reject non-booleans
-        # (including 1/0 — the pr guard already refuses bool as an int).
-        exists = accept.get("exists", True)
-        if not isinstance(exists, bool):
-            return ("error", "file spec needs a boolean exists")
-        want = exists
-        have = Path(path).exists()
-        verdict = "pass" if have == want else "fail"
-        return (verdict, f"{path} {'exists' if have else 'does not exist'}")
+        return _file(accept)
     if kind == "human_approval":
         # Never machine-evaluated; the conductor asks the person.
         return ("pending", "awaiting human approval - not machine-checkable")

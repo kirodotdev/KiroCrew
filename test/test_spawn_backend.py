@@ -145,13 +145,21 @@ class TestToolForwarding:
         assert "backend" in props
         assert "backend" in props["tasks"]["items"]["properties"]
 
-    def test_a_not_installed_refusal_shows_its_install_command(self):
+    @pytest.mark.parametrize(
+        ("field", "install"),
+        [
+            ("install_command", "npm i -g @agentclientprotocol/codex-acp"),
+            # A harness no one command installs sends its steps as text instead.
+            ("install_instructions", "Download agy-acp-server-1.4.4-linux-x86_64.zip"),
+        ],
+    )
+    def test_a_not_installed_refusal_shows_its_install_command(self, field, install):
         from kiro_crew import mcp_core
 
         refusal = {
             "error": "backend 'codex' is not installed on this machine",
             "code": "backend_not_installed",
-            "install_command": "npm i -g @agentclientprotocol/codex-acp",
+            field: install,
         }
         with (
             patch.object(mcp_core, "_post", return_value=refusal),
@@ -159,7 +167,7 @@ class TestToolForwarding:
             patch.object(mcp_core, "sel", MagicMock()),
         ):
             out = _drive(mcp_core._call_tool_inner("spawn_run", {"task": "t1", "backend": "codex"}))
-        assert "npm i -g @agentclientprotocol/codex-acp" in str(out)
+        assert install in str(out)
 
 
 # ── The spawn endpoint ────────────────────────────────────────────────────────
@@ -295,6 +303,7 @@ class TestSpawnEndpoint:
         payload = json.loads(resp.body)
         assert payload["code"] == "backend_not_installed"
         assert payload["install_command"] == "npm i -g pi-acp"
+        assert payload["install_instructions"] == ""
         assert "pi" not in payload["backends"]
 
     @pytest.mark.asyncio
@@ -681,11 +690,69 @@ class TestManager:
         mgr._drain_queue()
         assert captured["backend"] == "claude"
 
+    @pytest.mark.asyncio
+    async def test_spawn_records_require_on_the_run(self):
+        mgr = _mgr()
+        mgr._run = AsyncMock()  # type: ignore[method-assign]
+        info = mgr.spawn("play", backend="kas", require=["tools_allowlist"])
+        assert info is not None and info.require == ("tools_allowlist",)
+        plain = mgr.spawn("play")
+        assert plain is not None and plain.require == ()
+
+    def test_a_queued_required_run_keeps_require_when_it_leaves_the_queue(self):
+        mgr = _mgr()
+        mgr._should_stagger_queue = MagicMock(return_value=(True, False))  # type: ignore[method-assign]
+        mgr.spawn("play", backend="kas", require=("tools_allowlist",))
+        mgr.spawn("plain", backend="kas")
+        assert mgr._queue[0]["require"] == ["tools_allowlist"]
+        assert "require" not in mgr._queue[1]
+        captured: list[dict] = []
+        mgr.spawn = lambda **kw: captured.append(kw)  # type: ignore[method-assign]
+        mgr._max_concurrent = 4
+        mgr._running_count = 0
+        mgr._spawn_stagger_secs = 0.0
+        mgr._drain_queue()
+        assert captured[0]["require"] == ["tools_allowlist"]
+        assert captured[0]["backend"] == "kas"
+
+    def test_a_required_row_recovered_from_the_store_after_a_restart_keeps_require(self):
+        # The durable queue row is written as JSON and rebuilt after a restart; the
+        # window entry it rebuilds is what the pump re-enters ``spawn`` with.
+        import json as _json
+
+        from kiro_crew import taskq as _taskq
+        from kiro_crew.subagent_manager.admission import SpawnAdmissionCoordinator
+
+        mgr = _mgr()
+
+        def rebuilt(params):
+            record = mgr._admission.taskq_build_record(
+                "sub-r",
+                params,
+                parent_session_key="web-1",
+                memory_store="",
+                app="demo",
+                model=None,
+                allowed_tools=None,
+                approval_mode=None,
+            )
+            stored = _json.loads(_json.dumps(record.params, sort_keys=True, default=str))
+            rec = _taskq.TaskRecord(
+                id="sub-r", kind=_taskq.KIND_SUBAGENT, session_key="web-1", params=stored
+            )
+            return SpawnAdmissionCoordinator._window_entry(rec)
+
+        entry = rebuilt({"task": "t", "backend": "kas", "require": ["tools_allowlist"]})
+        assert entry["require"] == ["tools_allowlist"] and entry["backend"] == "kas"
+        assert "require" not in rebuilt({"task": "t", "backend": "kas"})
+
 
 # ── The run hands it to the factory ───────────────────────────────────────────
 
 
-def _run(backend: str | None) -> tuple[dict, AsyncMock]:
+def _run(
+    backend: str | None, require: tuple[str, ...] = (), info_out: list | None = None
+) -> tuple[dict, AsyncMock]:
     from kiro_crew.config.loader import AgentConfig, KiroCrewConfig
     from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
     from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -719,7 +786,10 @@ def _run(backend: str | None) -> tuple[dict, AsyncMock]:
         task="test",
         parent_session_key="parent-key",
         backend=backend,
+        require=require,
     )
+    if info_out is not None:
+        info_out.append(info)
     runner._log_spawned(info)
     sessions.is_session_sharing_eligible = MagicMock(return_value=True)
     with (
@@ -728,6 +798,45 @@ def _run(backend: str | None) -> tuple[dict, AsyncMock]:
     ):
         asyncio.run(runner._run_inner(info, "subagent:sub1"))
     return captured, shared
+
+
+class TestRequiredRun:
+    """rfc-app-run-tool-enforcement.md: the pre-gate check at every cold start."""
+
+    def test_a_qualifying_harness_hands_its_pick_to_the_factory(self, monkeypatch):
+        from kiro_crew import required_harness as rh
+
+        pick = rh.StartableRequiredPick("kas", "bundle", ("tools_allowlist",), "0.66.127")
+        seen: list[tuple] = []
+
+        async def _pick(info, agent):
+            seen.append((info.backend, info.require))
+            return pick
+
+        monkeypatch.setattr(rh, "cold_start_pick", _pick)
+        captured, shared = _run("kas", ("tools_allowlist",))
+        assert seen == [("kas", ("tools_allowlist",))]
+        assert captured["required_pick"] is pick
+        assert captured["backend_override"] == "kas"
+        shared.assert_not_called()
+
+    def test_a_refused_cold_start_starts_nothing(self, monkeypatch):
+        from kiro_crew import required_harness as rh
+
+        async def _refuse(info, agent):
+            info.error_code = rh.NO_ENFORCING_HARNESS
+            raise rh.RequiredHarnessUnavailable(rh.NO_ENFORCING_HARNESS, "gone")
+
+        monkeypatch.setattr(rh, "cold_start_pick", _refuse)
+        infos: list = []
+        with pytest.raises(rh.RequiredHarnessUnavailable):
+            _run("kas", ("tools_allowlist",), infos)
+        assert infos[0].error_code == rh.NO_ENFORCING_HARNESS
+        assert infos[0].backend == "kas"
+
+    def test_a_run_that_requires_nothing_passes_no_pick(self):
+        captured, _ = _run("kas")
+        assert "required_pick" not in captured
 
 
 class TestRun:
@@ -965,6 +1074,55 @@ class TestFollowUps:
         mgr._agents["conv2"] = SubagentInfo(id="conv2", task="t")
         assert self._continue(mgr, monkeypatch, "conv2")["backend"] is None
 
+    def test_a_continuation_after_a_restart_reads_the_recorded_require(self, monkeypatch):
+        """rfc-app-run-tool-enforcement.md: the guarantees go with the conversation."""
+        mgr = _mgr()
+        monkeypatch.setattr(
+            "kiro_crew.subagent.read_state",
+            lambda _id: {"backend": "kas", "require": ["tools_allowlist"]},
+        )
+        monkeypatch.setattr(mgr, "_inherited_memory_store", lambda _id: "")
+        monkeypatch.setattr(
+            mgr._continuation._persistence, "read_run_app", lambda _id: "", raising=True
+        )
+        captured = self._continue(mgr, monkeypatch, "gone")
+        assert captured["backend"] == "kas"
+        assert captured["require"] == ("tools_allowlist",)
+
+    def test_a_continuation_keeps_the_live_runs_require(self, monkeypatch):
+        from kiro_crew.subagent import SubagentInfo
+
+        mgr = _mgr()
+        mgr._agents["conv3"] = SubagentInfo(
+            id="conv3", task="t", backend="kas", require=("tools_allowlist",)
+        )
+        captured = self._continue(mgr, monkeypatch, "conv3")
+        assert captured["backend"] == "kas" and captured["require"] == ("tools_allowlist",)
+
+    def test_a_continuation_of_a_run_that_required_nothing_passes_no_require(self, monkeypatch):
+        from kiro_crew.subagent import SubagentInfo
+
+        mgr = _mgr()
+        mgr._agents["conv4"] = SubagentInfo(id="conv4", task="t", backend="kas")
+        assert "require" not in self._continue(mgr, monkeypatch, "conv4")
+
+    def test_the_spawn_writes_require_into_the_run_record(self, tmp_path, monkeypatch):
+        from kiro_crew import subagent_persistence
+        from kiro_crew.subagent import SubagentInfo
+
+        monkeypatch.setattr(subagent_persistence, "_subagents_dir", lambda: tmp_path)
+        mgr = _mgr()
+        info = SubagentInfo(
+            execution_context=execution_for_store(""),
+            id="r4",
+            task="t",
+            backend="kas",
+            require=("tools_allowlist",),
+        )
+        mgr._log_spawned(info)
+        row = subagent_persistence.read_state("r4")
+        assert row["backend"] == "kas" and row["require"] == ["tools_allowlist"]
+
     def test_the_spawn_writes_the_backend_into_the_run_record(self, tmp_path, monkeypatch):
         from kiro_crew import subagent_persistence
         from kiro_crew.subagent import SubagentInfo
@@ -1011,3 +1169,57 @@ class TestFollowUps:
         resp = await api_spawn_retry(request)
         retried = mgr.get(json.loads(resp.text)["id"])
         assert retried.backend == "claude"
+
+    async def _retry(self, seen=None, **fields):
+        from kiro_crew.dashboard.handlers.messaging import api_spawn_retry
+        from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+        from kiro_crew.subagent import SubagentInfo
+
+        mgr = _mgr()
+        mgr._run = AsyncMock()  # type: ignore[method-assign]
+        mgr._agents["a1"] = SubagentInfo(
+            id="a1",
+            task="t",
+            _raw_task="t",
+            parent_session_key="dash:1",
+            backend="kas",
+            done=True,
+            error="boom",
+            execution_context=ExecutionContext(None, MemoryStoreRef("default"), "template", "k"),
+            **fields,
+        )
+        if seen is not None:
+            real = mgr.spawn_async
+
+            async def spy(task, **kwargs):
+                seen.append(kwargs)
+                return await real(task, **kwargs)
+
+            mgr.spawn_async = spy  # type: ignore[method-assign]
+        request = MagicMock()
+        request.app = {"state": SimpleNamespace(subagents=mgr)}
+        request.headers = {}
+        request.match_info = {"agent_id": "a1"}
+        resp = await api_spawn_retry(request)
+        return mgr.get(json.loads(resp.text)["id"])
+
+    @pytest.mark.asyncio
+    async def test_the_retry_hands_require_to_spawn_only_for_a_required_run(self):
+        # An unrequired retry's spawn kwargs carry no ``require`` key at all.
+        seen: list[dict] = []
+        await self._retry(seen, require=("tools_allowlist",))
+        await self._retry(seen)
+        assert seen[0]["require"] == ["tools_allowlist"]
+        assert "require" not in seen[1]
+
+    @pytest.mark.asyncio
+    async def test_a_retried_required_run_keeps_its_requirements(self):
+        # Without them the retry starts unchecked and can take a failover hop.
+        retried = await self._retry(require=("tools_allowlist",))
+        assert retried.id != "a1"
+        assert retried.require == ("tools_allowlist",) and retried.backend == "kas"
+
+    @pytest.mark.asyncio
+    async def test_the_control_a_retried_unrequired_run_stays_unrequired(self):
+        retried = await self._retry()
+        assert retried.id != "a1" and retried.require == ()

@@ -2,7 +2,8 @@
 
 The advertised-model revalidation the picker reads, the live model switch, the
 reasoning-effort vocabulary, resolution, live push, rollback and clear, and the
-claude harness's per-session ``ultracode`` and ``fast`` (Fast mode) switches beside it.
+claude harness's per-session ``ultracode`` and ``fast`` (Fast mode) switches beside it,
+with its one-way Auto mode switch out of Claude's ``auto`` mode.
 
 Each function here whose first parameter is ``self`` is an ``AcpProvider`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -27,6 +28,7 @@ from kiro_crew.acp.client import (
     DEFAULT_MODEL,
     AcpClient,
     AcpError,
+    ClaudeAcpClient,
     _is_config_value_rejection,
     advertised_model_ids,
     catalog_row_would_drop,
@@ -39,6 +41,7 @@ from kiro_crew.acp.session_handle import (
     EntitlementRevalidating,
 )
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
     ACP_BACKENDS_EFFORT_OVERLAY,
     ACP_BACKENDS_KIRO_FAMILY,
@@ -68,6 +71,10 @@ if TYPE_CHECKING:
 
 #: The provider's own logger, so these records carry the provider's name.
 logger = logging.getLogger("kiro_crew.providers.acp")
+
+#: How long a cancel waits for the effort write after a landed model switch. A
+#: write still running at the end of this wait is cancelled.
+_EFFORT_WRITE_CANCEL_WAIT_SECS = 30.0
 
 
 async def maybe_refresh_available_models(
@@ -246,6 +253,34 @@ def accepts_effort_level(self: AcpProvider, level: str) -> bool:
     return effort_config_option_value(self._client.backend, level, advertised) in advertised
 
 
+def effort_left_unapplied(self: AcpProvider, stored: str) -> tuple[str, str] | None:
+    """``(stored, running)`` when this session does not offer *stored*, else ``None``.
+
+    Only a harness that advertises its own vocabulary can answer, because only
+    there :meth:`accepts_effort_level` can say False: a level with no spelling in
+    the session's option is hidden, never mapped onto a neighbour, so the session
+    runs another level while the slot keeps the pick for a model that offers it.
+
+    *running* is what the effort option's ``currentValue`` names, which is what
+    the harness reports it runs (pi clamps a level to the new model's ceiling
+    itself, ``test/fixtures/acp_frames/pi/effort-live.jsonl``). Without one it
+    is the level this session resolves, and ``""`` when neither names a level:
+    the model runs its own, which has no name here.
+    """
+    if not stored or self.accepts_effort_level(stored):
+        return None
+    advertised = self._advertised_effort_levels() or []
+    option_id = effort_config_option_id(self._client.backend)
+    current: object = None
+    for opt in self._client.acp_config_options:
+        if isinstance(opt, dict) and opt.get("id") == option_id:
+            current = opt.get("currentValue")
+            break
+    if isinstance(current, str) and current in advertised:
+        return stored, current
+    return stored, self._resolve_effort() or ""
+
+
 def _on_default_pseudo_model(provider: AcpProvider) -> bool:
     """True when a ``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL`` session serves no concrete id.
 
@@ -306,6 +341,12 @@ def supports_effort(self: AcpProvider) -> bool:
     # that advertises none drops every pick (change_effort skips it).
     if self._client.backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS and not (
         self._client.supports_config_option(effort_config_option_id(self._client.backend))
+    ):
+        return False
+    # KAS serves its effort option per model, so a session whose options name none
+    # takes no level for the model it runs, whatever the model's name says.
+    if self._client.backend == ACP_BACKEND_KAS and not (
+        self._client.supports_config_option(effort_config_option_id(ACP_BACKEND_KAS))
     ):
         return False
     return model_supports_effort(self._effort_model)
@@ -428,8 +469,43 @@ async def set_fast_mode(self: AcpProvider, enabled: bool) -> bool | None:
     return self.fast_mode_enabled()
 
 
-def _resolve_effort(self: AcpProvider) -> str | None:
+def auto_mode_enabled(self: AcpProvider) -> bool | None:
+    """The claude session's Auto mode switch: on, off, or not offered.
+
+    ``True`` while the session is confirmed in Claude's ``auto`` mode
+    (``ClaudeAcpClient.claude_auto_mode_confirmed``); ``False`` once the user turned it
+    off in this session, until the session starts again
+    (``ClaudeAcpClient.claude_auto_mode_turned_off``); ``None`` otherwise: another
+    harness, or a session never in ``auto``.
+    """
+    client = self._client
+    if not isinstance(client, ClaudeAcpClient):
+        return None
+    if client.claude_auto_mode_confirmed():
+        return True
+    return False if client.claude_auto_mode_turned_off() else None
+
+
+async def leave_auto_mode(self: AcpProvider) -> bool | None:
+    """Move a session in Claude's ``auto`` mode to ``default`` and read the switch back.
+
+    Answers :func:`auto_mode_enabled` read back: ``False`` once the move is answered,
+    and the same, with nothing sent, for a session the user already turned off;
+    ``None``, with nothing sent, for one never in ``auto``. Never asks for ``auto`` or
+    any other mode that approves calls on its own.
+    """
+    client = self._client
+    if isinstance(client, ClaudeAcpClient) and client.claude_auto_mode_confirmed():
+        await client.leave_claude_auto_mode()
+    return self.auto_mode_enabled()
+
+
+def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
     """Resolve effort for the current model via the shared priority chain.
+
+    *model* names the model to key on when it is not the client's yet: a start
+    that pushes effort before the session replaces the placeholder client
+    (``_apply_initial_effort``'s *client*) passes the model the session runs.
 
     Both the slot overrides and the workspace defaults key on the model id as
     RECORDED, which on an ``ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS`` harness is the
@@ -454,7 +530,7 @@ def _resolve_effort(self: AcpProvider) -> str | None:
         # steps a level the model lacks down onto one it offers.
         levels = list(EFFORT_LEVELS) if self.supports_effort() else []
     return resolve_effort_for_model(
-        self._effort_model,
+        model or self._effort_model,
         slot_overrides=self._effort_per_model,
         defaults=self._effort_defaults,
         levels=levels,
@@ -464,9 +540,12 @@ def _resolve_effort(self: AcpProvider) -> str | None:
     )
 
 
-async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
+async def _set_effort_config_option(self: AcpProvider, level: str, *, client: Any = None) -> bool:
     """Push an effort level over ``session/set_config_option``, stepping down
     on reject.
+
+    *client* is the session to push to when it is not ``self._client`` yet (see
+    :func:`_apply_initial_effort`).
 
     Serves every member of ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION``.
 
@@ -486,11 +565,14 @@ async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
 
     A session that advertises no effort option skips the push: the adapter would
     answer ``Unknown config option`` (-32603) and reset the session every turn.
+
+    Returns True when a level was written, False when the push was skipped.
     """
+    session = self._client if client is None else client
     effort_option = effort_config_option_id(self._client.backend)
-    if not self._client.supports_config_option(effort_option):
+    if not session.supports_config_option(effort_option):
         logger.debug("adapter exposes no %r config option; skipping effort push", effort_option)
-        return
+        return False
     advertised = self._advertised_effort_levels()
     target = effort_config_option_value(self._client.backend, level, advertised)
     if target != level:
@@ -509,33 +591,33 @@ async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
             level,
             self._client.backend,
         )
-        return
+        return False
     try:
         start = EFFORT_LEVELS.index(target)
     except ValueError:
-        await self._client.set_config_option(effort_option, target)
-        return
+        await session.set_config_option(effort_option, target)
+        return True
     ladder = [lvl for lvl in reversed(EFFORT_LEVELS[: start + 1])]
     if advertised:
         ladder = [lvl for lvl in ladder if lvl in advertised]
     last_exc: Exception | None = None
     for candidate in ladder:
         try:
-            await self._client.set_config_option(effort_option, candidate)
+            await session.set_config_option(effort_option, candidate)
             if candidate != target:
                 logger.info(
                     "CC effort %r unsupported by model %s — applied %r instead",
                     level,
-                    self._client._model,
+                    session._model,
                     candidate,
                 )
-            return
+            return True
         except AcpError as exc:
             if "unknown config option" in str(exc).lower():
                 # Adapter has no effort option at all (older build) —
                 # nothing to set; skip silently rather than reset.
                 logger.debug("adapter rejected %r as unknown; skipping", effort_option)
-                return
+                return False
             if not _is_config_value_rejection(exc, effort_option):
                 raise  # not a value-rejection — a real failure
             last_exc = exc
@@ -543,6 +625,7 @@ async def _set_effort_config_option(self: AcpProvider, level: str) -> None:
     # Every candidate rejected (unexpected) — surface the last error.
     if last_exc is not None:
         raise last_exc
+    return False
 
 
 async def change_effort(self: AcpProvider, level: str) -> bool:
@@ -720,6 +803,11 @@ async def set_model(self: AcpProvider, model: str) -> None:
     The effort goes last so it wins over a ``<model>[<effort>]`` pick's own
     level. The target's own override applies as ``reapply_live_effort`` does;
     without one, the level of the model left is pushed live but never stored.
+
+    A cancel after the switch has landed lets the effort write finish before it
+    goes on: the session already runs *model*, every caller treats it as switched,
+    and nothing would write its effort again. A cancel before the switch lands
+    goes on at once, leaving the model and its effort as they were.
     """
     overrides = self._effort_per_model
     carried = overrides.get(self._effort_model, "")
@@ -730,17 +818,59 @@ async def set_model(self: AcpProvider, model: str) -> None:
             self._client, model, effort=overrides.get(model) or carried or None
         )
         return
-    await self._client.set_model(model)
+    switched_from = self._client._model
     try:
-        own = overrides.get(self._client._model) or overrides.get(model, "")
+        await self._client.set_model(model)
+    except asyncio.CancelledError:
+        # The client records the model once the switch is acknowledged, and can
+        # still await its own follow-up work after that.
+        if self._client._model != switched_from:
+            await _write_effort_through_a_cancel(self, model, carried, cancelled=True)
+        raise
+    await _write_effort_through_a_cancel(self, model, carried)
+
+
+async def _write_effort_through_a_cancel(
+    provider: AcpProvider, model: str, carried: str, *, cancelled: bool = False
+) -> None:
+    """Run :func:`_reapply_effort_after_switch`; a cancel waits for it, bounded.
+
+    *cancelled* says the caller already took a cancel, so the bounded wait starts
+    at once. A write still running when the wait ends is cancelled: left running,
+    it would read the session's replies beside the next prompt.
+    """
+    write = asyncio.ensure_future(_reapply_effort_after_switch(provider, model, carried))
+    if not cancelled:
+        try:
+            await asyncio.shield(write)
+            return
+        except asyncio.CancelledError:
+            await _finish_or_cancel(write)
+            raise
+    await _finish_or_cancel(write)
+
+
+async def _finish_or_cancel(write: asyncio.Future[None]) -> None:
+    try:
+        await asyncio.wait({write}, timeout=_EFFORT_WRITE_CANCEL_WAIT_SECS)
+    finally:
+        if not write.done():
+            write.cancel()
+
+
+async def _reapply_effort_after_switch(provider: AcpProvider, model: str, carried: str) -> None:
+    """Write the effort for the model just switched to; never raises but for a cancel."""
+    overrides = provider._effort_per_model
+    try:
+        own = overrides.get(provider._client._model) or overrides.get(model, "")
         if own or not carried:
-            await self.reapply_live_effort(own)
-        elif self.supports_effort():
+            await provider.reapply_live_effort(own)
+        elif provider.supports_effort():
             # Live only: persisting it would overwrite the target's stored state.
-            if self.capabilities.effort_via_config_option:
-                await self._set_effort_config_option(carried)
-            elif self.capabilities.effort_via_slash_command:
-                await self._client.send_command("/effort", args={"level": carried})
+            if provider.capabilities.effort_via_config_option:
+                await provider._set_effort_config_option(carried)
+            elif provider.capabilities.effort_via_slash_command:
+                await provider._client.send_command("/effort", args={"level": carried})
     except Exception:
         # The model DID switch; failing here would make a fallback walk skip it.
         logger.warning("Effort re-apply after set_model(%s) failed", model, exc_info=True)
@@ -845,6 +975,30 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
         return None
     logger.info("ACP effort cleared (kiro); session reset needed for built-in default")
     return False
+
+
+async def forget_effort(self: AcpProvider) -> bool:
+    """Drop every level this session stored, and its model's overlay entry, with no live push.
+
+    For a Default the dashboard records while a turn streams: :meth:`clear_effort`
+    would send its RPC under the prompt read loop, so this does only the part a
+    respawn reads. The running process keeps its level until it respawns; that
+    respawn, and a reset successor started from the shared file, then run the
+    default instead of the level the slot's earlier pick left there.
+
+    Returns False when the workspace overlay was busy: nothing changed, file or map.
+    """
+    model = self._effort_model
+    if (
+        self._client.backend in ACP_BACKENDS_EFFORT_OVERLAY
+        and model not in ("", DEFAULT_MODEL)
+        and not await asyncio.to_thread(_clear_cli_overlay_effort, self._client._work_dir, model)
+    ):
+        logger.warning("ACP effort NOT forgotten (model=%s): the workspace overlay was busy", model)
+        return False
+    self._effort_per_model.clear()
+    self._unbound_effort = ""
+    return True
 
 
 async def _clear_effort_live(
@@ -957,8 +1111,13 @@ async def _clear_launch_effort(provider: AcpProvider, model: str) -> bool:
     return True
 
 
-async def _apply_initial_effort(self: AcpProvider) -> None:
+async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> None:
     """Apply the resolved effort to a fresh session on the config-option channel.
+
+    *client* is the session handle a KAS start pushes to right after its model
+    write is answered, while ``self._client`` is still the placeholder the start
+    replaces (``kas_start_pin``); the level is then keyed on the model that
+    session runs. ``None`` pushes to ``self._client``, as every later push does.
 
     claude-agent-acp does NOT read ``CLAUDE_CODE_EFFORT_LEVEL`` from the
     environment — effort only takes hold via settings.json files or a live
@@ -975,22 +1134,57 @@ async def _apply_initial_effort(self: AcpProvider) -> None:
     """
     if not self.capabilities.effort_via_config_option:
         return
-    level = self._resolve_effort()
+    session = self._client if client is None else client
+    level = (
+        self._resolve_effort()
+        if client is None
+        else self._resolve_effort(model=client.served_model)
+    )
+    # Keyed on the model the level resolves for: the session's own on a KAS start.
+    stored = self._effort_per_model.get(
+        self._effort_model if client is None else (client.served_model or self._effort_model)
+    )
+    if stored and (not level or not self.accepts_effort_level(stored)):
+        # The slot keeps the level for a model that offers it (``reapply_live_effort``),
+        # so this start runs another one. Where the harness advertises its
+        # vocabulary, the dashboard reads which through ``effort_left_unapplied``.
+        logger.info(
+            "ACP stored effort not applied: backend=%s model=%s effort=%s runs=%s "
+            "(this model does not offer it)",
+            self._client.backend,
+            session._model,
+            stored,
+            level or "the model's own",
+        )
     if not level:
         return
     try:
-        await self._set_effort_config_option(level)
-        logger.info(
-            "ACP initial effort applied: backend=%s model=%s effort=%s",
-            self._client.backend,
-            self._client._model,
-            level,
-        )
+        if client is None:
+            written = await self._set_effort_config_option(level)
+        else:
+            written = await self._set_effort_config_option(level, client=client)
     except Exception:
         logger.warning(
             "ACP initial effort apply failed (backend=%s model=%s effort=%s)",
             self._client.backend,
-            self._client._model,
+            session._model,
             level,
             exc_info=True,
+        )
+        return
+    if written:
+        logger.info(
+            "ACP initial effort applied: backend=%s model=%s effort=%s",
+            self._client.backend,
+            session._model,
+            level,
+        )
+    else:
+        # The session runs at the model's default while the slot keeps the level.
+        logger.warning(
+            "ACP initial effort not applied: backend=%s model=%s effort=%s "
+            "(the session offers no effort option that takes it)",
+            self._client.backend,
+            session._model,
+            level,
         )

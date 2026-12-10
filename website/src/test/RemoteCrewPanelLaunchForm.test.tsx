@@ -6,7 +6,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { launchGuardKey } from '../pages/settings/remoteCrewPanelModel'
@@ -140,7 +140,7 @@ beforeEach(() => {
 })
 
 async function openSetup(u: ReturnType<typeof userEvent.setup>) {
-  renderWithProviders(<RemoteCrewPanel />)
+  renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
   await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 }
 
@@ -287,6 +287,30 @@ describe('RemoteCrewPanel launch form', () => {
     await u.type(screen.getByRole('textbox', { name: 'Subnet ID (optional)' }), 'subnet-0123abcd')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
     expect(api.cloudLaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it('after a launch that was cancelled, says it was cancelled, not launched', async () => {
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue({
+      ...RUNNING_JOB, status: 'cancelled' as const, instance_id: LAUNCHED_ID, steps: [
+        { key: 'preflight', label: 'Checked your AWS setup', state: 'done' as const },
+        { key: 'provision', label: 'Create the instance', state: 'active' as const, detail: 'Removing kc-4d10…' },
+        { key: 'signin', label: 'Sign in to Kiro', state: 'skipped' as const },
+        { key: 'connect', label: 'Connect', state: 'pending' as const },
+      ],
+    })
+    const u = userEvent.setup()
+    await openSetup(u)
+
+    const launch = await screen.findByRole('button', { name: /^Launch$/ })
+    await waitFor(() => expect(launch).not.toBeDisabled())
+    await u.click(launch)
+
+    expect(await screen.findByText(
+      'Cancelled. To start a crew with the same settings, choose Launch another crew.',
+    )).toBeInTheDocument()
+    expect(screen.queryByText(/Launched\. Its progress is shown below/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Launch another crew' })).toBeInTheDocument()
   })
 
   it('offers no launch while a crew setup is still running, which the gateway would refuse', async () => {

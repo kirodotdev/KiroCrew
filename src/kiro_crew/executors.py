@@ -7,9 +7,9 @@ stall.  This module gives that work separate, bounded pools, and names the
 default executor's threads ``mc-default`` so profilers like py-spy can
 attribute blocking work to this gateway.
 
-A started ``run_in_executor`` future cannot be cancelled, so each pool's size
-caps how many wedged calls it can hold, and excess work queues among its own
-kind.  The main pools:
+A started ``run_in_executor`` future cannot be cancelled, so each pool's size caps how many
+wedged calls it can hold, and excess work queues among its own kind.  Every thread pool here
+is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The main pools:
 
 * :func:`maintenance_executor` -- the fast periodic sweeps (orphaned MCP/PID
   cleanup) and agent-overlay rewrites.  These MUST stay responsive: the orphan
@@ -60,6 +60,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from typing import Any, Awaitable, Callable, TypeVar
 
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.subprocess_pool import SubprocessPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ __all__ = [
     "cron_queue_depth",
     "discovery_executor",
     "local_auth_executor",
+    "system_metrics_executor",
     "relay_viewer_executor",
     "embed_executor",
     "memory_background_executor",
@@ -153,6 +155,10 @@ _MAX_STATIC_ASSET_WORKERS = 4
 # The token mint's local-owner check is one short ``/proc`` peer lookup, run only
 # after the local secret matched, so two threads cover every legitimate caller.
 _MAX_LOCAL_AUTH_WORKERS = 2
+
+# ``/api/system`` coalesces its collections behind one lock, so only one runs at a
+# time and a second thread would never be used.
+_MAX_SYSTEM_METRICS_WORKERS = 1
 
 # Four workers let the relay viewer's short file reads and control-plane DNS
 # overlap while keeping externally paced requests bounded.
@@ -296,34 +302,28 @@ _MAX_STT_WORKERS = 2
 # costs one respawn (~11ms), never a pinned worker.  Measurements and the
 # reasoning are in ``subprocess_pool/executor.py``.
 #
-# The knob sizes the number of children.  One sustains ~45k resolutions/s idle,
-# but a caller holds its child for the whole round trip INCLUDING its own wait for
-# the GIL to read the answer, so under CPU load the count of children is how many
-# GIL-starved callers fit before the next one is refused for want of a free child.
-# ``scripts/measure_path_gate_under_load.py`` with 32 busy threads and 16 callers
-# making 20 checks each admitted 111 of 320 with 2 children, 229 with 4, and all 320
-# with 8 or 16.  The DEFAULT is 8, the smallest count that cleared the lease wait;
-# each child is about 9 to 13 MiB resident.  The floor is 2
-# for wedge isolation: while one child is stuck on a dead mount (until the
-# deadline reclaims it), another keeps serving every healthy prefix.  Read once at import,
-# because the pool is a module-level singleton; an unparseable or out-of-range
-# value keeps the default rather than failing the import, since a gateway that
-# will not start is a worse outcome than one resolving with the shipped size.
+# The knob sizes the number of children.  One sustains ~45k resolutions/s idle, but a caller holds
+# its child for the whole round trip INCLUDING its own wait for the GIL to read the answer, so under
+# CPU load the count of children is how many GIL-starved callers fit before the next one is refused
+# for want of a free child.  ``scripts/measure_path_gate_under_load.py`` with 32 busy threads and 16
+# callers making 20 checks each admitted 111 of 320 with 2 children, 229 with 4, and all 320 with 8
+# or 16, so the GATEWAY's default is 8, the smallest count that cleared the lease wait.  Each child
+# is about 9 to 13 MiB resident while in use (an idle pool stops it until a request), so every other
+# process (each ``mcp-*`` server, app backend) defaults to the floor of 2, kept for wedge isolation:
+# while one child is stuck on a dead mount (until the deadline reclaims it), another serves every
+# healthy prefix.  Read at import and again at gateway boot (the pool is a singleton); a bad value
+# keeps the default, since a gateway that will not start is worse than one with the shipped size.
 _PATH_RESOLVE_WORKERS_ENV = "KIROCREW_PATH_RESOLVE_WORKERS"
-_PATH_RESOLVE_WORKERS_DEFAULT = 8
-_PATH_RESOLVE_WORKERS_MIN = 2
+_PATH_RESOLVE_WORKERS_DEFAULT = _PATH_RESOLVE_WORKERS_MIN = 2
+_PATH_RESOLVE_WORKERS_GATEWAY_DEFAULT = 8
 _PATH_RESOLVE_WORKERS_MAX = 64
 
 
-def _path_resolve_worker_count() -> int:
-    """The resolver pool size: :data:`_PATH_RESOLVE_WORKERS_DEFAULT` unless overridden.
-
-    Fail-soft TO THE DEFAULT: a bad value leaves the shipped size in place rather
-    than failing the import.
-    """
+def _path_resolve_worker_count(default: int = _PATH_RESOLVE_WORKERS_DEFAULT) -> int:
+    """The pool size the knob sets, else *default*; a bad value warns and keeps *default*."""
     raw = os.environ.get(_PATH_RESOLVE_WORKERS_ENV, "").strip()
     if not raw:
-        return _PATH_RESOLVE_WORKERS_DEFAULT
+        return default
     try:
         value = int(raw)
     except ValueError:
@@ -331,9 +331,9 @@ def _path_resolve_worker_count() -> int:
             "%s=%r is not an integer; using the default of %d resolver worker(s)",
             _PATH_RESOLVE_WORKERS_ENV,
             raw,
-            _PATH_RESOLVE_WORKERS_DEFAULT,
+            default,
         )
-        return _PATH_RESOLVE_WORKERS_DEFAULT
+        return default
     if not _PATH_RESOLVE_WORKERS_MIN <= value <= _PATH_RESOLVE_WORKERS_MAX:
         logger.warning(
             "%s=%d is outside %d..%d; using the default of %d resolver worker(s)",
@@ -341,10 +341,16 @@ def _path_resolve_worker_count() -> int:
             value,
             _PATH_RESOLVE_WORKERS_MIN,
             _PATH_RESOLVE_WORKERS_MAX,
-            _PATH_RESOLVE_WORKERS_DEFAULT,
+            default,
         )
-        return _PATH_RESOLVE_WORKERS_DEFAULT
+        return default
     return value
+
+
+def size_path_resolver_for_gateway() -> None:
+    """Give this process the gateway's pool size; call before :func:`path_resolve_executor`."""
+    global _MAX_PATH_RESOLVE_WORKERS
+    _MAX_PATH_RESOLVE_WORKERS = _path_resolve_worker_count(_PATH_RESOLVE_WORKERS_GATEWAY_DEFAULT)
 
 
 _MAX_PATH_RESOLVE_WORKERS = _path_resolve_worker_count()
@@ -385,6 +391,7 @@ _cron_pool: ThreadPoolExecutor | None = None
 _discovery_pool: ThreadPoolExecutor | None = None
 _static_asset_pool: ThreadPoolExecutor | None = None
 _local_auth_pool: ThreadPoolExecutor | None = None
+_system_metrics_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _relay_viewer_pool: ThreadPoolExecutor | None = None
 _embed_pool: ThreadPoolExecutor | None = None
 _memory_background_pool: ThreadPoolExecutor | None = None
@@ -418,8 +425,6 @@ def configure_default_executor() -> None:
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
     """
-    from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
-
     loop = asyncio.get_running_loop()
     pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
     loop.set_default_executor(pool)
@@ -437,7 +442,7 @@ def maintenance_executor() -> ThreadPoolExecutor:
     if _pool is None:
         with _lock:
             if _pool is None:
-                _pool = ThreadPoolExecutor(
+                _pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_MAINT_WORKERS,
                     thread_name_prefix="mc-maint",
                 )
@@ -457,7 +462,7 @@ def subprocess_executor() -> ThreadPoolExecutor:
     if _subprocess_pool is None:
         with _lock:
             if _subprocess_pool is None:
-                _subprocess_pool = ThreadPoolExecutor(
+                _subprocess_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_SUBPROCESS_WORKERS,
                     thread_name_prefix="mc-subproc",
                 )
@@ -486,7 +491,7 @@ def kiro_spawn_executor() -> ThreadPoolExecutor:
     if _kiro_spawn_pool is None:
         with _lock:
             if _kiro_spawn_pool is None:
-                _kiro_spawn_pool = ThreadPoolExecutor(
+                _kiro_spawn_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_KIRO_SPAWN_WORKERS,
                     thread_name_prefix="mc-kirospawn",
                 )
@@ -500,7 +505,7 @@ def mcp_probe_executor() -> ThreadPoolExecutor:
     if _mcp_probe_pool is None:
         with _lock:
             if _mcp_probe_pool is None:
-                _mcp_probe_pool = ThreadPoolExecutor(
+                _mcp_probe_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=5, thread_name_prefix="mc-mcpprobe"
                 )
                 atexit.register(shutdown_maintenance_executor)
@@ -518,7 +523,7 @@ def cron_executor() -> ThreadPoolExecutor:
     if _cron_pool is None:
         with _lock:
             if _cron_pool is None:
-                _cron_pool = ThreadPoolExecutor(
+                _cron_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_CRON_WORKERS,
                     thread_name_prefix="mc-cron",
                 )
@@ -548,7 +553,7 @@ def discovery_executor() -> ThreadPoolExecutor:
     if _discovery_pool is None:
         with _lock:
             if _discovery_pool is None:
-                _discovery_pool = ThreadPoolExecutor(
+                _discovery_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_DISCOVERY_WORKERS,
                     thread_name_prefix="mc-discovery",
                 )
@@ -568,7 +573,7 @@ def static_asset_executor() -> ThreadPoolExecutor:
     if _static_asset_pool is None:
         with _lock:
             if _static_asset_pool is None:
-                _static_asset_pool = ThreadPoolExecutor(
+                _static_asset_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_STATIC_ASSET_WORKERS,
                     thread_name_prefix="mc-static",
                 )
@@ -587,12 +592,34 @@ def local_auth_executor() -> ThreadPoolExecutor:
     if _local_auth_pool is None:
         with _lock:
             if _local_auth_pool is None:
-                _local_auth_pool = ThreadPoolExecutor(
+                _local_auth_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_LOCAL_AUTH_WORKERS,
                     thread_name_prefix="mc-localauth",
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _local_auth_pool
+
+
+def system_metrics_executor() -> ThreadPoolExecutor:
+    """Return the pool for ``/api/system``'s metrics collection, creating it on first use.
+
+    Threads are named ``mc-sysmetrics``. Kept off :func:`subprocess_executor`: every
+    spawn and PTY teardown in the gateway queues there, and on a busy host that queue
+    can hold a collection past a proxy's upstream timeout, though on Linux the
+    collection reads ``/proc`` and starts no subprocess. Off
+    the default executor too, so the subprocesses the collection does start on a host
+    without ``/proc`` cannot delay the getaddrinfo calls the event loop files there.
+    """
+    global _system_metrics_pool
+    if _system_metrics_pool is None:
+        with _lock:
+            if _system_metrics_pool is None:
+                _system_metrics_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_SYSTEM_METRICS_WORKERS,
+                    thread_name_prefix="mc-sysmetrics",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _system_metrics_pool
 
 
 def relay_viewer_executor() -> ThreadPoolExecutor:
@@ -606,7 +633,7 @@ def relay_viewer_executor() -> ThreadPoolExecutor:
     if _relay_viewer_pool is None:
         with _lock:
             if _relay_viewer_pool is None:
-                _relay_viewer_pool = ThreadPoolExecutor(
+                _relay_viewer_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_RELAY_VIEWER_WORKERS,
                     thread_name_prefix="mc-relayview",
                 )
@@ -626,7 +653,7 @@ def image_executor() -> ThreadPoolExecutor:
     if _image_pool is None:
         with _lock:
             if _image_pool is None:
-                _image_pool = ThreadPoolExecutor(
+                _image_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_IMAGE_WORKERS,
                     thread_name_prefix="mc-image",
                 )
@@ -645,13 +672,13 @@ def stt_executor() -> ThreadPoolExecutor:
     Here it can only starve other STT work, which is the containment we want.
 
     Callers bound their own wait (``stt.timeout_secs``); that releases the CALLER,
-    never the thread — see :func:`kiro_crew.transcribe._transcribe_faster`.
+    never the thread — see :func:`kiro_crew.transcribe_local._transcribe_local`.
     """
     global _stt_pool
     if _stt_pool is None:
         with _lock:
             if _stt_pool is None:
-                _stt_pool = ThreadPoolExecutor(
+                _stt_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_STT_WORKERS,
                     thread_name_prefix="mc-stt",
                 )
@@ -700,7 +727,7 @@ def path_probe_executor() -> ThreadPoolExecutor:
     if _path_probe_pool is None:
         with _lock:
             if _path_probe_pool is None:
-                _path_probe_pool = ThreadPoolExecutor(
+                _path_probe_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_PATH_PROBE_WORKERS,
                     thread_name_prefix="mc-pathprobe",
                 )
@@ -720,7 +747,7 @@ def path_transfer_executor() -> ThreadPoolExecutor:
     if _path_transfer_pool is None:
         with _lock:
             if _path_transfer_pool is None:
-                _path_transfer_pool = ThreadPoolExecutor(
+                _path_transfer_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_PATH_TRANSFER_WORKERS,
                     thread_name_prefix="mc-pathxfer",
                 )
@@ -762,7 +789,7 @@ def crew_log_executor() -> ThreadPoolExecutor:
                 # Lazy: the writer module stays off the boot path until the pool exists.
                 from kiro_crew.crew_log.writer import DEFAULT_LIMITS
 
-                _crew_log_pool = ThreadPoolExecutor(
+                _crew_log_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=DEFAULT_LIMITS.lanes,
                     thread_name_prefix="mc-crewlog",
                 )
@@ -783,7 +810,7 @@ def memory_preparation_executor() -> ThreadPoolExecutor:
     A fresh pool per pass because a stopped pass's worker cannot be cancelled:
     a shared single slot would queue the next gateway's pass behind it.
     """
-    return ThreadPoolExecutor(max_workers=1, thread_name_prefix="mc-memprep")
+    return EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="mc-memprep")
 
 
 def update_executor() -> ThreadPoolExecutor:
@@ -799,7 +826,7 @@ def update_executor() -> ThreadPoolExecutor:
     if _update_pool is None:
         with _lock:
             if _update_pool is None:
-                _update_pool = ThreadPoolExecutor(
+                _update_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_UPDATE_WORKERS,
                     thread_name_prefix="mc-update",
                 )
@@ -819,7 +846,7 @@ def embed_executor() -> ThreadPoolExecutor:
     if _embed_pool is None:
         with _lock:
             if _embed_pool is None:
-                _embed_pool = ThreadPoolExecutor(
+                _embed_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_EMBED_WORKERS,
                     thread_name_prefix="mc-embed",
                 )
@@ -837,7 +864,7 @@ def memory_background_executor() -> ThreadPoolExecutor:
     if _memory_background_pool is None:
         with _lock:
             if _memory_background_pool is None:
-                _memory_background_pool = ThreadPoolExecutor(
+                _memory_background_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=(
                         _MAX_MEMORY_BACKGROUND_WORKERS
                         + _MEMORY_BACKGROUND_LOOP_THREADS
@@ -863,7 +890,7 @@ def governance_executor() -> ThreadPoolExecutor:
     if _governance_pool is None:
         with _lock:
             if _governance_pool is None:
-                _governance_pool = ThreadPoolExecutor(
+                _governance_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_GOVERNANCE_WORKERS,
                     thread_name_prefix="mc-gov",
                 )
@@ -885,7 +912,7 @@ def cron_gate_executor() -> ThreadPoolExecutor:
     if _cron_gate_pool is None:
         with _lock:
             if _cron_gate_pool is None:
-                _cron_gate_pool = ThreadPoolExecutor(
+                _cron_gate_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_CRON_GATE_WORKERS,
                     thread_name_prefix="mc-crongate",
                 )
@@ -905,7 +932,7 @@ def tool_gate_executor() -> ThreadPoolExecutor:
     if _tool_gate_pool is None:
         with _lock:
             if _tool_gate_pool is None:
-                _tool_gate_pool = ThreadPoolExecutor(
+                _tool_gate_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_MAX_TOOL_GATE_WORKERS,
                     thread_name_prefix="mc-toolgate",
                 )
@@ -1238,13 +1265,14 @@ RECALL_TIMEOUT_SECS = 9.0  # Finish before the MCP HTTP client's ten-second time
 def recall_executor() -> ThreadPoolExecutor:
     """Retrieval cannot occupy the workers needed for prompt preparation."""
     global _recall_pool
-    with _lock:
-        if _recall_pool is None:
-            _recall_pool = ThreadPoolExecutor(
-                max_workers=_MAX_EMBED_WORKERS, thread_name_prefix="mc-recall"
-            )
-            atexit.register(shutdown_maintenance_executor)
-        return _recall_pool
+    if _recall_pool is None:
+        with _lock:
+            if _recall_pool is None:
+                _recall_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_EMBED_WORKERS, thread_name_prefix="mc-recall"
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _recall_pool
 
 
 async def run_with_recall_deadline(awaitable: Awaitable[_T]) -> _T:
@@ -1255,14 +1283,21 @@ async def run_with_recall_deadline(awaitable: Awaitable[_T]) -> _T:
     """
     import time
 
-    from kiro_crew.embeddings import EmbeddingWork, embedding_work
+    from kiro_crew.embeddings import EmbeddingWork, ScanAbandoned, embedding_work
 
     inherited = embedding_work.get()
     now = time.monotonic()
-    work = inherited or EmbeddingWork(now + RECALL_TIMEOUT_SECS, phases=[("authorize", now)])
+    work = inherited or EmbeddingWork(
+        now + RECALL_TIMEOUT_SECS, phases=[("authorize", now)], stop_scans=True
+    )
     token = embedding_work.set(work)
     try:
-        return await asyncio.wait_for(awaitable, timeout=max(0.0, work.deadline - time.monotonic()))
+        try:
+            timeout = max(0.0, work.deadline - time.monotonic())
+            return await asyncio.wait_for(awaitable, timeout=timeout)
+        except ScanAbandoned as exc:
+            # The scan saw this deadline pass before wait_for did: the same timeout.
+            raise asyncio.TimeoutError(str(exc)) from exc
     except asyncio.TimeoutError:
         if inherited is None:
             logger.warning("Memory recall timed out in %s", work.phase_report())
@@ -1481,7 +1516,9 @@ async def _run_admitted(
     if held is None:
         admission = _loop_admission(loop, admission_key, workers)
         if timeout is None:
-            await admission.acquire()
+            from kiro_crew.embed_admission_wait import acquire_unbounded  # lazy: MCP listing budget
+
+            await acquire_unbounded(admission, workers)
         else:
             try:
                 await asyncio.wait_for(admission.acquire(), timeout=timeout)
@@ -1490,8 +1527,7 @@ async def _run_admitted(
         # An unreserved call releases the per-loop semaphore it just acquired.
         release = admission.release
     else:
-        # A pre-reserved slot already holds the semaphore; its release runs once
-        # through the slot's guard, handed to the build future below.
+        # A pre-reserved slot holds the semaphore; its guarded release goes to the build future.
         release = held.release
     try:
         future = executor_of().submit(context.run, call)
@@ -1525,7 +1561,7 @@ def shutdown_maintenance_executor() -> None:
     """
     global _pool, _subprocess_pool, _cron_pool, _discovery_pool, _embed_pool, _recall_pool
     global _memory_background_pool
-    global _static_asset_pool, _local_auth_pool, _relay_viewer_pool
+    global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
     global _governance_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
@@ -1539,6 +1575,7 @@ def shutdown_maintenance_executor() -> None:
         discovery_pool, _discovery_pool = _discovery_pool, None
         static_asset_pool, _static_asset_pool = _static_asset_pool, None
         local_auth_pool, _local_auth_pool = _local_auth_pool, None
+        system_metrics_pool, _system_metrics_pool = _system_metrics_pool, None
         relay_viewer_pool, _relay_viewer_pool = _relay_viewer_pool, None
         embed_pool, _embed_pool = _embed_pool, None
         memory_background_pool, _memory_background_pool = _memory_background_pool, None
@@ -1569,6 +1606,8 @@ def shutdown_maintenance_executor() -> None:
         static_asset_pool.shutdown(wait=False, cancel_futures=True)
     if local_auth_pool is not None:
         local_auth_pool.shutdown(wait=False, cancel_futures=True)
+    if system_metrics_pool is not None:
+        system_metrics_pool.shutdown(wait=False, cancel_futures=True)
     if relay_viewer_pool is not None:
         relay_viewer_pool.shutdown(wait=False, cancel_futures=True)
     if embed_pool is not None:

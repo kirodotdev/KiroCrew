@@ -123,6 +123,9 @@ def status_snapshot(
     update_check_interval_secs: int = 43200,
     update_required: bool = False,
     update_min_version: str = "",
+    update_required_by_policy: bool = False,
+    update_image_version: str = "",
+    update_image_command: str = "",
     update_can_arm: bool = False,
     update_auto_effect: str = "unknown",
     update_auto_manual_only: bool = False,
@@ -267,6 +270,12 @@ def status_snapshot(
         # mandatory.
         "update_required": update_required,
         "update_min_version": update_min_version,
+        # The policy floor binds: the prompt it requires is never closable.
+        "update_required_by_policy": update_required_by_policy,
+        # A container's newer pullable image and its pull command: what the
+        # mandatory prompt offers there, since a container reports no update.
+        "update_image_version": update_image_version,
+        "update_image_command": update_image_command,
         # The RUNNING build's version folded for display (clean base on
         # the stable channel; see `_display_version` in
         # handlers/updates_verdict.py). DISPLAY-ONLY sibling of the raw `version`

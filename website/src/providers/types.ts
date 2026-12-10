@@ -1,3 +1,6 @@
+import type { PlanLimits } from '../api/planLimits'
+import type { ChatSlot } from '../types'
+
 // KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
 // single-member union so the adapter interface below still type-checks for its
 // many consumers.
@@ -97,6 +100,8 @@ export interface NormalizedUsage {
   tokenProviderModels?: Record<string, string[]>
   /** The gateway's local calendar day (`YYYY-MM-DD`), the key `tokenDailyHistory` files days under. */
   localDay?: string
+  /** The plan windows Codex reports for its account; absent when the route sends none. */
+  planLimits?: PlanLimits
 }
 
 export interface NormalizedProviderHook {
@@ -200,8 +205,10 @@ export interface ProviderAdapter {
    *  backend picks). Takes a KiroCrew agent name, not a kiro agent template:
    *  the per-agent default is stored per agent, and several agents can share
    *  one template. `app` is the app that owns the session, when one does: its
-   *  own model setting is then part of the answer. */
-  resolveModel(agentName: string, app?: string): Promise<string>
+   *  own model setting is then part of the answer. `kind` is the namespace the
+   *  session was stamped in (its slot's `agent_kind`), so a template chat named
+   *  like a Bot resolves the template its turns run. */
+  resolveModel(agentName: string, app?: string, kind?: ChatSlot['agent_kind']): Promise<string>
   /** The provider-level default model for NEW sessions ('' when none is set).
    *  Distinct from resolveModel, which resolves a specific agent template. */
   resolveDefaultModel(): Promise<string>
@@ -225,6 +232,16 @@ export interface ProviderAdapter {
 
   /** The configured backend's model list, or `backend`'s own when a session runs another harness. */
   fetchAvailableModels(backend?: string): Promise<ModelInfo[]>
+  /** The configured list this browser saved from its last live answer under the
+   *  harness and engine `config` (`GET /api/config/kirocrew`) names, or, before
+   *  the config is read, the ones its config last named; shown while the live
+   *  list loads; null when none is usable. Optional: a provider that saves
+   *  nothing shows `auto` until its first answer. */
+  savedAvailableModels?(config?: unknown): ModelInfo[] | null
+  /** Tell the provider the config its configured list answers for, so a list it
+   *  saves is keyed to that harness and engine. */
+  noteModelsConfig?(config: unknown): void
+  /** The model's context window in tokens, or 0 when no source knows it. */
   getContextWindow(model: string): number
   getDefaultModel(): string
   getPermissionModes(): PermissionMode[]

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.validation_parts.artifact_schemas import ARTIFACT_COMMENT_TEXT_MAX
+
 
 def schemas() -> list[dict[str, Any]]:
     """Descriptors for the artifacts tools."""
@@ -79,7 +81,9 @@ def schemas() -> list[dict[str, Any]]:
                             "content is a JSON Canvas 1.0 document "
                             "(https://jsoncanvas.org/spec/1.0/), an object with "
                             "'nodes' (text and group nodes with id, x, y, width, "
-                            "height) and 'edges' (fromNode/toNode ids). Content the "
+                            "height) and 'edges' (fromNode/toNode ids). A line with an "
+                            "end on no node goes in a top-level 'freeLines' list instead, "
+                            "that end given as fromPoint/toPoint {x, y}. Content the "
                             "canvas reader cannot parse opens as unreadable and is "
                             "never saved over."
                         ),
@@ -307,7 +311,12 @@ def schemas() -> list[dict[str, Any]]:
             "description": (
                 "Get all comments on an artifact (local + provider-synced). "
                 "Use to read feedback, review comments, or discussion threads "
-                "on an artifact before addressing them. Pass "
+                "on an artifact before addressing them. An anchored comment "
+                "shows its quote and the text just before and after it on the "
+                "rendered page (which can include UI labels): match the words "
+                "nearest the quote to find the right copy of a repeated quote. "
+                "For prose, `chars a:b` count that rendered text, not the source. If "
+                "several copies still match, ask the user which one. Pass "
                 "exclude_resolved=true to skip threads that are already "
                 "resolved, so a mid-review read does not hand you back feedback "
                 "you have addressed."
@@ -343,7 +352,10 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
-                        "description": "Comment body text.",
+                        "maxLength": ARTIFACT_COMMENT_TEXT_MAX,
+                        "description": (
+                            f"Comment body text. HARD LIMIT: {ARTIFACT_COMMENT_TEXT_MAX} characters."
+                        ),
                     },
                     "scope": {
                         "type": "string",
@@ -372,7 +384,10 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "text": {
                         "type": "string",
-                        "description": "Reply body text.",
+                        "maxLength": ARTIFACT_COMMENT_TEXT_MAX,
+                        "description": (
+                            f"Reply body text. HARD LIMIT: {ARTIFACT_COMMENT_TEXT_MAX} characters."
+                        ),
                     },
                 },
                 "required": ["slug", "parent_id", "text"],

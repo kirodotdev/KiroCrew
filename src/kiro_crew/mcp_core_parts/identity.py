@@ -205,13 +205,41 @@ def strict_identity_diagnosis(server: str = "kirocrew-core") -> str:
     routed through the gateway and has neither is a topology gap an operator can
     close in one line — not a bug in the calling session.
 
+    A backend the MCP gateway daemon spawned, shared or connection-private (its pool
+    marker, ``install_liveness.is_pooled_backend``), is routed by definition, so it
+    gets its own text: the missing channel there is the caller the daemon attaches
+    per call.
+
     Returns "" when identity IS resolvable (the caller should not be refusing),
     so a caller can append this unconditionally.
     """
     if _resolve_session_key_strict():
         return ""
+    # Local: a module-level import here would be one more name the mcp_core facade
+    # serves from outside its family, a set test_mcp_core_facade.py pins.
+    from kiro_crew.install_liveness import is_pooled_backend
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
+    if is_pooled_backend():
+        # The MCP gateway daemon spawned this process to serve every session's
+        # calls, so its environment names no session by design and every branch
+        # below would describe a server nothing routes. The one channel here is
+        # the caller the daemon attaches to each call it forwards, and it attaches
+        # none for a connection it could not verify. That has several causes (a
+        # token no claim has named, a token claimed from another runtime, a
+        # tokenless connection on a runtime that serves several sessions), and
+        # this process cannot tell which, so the text names none of them.
+        return (
+            f" No calling session on this call: {server} runs as a backend "
+            f"of the MCP gateway daemon, which names the calling session on each "
+            f"call it forwards, and it named none for this one. The daemon names a "
+            f"tool connection's session only once it can verify it. A connection "
+            f"that carries a session token needs the gateway's identity claim for "
+            f"that token, naming the runtime the connection runs under, and the "
+            f"gateway sends that claim when the session starts and again when each "
+            f"turn starts. {server} is already routed through the gateway, so no "
+            f"mcp_gateway.stub_servers change applies."
+        )
     if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
         # The switch-free channel was WIRED — this session's MCP element carried
         # a token — and the signed mapping is what failed. That is a trust-root
@@ -298,6 +326,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         "mcp_guide.py",
         "mcp_mate.py",
         "mcp_tools/app_tools.py",
+        "mcp_tools/aws_access.py",
         "mcp_tools/code_channels.py",
         "mcp_tools/control.py",
         "mcp_tools/control_parts/mcp_wait.py",

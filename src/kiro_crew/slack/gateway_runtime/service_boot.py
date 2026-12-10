@@ -10,7 +10,7 @@ Orchestrator fields read: ``_approval_mode``, ``_background_tasks``, ``_bot_toke
 ``_owner_id``, ``_port_override``, ``_runner_admission_adopted``, ``_slack_enabled``,
 ``_test_mode``,
 ``_tracking_channels``, ``autonudge_svc``, ``cron_svc``, ``subagent_mgr``.
-Orchestrator fields written: ``_configured_host``, ``_dashboard_port``,
+Orchestrator fields written: ``_app_update_task``, ``_configured_host``, ``_dashboard_port``,
 ``_dashboard_runner``, ``_feature_video_task``, ``_local_only``, ``_marker_write_task``,
 ``_member_reconcile_task``, ``_memory_startup``, ``_persistence_watchdog_task``,
 ``_profile_watch_task``, ``_session_environments_ready``, ``_sign_in_refresher_task``,
@@ -123,6 +123,7 @@ async def _auto_open_dashboard(
         await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(),
+                platform_compat.browser_open_with_user_lookup,
                 webbrowser.open,
                 dashboard_url,
             ),
@@ -151,14 +152,34 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     would trade a blocking bug for a thread-affinity one. The session map,
     which holds no asyncio primitives, is the exception: it is built in a
     worker thread so its startup read can retry a Windows sharing violation.
-    So is the skills loader, which holds none either and resolves every
-    ``skills.extra_paths`` root while it is built.
+    So is the skills loader, which holds none either. It is built without the
+    ``skills.extra_paths`` roots, whose resolve waits on a slow or unreachable
+    mount; a tracked background task screens and adds them, so neither the loop
+    nor the dashboard bind waits for that mount.
     (Other sync
     filesystem steps — e.g. agent-config install — remain on the loop;
     they are bounded small-file work, not usage-scaled. The builtin-skills
     sync verifies user-owned trees before replacing them, so it runs as a
     tracked background task in a worker thread and never gates readiness.)
     """
+    from kiro_crew.project_mcp_approvals import begin_boot_migration
+
+    # The folder list is read here, before any project pick can add to it; the
+    # scan of those folders scales with them, so it runs on a tracked task. A
+    # session check waits briefly for it and otherwise holds.
+    migration_scan = await asyncio.to_thread(begin_boot_migration)
+    if migration_scan is not None:
+        # Handed to the executor now, so a check that waits for it is never left
+        # waiting on a scan that did not start.
+        scan_done = asyncio.get_running_loop().run_in_executor(None, migration_scan)
+
+        async def _await_migration() -> None:
+            await scan_done
+
+        migration_task = asyncio.create_task(_await_migration())
+        self._background_tasks.add(migration_task)
+        migration_task.add_done_callback(self._background_tasks.discard)
+
     if not self._slack_enabled:
         logger.info("Slack not configured — starting without the Slack gateway")
 
@@ -312,7 +333,38 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     # it may replace them, so its cost scales with what users put in the
     # skills dir — it must gate neither the event loop nor the dashboard
     # socket. Listings pick the synced skills up as soon as it completes.
-    skills = await asyncio.to_thread(lambda: SkillsLoader(install_builtins=False))
+    # The configured extra roots follow the same rule: the loader is built
+    # without them and a tracked task screens and adopts them, so a root on an
+    # unreachable share holds neither the loop nor the bind. A session started
+    # before the adoption lands has no skills from those roots in its index.
+    from dataclasses import replace
+
+    cfg = self._cfg
+    no_extra_roots = replace(cfg, skills=replace(cfg.skills, extra_paths=[]))
+    skills = await asyncio.to_thread(
+        lambda: SkillsLoader(install_builtins=False, config=no_extra_roots)
+    )
+    boot_roots = skills._configured_extra_paths
+
+    def _adopt_unless_reloaded(screened: list[Path]) -> None:
+        # An empty result is what the loader was built with. A config reload that
+        # adopted while the screening ran holds the newer roots: each adoption
+        # installs a new list, so identity tells. The lock keeps one from landing
+        # between the check and the adoption.
+        with skills._roots_lock:
+            if screened and skills._configured_extra_paths is boot_roots:
+                skills._adopt_extra_paths(screened)
+
+    async def _adopt_extra_skill_roots() -> None:
+        try:
+            screened = await asyncio.to_thread(skills._screen_extra_paths, cfg)
+            await asyncio.to_thread(_adopt_unless_reloaded, screened)
+        except Exception:
+            logger.warning("skills.extra_paths screening failed", exc_info=True)
+
+    _extra_roots_task = asyncio.create_task(_adopt_extra_skill_roots())
+    self._background_tasks.add(_extra_roots_task)
+    _extra_roots_task.add_done_callback(self._background_tasks.discard)
     # The in-place restarts end in os.execv, which kills the usage ledger's
     # daemon flush thread with up to 60 s of hits still in memory. The pre-exec
     # seam runs this before both of them; _shutdown_and_exit flushes on its own.
@@ -755,10 +807,16 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
     )
     # When --port auto was requested, read the OS-assigned ephemeral port
     # back from the runner so subsequent URL building and the READY line
-    # use the real bound port.
+    # use the real bound port. It is the port the gateway reserved
+    # (``served_port``), not the runner's first address: the runner holds other
+    # listeners too, in an order a rebind changes.
     if dashboard_port == 0 and self._dashboard_runner is not None:
+        app = getattr(self._dashboard_runner, "app", None)
+        served = app.get("served_port") if app is not None else None
         addresses = self._dashboard_runner.addresses
-        if addresses:
+        if isinstance(served, int) and served:
+            self._dashboard_port = served
+        elif addresses:
             self._dashboard_port = addresses[0][1]
     if self.slack and self.dashboard_state:
         self.dashboard_state.slack_client = self.slack
@@ -794,6 +852,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     f"version took that name. Your copy was moved to {path} and is no "
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
+                    i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))
@@ -845,6 +904,10 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
             self._dashboard_port = addresses[0][1]
     if self.dashboard_state:
         self.dashboard_state.no_crons = self._no_crons  # API-only mode
+        # The same restart admission and quiescence census the dashboard start wires.
+        from kiro_crew import restart_admission
+
+        restart_admission.wire(self.dashboard_state, self)
 
 
 async def run(self: GatewayOrchestrator) -> None:
@@ -864,6 +927,15 @@ async def run(self: GatewayOrchestrator) -> None:
     # plus MCP server subprocesses. Default macOS limit (256) is too low.
     # No-op on Windows (no per-process descriptor rlimit).
     platform_compat.raise_nofile_soft_limit(10240)
+
+    # A saved workspace root on a volume that mounts a few seconds after login is
+    # waited for (bounded) while the steps below run; the task runner's folder is
+    # fixed from it, before the bind, at ``_init_task_runner``, which awaits it.
+    from kiro_crew.workspace_boot_wait import wait_for_saved_workspace
+
+    _workspace_wait_task = asyncio.create_task(wait_for_saved_workspace())
+    self._background_tasks.add(_workspace_wait_task)
+    _workspace_wait_task.add_done_callback(self._background_tasks.discard)
 
     # ── Keystone content-provenance host probe ──
     # Probe once, in a tracked background worker thread, whether this host can build the
@@ -1047,12 +1119,18 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # Auto-migration starts only after deferred restore and memory init.
 
-    # Start MCP gateway sidecar before any ACP session can spawn.  The
-    # rewriter writes the agent-JSON overlay first so kiro-cli picks up
-    # the broker-wired MCP entries the moment a session starts.  No-op
-    # when ``mcp_gateway.enabled`` is False.
-    await cautious_boot.pause_before("MCP gateway sidecar")
-    await self._init_mcp_gateway()
+    # The MCP gateway broker starts after the socket binds, from the auto-share
+    # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
+    # took about 4 s on a heavy home. A chat that starts before it lands runs
+    # its servers per chat until it is reset. Last run's overlays are moved aside
+    # first, in one rename (deleted after the bind): they name last run's stubs,
+    # so such a chat would start a server since removed.
+    from kiro_crew.mcp_gateway.overlay_prune import set_aside_overlays
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
+
+    await asyncio.to_thread(
+        set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
+    )
 
     # Loading the cron scheduler reads and reconciles durable jobs. Under
     # cautious boot this pause keeps that work out of the app/MCP launch
@@ -1063,6 +1141,7 @@ async def run(self: GatewayOrchestrator) -> None:
     await self._init_cron(arm=False)
     self._init_mcp_discovery()
     self._init_subagents()
+    await _workspace_wait_task
     self._init_task_runner()
 
     async def _release_orphan_notices_once_rebuilt(tabs_rebuilt: asyncio.Event) -> None:
@@ -1096,6 +1175,14 @@ async def run(self: GatewayOrchestrator) -> None:
             _release_task.add_done_callback(self._background_tasks.discard)
         elif self.subagent_mgr is not None:
             self.subagent_mgr.release_orphan_notices()
+    # Share every stdio server nobody decided about (``mcp_gateway.auto_share``)
+    # once the socket is bound, off the readiness path; the new stubs reach new
+    # chats through the live apply. A person's off and the global off are kept.
+    _share_task = asyncio.create_task(self._auto_share_mcp_servers())
+    # Cancelled before the broker stops at exit (``_stop_mcp_broker_for_exit``).
+    self._mcp_auto_share_task = _share_task
+    self._background_tasks.add(_share_task)
+    _share_task.add_done_callback(self._background_tasks.discard)
     # The socket is bound. Move the boot heap into the permanent generation so
     # later full collections stop re-scanning it (~150k objects, a 50 ms
     # stop-the-world pass on the event loop), then turn cyclic GC back on:
@@ -1136,9 +1223,12 @@ async def run(self: GatewayOrchestrator) -> None:
     # task, never awaited: write_marker does atomic file writes plus a
     # prune scan over prior runs' markers, so on a slow filesystem an
     # await here would gate READY on file-count-scaled maintenance. The
-    # marker is best-effort discovery metadata — nothing at boot depends
-    # on it, and write_marker never raises. The guard keeps startup alive
-    # even when dashboard init was skipped and no port was ever resolved.
+    # marker is best-effort discovery metadata, and write_marker never
+    # raises. The pid record the CLI's peer check reads is not waited for
+    # here: the credential publication wrote it, best-effort, before the
+    # dashboard answered ready (run_marker.write_identity_record). The
+    # guard keeps startup alive even when dashboard init was skipped and no
+    # port was ever resolved.
     try:
         from kiro_crew.instances import run_marker
 
@@ -1326,6 +1416,10 @@ async def run(self: GatewayOrchestrator) -> None:
         # it while the probe is missing -- which would let the repair close a
         # child that is still running.
         self._register_child_liveness()
+    # Past readiness too, and before the dashboard workers and cron start, so the slot
+    # carry of the first session they open can ask the session map. Not gated on the
+    # subagent manager: every slot that moves to a new session id needs it.
+    self._register_session_key_probe()
     # Past the store-ready pass: with no adoption sweep armed, none will
     # decide the runs a restart recovered, so fair admission stops holding them.
     if self.task_runner is not None and not self._runner_admission_adopted:
@@ -1399,7 +1493,9 @@ async def run(self: GatewayOrchestrator) -> None:
                 prime_ceiling_projection,
                 reproject_for_ceiling_change,
             )
+            from kiro_crew.dashboard.bind_refresh import restart_if_bind_refused
             from kiro_crew.dashboard.origin import withdraw_refused_origins
+            from kiro_crew.dashboard.tailnet import running_tailnet_https_port
             from kiro_crew.dashboard.tailnet_serve import (
                 revoke_if_governance_now_pins_off,
             )
@@ -1411,14 +1507,22 @@ async def run(self: GatewayOrchestrator) -> None:
             # Hooks are registered BEFORE the poller starts, so the first installed
             # ceiling already re-derives what was materialised from the previous one.
             # Most governed controls are live evaluations and need nothing here. These
-            # three are the exceptions: a published tailnet origin, whose gate fires when
+            # four are the exceptions: a published tailnet origin, whose gate fires when
             # publish is CALLED and so does not retract what is already serving; the
-            # server's origin set, whose extras are asked only when added; and the agent
+            # server's origin set, whose extras are asked only when added; the address
+            # the server is bound to, asked only when it binds; and the agent
             # config's ``allowedTools``, which kiro-cli reads from the FILE — so a list
             # written under a looser ceiling keeps auto-approving what the fleet has
             # since forbidden.
             _tailnet_port = self._dashboard_port
-            register_post_install_hook(lambda: revoke_if_governance_now_pins_off(_tailnet_port))
+            _https_port = self._cfg.dashboard.tailscale.https_port
+            if self._dashboard_runner is not None:
+                _https_port = running_tailnet_https_port(self._dashboard_runner.app)
+            register_post_install_hook(
+                lambda: revoke_if_governance_now_pins_off(
+                    _tailnet_port, startup_https_port=_https_port
+                )
+            )
             if self._dashboard_runner is not None:
                 _app, _loop = self._dashboard_runner.app, asyncio.get_running_loop()
                 register_post_install_hook(lambda: withdraw_refused_origins(_app, _loop))
@@ -1428,6 +1532,9 @@ async def run(self: GatewayOrchestrator) -> None:
                 )
 
                 register_post_install_hook(lambda: end_shells_if_policy_refuses(_app, _loop))
+                _state = self.dashboard_state
+                if _state is not None:
+                    register_post_install_hook(lambda: restart_if_bind_refused(_state, _loop))
                 # A policy that withdraws the redaction opt-in must purge open dashboards.
                 from kiro_crew.dashboard.handlers import credential_redaction as _redaction
 
@@ -1547,6 +1654,20 @@ async def run(self: GatewayOrchestrator) -> None:
     self._background_tasks.add(self._update_check_task)
     self._update_check_task.add_done_callback(self._background_tasks.discard)
 
+    # Installed-app updates (``app_updates``): their own loop, because an app
+    # update restarts one app's backend, not the gateway, and waits on that
+    # app's own work rather than the gateway-wide drain. It needs the
+    # dashboard state for its notes, its idle check and the cron scheduler.
+    if self.dashboard_state is not None:
+        from kiro_crew.apps import auto_update as _app_auto_update
+
+        _app_auto_update.reset_for_boot()
+        self._app_update_task = asyncio.create_task(
+            _app_auto_update.run_forever(self.dashboard_state), name="app-auto-update"
+        )
+        self._background_tasks.add(self._app_update_task)
+        self._app_update_task.add_done_callback(self._background_tasks.discard)
+
     # ── Announce the dashboard URL — deliberately NOT behind the probe ──
     # The HTTP port is already listening (bound by _init_dashboard above), and
     # nothing about building, formatting or printing a URL depends on MCP
@@ -1558,9 +1679,13 @@ async def run(self: GatewayOrchestrator) -> None:
     if self._headless:
         # No page to open and no sign-in link to print: the address and how to get
         # a credential, which is never printed here.
+        from kiro_crew.dashboard.entry_gate import bound_port
         from kiro_crew.dashboard.headless import print_client_access
 
-        print_client_access(self._dashboard_port, self._cfg.dashboard.entry_port)
+        # The port the gateway bound, not a second read of the config.
+        print_client_access(
+            self._dashboard_port, bound_port(getattr(self._dashboard_runner, "app", None))
+        )
     elif not self._no_dashboard:
         try:
             host = resolve_dashboard_host(self._local_only, self._configured_host)
@@ -1602,9 +1727,11 @@ async def run(self: GatewayOrchestrator) -> None:
                 print(line)
 
             # Auto-open dashboard — skip on headless remote sessions
-            _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+            from kiro_crew.dashboard.urls import is_remote_session
+
+            _is_remote = is_remote_session()
             _has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-            _skip_open = _is_ssh and not _has_display and sys.platform != "darwin"
+            _skip_open = _is_remote and not _has_display and sys.platform != "darwin"
             if self._no_open or not self._cfg.dashboard.auto_open_browser:
                 pass  # suppressed via --no-open flag or config
             elif _skip_open:

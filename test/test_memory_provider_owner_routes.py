@@ -238,6 +238,73 @@ async def test_export_and_import_through_the_routes(served) -> None:
     assert resumed.status == 409
 
 
+def _junk_then_facts(junk: int, facts: int) -> bytes:
+    """A trailerless export: *junk* lines that are not JSON, then *facts* items."""
+    header = json.dumps({"format": migration.EXPORT_FORMAT}) + "\n"
+    items = [
+        json.dumps({"id": f"ok-{n}", "kind": "fact", "text": "x"}) + "\n" for n in range(facts)
+    ]
+    return (header + "{not json\n" * junk + "".join(items)).encode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("junk", "facts", "count"),
+    [
+        (0, 3, []),
+        (19, 3, []),
+        (20, 3, []),
+        (22, 3, ["2 more refused lines are not listed"]),
+        (20, 1, []),
+        (21, 1, ["1 more refused line is not listed"]),
+        (25, 1, ["5 more refused lines are not listed"]),
+    ],
+)
+async def test_an_import_names_20_refused_lines_counts_the_rest_and_keeps_its_stop(
+    served, monkeypatch, junk, facts, count
+) -> None:
+    # Two items at most, so a third one stops the read.
+    monkeypatch.setattr(migration, "MAX_ITEMS", 2)
+    # A read that stops never reaches the end, so it says nothing about a trailer.
+    no_trailer = "the file has no trailer, so a cut-off export cannot be detected"
+    warning = "stopped after 2 items" if facts > 2 else no_trailer
+    set_provider("replace", FIXTURE_ID)
+    plan = await moves.api_memory_provider_import(
+        _owner_raw(
+            served,
+            "/api/memory/provider/import",
+            _junk_then_facts(junk, facts),
+            query="?dry_run=1",
+        )
+    )
+    assert plan.status == 202
+    named = [f"line {n}: not JSON" for n in range(2, 2 + min(junk, 20))]
+    assert _json(plan)["notes"] == [warning, *named, *count]
+    planned = await _job_state(_json(plan)["id"], {"planned", "failed"})
+    assert planned.state == "planned"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("junk", "tail"),
+    [
+        (5, ""),
+        (6, "; 1 more refused line is not listed"),
+        (8, "; 3 more refused lines are not listed"),
+    ],
+)
+async def test_an_import_with_nothing_to_import_says_how_many_lines_it_did_not_name(
+    served, junk, tail
+) -> None:
+    set_provider("replace", FIXTURE_ID)
+    refused = await moves.api_memory_provider_import(
+        _owner_raw(served, "/api/memory/provider/import", _junk_then_facts(junk, 0))
+    )
+    assert refused.status == 400 and _json(refused)["code"] == "invalid_import"
+    named = "; ".join(f"line {n}: not JSON" for n in range(2, 7))
+    assert _json(refused)["error"] == named + tail
+
+
 @pytest.mark.asyncio
 async def test_items_revisions_and_conformance_through_the_routes(served) -> None:
     set_provider("replace", FIXTURE_ID)
@@ -295,6 +362,42 @@ async def test_items_revisions_and_conformance_through_the_routes(served) -> Non
         _owner(served, "/x", method="POST", body={"provider": "builtin"})
     )
     assert refused.status == 400
+
+
+@pytest.mark.asyncio
+async def test_a_patch_edit_is_not_held_to_the_new_lesson_cap(served) -> None:
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    set_provider("replace", FIXTURE_ID)
+    long_rule = "Keep the deploy retries bounded and log each one. " * 12
+    assert len(long_rule) > MAX_SHORT_STRING
+
+    async def create(text: str) -> dict:
+        return _json(
+            await handlers.api_memory_provider_items_create(
+                _owner(
+                    served,
+                    "/api/memory/provider/items",
+                    method="POST",
+                    body={"item": {"kind": "rule", "text": text}},
+                )
+            )
+        )
+
+    # A new lesson meets the cap; an edit of a stored one does not.
+    assert (await create(long_rule))["reason"] == "content_screen"
+    item_id = (await create("Keep the deploy retries bounded."))["id"]
+    edited = await handlers.api_memory_provider_item(
+        _owner(
+            served,
+            "/x",
+            method="PATCH",
+            body={"item": {"kind": "rule", "text": long_rule}},
+            match_info={"id": item_id},
+        )
+    )
+    assert edited.status == 200 and _json(edited).get("reason") != "content_screen"
+    assert [i["text"] for i in served.items()] == [long_rule]
 
 
 @pytest.mark.asyncio

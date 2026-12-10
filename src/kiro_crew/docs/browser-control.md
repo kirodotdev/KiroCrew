@@ -61,13 +61,17 @@ If your organisation's provider can sign a site in by itself, the browser never
 visits your organisation's sign-in page at all. When a site the agent opened sends
 the browser there, the gateway stops it, asks the provider to sign in for that one
 site, puts that site's cookies in, and opens the page again. The same happens when
-a site's sign-in runs out while a page is open. Another site gets nothing. If it
-cannot sign in, the agent is told why (for example, that you need to sign in again).
+a site's sign-in runs out while a page is open, when the page moves itself to
+another site that sends it there, and when a page calls a site that does. Each site
+is signed in for itself only, and gets only its own cookies; the sign-in sites
+setting does not limit which ones, so a page the agent opens can lead to another
+site being signed in. If it cannot sign in, the agent is told why (for example,
+that you need to sign in again).
 
 Your own Chrome is never filled this way: it already has your logins, and the
 gateway does not write into your profile. No tool result, page outline, log or
-audit record carries a cookie value, but the `cdp` op, which asks you each time,
-can read the browser's cookies. The sign-in reaches
+audit record carries a cookie value, but the `cdp` op, which asks you each time unless you trust all
+tools or YOLO is on, can read the browser's cookies. The sign-in reaches
 every agent browsing on this gateway, including the members and temporary sessions
 it serves.
 
@@ -145,13 +149,15 @@ page costs the report and never the step: the step's own result stands, with a
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
 It asks you on its own card in the chat with **Allow** and **Deny** that lists
-every entry, marking a folder or a pattern, whatever else you have trusted and
-even on the default agent. To skip that card on one site, trust reading,
-clicking, typing and uploading there from the **Trust** menu of an approval
-card, which appears when your agent asks before each step (see "Trust one site"
-below); uploads there then run without a card while the tab stays on that site,
-except a file in a folder the strict sandbox hides (such as `~/.config/gh` or
-`~/.kube`), which still asks. The field must be shown and enabled, and each
+every entry, marking a folder or a pattern, even on the default agent, unless you
+trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
+for this chat: read, click, type, upload and run scripts" on the upload card
+itself, or "Trust reading, clicking, typing and uploading on" that site from the
+**Trust** menu of an approval card when your agent asks before each step (see
+"Trust one site" below). Both store the same grant for the session; uploads
+there then run without a card while the tab stays on that site.
+With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
+`~/.kube`) still asks. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
 the protected locations the agent can never read (credential folders, Kiro
 Crew's own keys and policy). The browser gets a copy taken at the moment the
@@ -188,10 +194,13 @@ agent can run the browser engine's own three tools: `js` runs a piece of
 JavaScript in its tab and returns the value, `cdp` sends one Chrome DevTools
 Protocol command to its tab and returns the answer, and `http_get` fetches a
 public web address as plain HTTP, without the browser's cookies, and returns the
-page (a redirect comes back as its new address, which takes another step). Each one asks you every time, on its own card in the chat with
-**Allow** and **Deny**, whatever you have trusted (a site, all tools, or
-auto-approve) and even on the default agent, which runs other browser steps
-without asking. One Allow runs that one step. With no dashboard window open to
+page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
+**Allow** and **Deny**, even on the default agent, which runs other browser steps
+without asking. All three run without a card when you trust all tools or YOLO
+is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+and `js` also runs without a card in the agent's current tab on a site you trusted
+for reading, clicking, typing and uploading; a page that tells the agent to run a
+script or a DevTools command can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
@@ -215,7 +224,7 @@ screenshot) offers "Trust reading pages on" that site. A clicking, typing or
 upload step offers "Trust reading, clicking, typing and uploading on" it, which
 also covers reading. The
 agent is asked again for any other site, when it asks you a question, when it
-runs a series of steps on its own, for closing a tab, for `js`,
+runs a series of steps on its own, for closing a tab, for `js` in another tab, for
 `cdp` and `http_get`, and when the page has moved to another site since you
 trusted it. "Trust all tools
 for this session" is still there when you want it.
@@ -298,10 +307,12 @@ the page and stays on unless set with `kirocrew config set`.
 
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
-under **Local addresses the Preview tab can open** (Settings → Browser → More), and the agent does not drive it; an outside URL
+under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
 there answers "Open this in your Chrome, or ask Kiro". That list is also the only
 way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. Once the chat has browsed,
+the tab is open to the agent's browser too. A dev name you list there, such as
+`myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
+`127.0.0.1` and `[::1]` entries. Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
@@ -312,7 +323,7 @@ chat.
 |---|---|
 | Status card | which browser is connected and its state, Test, Disconnect |
 | Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
-| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses the Preview tab can open**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
+| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
 | Footer | nothing is uploaded; usage data and the cloud browser are off (not configurable) |
 
 The first visit walks through three steps (install the engine, connect your

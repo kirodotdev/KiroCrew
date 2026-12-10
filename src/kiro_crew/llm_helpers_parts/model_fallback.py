@@ -435,7 +435,8 @@ async def advance_fallback_candidate(
     remembers the true primary of a session already on a fallback), else the
     active model; skips the primary, unadvertised ids and the failing
     candidate; applies the first candidate whose ``set_model`` lands; publishes
-    :data:`TURN_FALLBACK_ATTR`; and logs the swap warning. The candidate is
+    :data:`TURN_FALLBACK_ATTR`, also when a cancel interrupts a swap that had
+    already landed; and logs the swap warning. The candidate is
     applied and recorded under its advertised spelling
     (:func:`_fallback_wire_spelling`) so it matches what the restore probe
     later compares. Returns that spelling, or ``None`` when the chain is spent
@@ -474,6 +475,12 @@ async def advance_fallback_candidate(
         _raw_before = provider_raw_model(provider)
         try:
             await set_model_fn(wire)
+        except asyncio.CancelledError:
+            if swap_landed_before_cancel(provider, _raw_before):
+                _record_landed_candidate(
+                    provider, fb_state, wire, backend, surface=surface, log_suffix=log_suffix
+                )
+            raise
         except Exception:
             logger.debug(
                 "model fallback: set_model(%r) failed; skipping candidate",
@@ -499,31 +506,59 @@ async def advance_fallback_candidate(
                 _raw_after,
             )
             continue
-        # ``auto`` names no model. A harness that takes its model at launch
-        # (Strands) launches its settings' model for it, and the restore probe
-        # compares the marker against what the session runs, so the record is the
-        # served model there. Every other harness keeps ``auto`` (H13).
-        applied = wire
-        # The wrapper (``AcpProvider``) carries no backend; its client does. Read
-        # here only, so the spelling fold above keeps its own backend reading.
-        launch_backend = backend or provider_backend(pick_epoch_host(provider))
-        if wire.strip().lower() == "auto" and launch_backend in ACP_BACKENDS_MODEL_AT_LAUNCH:
-            applied = provider_active_model(provider) or wire
-        fb_state.active = applied
-        fb_state.attempts = 1
-        fb_state.walked.append(applied)
-        try:
-            setattr(provider, TURN_FALLBACK_ATTR, (fb_state.primary, applied))
-        except Exception:
-            logger.debug("publishing fallback marker failed", exc_info=True)
-        logger.warning(
-            "model fallback: %s -> %s (reason=throttle-exhaustion, surface=%s%s)",
-            fb_state.primary or "?",
-            applied,
-            surface,
-            log_suffix,
+        return _record_landed_candidate(
+            provider, fb_state, wire, backend, surface=surface, log_suffix=log_suffix
         )
-        return applied
+
+
+def swap_landed_before_cancel(provider: Any, raw_before: str) -> bool:
+    """Whether a ``set_model`` that a cancel interrupted had already moved the session.
+
+    A provider records the new model before its own follow-up awaits (the effort
+    re-apply, the settings re-seed), so a cancel there leaves the session on the
+    target, and the swap needs its restore record like a returned one. A cancel
+    carries no success signal, so only a changed model string counts: an
+    unreadable one records nothing.
+    """
+    raw_after = provider_raw_model(provider)
+    return bool(raw_after) and raw_after.strip().lower() != (raw_before or "").strip().lower()
+
+
+def _record_landed_candidate(
+    provider: Any,
+    fb_state: FallbackState,
+    wire: str,
+    backend: str,
+    *,
+    surface: str,
+    log_suffix: str,
+) -> str:
+    """Record a candidate whose swap landed: walk state, :data:`TURN_FALLBACK_ATTR`, log."""
+    # ``auto`` names no model. A harness that takes its model at launch
+    # (Strands) launches its settings' model for it, and the restore probe
+    # compares the marker against what the session runs, so the record is the
+    # served model there. Every other harness keeps ``auto`` (H13).
+    applied = wire
+    # The wrapper (``AcpProvider``) carries no backend; its client does. Read
+    # here only, so the walk's spelling fold keeps its own backend reading.
+    launch_backend = backend or provider_backend(pick_epoch_host(provider))
+    if wire.strip().lower() == "auto" and launch_backend in ACP_BACKENDS_MODEL_AT_LAUNCH:
+        applied = provider_active_model(provider) or wire
+    fb_state.active = applied
+    fb_state.attempts = 1
+    fb_state.walked.append(applied)
+    try:
+        setattr(provider, TURN_FALLBACK_ATTR, (fb_state.primary, applied))
+    except Exception:
+        logger.debug("publishing fallback marker failed", exc_info=True)
+    logger.warning(
+        "model fallback: %s -> %s (reason=throttle-exhaustion, surface=%s%s)",
+        fb_state.primary or "?",
+        applied,
+        surface,
+        log_suffix,
+    )
+    return applied
 
 
 def attach_fallback_story(

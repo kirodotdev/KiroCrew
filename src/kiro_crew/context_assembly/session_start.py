@@ -92,6 +92,21 @@ def _emit_context_section_timings(
         logger.debug("Context section metric emission failed", exc_info=True)
 
 
+def current_date_block() -> str:
+    """The ``[CURRENT DATE]`` line: now, in ``KiroCrewConfig.timezone``, naming that zone.
+
+    The gateway host is often UTC, which would make "today" wrong for the user.
+    ``%Z`` alone is ambiguous (``CST`` is Chicago and Shanghai), so the IANA name
+    follows it; a zone whose abbreviation is already its name (``UTC``) gets none.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    tz_name, tz = ctx.get_local_tz()
+    now = ctx.datetime.now(tz)
+    named = "" if tz_name == now.strftime("%Z") else f" ({tz_name})"
+    return f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}{named}\n\n"
+
+
 def build_session_context(
     self,
     session_key: str | None = None,
@@ -120,6 +135,8 @@ def build_session_context(
     served_model: str = "",
     conversation_reset: bool = False,
     native_documents: Mapping[str, str] | None = None,
+    _keeps_stored_context: bool | None = None,
+    loads_project_memory: bool = False,
 ) -> str:
     """Build context for a new session (memory + skills + history).
 
@@ -154,6 +171,11 @@ def build_session_context(
     it becomes the ``[ACTIVE MODEL]`` block, in a minimal start too. Empty adds
     nothing.
 
+    *loads_project_memory* is the live provider's record that this session's harness
+    loads the project's own memory files (``LLMProvider.loads_project_memory``); it
+    only decides whether the steering load and a member's essentials leave
+    ``AGENTS.md`` out on Claude Code.
+
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
     group's sections are skipped, not capped to zero, since a zero cap still
@@ -164,7 +186,8 @@ def build_session_context(
     Custom agents (non-kirocrew) skip workspace identity and get skills only
     when the injection plan says so. Critical rules and the dashboard tool nudges
     go to every agent unless it
-    sets ``includeCrewContext: false``. Memory, lessons and hooks go to all.
+    sets ``includeCrewContext: false``. Hooks go to all, and so do memory and
+    lessons unless the agent sets ``includeCrossSessionContext: false``.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
@@ -174,6 +197,17 @@ def build_session_context(
         execution_context, session_key, member, memory_store, blocks_reads
     )
     is_custom = bool(agent) and not is_kirocrew_default_agent(agent)
+    # ``includeCrossSessionContext: false`` on the agent's spec drops the memory and
+    # lessons groups before any builder below reads a store. The caller's
+    # ``context_groups`` is kept for the project group and for [CONTEXT SCOPE].
+    # ``build_message`` hands in its own reading of the spec, which also knows the
+    # template directory; a direct caller gets one taken here.
+    keeps_stored = (
+        _inclusion._agent_includes_cross_session_context(agent, project, session_key)
+        if _keeps_stored_context is None
+        else _keeps_stored_context
+    )
+    store_groups = _inclusion._spec_scoped_groups(keeps_stored, context_groups)
     # A harness that is not named is not assumed to be kiro-cli: the
     # essentials builder, the folder dedup and the ``is_cc`` gate all read
     # the value as given.
@@ -192,20 +226,19 @@ def build_session_context(
             project=project,
             workspace=workspace,
             blocks_reads=blocks_reads,
-            context_groups=context_groups,
+            context_groups=store_groups,
             member_template=execution_context.template_id if execution_context else "",
             steering_dirs=steering_dirs,
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            loads_project_memory=loads_project_memory,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
     # run). Private V2 also carries the full essential envelope.
     if minimal_context:
-        _, tz = ctx.get_local_tz()
-        now = ctx.datetime.now(tz)
-        parts.append(f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}\n\n")
+        parts.append(current_date_block())
         agent_label = agent or "kirocrew"
         parts.append(f"[CURRENT AGENT] {agent_label}\n")
         if session_key:
@@ -246,7 +279,11 @@ def build_session_context(
     )
     if is_custom:
         logger.info(
-            "Custom agent %r: injecting memory/lessons/rules, %s",
+            (
+                "Custom agent %r: injecting memory/lessons/rules, %s"
+                if keeps_stored
+                else "Custom agent %r: injecting rules, no memory/lessons (spec opt-out), %s"
+            ),
             agent,
             "injecting skills" if inject_skills else "skipping skills",
         )
@@ -279,11 +316,8 @@ def build_session_context(
         else:
             append_required(rules)
 
-    # Date/time for ALL agents, in KiroCrewConfig.timezone: the gateway host
-    # is often UTC, which would make "today" wrong for the user.
-    _, tz = ctx.get_local_tz()
-    now = ctx.datetime.now(tz)
-    append_required(f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}\n\n")
+    # Date/time for ALL agents.
+    append_required(current_date_block())
 
     # Agent identity and runtime for ALL agents; without it the model may tell
     # a dashboard user to "go to the dashboard". The dispatcher's trusted
@@ -322,7 +356,7 @@ def build_session_context(
     # surface's context build passes through. [CONTEXT SCOPE] below still reads
     # the caller's ``context_groups``: its "Your parent withheld" text is about
     # a parent's per-spawn choice, not the operator's standing config.
-    effective_groups = ctx._config_scoped_groups(context_groups, _cfg)
+    effective_groups = ctx._config_scoped_groups(store_groups, _cfg)
 
     from kiro_crew.crewmate_harness import crewmate_for_session
 
@@ -430,6 +464,7 @@ def build_session_context(
         context_groups=context_groups,
         project=project,
         steering_off=steering_off,
+        loads_project_memory=loads_project_memory,
     )
     if steering_ctx:
         append_required(
@@ -502,10 +537,11 @@ def build_session_context(
             append_required(_stop_notes)
     _mark("stop_notes")
 
-    # Memory and lessons go to ALL agents, custom included; temporary sessions
-    # skip memory reads. Store and workspace are separate arguments, not one
-    # key: they are separate namespaces, and one key would let store "acme" and
-    # workspace "acme" share a cache slot.
+    # Memory and lessons go to ALL agents, custom included, unless the agent's
+    # spec opted out (``store_groups`` above); temporary sessions skip memory
+    # reads. Store and workspace are separate arguments, not one key: they are
+    # separate namespaces, and one key would let store "acme" and workspace
+    # "acme" share a cache slot.
     from kiro_crew.member_essential_context import member_context_identity  # noqa: F811
 
     private = bool(
@@ -525,40 +561,27 @@ def build_session_context(
         if blocks_reads
         else _memory_provider.session_route(memory_store, session_key)
     )
-    provider_rules_index: int | None = None
-    if memory_route.replaces:
-        memory, member_vectors, activity_ranked = None, None, False
-        if not blocks_reads:
-            provider_rules_index = _memory_provider.replace_session_parts(
-                blocks,
-                memory_route,
-                memory_store=memory_store,
-                session_key=session_key,
-                execution_context=execution_context,
-                project=project,
-                query_text=query_text,
-                caps=caps,
-                include_memory=_inclusion._group_included(
-                    effective_groups, _inclusion.CONTEXT_GROUP_MEMORY
-                ),
-                include_lessons=_inclusion._group_included(
-                    effective_groups, _inclusion.CONTEXT_GROUP_LESSONS
-                ),
-            )
-    else:
-        memory, member_vectors, activity_ranked = _store_admission.session_memory_parts(
+    # Test recall's preview (``session_start_store_preview``) runs these same
+    # route helpers, so the two cannot take different branches.
+    memory, member_vectors, activity_ranked, provider_lesson_span = (
+        _store_admission.routed_memory_parts(
             self,
             blocks,
+            memory_route,
             private=private,
             blocks_reads=blocks_reads,
             effective_groups=effective_groups,
             workspace=workspace,
             memory_store=memory_store,
+            session_key=session_key,
+            execution_context=execution_context,
+            project=project,
             caps=caps,
             essentials=essentials,
             cfg=_cfg,
             query_text=query_text,
         )
+    )
     _mark("memory")
 
     # Skills. Three cases, in precedence order:
@@ -582,7 +605,11 @@ def build_session_context(
         for required_skill in required_skills:
             append_required(required_skill)
         if skills_ctx:
-            append_required(skills_ctx)
+            # The index is bounded by its own allowance (``caps.skills``, applied
+            # by the loader), not by the pool: a large skill library must not
+            # crowd the memory blocks out, and the memory blocks must not hide
+            # skill names. Pinned bodies above stay pooled, as before.
+            blocks.append_authored(skills_ctx)
     _mark("skills")
 
     # Lessons: injected for ALL agents (skipped for temporary sessions), gated
@@ -604,23 +631,20 @@ def build_session_context(
     )
     # V2 essential rules are query-free; V1 retains its query-ranked lessons.
     if memory_route.replaces:
-        lessons_part_index = provider_rules_index
-    elif (
-        memory_route.augments
-        and not blocks_reads
-        and _inclusion._group_included(effective_groups, _inclusion.CONTEXT_GROUP_MEMORY)
-    ):
-        # A read-only provider adds one background block after Crew's own blocks.
-        _memory_provider.augment_session_part(
-            blocks,
-            memory_route,
-            memory_store=memory_store,
-            session_key=session_key,
-            execution_context=execution_context,
-            project=project,
-            query_text=query_text,
-            caps=caps,
-        )
+        lessons_part_index = provider_lesson_span.rules_index
+    # A read-only provider adds one background block after Crew's own blocks.
+    _store_admission.augment_memory_part(
+        blocks,
+        memory_route,
+        blocks_reads=blocks_reads,
+        effective_groups=effective_groups,
+        memory_store=memory_store,
+        session_key=session_key,
+        execution_context=execution_context,
+        project=project,
+        caps=caps,
+        query_text=query_text,
+    )
     _mark("lessons")
 
     # Source snippets may exist only in this conversation's log, not in the
@@ -659,10 +683,12 @@ def build_session_context(
         renderer=lessons_renderer,
         part_index=lessons_part_index,
     )
-    if session_key and _cfg.memory.inject_lessons_per_turn:
+    if session_key and _cfg.memory.inject_lessons_per_turn != "off":
         # The block as sent, after any trim: per-message lessons skip what it holds.
         self._remember_startup_lessons(
-            session_key, parts[lessons_part_index] if lessons_part_index is not None else ""
+            session_key,
+            parts[lessons_part_index] if lessons_part_index is not None else "",
+            shadow=_cfg.memory.inject_lessons_per_turn == "shadow",
         )
 
     # Admit background as whole source blocks, never by slicing the joined

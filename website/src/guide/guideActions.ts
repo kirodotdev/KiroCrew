@@ -76,7 +76,7 @@ export type GuideCompletion =
   /** `at`: the page the step says the person is on (a page guide's "you're
    *  here"). Away from it the step is missing, so Done cannot end a guide
    *  whose page the person has left; see `atPage`. */
-  | { kind: 'ack'; at?: string }
+  | { kind: 'ack'; at?: string; tab?: string }
   /** `scope`: a reveal scope (`<GuideRevealScope>`) whose owner reporting it
    *  open completes the step too, before any later target is measured. */
   | { kind: 'reach'; targets: readonly GuideTarget[]; scope?: string }
@@ -91,8 +91,9 @@ export type GuideCompletion =
   | { kind: 'gate'; gate: string; settingId?: string }
   /** Done once the person is on exactly the page `route` opens (a `ui.find`
    *  that names the page its route opens: there is no control named like it
-   *  there). See `atPage`: a sub-route or another tab is a different page. */
-  | { kind: 'arrive'; route: string }
+   *  there). See `atPage`: a sub-route or another tab is a different page.
+   *  `tab` (a page tab, also on `ack`): see `onPageTab`. */
+  | { kind: 'arrive'; route: string; tab?: string }
 
 export interface GuideStepPlan {
   target: GuideTarget
@@ -554,6 +555,17 @@ function resolveUiShow(params: Record<string, unknown>, action: GuideAction): Gu
  * page by the real element (`isSafeOpenerTarget`).
  */
 const FIND_LOCATION_RE = /^[a-z][a-z0-9_.-]{0,159}$/
+const PAGE_TAB_RE = /^(tab\.[a-z0-9_-]+|settings\.tab|settings\.sub\.[a-z0-9_-]+)\.[a-z0-9_-]+$/
+/** The page tab *location* names, when *route* is the page that opens it (`?tab=<key>`, `/settings/<tab>[/<key>]`): the key its page draws open. */
+function tabOfRoute(route: string, location: string): string | null {
+  const [kind, page, key, sub] = location.split('.'), url = new URL(route, 'http://guide.invalid')
+  if (!PAGE_TAB_RE.test(location)) return null
+  return (kind === 'tab' ? url.searchParams.get('tab') === key : url.pathname.replace(/\/+$/, '') === (page === 'tab' ? `/settings/${key}` : `/settings/${key}/${sub}`)) ? key : null
+}
+/** On *route* (or a sub-page) with page tab *tab* open on screen: the URL alone keeps a tab the page does not draw. */
+export function onPageTab(route: string, tab: string): boolean {
+  return alreadyAt(route, window.location) && registeredCopies('anchor', `open-tab:${tab}`).some(el => el.isConnected)
+}
 function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, guideId: string, actionIndex: number): GuideActionResolution {
   if (Object.keys(params).some(k => !['route', 'label', 'role', 'container', 'caution', 'location_id', 'opener', 'page'].includes(k))) return { ok: false, reason: 'invalid_params' }
   if (params.page !== undefined && params.page !== true) return { ok: false, reason: 'invalid_params' }
@@ -577,8 +589,8 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
   // The guide never takes the person there itself: away from the page, the
   // first step points at the link that opens it (the menu entry named like
   // the page, never a link in the chat) and is done when they arrive; on the
-  // page, the second step says so and waits for Done, so the guide never
-  // ends with nothing shown.
+  // page, the second step waits for Done, so the guide never ends with
+  // nothing shown.
   if (params.page === true) {
     if (route === undefined || location !== undefined) return { ok: false, reason: 'invalid_params' }
     const query: FindQuery = { label, role: 'link' }
@@ -593,6 +605,29 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
           { target: { kind: 'none' }, complete: { kind: 'ack', at: route }, textKey: 'components.guideLayer.step_page_here', textVars: { label } },
         ],
         enter: { kind: 'navigate', to: (here) => `${here.pathname}${here.search}` },
+      },
+    }
+  }
+  // A page tab (`tab.<page>.<key>`, `settings.tab.<key>`, `settings.sub.<tab>.<key>`):
+  // the index gives it the route that opens it, and the guide goes there, so
+  // being on that page is the find. Pointing at the tab entry instead would
+  // fail on a phone, where an open tab's page draws no tab list. A sub-page
+  // of the tab is on it too. Only a route that opens THIS tab counts, and
+  // only while the page shows that tab open (`onPageTab`).
+  const tab = route !== undefined && location !== undefined ? tabOfRoute(route, location) : null
+  if (route !== undefined && location !== undefined && tab !== null) {
+    const query: FindQuery = { label, location }
+    return {
+      ok: true,
+      action: {
+        id: 'ui.find',
+        titleKey: 'components.guideLayer.title_ui_find',
+        titleVars: { label },
+        steps: [
+          { target: { kind: 'find', query, key: findKey(guideId, actionIndex, query) }, complete: { kind: 'arrive', route, tab }, textKey: 'components.guideLayer.step_page_open', textVars: { target: label } },
+          { target: { kind: 'none' }, complete: { kind: 'ack', at: route, tab }, textKey: 'components.guideLayer.step_page_here', textVars: { label } },
+        ],
+        enter: { kind: 'navigate', to: (here) => (alreadyAt(route, here) ? `${here.pathname}${here.search}` : route) },
       },
     }
   }

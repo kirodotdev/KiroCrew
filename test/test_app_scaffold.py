@@ -5,11 +5,12 @@ import json
 import struct
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import make_dir_link, requires_symlinks
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, snapshot_build
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.scaffold import (
     _placeholder_icon_png,
@@ -17,6 +18,10 @@ from kiro_crew.apps.scaffold import (
     _write_sites,
     scaffold_app,
 )
+
+
+def _no_os_login() -> str:
+    raise OSError("no login name")
 
 
 class TestPlaceholderIcon:
@@ -674,6 +679,20 @@ class TestScaffold:
         assert m.displayName == "Custom App"
         assert m.description == "A custom description"
         assert m.author == "testuser"
+
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [({"USERNAME": "alice"}, "alice"), ({"USER": "bob", "USERNAME": "alice"}, "bob"), ({}, "developer")],
+        ids=["windows-shell", "user-wins", "nothing-resolves"],
+    )
+    def test_default_author_is_the_account_running_it(self, tmp_path, monkeypatch, env, expected):
+        for var in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+            monkeypatch.delenv(var, raising=False)
+        for var, value in env.items():
+            monkeypatch.setenv(var, value)
+        monkeypatch.setattr(snapshot_build, "getpass", SimpleNamespace(getuser=_no_os_login))
+        app_dir = scaffold_app(tmp_path, "author-app")
+        assert AppManifest.from_json_file(app_dir / "app.json").author == expected
 
     def test_agent_is_valid_json(self, tmp_path):
         app_dir = scaffold_app(tmp_path, "json-check")

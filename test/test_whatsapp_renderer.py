@@ -69,6 +69,17 @@ class TestDialect:
     def test_blank_runs_collapse(self):
         assert to_whatsapp_text("a\n\n\n\nb") == "a\n\nb"
 
+    def test_blank_lines_inside_a_code_block_are_kept(self):
+        # Two blank lines between top-level functions are PEP 8; the block is
+        # content, so only the prose around it is capped.
+        body = "def a():\n    pass\n\n\n\ndef b():\n    pass"
+        out = to_whatsapp_text(f"Here:\n\n\n\n```py\n{body}\n```\n\n\n\nDone")
+        assert out == f"Here:\n\n```\n{body}\n```\n\nDone"
+
+    def test_blank_lines_inside_a_tilde_block_and_an_unclosed_block_are_kept(self):
+        assert to_whatsapp_text("~~~\nx\n\n\ny\n~~~") == "```\nx\n\n\ny\n```"
+        assert to_whatsapp_text("```\nx\n\n\ny") == "```\nx\n\n\ny\n```"
+
 
 class TestDisplaySafety:
     """WhatsApp is the markup-CONSUMING channel whose own converter rewrites the

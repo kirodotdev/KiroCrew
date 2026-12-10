@@ -89,7 +89,14 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 )
         for symbol, definition in definitions:
             aliases = {"slot", "removed"}
-            if symbol.startswith("_ChatSlot."):
+            params = definition.args.args
+            # A class method, or an owner's function the class binds (``self: _ChatSlot``).
+            if symbol.startswith("_ChatSlot.") or (
+                params
+                and params[0].arg == "self"
+                and isinstance(params[0].annotation, ast.Name)
+                and params[0].annotation.id == "_ChatSlot"
+            ):
                 aliases.add("self")
             site = (path.relative_to(dashboard).as_posix(), symbol)
             for assignment in ast.walk(definition):
@@ -146,6 +153,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The app's Bot list reports a reserved thread as busy, like the
                 # owner's roster does.
                 ("handlers/members_app.py", "app_bot_list"),
+                # The Crew API's Bot list reports it the same way.
+                ("crew_api_bots.py", "_list_bots"),
                 ("chat_folders.py", "api_chat_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
@@ -160,6 +169,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # the create's awaits keeps it.
                 ("chat_api/slot_create.py", "_retract_failed_newborn"),
                 ("chat_api/slot_create.py", "api_chat_slot_create"),
+                # A resumed create seeds only a newborn no send has reserved: it reads
+                # the RESERVATION, as the retraction it pairs with does.
+                ("app_chat_launch_resume.py", "_newborn_taken_reason"),
                 ("handlers/members_thread_turns.py", "_turn_busy"),
                 ("handlers/members_thread_turns.py", "_turn_ends_within"),
                 # The agent route's transaction; the in-turn /agent command shares it.
@@ -294,7 +306,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The idle window release leaves a slot a send has reserved alone:
                 # the turn it admits reads the window it would shorten.
                 ("slot_window_release.py", "release_idle_windows"),
-                ("state_parts/chat_slot.py", "_ChatSlot.enqueue_or_run_prompt"),
+                ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
                 # A return brief must not start or publish after a send has
                 # reserved the slot, even before its model turn begins.
                 ("warm_task_brief.py", "_run_warm_task_brief"),
@@ -308,16 +320,17 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A slot a send has reserved is past the moment a read ahead of
                 # its first message could help.
                 ("skill_read_ahead.py", "read_ahead"),
+                # The row's `running` and `interrupted`: a send's reservation is
+                # a turn on its way, so its trailing user row is not a turn a
+                # restart cut off. Bulk Resume's candidate set
+                # (chat_resume_all.collect_interrupted_idle) reads this same
+                # predicate, so the banner's count and the server's total agree.
+                ("slot_projection.py", "turn_in_flight"),
             }
         },
         **{
             site: execution
             for site in {
-                # Bulk Resume's candidate set reads the fact the slots
-                # projection serializes as running, so the button's count and
-                # the server's total agree; continue_slot_turn still refuses a
-                # reserved slot, reported as skipped.
-                ("chat_resume_all.py", "collect_interrupted_idle"),
                 # A card send is refused while a turn executes. It also reads the
                 # reservation directly (`_turn_admission_reserved`), which this
                 # table does not enumerate.
@@ -397,5 +410,5 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
-        ("state_parts/chat_slot.py", "_ChatSlot.enqueue_or_run_prompt"),
+        ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
     }

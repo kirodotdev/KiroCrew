@@ -1,10 +1,6 @@
 /**
  * Coverage for the App shell surfaces that no other App.*.test.tsx reaches:
  *
- * - the version-change changelog gate (`mc-last-version` diffing + section
- *   filtering) and the changelog modal's own controls
- * - `handleUpdate` (success + both error-shapes) and the `UpdateOverlay`
- *   progress/failed/stuck states it mounts
  * - the header capsule's resource-posture segment and the system-metrics
  *   segment's error / no-totals branches
  * - the Kiro credits modal with a bonus pool and a signed-in identity
@@ -15,7 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
-import { setUpdateProgress, sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
@@ -94,19 +90,11 @@ globalThis.ResizeObserver = class {
 import App from '../App'
 import { api } from '../api/client'
 
-/** Status payload the shell diffs `mc-last-version` against. */
-// `update_can_apply` is what licenses the in-app "Update Now" path: availability
-// says a newer build EXISTS, capability says this install can replace its own
-// bytes from here. Only a git checkout can (`POST /api/update` is fetch + reset),
-// and these suites drive exactly that path — a wheel or desktop install is offered
-// the installer command instead, covered by App.changelogModalApply.test.tsx.
+/** The status the shell reads on mount: an update exists. */
 const STATUS = {
   uptime: '1h', sessions: 0, messages: 0, version: '0.4.0',
   update_available: true, update_can_apply: true,
 }
-
-/** A two-release changelog: only the 0.4.0 section is newer than 0.3.0. */
-const CHANGELOG = '## [0.4.0]\n- adds the resource capsule\n\n## [0.3.0]\n- older entry line\n'
 
 type ElectronBridge = {
   setDevMode?: (v: boolean) => void
@@ -130,7 +118,6 @@ beforeEach(() => {
   completeFirstRun()
   setElectronBridge(undefined)
   vi.mocked(api.status).mockResolvedValue(STATUS as never)
-  vi.mocked(api.changelog).mockResolvedValue({ content: CHANGELOG } as never)
   vi.mocked(api.applyUpdate).mockResolvedValue({} as never)
   vi.mocked(api.cancelUpdate).mockResolvedValue({} as never)
   vi.mocked(api.setAutoUpdate).mockResolvedValue({} as never)
@@ -144,17 +131,8 @@ afterEach(() => {
   setElectronBridge(undefined)
 })
 
-/** Render at /chat with a version the shell will treat as newly installed. */
-function renderShell(route = '/chat') {
-  localStorage.setItem('mc-last-version', '0.3.0')
-  return renderWithProviders(<App />, { route })
-}
-
-const changelogDialog = () => screen.findByRole('dialog', { name: 'Changelog' })
-
 describe('baseline probe', () => {
   it('renders the shell', async () => {
-    localStorage.setItem('mc-last-version', '0.4.0')
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     expect(screen.getByTestId('dashboard-shell')).toBeInTheDocument()
     // Chain: the shell's mount-time queries (status, system, kiro-usage, apps, ...) each answer and re-render App.
@@ -162,233 +140,8 @@ describe('baseline probe', () => {
   })
 })
 
-describe('App — version-change changelog gate', () => {
-  it('shows only the sections newer than the last seen version', async () => {
-    renderShell()
-    const dialog = await changelogDialog()
-    expect(within(dialog).getByText("What's new")).toBeInTheDocument()
-    expect(within(dialog).getByText(/adds the resource capsule/)).toBeInTheDocument()
-    expect(within(dialog).queryByText(/older entry line/)).toBeNull()
-    // The seen-version baseline advances even though the modal is still open.
-    await waitFor(() => expect(localStorage.getItem('mc-last-version')).toBe('0.4.0'))
-  })
-
-  it('closes the changelog from its close button', async () => {
-    renderShell()
-    const dialog = await changelogDialog()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Changelog' })).toBeNull())
-  })
-
-  it('shows nothing when the running build is ahead of every section', async () => {
-    // The reported bug. `main` is bumped a minor ahead of the released line and
-    // a release's notes are written when it ships, so between releases the
-    // newest section in the file is OLDER than the running build: a 0.6.0 build
-    // opened a modal titled `v0.6.0` whose body was headed `[0.4.0]` and offered
-    // to update to it. There is nothing to say here, so nothing is said.
-    vi.mocked(api.status).mockResolvedValue({ ...STATUS, version: '0.6.0' } as never)
-    localStorage.setItem('mc-last-version', '0.5.0')
-    renderWithProviders(<App />, { route: '/chat' })
-
-    await screen.findByTestId('dashboard-shell')
-    // The baseline still advances, so the check does not re-run every load.
-    await waitFor(() => expect(localStorage.getItem('mc-last-version')).toBe('0.6.0'))
-    expect(screen.queryByRole('dialog', { name: 'Changelog' })).toBeNull()
-  })
-
-  it('keeps an unversioned heading out of the section above it', async () => {
-    // Any level-2 heading ends the preceding section, matching the renderer.
-    // Keying only on `## [` left this body inside 0.4.0's notes.
-    vi.mocked(api.changelog).mockResolvedValue({
-      content: '## [0.4.0]\n- adds the resource capsule\n\n## Notes\n- housekeeping prose\n',
-    } as never)
-    renderShell()
-
-    const dialog = await changelogDialog()
-    expect(within(dialog).getByText(/adds the resource capsule/)).toBeInTheDocument()
-    expect(within(dialog).queryByText(/housekeeping prose/)).toBeNull()
-  })
-
-  it('delivers the notes when no further update is pending', async () => {
-    // The state right after a successful update is "current", and the body used
-    // to be gated on an update being available -- so the one moment the modal
-    // exists for replaced its notes with "You're on the latest version".
-    vi.mocked(api.status).mockResolvedValue({
-      ...STATUS, update_available: false, update_can_apply: false,
-    } as never)
-    renderShell()
-
-    const dialog = await changelogDialog()
-    expect(within(dialog).getByText(/adds the resource capsule/)).toBeInTheDocument()
-    expect(within(dialog).getByText("You're on the latest version")).toBeInTheDocument()
-    expect(within(dialog).queryByRole('button', { name: 'Update when I restart' })).toBeNull()
-  })
-})
-
-describe('App — changelog modal controls', () => {
-  it('persists the auto-update preference from the changelog switch', async () => {
-    renderShell()
-    const dialog = await changelogDialog()
-    const toggle = await within(dialog).findByRole('switch', { name: 'Update the gateway automatically' })
-    // Held until the saved value has been read.
-    await waitFor(() => expect(toggle).not.toHaveAttribute('aria-disabled'))
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-
-    // The gateway now holds what it was sent, as the re-read after the save shows.
-    vi.mocked(api.kirocrewConfig).mockResolvedValue({ auto_update: false } as never)
-    fireEvent.click(toggle)
-    await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith(false))
-    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
-  })
-})
-
-/** Open the changelog and click Update when I restart (it arms; nothing installs now). */
-async function startUpdate(route = '/chat') {
-  const rendered = renderShell(route)
-  const dialog = await changelogDialog()
-  // applyUpdate's failure lands in App a few microtasks after the click: keep it inside the act.
-  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Update when I restart' })) })
-  return rendered
-}
-
-/** Open the overlay the way a running apply does: the click's POST stays pending. */
-async function startProgress(route = '/chat') {
-  vi.mocked(api.applyUpdate).mockReturnValueOnce(new Promise(() => {}) as never)
-  return startUpdate(route)
-}
-
-describe('App — applying an update', () => {
-  it('arms the update, closes the changelog and shows no progress overlay', async () => {
-    await startUpdate()
-    await waitFor(() => expect(api.applyUpdate).toHaveBeenCalled())
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Changelog' })).toBeNull())
-    // Nothing installs or restarts now, so there is no overlay to wait behind.
-    expect(screen.queryByText('Updating Kiro Crew…')).toBeNull()
-  })
-
-  it('surfaces the server-supplied reason when applying fails', async () => {
-    vi.mocked(api.applyUpdate).mockRejectedValueOnce(new Error(JSON.stringify({ error: 'gateway is mid-restart' })))
-    await startUpdate()
-
-    const dialog = await screen.findByRole('dialog', { name: 'Update error' })
-    expect(within(dialog).getByText('Update Failed')).toBeInTheDocument()
-    expect(within(dialog).getByText('gateway is mid-restart')).toBeInTheDocument()
-    // The overlay is not mounted: the apply never started.
-    expect(screen.queryByText('Updating Kiro Crew…')).toBeNull()
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Dismiss' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Update error' })).toBeNull())
-  })
-
-  it('keeps focus inside the failure dialog and dismisses it on Escape', async () => {
-    vi.mocked(api.applyUpdate).mockRejectedValueOnce(new Error('no space left on device'))
-    await startUpdate()
-
-    const dialog = await screen.findByRole('dialog', { name: 'Update error' })
-    // Focus moves in once the dialog's effects have run.
-    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
-    // The agent hand-off stays beside Dismiss.
-    const ask = within(dialog).getByRole('button', { name: /ask the agent/i })
-    const dismiss = within(dialog).getByRole('button', { name: 'Dismiss' })
-    dismiss.focus()
-    fireEvent.keyDown(dismiss, { key: 'Tab' })
-    expect(document.activeElement).toBe(ask)
-    fireEvent.keyDown(ask, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(dismiss)
-
-    // A page shortcut typed inside the dialog stays inside it.
-    const pageKeys = vi.fn()
-    window.addEventListener('keydown', pageKeys)
-    try {
-      fireEvent.keyDown(dismiss, { key: 'k', ctrlKey: true })
-      expect(pageKeys).not.toHaveBeenCalled()
-    } finally {
-      window.removeEventListener('keydown', pageKeys)
-    }
-
-    fireEvent.keyDown(dismiss, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Update error' })).toBeNull())
-  })
-
-  it('falls back to the raw failure text when it is not a JSON body', async () => {
-    vi.mocked(api.applyUpdate).mockRejectedValueOnce(new Error('no space left on device'))
-    await startUpdate()
-    const dialog = await screen.findByRole('dialog', { name: 'Update error' })
-    expect(within(dialog).getByText('no space left on device')).toBeInTheDocument()
-  })
-})
-
-describe('App — update progress overlay', () => {
-  it('marks earlier steps done and times the active one', async () => {
-    const { store } = await startProgress()
-    await screen.findByText('Updating Kiro Crew…')
-
-    act(() => { store.dispatch(setUpdateProgress({ step: 'building', detail: 'compiling the wheel' })) })
-
-    expect(screen.getByText('compiling the wheel')).toBeInTheDocument()
-    // Every step label is listed; the two before "building" have completed.
-    expect(screen.getByText('Pulling latest changes')).toBeInTheDocument()
-    expect(screen.getByText('Rebuilding package')).toBeInTheDocument()
-    expect(screen.getByText('Restarting server')).toBeInTheDocument()
-    expect(screen.getByText('0s')).toBeInTheDocument()
-  })
-
-  it('names the restart when the socket drops mid-update', async () => {
-    // The restart step kills the socket BY DESIGN (the gateway execs itself)
-    // and progress events stop with it. Before this state existed the overlay
-    // froze on the last step with its idle waiting copy — indistinguishable
-    // from a hang. Disconnected-while-updating must say the gateway is
-    // restarting and that reconnection is in progress.
-    const { store } = await startProgress()
-    await screen.findByText('Updating Kiro Crew…')
-
-    await act(async () => { store.dispatch(setUpdateProgress({ step: 'restarting', detail: 'Restarting server…' })) })
-    expect(screen.getByText('Page will reconnect when ready…')).toBeInTheDocument()
-
-    await act(async () => { store.dispatch(sseDisconnected()) })
-    const note = screen.getByTestId('update-reconnecting')
-    expect(note.textContent).toContain('Gateway is restarting — reconnecting…')
-    // The idle copy stands down: both lines together would say "waiting" and
-    // "dialing" about the same moment.
-    expect(screen.queryByText('Page will reconnect when ready…')).toBeNull()
-
-    // Reconnected (the gateway is back, the reload latch takes it from here):
-    // the transient line yields back to the idle copy.
-    await act(async () => { store.dispatch(sseConnected()) })
-    expect(screen.queryByTestId('update-reconnecting')).toBeNull()
-    expect(screen.getByText('Page will reconnect when ready…')).toBeInTheDocument()
-  })
-
-  it.each(['failed', 'error'] as const)('treats the %s step as terminal', async (step) => {
-    // The apply worker pushes `failed` from its outer handler and `error` from
-    // its per-step handlers (a fast-forward that will not apply, pip refusing
-    // the merged revision). Both must end the overlay with the failure card:
-    // an unrecognised step rendered as a stall until the five-minute stuck
-    // timer, with the spinner still pulsing above the reason.
-    const { store } = await startProgress()
-    await screen.findByText('Updating Kiro Crew…')
-
-    act(() => { store.dispatch(setUpdateProgress({ step, detail: 'Fast-forward to 9f8202496fcf failed (git merge --ff-only)' })) })
-
-    const card = screen.getByTestId('update-overlay-error')
-    expect(card.textContent).toContain('Fast-forward to 9f8202496fcf failed')
-    // Scoped to the overlay: app-level notices (the Kiro sign-in notice on a
-    // failed settings read in this env) carry their own Dismiss.
-    const overlay = screen.getByTestId('update-overlay-step-icon').parentElement!
-    expect(within(overlay).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
-    // No step is "active", and the header glyph is the terminal one, not the
-    // in-progress spinner.
-    expect(screen.queryByText('Page will reconnect when ready…')).toBeNull()
-    const icon = screen.getByTestId('update-overlay-step-icon')
-    expect(icon.className).not.toContain('animate-pulse')
-    expect(icon.className).toContain('text-danger')
-  })
-
-})
-
 describe('App — header capsule resource posture', () => {
   it('flags a critical host posture with the free-memory reason and subagent cap', async () => {
-    localStorage.setItem('mc-last-version', '0.4.0')
     vi.mocked(api.system).mockResolvedValue({
       mem_used_gb: 15, mem_total_gb: 16, cpu_pct: 95, disk_total_gb: 100, disk_free_gb: 5,
       resource_posture: 'critical', resource_available_gb: 1.25, subagent_cap: 2,
@@ -401,7 +154,6 @@ describe('App — header capsule resource posture', () => {
   })
 
   it('flags a tight host posture', async () => {
-    localStorage.setItem('mc-last-version', '0.4.0')
     vi.mocked(api.system).mockResolvedValue({
       mem_used_gb: 12, mem_total_gb: 16, cpu_pct: 60, disk_total_gb: 100, disk_free_gb: 30,
       resource_posture: 'tight', resource_available_gb: 3,
@@ -415,7 +167,6 @@ describe('App — header capsule resource posture', () => {
   })
 
   it('leaves the capsule clean when the host has ample headroom', async () => {
-    localStorage.setItem('mc-last-version', '0.4.0')
     vi.mocked(api.system).mockResolvedValue({
       mem_used_gb: 2, mem_total_gb: 16, cpu_pct: 5, disk_total_gb: 100, disk_free_gb: 90,
       resource_posture: 'ample', resource_available_gb: 12,
@@ -430,7 +181,6 @@ describe('App — header capsule resource posture', () => {
 
 describe('App — system metrics segment', () => {
   beforeEach(() => {
-    localStorage.setItem('mc-last-version', '0.4.0')
     localStorage.setItem('mc-topbar-metrics', '1')
   })
 
@@ -466,8 +216,6 @@ describe('App — Kiro credits modal', () => {
     },
   })
 
-  beforeEach(() => { localStorage.setItem('mc-last-version', '0.4.0') })
-
   it('breaks the total into a bonus pool and a plan pool', async () => {
     vi.mocked(api.sessionsUsage).mockResolvedValue(usageWithBonus('https://example.awsapps.com/start') as never)
     renderWithProviders(<App />, { route: '/chat' })
@@ -499,8 +247,6 @@ describe('App — Kiro credits modal', () => {
 })
 
 describe('App — notification popover dismissal', () => {
-  beforeEach(() => { localStorage.setItem('mc-last-version', '0.4.0') })
-
   it('closes on a pointer press outside the bell and its popover', async () => {
     renderWithProviders(<App />, { route: '/chat' })
     const bell = await screen.findByLabelText('Notifications')
@@ -539,8 +285,6 @@ describe('App — notification popover dismissal', () => {
 })
 
 describe('App — Electron bridges', () => {
-  beforeEach(() => { localStorage.setItem('mc-last-version', '0.4.0') })
-
   it('asks the native shell to show its Developer Tools menu item at boot', async () => {
     const setDevMode = vi.fn()
     setElectronBridge({ setDevMode })
@@ -584,8 +328,6 @@ describe('App — Electron bridges', () => {
 })
 
 describe('App — Developer page route', () => {
-  beforeEach(() => { localStorage.setItem('mc-last-version', '0.4.0') })
-
   it('has no Developer rail entry, even with the old dev-mode key set', async () => {
     localStorage.setItem('mc-dev-mode', '1')
     try {
@@ -599,6 +341,6 @@ describe('App — Developer page route', () => {
 
   it('still serves the old /developer route', async () => {
     renderWithProviders(<App />, { route: '/developer' })
-    expect(await screen.findByTestId('developer-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('developer-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 })

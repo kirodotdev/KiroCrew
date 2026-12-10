@@ -75,24 +75,26 @@ claim that a hostile in-process agent is fully contained.
 | `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. |
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
-| `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; any non-200 or error is a WARNING and a miss. |
+| `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; a 404 is a WARNING and a miss, any other non-200 or error a WARNING and "could not tell" (`None`). |
+| `release_dashboard.py` | `signed_wheel`: for `ec2.deploy`'s release launch, one bounded GET of the release's per-version manifest on the default CDN, validated by `wheel_engine.parse_and_validate_manifest` and signature-checked by `feed_trust.verify_manifest_signature`, answers the pure wheel's URL and signed SHA-256 for the instance's prebuilt dashboard. Any failure is a WARNING and `("", "")`, never an error. |
 | `iam.py` | Least-privilege launcher policy generator (applied by the user, never by KiroCrew) + read-only reachability check + the **content-fixed instance permissions-boundary document** (`boundary_policy_document`/`boundary_arn`) and its constants (`BOUNDARY_NAME`). |
 | `host_policy.py` | Reads and validates the edition's `cloud_instance_policy` seam (managed policies for the EC2 instance role, plus the boundary statements they need). The one reader for the boundary document, the second launcher policy (`iam.host_policy_document`) and the template's `ExtraManagedPolicyArns`; also checks before the deploy that the launch account holds each of those policies (`require_managed_policies`); see Security model. |
 | `ssm.py` | SSM `send-command` run-and-poll (base64-wrapped remote scripts) + `start-session` port-forward; `open_port_forward()` directly spawns the streaming `aws ssm start-session` child because `run_aws` captures output, calls `aws.assert_human_action()` before doing so, and passes the same `env=` that `run_aws` does (`aws_spawn_env` without the gateway's Python interpreter settings); `port_is_free` / `wait_for_local_port`. The local plugin installer (`install_session_manager_plugin()`) and the copy-paste command the dashboard shows (`session_manager_plugin_install_command()`, except its Homebrew line, which Homebrew checks against its own cask) fetch the plugin release pinned in `_SSM_PLUGIN_VERSION` and check the package's sha256 before any `sudo` step (the dashboard's command runs in a subshell and exits with the status of the step that ended it, so a failed `sudo` reads as a failure); the pins are a copy of `packaging/pins/aws-tools.env`, which the wheel does not ship, kept equal by `test/test_installer_tool_pins.py`. |
-| `login.py` | Device-code / social sign-in on the box over SSM -- `kiro-cli`'s, or Crew's own vault's on the KAS bundle route (every remote script asks the box which, see `login_vault.py`) -- plus `cancel_device_login` — which stops a login this crew started and removes the files holding its code, WITHOUT dropping the box's session, because a cancelled attempt must not sign the crew in later and must not take an older valid session with it — and `logout` — the account switch. `login` short-circuits on an existing session, so `logout` is what makes a different Kiro account reachable without a hand-run SSM command. It kills any still-polling background `kiro-cli login` **and** any live `kiro-cli acp` runtime **before** signing out (otherwise the login re-authenticates the old account, and an ACP runtime keeps serving the old account's in-memory credential until its next 401), removes the login log/PID/FIFO (they hold the previous device-code URL + code, which must never be re-shown as a fresh prompt), and confirms the result with `is_logged_in` rather than the exit code — `kiro-cli logout` exits non-zero when there was no session to drop, which is still the requested state. That confirmation fails CLOSED: it requires a positive signed-out sentinel (`__NOAUTH__`), so an SSM timeout or transport error — where the session may still be active — reports failure rather than a false "signed out". The same fail-closed applies to the cleanup command itself: if that SSM invocation doesn't return `Success`, the kills it was meant to do can't be trusted and logout reports failure without probing. The CLI warns the operator that in-flight chats/cron sessions are stopped (their runtimes are killed). |
-| `login_vault.py` | The on-box half of the sign-in when Crew's own vault owns the credential. The local `kirocrew cloud` command cannot read the instance's `config.json`, so **the box decides**: every remote script (`login.py`'s check / whoami / login / logout / callback / cancel) splices in `route_prelude()`, which resolves the box's `kirocrew` and runs its `kirocrew kas route`; only the exact answer `kas-bundle` (`agent.acp_backend == "kas"` AND `agent.kas_bundle` on, the positive shape `kiro_prerequisite_service._kas_bundle_route` uses) takes the vault branch -- an empty answer (a box whose Kiro Crew predates the verb, or no `kirocrew` at all) and every other answer take the kiro-cli branch, whose `kiro-cli` invocations are the ones the scripts always ran. Before either branch, `require_sign_in_program()` refuses readably in two cases. First, when the probe RAN and could not decide -- `kas route` exited `ROUTE_UNKNOWN_EXIT` (1: unreadable config, or a crash) -- it echoes `__KIROCREW_ROUTE_UNKNOWN__`, the probe's output and the remedy, and touches NEITHER program whether or not kiro-cli is installed: a box whose config just broke may be on the bundle route, and `kiro-cli logout` there would report a sign-out while the vault credential stays usable. Argparse's 2 (a `kirocrew` too old for the verb) and the shell's 127 (no `kirocrew`) are NOT that case: they are "no route answer" and keep the kiro-cli branch. Second, when the box has NEITHER program: the route was not `kas-bundle` (the probe's exit code, its stdout and its stderr are kept apart in `$KC_ROUTE_RC` / `$KC_ROUTE_OUT` / `$KC_ROUTE_ERR`; only stdout is compared, since the config loader warns on stderr while the verb still answers `kas-bundle`) and `kiro-cli` did not resolve. It echoes `__KIROCREW_NO_SIGNIN_PROGRAM__`, the probe's output (the `kas route` error for an unreadable config, or the shell's "not found" for a missing `kirocrew`) and the remedy, so the operator never reads `kiro-cli: command not found` for what is a bundle-route box whose config broke; the local side reads either sentinel as UNKNOWN (`_auth_probe` None, `remote_identity` None, `logout` False) and as the prompt's error, never as signed out and never as a reason to start a flow. On the vault branch the scripts drive `kirocrew kas whoami [--format json]`, `kirocrew kas login [--provider idc --start-url U --region R]` (one background launch for every target: the verb prompts for nothing, so the kiro-cli IdC pty driver has no counterpart) and `kirocrew kas logout` ([kas-auth.md](kas-auth.md) § Sign-in from a shell); their output is read by the SAME capture loop, `parse_login_output` and `parse_whoami_output`, because the verbs print kiro-cli's vocabulary (`https://…user_code=…`, `code: XXXX-XXXX`, the `accountType`/`startUrl` document) and use its exit codes. The device-login script echoes `__KIROCREW_VAULT_ROUTE__` on that branch so `start_device_login` never degrades a failed vault sign-in into the kiro-cli social-callback flow (there is no kiro-cli on that box); the callback script itself refuses with `__KIROCREW_VAULT_NO_CALLBACK__`. Cancel and replace `pkill` both command-line patterns (`kiro-cli login`, `kirocrew kas login`) and confirm the stop only when both are gone. The vault logout kills no engine process: the vault is part of the gateway's identity fingerprint and its pre-turn identity-change check retires the agent processes on the next turn. Nothing crosses SSM but the prompt the user must open; the device code and the token stay between the box's `kirocrew` and the issuer. |
-| `login_target.py` | `KiroLoginTarget`, the durable identity a managed launch signs in as (Builder ID default, or an Identity Center start URL + region; a refused start URL's `LoginTargetError.reason` names the broken rule), the `whoami` parser both routes share, `identity_matches_target`, and `discover_local_identity` -- the launching machine's own sign-in, inherited by `cloud launch` / `setup`. On a local KAS bundle route that reading comes from Crew's own vault (`local_vault_identity`, rendered through `auth/whoami.whoami_document` and read back through the same parser), with the same three answers as the kiro-cli reading: an identity, `{}` for none to inherit, `None` for unknown. An explicitly supplied `kiro_bin` still asks kiro-cli. |
+| `login.py` | Device-code / social sign-in on the box over SSM -- `kiro-cli`'s, or Crew's own vault's on the KAS bundle route (every remote script asks the box which, see `login_vault.py`) -- plus `cancel_device_login` — which stops a login this crew started and removes the files holding its code, WITHOUT dropping the box's session, because a cancelled attempt must not sign the crew in later and must not take an older valid session with it — and `logout` — the account switch. `login` short-circuits on an existing session, so `logout` is what makes a different Kiro account reachable without a hand-run SSM command. It kills any still-polling background `kiro-cli login` **and** any live `kiro-cli acp` runtime **before** signing out (otherwise the login re-authenticates the old account, and an ACP runtime keeps serving the old account's in-memory credential until its next 401), removes the login log/PID/FIFO (they hold the previous device-code URL + code, which must never be re-shown as a fresh prompt), and confirms the result with `is_logged_in` rather than the exit code — `kiro-cli logout` exits non-zero when there was no session to drop, which is still the requested state. That confirmation fails CLOSED: it requires a positive signed-out sentinel (`__NOAUTH__`), so an SSM timeout or transport error — where the session may still be active — reports failure rather than a false "signed out". The same fail-closed applies to the cleanup command itself: if that SSM invocation doesn't return `Success`, the kills it was meant to do can't be trusted and logout reports failure without probing. The CLI warns the operator that in-flight chats/cron sessions are stopped (their runtimes are killed). Every kiro-cli target starts as one plain background `kiro-cli login --use-device-flow` with stdin on `/dev/null` and no terminal: an Identity Center target adds `--identity-provider <start URL> --region <r>` and never `--license`, because kiro-cli (the `packaging/kiro-cli-version` pin) takes those two as answers without a terminal only when `--license` is left out, and the start URL alone makes the sign-in Identity Center. |
+| `login_vault.py` | The on-box half of the sign-in when Crew's own vault owns the credential. The local `kirocrew cloud` command cannot read the instance's `config.json`, so **the box decides**: every remote script (`login.py`'s check / whoami / login / logout / callback / cancel) splices in `route_prelude()`, which resolves the box's `kirocrew` and runs its `kirocrew kas route`; only the exact answer `kas-bundle` (`agent.acp_backend == "kas"` AND `agent.kas_bundle` on, the positive shape `kiro_prerequisite_service._kas_bundle_route` uses) takes the vault branch -- an empty answer (a box whose Kiro Crew predates the verb, or no `kirocrew` at all) and every other answer take the kiro-cli branch, whose `kiro-cli` invocations are the ones the scripts always ran. Before either branch, `require_sign_in_program()` refuses readably in two cases. First, when the probe RAN and could not decide -- `kas route` exited `ROUTE_UNKNOWN_EXIT` (1: unreadable config, or a crash) -- it echoes `__KIROCREW_ROUTE_UNKNOWN__`, the probe's output and the remedy, and touches NEITHER program whether or not kiro-cli is installed: a box whose config just broke may be on the bundle route, and `kiro-cli logout` there would report a sign-out while the vault credential stays usable. Argparse's 2 (a `kirocrew` too old for the verb) and the shell's 127 (no `kirocrew`) are NOT that case: they are "no route answer" and keep the kiro-cli branch. Second, when the box has NEITHER program: the route was not `kas-bundle` (the probe's exit code, its stdout and its stderr are kept apart in `$KC_ROUTE_RC` / `$KC_ROUTE_OUT` / `$KC_ROUTE_ERR`; only stdout is compared, since the config loader warns on stderr while the verb still answers `kas-bundle`) and `kiro-cli` did not resolve. It echoes `__KIROCREW_NO_SIGNIN_PROGRAM__`, the probe's output (the `kas route` error for an unreadable config, or the shell's "not found" for a missing `kirocrew`) and the remedy, so the operator never reads `kiro-cli: command not found` for what is a bundle-route box whose config broke; the local side reads either sentinel as UNKNOWN (`_auth_probe` None, `remote_identity` None, `logout` False) and as the prompt's error, never as signed out and never as a reason to start a flow. On the vault branch the scripts drive `kirocrew kas whoami [--format json]`, `kirocrew kas login [--provider idc --start-url U --region R]` (one background launch for every target, as on the kiro-cli branch: the verb prompts for nothing) and `kirocrew kas logout` ([kas-auth.md](kas-auth.md) § Sign-in from a shell); their output is read by the SAME capture loop, `parse_login_output` and `parse_whoami_output`, because the verbs print kiro-cli's vocabulary (`https://…user_code=…`, `code: XXXX-XXXX`, the `accountType`/`startUrl` document) and use its exit codes. The device-login script echoes `__KIROCREW_VAULT_ROUTE__` on that branch so `start_device_login` never degrades a failed vault sign-in into the kiro-cli social-callback flow (there is no kiro-cli on that box); the callback script itself refuses with `__KIROCREW_VAULT_NO_CALLBACK__`. Cancel and replace `pkill` both command-line patterns (`kiro-cli login`, `kirocrew kas login`) and confirm the stop only when both are gone. The vault logout kills no engine process: the vault is part of the gateway's identity fingerprint and its pre-turn identity-change check retires the agent processes on the next turn. Nothing crosses SSM but the prompt the user must open; the device code and the token stay between the box's `kirocrew` and the issuer. |
+| `login_target.py` | `KiroLoginTarget`, the durable identity a managed launch signs in as (Builder ID default, or an Identity Center start URL + region; a refused start URL's `LoginTargetError.reason` names the broken rule), the `whoami` parser both routes share, `identity_matches_target`, and `discover_local_identity` -- the launching machine's own sign-in, inherited by `cloud launch` / `setup`. On a local KAS bundle route that reading comes from Crew's own vault (`local_vault_identity`, rendered through `auth/whoami.whoami_document` and read back through the same parser), with the same three answers as the kiro-cli reading: an identity, `{}` for none to inherit, `None` for unknown. A stored entry that can no longer produce a token is `{}`; for an Identity Center one `cloud launch` then prints why (`lapsed_local_vault_sign_in`). An explicitly supplied `kiro_bin` still asks kiro-cli. |
 | `connect.py` | SSM port-forward + token mint + open browser; Instances-registry integration; `redact_token`. **The Fargate lane has no connect verb here.** A Fargate crew is reached by the instances layer's `fargate` connection method, surfaced as **Settings > Remote Crew**, whose card opens the forward and shows the task's turn API URL. What this module contributes to that lane is `FARGATE_TURN_PATH`, the path that forward dials, spelled here rather than imported from an image's source; `FARGATE_HEALTH_PATH` beside it is dialled from nowhere in the gateway and exists so the container-contract test can assert the pair. Nothing mints for a Fargate task: it runs the crew container, whose only listener is a front proxy serving a JSON turn API with the backend loopback-only and every control path authorisation-gated and then 404, so there is no mint route to call and no browser to open. There is no CLI counterpart either, and the asymmetry is the reason -- `cloud connect` addresses a crew by EC2 tag, and `cloud launch` cannot create a Fargate crew at all, because that engine is reachable only through the dashboard's provisioner API -- so `cloud connect`'s no-instance failure names Settings > Remote Crew rather than a verb that would dial a crew the CLI cannot make. `is_launched_instance()` prevents the generic instance PATCH endpoint from rewriting a correlated launch’s connection method, SSM target, AWS profile, or region, so Stop/Start/Delete retain the stack address and a running billable instance is not stranded. |
 | `source.py` | Detect and package an editable local checkout (`git archive`, tarfile fallback) and upload it to a per-account S3 bucket; packaged installs instead use the template's public-repo clone fallback, pinned to this build's release tag by `ec2.resolve_public_ref` (see Provisioning shape and source). The secret-excluding filter is shared by both packaging paths. Also **`ensure_instance_boundary`** — creates the shared, immutable `kirocrew-ec2-boundary` managed policy once (create-if-not-exists, never re-versioned) and returns its ARN; `delete_instance_boundary` for admin cleanup. **`ensure_crew_boundary`** and **`ensure_crew_exec_boundary`** do the same for the two Fargate ceilings (`kirocrew-crew-boundary`, `kirocrew-crew-exec-boundary`), and all three route through one `_ensure_boundary` sequence whose ORDER is the security property: an existing policy is verified against the expected content-fixed document BEFORE it is reused, and a lost create race is verified on the way back, so a permissive policy seeded at either name is refused rather than trusted to cap nothing. |
 | `config.py` | Persisted profile / region / tag **plus the optional `fargate` and `microvm` blocks** (**never credentials**); `load()` tolerates a hand-edited/corrupt `cloud.json` -- bad JSON *or* a non-object shape falls back to defaults rather than crashing every cloud command. The `fargate` and `microvm` fields hold each block **exactly as read**, and `fargate_config()` / `microvm_config()` are what judge them (see "The MicroVM lane" below for the second). **This module has no writer:** no `save()`, no `apply_update()`, no lock. `profile` / `region` / `last_tag` are still READ here so an install whose pointer predates `launch_state.py` keeps resuming, and `launch_state.py` is where those three are written now. See "The Fargate lane's configuration home" and "Where launch state lives" below. |
 | `launch_state.py` | The product-owned launch record (`cloud_launch_state.json`): the profile, region and tag a LAUNCH decided. One writer, three fields, frozen dataclass, whole-record `atomic_write`. `load()` falls back to the legacy fields in `cloud.json` when the record holds none, read-only, so `cloud launch` works on an install that predates it. `clear_tag(expect)` clears only while the pointer still names the stack `destroy` deleted. See "Where launch state lives" below. |
-| `launch_job.py` | The dashboard's non-interactive launch, run as a background job whose state is persisted to disk: the job model (`LaunchJob`, `LaunchStep`, `SigninPrompt`), `LaunchJobStore` (one JSON file per job, atomic writes), the `LaunchEngine` / `SigninHandle` protocols, and `run_launch` / `run_signin_retry`, which drive an injected engine through the steps and persist state after every transition. No HTTP (that is `dashboard/handlers_cloud.py`) and no terminal output. |
-| `launch_engine.py` | `RealLaunchEngine`, the EC2 `LaunchEngine` the launch job drives. It adds no AWS logic of its own beyond reading `ec2.list_stack_events` for the provision step's sub-step (below): preflight is `iam.reachability_check`, provision is `ec2.deploy`, sign-in is `login.*` (wrapped as a `SigninHandle`), and register is `connect.register_instance`, the same calls the CLI wizard makes. |
+| `launch_job.py` | The dashboard's non-interactive launch, run as a background job whose state is persisted to disk: the job model (`LaunchJob`, `LaunchStep`, `SigninPrompt`), `LaunchJobStore` (one JSON file per job, atomic writes), the `LaunchEngine` / `SigninHandle` protocols, and `run_launch` / `run_signin_retry`, which drive an injected engine through the steps and persist state after every transition. A gateway restart takes the launch worker with it. On the first launch-job request after it (the other launch-job requests wait for it), each of `LaunchJobStore.interrupted_launches` (unowned, unfinished, provision step past pending, crew not connected) is resumed on a new worker when its lane's engine has `resume_provision`: `run_launch` skips a preflight or provision step the job finished, calls `resume_provision` instead of `provision` for a provision step it left running, so no second stack is created, and runs the sign-in step again. A cancel or a sign-in skip the dashboard accepted is written to the job file (`LaunchJobStore.keep_request`, kept by every later save) before the route answers, so a resumed launch acts on it first: it rolls a cancelled launch's stack back, and skips a sign-in that had not yet ended (when a code was already showing, it cannot stop that login and the step says so). `reap_orphans` then handles every other orphan. A failed launch that left nothing (`LaunchJob.left_nothing`: no instance, never registered, provisioning never started or its rollback confirmed, `rolled_back`) is deleted by the next `LaunchJobStore.create` on the same lane (best effort); any other failed record stays, because a crew row is read as a cloud crew only through it. No HTTP (that is `dashboard/handlers_cloud.py`) and no terminal output. |
+| `launch_failure_log.py` | `failure_log_text`: the end of what a machine printed before a launch that did not start removed it, as `run_launch` keeps it on the job from the `failure_log` attribute of the exception a failed provision step raised. `scrub_home` also scrubs the job's error line and step detail. Credentials go through `redact_via_context`, the user name in a home path becomes `~`, and only the last 60 lines of at most 400 characters (marker included) are kept; redaction that cannot run withholds the text. |
+| `launch_engine.py` | `RealLaunchEngine`, the EC2 `LaunchEngine` the launch job drives. It adds no AWS logic of its own beyond reading `ec2.list_stack_events` for the provision step's sub-step (below): preflight is `iam.reachability_check`, provision is `ec2.deploy`, resume_provision is `ec2.describe` plus `ec2.wait_for_create` while the stack is `CREATE_IN_PROGRESS` (it never creates a stack, and raises unless the stack is complete with an instance, so the failed provision's rollback runs). While `ec2.deploy` waits, a watch reads the launch's `cancelled` callback every second; once it answers True it ends the processes under the deploy, leaf first and each pinned to its start identity (`platform_compat.terminate_pids_pinned`), and then the deploy's own `Popen` (the sandbox launcher forks the CLI, and that child holds the output pipes), so the deploy fails at once and the launch's rollback deletes a stack AWS is still creating instead of waiting for it to finish. Sign-in is `login.*` (wrapped as a `SigninHandle`), and register is `connect.register_instance`, the same calls the CLI wizard makes. |
 | `sizes.py` | arm64/Graviton (and x86_64) size tiers. The default is the Development tier (`DEFAULT_TIER_KEY = "balanced"`, `m7g.2xlarge`); `t4g.xlarge` is the 16 GB Light floor, not the default. Each tier's `approx_usd_per_hr` is the `PRICE_REGION` (`us-east-1`) on-demand rate, display only. The CLI prints it hourly and for a 30-day month with `price_basis(region)`, which in any other Region says it is the us-east-1 rate and that other Regions may differ; the dashboard size cards (`remoteCrewPanelModel.ts`) show the same figures and the `--size` key (a code constant, `SIZE_FLAG`, rendered in `<code>`), with the same note above them for another Region, and above them in every Region a note that a stopped crew still bills for its disk, and for any setup file kept in S3, until it is deleted (`stop()` pauses only compute). `test_cloud_sizes_ui_parity.py` pins the cards' shapes, prices and `PRICE_REGION` to this file. |
 | `fargate/` | A crew's Fargate task definition and `RunTask` request produced as **data**, by pure functions that call nothing. `identity.py` recovers which crew an ARN belongs to and refuses a document naming more than one; `taskdef.py` holds the revision key and the `RegisterTaskDefinition` document; `runtask.py` holds the launch request and the closed set of overrides it may carry. See "Fargate task definitions as data" below. |
 | `fargate_engine.py` | The `LaunchEngine` for Fargate, reachable through `engine_for("aws_fargate")` when -- and only when -- `cloud.json` carries a complete `fargate` block (see the `config.py` row and "The Fargate lane's configuration home" below). The lane is registered by `DefaultRemoteProvisionerProvider`, which appends the descriptor to `provisioners()` on the same condition; an absent or incomplete block leaves the lane unregistered rather than registered and refusing, and `engine_for` then raises the same `KeyError` an unknown id raises. Registration makes the lane reachable through the API and does **not** put a row in the Set-up picker: `kind` names a frontend form and no renderer claims this kind yet, so the dashboard skips it. Its teardown decides ownership from a task's tags: the `kirocrew:managed` marker is checked as a boolean gate **before** the identifier, so a task whose marker holds anything other than `true` is `UNMARKED` and is never stopped, and identity is then read under the imported `LAUNCH_TAG_KEY`. A running task this launch started but whose launch tag is absent or names another launch is `MISLABELLED`; both it and a running `UNMARKED` task carrying this launch's `startedBy` are REFUSED rather than deleted, and the plan returns `confirmed=False` naming the ARNs, because deleting on a `startedBy` match alone is a guess and reporting `True` would tell the operator their billing stopped when a task may still be running. Neither the marker's key nor its value nor the launch-tag key is spelled here; all three are imported from the modules that own them. |
 | `microvm/` | The Lambda MicroVM lane (see "The MicroVM lane" below). `config.py` holds `MicroVmConfig`, the typed `microvm` block, judged complete-or-absent like the Fargate block. `api.py` is every `lambda-microvms` call, through `aws.run_aws` / `checked_json` only (no boto3), with `endpoint_url` for the local harness. `image.py` resolves a crew's image: reuse a built one by digest, or build it once. `recipe.py` zips the SAME crew recipe the Fargate lane builds (the headless runtime base plus that crew's signed bundle) so `CreateMicrovmImage` runs the build on Lambda. `payload.py` builds the run-hook payload, the one channel into the VM at boot: the SSM activation, references (never values) to the control secret and the model credential, and the crew generation. `record.py` is the crew store (below). `states.py` holds where a crew can be and the only function that moves it. `engine.py` is `MicroVmLaunchEngine`, the five-method `LaunchEngine`, reachable through `engine_for("microvm")` only when the block is complete. |
-| `ui.py` / `wizard.py` | Terminal UI + the interactive launch flow. `ui.confirm` reads end of input as no whatever its default, so a closed stdin never consents to a stack or a `sudo` install ([cli.md](cli.md)). `_deploy_with_progress` runs the blocking deploy on a daemon thread and captures the `aws cloudformation deploy` child via a `proc_sink`, so a Ctrl+C on the main (poll) thread terminates it instead of orphaning it (~1800s). While it waits, `_stream_progress` prints each new stack event and, from the `Instance` event's physical id (the stack's `InstanceId` output exists only once the WaitCondition completes), the bootstrap's own phase lines from `/var/log/kirocrew-setup.log` over SSM as `[box]` lines (the `=== `/`--- ` markers and a `BOOTSTRAP FAILED` line, selected on the box from the whole log so none scrolls past between polls, each printed once, after one line naming the full log on the instance; raw build output is not streamed); 30 s with no new line prints the elapsed time. `ui.Spinner` adds the elapsed time to its live line once a wait passes 30 s, when the longer line still fits one terminal row (a wrapped line would add a row on every redraw); off a TTY or with `NO_COLOR` set it prints each message once, so a log is never flooded. Before its wait, `cloud destroy` says deleting usually takes a few minutes and AWS keeps going even if the terminal closes, and that the command's own cleanup (unregistering the instance, the source object, the saved tag) runs only after AWS confirms. Every `ui` line helper flushes, so piped or `tee`d output streams too. An unknown `--size`/`size_key` on the public `launch()` entrypoint yields a clean rc=1 + message, not an uncaught `KeyError`. Resuming a saved stack (`launch` after `stop`) first calls `_ensure_running_and_ssm_ready` — starts a `stopped` instance and waits for SSM `Online` before sign-in/tunnel (which are SSM-only and would otherwise fail); a `terminated` instance fails clean pointing at `--new`. A new launch persists `last_tag` to the launch record (via `_record_launch`) **before** provisioning, right after the prior pointer is cleared, so a Ctrl+C, a closed terminal or a failed deploy still leaves every `cloud` verb naming the stack; a write that fails there WARNS and the launch goes on, leaving "no target". A profile or Region `ec2.validate_profile` / `validate_region` rejects fails rc=1 before any AWS call, so it is never recorded as the default. A deploy that fails before any stack exists leaves a tag `status` and `destroy` report as not found, and a no-flag `list` follows that launch's region. A failed deploy ends with `_name_stack_left_behind`: when `find_stack` finds the stack it prints its status, that a `ROLLBACK_COMPLETE` stack does not bill (any other status may), and `kirocrew cloud destroy --tag <tag> --region <region>` (plus `--profile`) to remove it. A Ctrl+C during the deploy prints the stack name, that AWS may still be creating it and what its instance bills per hour, then `kirocrew cloud status --tag <tag>` and `kirocrew cloud destroy --tag <tag>`, each with the launch's `--region` and `--profile`, and re-raises so `handle_cloud` exits 130; it never deletes the stack or asks to. `_saved_launch_is_usable` ignores a saved tag whose stack is in a `_FAILED_STATES` status or has no instance and is not `CREATE_IN_PROGRESS`, so the next `launch` does not resume it as the saved deployment; discovery then names it as not offered ("A stack the record does not name is offered, never chosen" below). A saved stack still `CREATE_IN_PROGRESS` (a killed or interrupted launch) IS the saved deployment: the rerun keeps its pointer, says it is still being created, and `_wait_for_creating_stack` waits on `ec2.wait_for_create` while `_stream_progress` prints the same progress as a deploy, then resumes it; it never clears the pointer or creates a second stack. A stack that settles without an instance fails rc=1 with its status and `_name_stack_left_behind`, and a Ctrl+C during that wait prints the same `status` / `destroy` lines as one during a deploy (#32100). |
+| `ui.py` / `wizard.py` | Terminal UI + the interactive launch flow. `ui.confirm` reads end of input as no whatever its default, so a closed stdin never consents to a stack or a `sudo` install ([cli.md](cli.md)). `_deploy_with_progress` runs the blocking deploy on a daemon thread and captures the `aws cloudformation deploy` child via a `proc_sink`, so a Ctrl+C on the main (poll) thread terminates it instead of orphaning it (~1800s). While it waits, `_stream_progress` prints each new stack event and, from the `Instance` event's physical id (the stack's `InstanceId` output exists only once the WaitCondition completes), the bootstrap's own phase lines from `/var/log/kirocrew-setup.log` over SSM as `[box]` lines (the `=== `/`--- ` markers, install.sh's `[n/m] <step>` headers so the 5-6 minute install phase shows which step it is on, and a `BOOTSTRAP FAILED` line, selected on the box from the whole log so none scrolls past between polls, each printed once, after one line naming the full log on the instance; raw build output is not streamed); 30 s with no new line prints the elapsed time. `ui.Spinner` adds the elapsed time to its live line once a wait passes 30 s, when the longer line still fits one terminal row (a wrapped line would add a row on every redraw); off a TTY or with `NO_COLOR` set it prints each message once, so a log is never flooded. The sign-in wait (`login.wait_until_logged_in`, and `launch_engine`'s one-attempt-at-a-time loop) has a wall-clock budget, `login.SIGNIN_WAIT_SECONDS`, that the stated "about 2.5 min" names: after the first check, none starts once it is spent, and a check already in flight finishes, so the wait can run one remote check past it (`launch_engine`'s loop, that check and its 5 s pause). Its time left drives `Spinner.status`, which replaces the live line in a terminal, without the elapsed time since the line carries its own clock, and, off a TTY or with `NO_COLOR` set, prints it at most once a minute. Before its wait, `cloud destroy` says deleting usually takes a few minutes and AWS keeps going even if the terminal closes, and that the command's own cleanup (unregistering the instance, the source object, the saved tag) runs only after AWS confirms. Every `ui` line helper flushes, so piped or `tee`d output streams too. Off a terminal on Windows every `ui` helper prints ASCII stand-ins for its symbols (`─`, `—` and `·` as `-`, `→` as `->`, `…` as `...`): PowerShell decodes a captured or redirected stream with its own code page (OEM 437 by default) while `ensure_utf8_console` makes Python write UTF-8, so each symbol would arrive as mojibake (#34896). A Windows console and every POSIX stream keep the symbols. An unknown `--size`/`size_key` on the public `launch()` entrypoint yields a clean rc=1 + message, not an uncaught `KeyError`. Resuming a saved stack (`launch` after `stop`) first calls `_ensure_running_and_ssm_ready` — starts a `stopped` instance and waits for SSM `Online` before sign-in/tunnel (which are SSM-only and would otherwise fail); a `terminated` instance fails clean pointing at `--new`. A new launch persists `last_tag` to the launch record (via `_record_launch`) **before** provisioning, right after the prior pointer is cleared, so a Ctrl+C, a closed terminal or a failed deploy still leaves every `cloud` verb naming the stack; a write that fails there WARNS and the launch goes on, leaving "no target". A profile or Region `ec2.validate_profile` / `validate_region` rejects fails rc=1 before any AWS call, so it is never recorded as the default. A deploy that fails before any stack exists leaves a tag `status` and `destroy` report as not found, and a no-flag `list` follows that launch's region. A failed deploy ends with `_name_stack_left_behind`: when `find_stack` finds the stack it prints its status, that a `ROLLBACK_COMPLETE` stack does not bill (any other status may), and `kirocrew cloud destroy --tag <tag> --region <region>` (plus `--profile`) to remove it. A Ctrl+C during the deploy prints the stack name, that AWS may still be creating it and what its instance bills per hour, then `kirocrew cloud status --tag <tag>` and `kirocrew cloud destroy --tag <tag>`, each with the launch's `--region` and `--profile`, and re-raises so `handle_cloud` exits 130; it never deletes the stack or asks to. `_saved_launch_is_usable` ignores a saved tag whose stack is in a `_FAILED_STATES` status or has no instance and is not `CREATE_IN_PROGRESS`, so the next `launch` does not resume it as the saved deployment; discovery then names it as not offered ("A stack the record does not name is offered, never chosen" below). A saved stack still `CREATE_IN_PROGRESS` (a killed or interrupted launch) IS the saved deployment: the rerun keeps its pointer, says it is still being created, and `_wait_for_creating_stack` waits on `ec2.wait_for_create` while `_stream_progress` prints the same progress as a deploy, then resumes it; it never clears the pointer or creates a second stack. A stack that settles without an instance fails rc=1 with its status and `_name_stack_left_behind`, and a Ctrl+C during that wait prints the same `status` / `destroy` lines as one during a deploy (#32100). Under `-y`, when the sign-in step's code goes unapproved, `_verify_operational` runs with `relogin=False`: the launch starts no second code and ends signed out, pointing at `cloud login`; an interactive launch still asks before a new code. A launch that ends signed out never closes with the `is live on AWS` line: its closing summary warns that new chats will error, names the dashboard URL (or `cloud connect` when the tunnel did not open) and gives `cloud login` as the next step. |
 | `templates/kirocrew-ec2.yaml` | The CloudFormation stack. |
 | `templates/kirocrew-microvm-base.yaml` | The account-and-region MicroVM stack, deployed by hand once, like the Fargate base: the launcher never creates a bucket or a key. It holds no networking, because a MicroVM launched with the egress connector has no security group or route table to place. Its resources: a KMS key and alias for the per-crew secrets, the recipe bucket, the image-build role Lambda assumes, the hybrid-activation role the guest's SSM agent registers under, and the execution role the crew runs as. Its outputs are the identifiers the `microvm` block names. |
 | `templates/kirocrew-fargate-base.yaml` | The account-and-region Fargate stack: the ECS cluster and an egress-only security group with no ingress. One per account and region, shared by every crew's tasks, so deleting one crew's stack cannot delete the cluster its siblings run on. |
@@ -161,13 +163,48 @@ release tag and moves to it, never to an older release (the bare update would fe
 machine with no trusted `git` (most Windows desktops), and only for the default public
 repository, `cloud/github_tag_probe.py` confirms the tag instead with one unauthenticated
 HTTPS GET of GitHub's exact-ref endpoint (`/git/ref/tags/<tag>`), spawning nothing; a fork
-with no trusted `git` is never confirmed. When no tag maps onto the version, or none of
-them is confirmed, the template's `main` stands and a WARNING says which, before the stack
-is touched; the unconfirmed-tag one says in plain words that the cloud crew will install
-the development build from `main`, which this Kiro Crew may refuse to pair with. An
+with no trusted `git` is never confirmed. When no tag maps onto the version, or the remote
+definitely has none of them (`git ls-remote` exit 2, HTTP 404), the template's `main`
+stands and a WARNING says which, before the stack is touched; the unconfirmed-tag one says
+in plain words that the cloud crew will install the development build from `main`, which
+this Kiro Crew may refuse to pair with. `kirocrew cloud launch` also prints a warning line
+saying so (`ec2.deploy(on_main_fallback=...)`), since without `-v` its terminal shows only
+errors and `SECURITY` warnings of Kiro Crew's own records ([cli](cli.md) Verbosity). When a probe could not tell (no network, a refused
+certificate, a rate limit, a timeout) and no tag was confirmed, the launch stops with an
+`AWSError` before anything is created, naming the fix (reach `api.github.com` over HTTPS:
+the system certificate store or `HTTPS_PROXY`, or install `git`). An
 explicit ref always wins, and a dry run never probes the network. An explicit
 `ship_source=True` remains fail-closed rather than packaging an unrelated
 `site-packages` ancestor.
+
+When that confirmed tag is cloned from the default public repository, the instance
+installs the release's prebuilt dashboard instead of building it with npm and vite.
+`release_dashboard.signed_wheel` reads the release's signed per-version manifest
+(`<CDN>/cli/<channel>/<version>/cli-manifest.json`) with one bounded GET, validates it
+with `wheel_engine.parse_and_validate_manifest`, requires its version to be this
+build's and `feed_trust.verify_manifest_signature` to pass, and only then passes the
+pure wheel's URL and signed SHA-256 as `DashboardWheelUrl` / `DashboardWheelSha256`
+(each `AllowedPattern`-bounded: the canonical default-CDN wheel URL, a hex digest).
+The bootstrap downloads the wheel (bounded curl), checks that SHA-256 before using a
+byte, stages only its `kiro_crew/static/dist` and sets `KIROCREW_PREBUILT_FRONTEND=1`
+for that run; `install.sh` skips its build only when the bundle's `build-id.json`
+`websiteTree` equals the clone's own `HEAD:website`. Every failure (no manifest, a
+manifest or signature that fails, a version mismatch, an unreachable CDN, a checksum,
+extract or tree mismatch) logs or prints one line and builds on the instance as
+before; nothing about it refuses a launch, and the CDN host is not a preflight
+download host. A Windows launcher (no trusted `openssl`, so the signature check is
+False), a stamped or desktop-spelled insider build (no manifest under that version,
+or a version outside the release grammar), a nightly, a `KIROCREW_CDN_BASE` override,
+an explicit ref, a checkout, a fork and a dry run all build as today. An LTS build
+looks under the channel `release_channel.channel` gives its version, and whatever it
+finds is used only under the same `websiteTree` guard. Re-deploying an existing stack
+whose lookup now answers a pair changes UserData, as a hub version change does; one
+whose lookup now fails keeps the stack's earlier pair (`cloudformation deploy` reuses
+an omitted parameter), which the instance still checks against its own SHA-256 and
+`websiteTree`. Pinned by
+`test_launch_engine_ref.py::TestDeployPinsTheRef`,
+`test_cloud_release_dashboard.py`, `test_cloud_ec2.py::TestPrebuiltDashboard`
+and `test_installer_prebuilt_frontend.py`.
 
 `discover_network` is **egress-kind-aware**, not just "has a default route":
 `_subnet_egress_kinds` classifies each subnet's effective route table (explicit
@@ -218,7 +255,10 @@ failure text or rollback text `run_launch` writes next. The dashboard adds,
 under the running provision step on the launch card and under the "Setting up"
 row's status, the time since Launch (`created_at`, on the shared 1 Hz
 clock); past 6 minutes a built-in (`aws_ec2`) job reads "Past the 6-minute
-estimate, … so far" instead.
+estimate, … so far" instead. A cancelled job's active provision step is its
+removal, so neither place shows that time, only the rollback's "Removing
+`<tag>`…". Once the launch sent from Set up a new Crew is cancelled, the line
+beside the Launch buttons starts "Cancelled." rather than "Launched.".
 
 A launch card closes only when the launch needs nothing more
 (`launchCardDismissable` in `website/src/pages/settings/remoteCrewPanelModel.ts`):
@@ -291,6 +331,16 @@ the `--keep-on-failure` tip. On a build with host policies, a denied
 it allows. `aws.checked`, `find_stack` and the boundary read put their remedy
 ahead of the raw error the same way. The CLI's stderr is kept whole, so the stack
 name in its `describe-stack-events` command is not cut.
+
+An error with a plain cause also carries it alone as `AWSError.summary`, and
+AWS's own text (the stderr, plus the stack events for a deploy) as
+`AWSError.detail`: `deploy_error`, `aws.checked` on a denial, a denied stack
+read (`ec2.find_stack`), a denied permissions-boundary read or create, and an
+absent boundary only an admin may create set both. A launch job that fails on
+one saves the summary as `error` (and the failed step's detail) and the raw
+text, whole, as `error_detail`, so the dashboard shows one sentence with no
+account id or assumed-role ARN and folds AWS's text under "Show the AWS error".
+Any other error keeps its first 400 characters as `error`.
 
 With no denied action named, a failed stack event that carries an EC2 account
 refusal puts its plain cause and next step in the same place: a vCPU quota with
@@ -494,21 +544,871 @@ when the platform will take the VM. Because teardown acts on the stored
 process choose which VM the next delete destroys, so the file is a write-protected
 target in `security/paths_lists.py`.
 
-**What the lane borrows from an app.** Two things the lane needs ship with the
-aws-control app, and `cloud/` reaches both through seams in `kiro_crew.apps.seams`
-(see `app-kit-platform.md`, "A core feature that needs an app's code asks a seam"),
-never by importing the app. The crew runtime (`crew_runtime` seam) is the Docker build context the recipe zips, and the bundle
-digest is computed by the bundle builder that ships beside it. `recipe.runtime_path(name)`
-answers `RUNTIME_DIR`, `BASE_DOCKERFILE`, `CREW_DOCKERFILE`, `MICROVM_DOCKERFILE`,
-`SSM_AGENT_CONFIG` and `CONTAINER_DIR` through that seam on each call; none is a module
-attribute, so `recipe` holds no module `__getattr__` and mirrors no surface. With no
-provider, `runtime_path` and `bundle_digest_of` raise
-`RecipeRefused`, and `check_layout` still answers because it reads only the bundle.
-The sandbox-masked staging root that `api.staging_dir` cuts a secret's file under
-(`transfer_staging` seam) is the other one. With no provider it raises
-`RuntimeError` rather than falling back to the shared temp directory, which a
-same-UID agent could read. `test_cloud_microvm_recipe.py::TestTheRuntimeComesFromTheCrewRuntimeSeam`
-and `test_app_seams.py::TestCoreCallersWithNoProvider` pin both.
+**The lane borrows nothing from an app.** The Docker build context the recipe zips is
+core's own crew runtime, `kiro_crew/crew_image/runtime/` ("The crew container runtime"
+below), and the bundle digest is computed by core's own bundle builder ("The crew bundle
+builder" below). `recipe.runtime_dir()` answers `kiro_crew.crew_image.RUNTIME_DIR`, and
+`recipe.runtime_path(name)` answers `RUNTIME_DIR`, `BASE_DOCKERFILE`, `CREW_DOCKERFILE`,
+`MICROVM_DOCKERFILE`, `SSM_AGENT_CONFIG` and `CONTAINER_DIR` from it on each call; none is a
+module attribute, so `recipe` holds no module `__getattr__` and mirrors no surface. No
+`crew_runtime` seam provider is asked, so an install without the aws-control app builds the
+same recipe.
+The sandbox-masked staging root that `api.staging_dir` cuts a secret's file under is
+core's own (`deploy/transfer_staging.py`, the `transfer-staging` leaf), so it needs
+no app; a root it cannot cut raises rather than falling back to the shared temp
+directory, which a same-UID agent could read.
+`test_cloud_microvm_recipe.py::TestTheRuntimeIsCoresOwn` pins the
+first, and `test_deploy_transfer_staging.py` the second.
+
+## The crew bundle builder
+
+`kiro_crew/crew_packaging/` curates an owner's local crew into the four-entry bundle the crew
+image copies in: `agent.json`, `mcp.json`, `manifest.json` and `skills/`. Packaging a crew is a
+core deployment capability: the Fargate lane builds its crew layer from that bundle, the
+MicroVM lane zips it and keys its image cache on the builder's own `bundle_digest`
+(`recipe.bundle_digest_of`, which imports the builder only when called and needs no app), and
+the crew image's `Dockerfile.crew` (`crew_image/runtime/`) only consumes the directory it writes. It runs as
+`kirocrew crew-bundle` (an operator command; see `cli.md`), whose parser hands every argument
+after the command name to the builder's own, so the verbs, their flags and `--help` are the
+builder's; or as `python -m kiro_crew.crew_packaging.build`, the same parser under that
+`prog`. It imports as `kiro_crew.crew_packaging.build`. `plan` writes a deny-by-default
+review template into `--out` and prints the decision set; `build`, the default verb, writes
+the bundle and prints `SMC_BUNDLE_JSON=<report path>` as its last line. Every refusal is an
+`ExportRefused`, printed as `refused: <reason>` with exit status 2.
+
+The build fails closed. It refuses at its entry on a platform with no descriptor-relative
+no-follow open (Windows, feature-detected rather than named). It refuses a read when
+`kiro_crew.hooks` -- the hard-link, sensitive-path and UNC authority -- is not importable, and
+it refuses an external prompt reference when `kiro_crew.security.is_sensitive_path` is not. It
+ships a skill or MCP server only when a
+signed plan selects it and its content still matches the pin the review recorded. And it
+refuses, rather than skips, anything it cannot read, scan or hash.
+
+### Builder composition and ownership
+
+`crew_packaging.build` is the builder's only import path and patch surface. What it runs lives
+in the private package `crew_packaging.pipeline`, one owner per responsibility, lowest layer
+first:
+
+| Owner | Holds |
+|---|---|
+| `pipeline/contract.py` | the bundle, plan and report versions, `PLAN_FILENAME`, the staging top-level names, the read ceiling, `ExportRefused` |
+| `pipeline/scan.py` | `scan_text` and its detectors: the local hard patterns, the canonical detector and redactor when importable, the bounded base64 decode pass, the bare-secret detector. A finding never carries the matched bytes: a pattern finding shows at most four characters and the length, a repo-redactor finding carries the redactor's length-only warning, and a decode-budget overflow carries a not-scanned notice |
+| `pipeline/sensitive.py` | `refused_by_name`, `refused_by_location` and the standalone floor `_looks_sensitive_standalone`, checked with the shared validator and never instead of it |
+| `pipeline/pinned.py` | the platform predicate and the entry refusal, redirect detection, the reparse-safe walk, per-component no-follow directory pins, the leaf readers |
+| `pipeline/destination.py` | the `--out` UNC screen, the parent check before a `mkdir`, and the one no-follow writer every plan, marker, report and staged leaf goes through |
+| `pipeline/hashing.py` | the skill content pin `_tree_hash`, that pin over the staged copy, and `bundle_digest` |
+| `pipeline/crew.py` | `_validated_crew_name`, `_refuse_unless_launchable`, `resolve_crew`, and the agent-spec read |
+| `pipeline/candidates.py` | skill and MCP candidate enumeration; a candidate carries its pin or the reason it can never be included |
+| `pipeline/plan.py` | the review template, the guarded `--allow` read, `merge_plans`, `verify` and the decision set |
+| `pipeline/prompt.py` | the `file://` persona read: the UNC and redirect screens before resolution, the fences on the one resolution, the read bound to the pinned anchor's identity |
+| `pipeline/spec.py` | `build_spec`: the inlined prompt, the dropped keys, the approved and cleaned MCP servers, the narrowed tool grants |
+| `pipeline/layout.py` | the staged leaf writes with their last-chance scan, and the selected-skill copy |
+| `pipeline/staging.py` | the per-run staging marker, the ownership proof by path and through a held descriptor, and the private-aside disposal that deletes only the tree that proof verified |
+| `pipeline/report.py` | the report schema, the check that an existing report is this tool's, the hard-link capability probe, the no-replace publish |
+| `pipeline/transaction.py` | `build_bundle` |
+| `pipeline/cli.py` | the two verbs and `main` |
+
+`build_bundle` is one transaction. It claims staging beside `--out` with `mkdir` and a marker
+naming this run, writes every staged leaf relative to the retained staging descriptor,
+re-hashes each selected skill's staged copy against its reviewed pin, and carries the
+operator's plan across. The previous bundle is moved into a run-private directory under the
+pinned parent and verified there before it is kept or deleted, the staging inode is confirmed
+before the pinned-parent rename that promotes it, and the report is published by exclusive
+hard link only after promotion. A refusal before promotion releases this run's staging tree
+and marker and leaves the previous bundle and report in place. The one partial success is a
+promoted bundle whose report did not publish: the report is then absent, and a previous
+report is removed only while its bytes are the ones this run read at the start.
+
+A read through the facade answers from the owner that defines the name, on each access,
+through `sys.modules`: no owner-defined name is bound in the facade, the one-storage rule
+`test_mirrored_owner_storage.py` enforces, and the names are declared to the type checker
+under `TYPE_CHECKING`. A write or a delete through it lands on that owner. Inside the pipeline
+an owner calls a function another owner defines through that owner's module, never through a
+copy imported by name, so `monkeypatch.setattr(build, ...)` reaches every caller the way it
+did when the builder was one module. Classes and constants are imported by name, so a write
+of one through the facade reaches no owner that imported it; neither does a write of a name
+the facade does not forward (such as `os`, which each owner binds for itself), and a write
+that may create the name cannot be undone, because its undo only deletes.
+`test_pipeline_composition.py` reads every test module under `test/` and every `tests`
+directory under `src/` that can reach the builder, resolves each write's target and attribute
+from the syntax tree, and refuses those shapes. It resolves `mock.patch`, `patch.object` and
+`patch.multiple` reached through any import alias, called or used as a decorator, with
+positional, keyword, f-string or concatenated targets; `monkeypatch.setattr` and `delattr`
+in the object and dotted-string forms; the `setattr` and `delattr` builtins; and assignment,
+augmented assignment and `del` of an attribute. The facade it recognises is an import of it,
+a `load_build` copy, a fixture or helper returning one, a helper parameter its callers fill
+with one, or an assignment chain to any of them. A write passing `create` as anything but
+`False` or `raising` as anything but `True`, or naming an attribute the source does not fix, is
+refused, and one deliberate demonstration is exempt by file and enclosing test. The
+standard-library names the one-module builder bound stay bound in the facade, so each still
+resolves there. Importing the facade imports every owner at the end of its body, not on a
+first read: an owner binds what it imports by name when it first runs (`pipeline/scan.py` takes
+`redact_credentials` from `kiro_crew.security`), and a first read inside a test's patch of that
+source would leave the owner holding the patched value for the rest of the process. Run as
+`python -m kiro_crew.crew_packaging.build` the facade is `__main__`, so it resolves its owners
+against `__package__` rather than `__name__`; run by file path (`python .../build.py`) it has
+no package to resolve them against, so it imports none and refuses with exit status 2, naming
+both entries.
+
+The suites in `test/crew_packaging/` load a throwaway copy of the whole package
+(`test_producer.load_build`) so a mutation test can disable one guard in whichever owner holds
+it; an anchor has to occur in exactly one builder file, and a copy leaves `sys.modules` when
+the next test loads one, never from a garbage-collection callback. Source rules read every
+builder file. `test_pipeline_composition.py` pins the frozen name inventory, the export table
+against the owners' own definitions, that the facade's own code reads no forwarded name as a
+bare global, that a loaded owner is read and written without calling
+`importlib.import_module`, the layer order, the late-binding rule and the write rule above.
+`test/test_packaging_build_refactor_facade.py` pins, in a fresh interpreter, that importing
+the facade has loaded every owner before a test can patch `kiro_crew.security`, and that both
+entries above still hold.
+
+## The crew container runtime
+
+`kiro_crew/crew_image/runtime/` is the source of a Linux container image, not code the
+owner's gateway runs. It is core's, beside the image producers and their planner in
+`crew_image/scripts/`; no app is asked for it. It is what a remote crew runs AS: a supervisor that orders and
+watches the task's processes, a front process that receives a turn, and Kiro
+Crew's own backend executing it. The design of record is
+[rfc-remote-instance-on-fargate](../../request-for-change/rfc-remote-instance-on-fargate.md).
+
+The tree is a docker build context and deliberately not a Python package:
+`crew_image/runtime/` has no `__init__.py`, its modules import each other as top-level
+`container.*` because that is what they are inside the image, and
+`test_spawn_audit.py::test_container_image_assets_are_not_imported` pins that the
+gateway never imports it. Three repo-level audits exempt it by shape for that
+reason: the spawn audit (`_is_container_image_asset`), the MCP secret-caller scan,
+and the hardcoded-agents-dir ratchet.
+
+Its tests live in `container_tests/`, run only by the `backend-test-crew-container`
+lane in `ci.yml` (see [ci-and-reviews](../../ci/ci-and-reviews.md)), and are
+excluded from `setup.cfg`'s `package_data` and from `MANIFEST.in`, so a user's
+wheel and DMG carry the image's build context and not its test suite.
+`test_crew_runtime_payload.py` pins both directions.
+
+The image's two review-sensitive fetches are pinned to what was reviewed: the
+base image by manifest-list digest on the explicit `-bookworm` tag (a bare tag
+can move -- `3.12-slim` follows newer Debian releases;
+the digest names the multi-arch index, from which the builder's platform
+selects the per-arch manifest) and the kiro-cli tarball by a per-arch sha256
+recorded in the Dockerfile. The host publishes checksums beside the tarballs,
+but a checksum served by the same host it protects verifies transport, not
+review, so the reviewed values live in the repo. A moved tag or a re-published
+tarball fails the build instead of silently changing the image. The remaining
+fetches are bounded but not content-addressed:
+`container/requirements.txt` pins direct versions yet carries no `--hash`
+entries (pip's hash-checking mode is all-or-nothing per invocation and the same
+install includes the locally built `vendor/*.whl`, whose hash cannot be
+recorded ahead of the build -- transitive resolution can therefore still
+drift), and apt packages are unpinned, since bookworm point releases drop
+superseded versions and a pin would break on every security update.
+
+### Four processes, one task
+
+| Process | Owns | Exposure |
+|---|---|---|
+| Supervisor | process order, the crew bundle install, the container's own config, the restore phase, teardown | no listener; it is the task's init process |
+| Front | receiving a turn, stripping any route prefix, forwarding over loopback | the only listener, port 8080 |
+| Kiro Crew backend | sessions, conversations, transcripts, MCP, subagents, skills, memory | loopback only (`127.0.0.1`, not configurable) |
+| Backup sidecar | copying transcripts, archived segments and the two authority files to S3 | no listener; started only when a bucket is configured |
+
+Nothing serves a user interface. `config_dir` equals `data_home`: the gateway's
+`config_dir()` and `data_home()` resolve to the same directory, so
+`session_map.json` and `open_slots.json` sit at the home root, and the supervisor
+refuses to start when the two disagree, because a backend writing to one path
+while the deployment points at another loses the record of which conversations
+existed.
+
+The startup order is a correctness requirement rather than a preference:
+
+1. Gate the environment (path layout, model credential, sandbox), point the task's
+   kiro home at `<data home>/kiro`, and install the crew bundle. Nothing has started.
+2. Write the container's own configuration. It must land after the bundle, because
+   a bundle may ship config and the container's posture has to win on the keys it
+   sets, and before the backend, which reads the file at boot.
+3. Claim writer ownership in the bucket, when one is configured. Before it restores
+   anything, the task bumps the committed pointer's incarnation in place, same generation
+   id, marked as a provisional claim, under a compare-and-swap on the pointer's ETag, so a
+   predecessor that is still serving is fenced from that instant. A bucket with no pointer
+   writes nothing and the task mints a base token. The claimed token is exported as
+   `SMC_CLAIMED_INCARNATION` and the sidecar adopts it instead of minting its own. A task
+   that aborts before it is serving (a restore, spawn or readiness failure, or a stop
+   signal) releases the claim by restoring the committed owner's pointer under a
+   compare-and-swap, which is a no-op once a newer claimant has written the pointer.
+4. Restore the two authority files from the bucket, when one is configured. This
+   must finish before the next step: the backend's periodic flush persists its
+   in-memory slot table, so a flush landing before the restore completes writes an
+   empty set over the record of which conversations existed. A restore that fails
+   for any reason other than the objects being absent refuses the boot, because
+   reading a denial as absence is that same empty flush by another route.
+5. Start the backend. `wait_until_ready` returns only when the port answers **and**
+   the boot secret file exists; process-alive is not ready.
+6. Start the front process.
+7. Start the backup sidecar, last, because its first cycle should see a task that
+   is already serving.
+
+**The task owns its agent-spec directory, and that is what lets the backend write
+it.** `KIRO_HOME` is set to `<data home>/kiro`, so the crew's spec and Kiro Crew's own
+`kirocrew.json` share one directory under the volume. The default is wrong here and
+fails in a way nothing reports: with `KIRO_HOME` unset the specs resolve to the process
+HOME's `~/.kiro/agents`, which every instance under that `$HOME` shares, and a backend
+on a non-default data home (`KIROCREW_HOME=<data home>`) REFUSES to rewrite a shared
+agents directory -- the specs it writes pin the writer's data home into every managed
+MCP server entry, which breaks strict session identity for a default-home gateway.
+The refusal is correct and stays. Its consequence in the container was that the
+supervisor's crew spec landed in the shared directory carrying no ownership provenance,
+the backend read it as another home's, declined, and never wrote the default spec at
+all; the boot looked healthy and every turn died at `DerivedSpecStale: the default agent
+spec .../kirocrew.json is missing`.
+
+`<data home>/kiro` is that guard's own private-target case: `<data home>/kiro/agents` is
+exactly `config.paths.isolated_agents_dir(data home)`, a directory this task's teardown
+owns and shares with nobody, so the guard stands aside without being relaxed. The match
+is EXACT rather than by ancestry -- "anywhere beneath the data home" would read the
+machine-wide directory as private whenever the data home is an ancestor of it -- so the
+`kiro` segment is load-bearing and no other nesting works.
+
+Two processes have to agree on that one directory and they reach it by different routes:
+the supervisor's installer mirrors kiro-cli's own `$KIRO_HOME`-or-`~/.kiro` rule from the
+environment (it imports no `kiro_crew`), while the backend goes through Kiro Crew's
+resolver. So the value is exported into the supervisor's environment *and* set on the
+backend's from the settings, and the export then asserts that the installer's resolver
+answers the same path -- a rename on either side fails at boot instead of installing the
+crew where nothing serves it. A directory that cannot be created is a refusal too, since
+the alternative is the backend declining for a second reason minutes later with the
+failure attributed to the guard.
+
+#### What durability covers, and what it does not
+
+Transcripts, archived segments under `sessions/archive/` and the two authority
+files. Each object is copied from ONE open descriptor with the length that
+descriptor's file had when it was opened, so a copy is coherent without a lock and
+without staging a second copy on disk. Nothing is skipped for being large: an
+object above the restore side's read ceiling is uploaded with a warning naming it,
+because the alternative is silent loss. `SMC_BACKUP_INTERVAL_SECS` sets the cadence
+and refuses only a value of zero or less, which is a busy loop rather than a faster
+cadence.
+
+Artifacts are NOT covered: that set is unbounded and the agent writes into it, so it is
+outside the backup set.
+
+**Where it lands.** Keys sit under ``<SMC_BACKUP_PREFIX>/<SMC_CREW_NAME>/``, each part
+optional. The pointer is ``authority_generation.json``. A generation is ``gen/<id>/``
+holding ``session_map.json``, ``open_slots.json`` and ``transcript_index.json``, a
+``stem -> sha256`` map of the live transcripts. A live transcript is
+``data/blob/<sha256 of its bytes>``, written create-only, so two writers of different
+bytes never share a key and identical bytes converge. An archived segment keeps its path
+under ``data/sessions/archive/`` with the digest of its bytes appended, so the owner's
+control plane can still list a conversation's segments by prefix. The cycle carries
+forward the committed index's mappings for every conversation the captured pair still
+names, so a replacement that has not yet fetched a conversation does not drop it from the
+next generation. A merged index above 50,000 entries or half the read ceiling (32 MiB) is
+not published: the pair is withheld, the cycle fails loudly and the previous generation
+stays committed; a sessions directory holding more than 50,000 transcripts is withheld
+the same way.
+
+`session_index.db` is deliberately excluded: it is a search index the backend
+rebuilds, and its own module documents it as safe to be absent, stale or empty.
+
+A cycle uploads in two phases: every transcript, then the two authority files. The
+authority files are the INDEX -- a replacement reads them to decide which
+conversations exist, and the front fetches each named transcript lazily -- so an
+index newer than the bytes it names sends the front to an absent object, which it
+reads as a conversation that never had history: a live conversation served empty,
+with nothing raised. The opposite skew is harmless, because every slot an older
+index names already has bytes in the bucket. For the same reason the authority phase is
+skipped entirely when the transcript phase REFUSED anything -- a refusal is a file that
+should be in the bucket and is not yet, so a later cycle can still put it there, and the
+pair must not name it meanwhile; the pair in the bucket then stays at the last cycle that
+completed, which is older and coherent. An UNREACHABLE entry does not withhold the pair:
+it is a name no cycle will ever upload, so an index that omits it is not an index running
+ahead of its bytes, and withholding on it would freeze the pair for as long as the entry
+stays unreachable. A refused ROOT is a refusal, not an unreachable entry, because nothing
+under it was reached and a later cycle may well reach all of it. A third verdict sits between
+the two. The pair is captured BEFORE the enumeration, so it still names a conversation deleted
+during the cycle; the skew argument says an older index is harmless, but only because every
+slot it names already has bytes in the bucket, and a conversation created and deleted inside
+one interval was never uploaded by any cycle. So a transcript that vanishes between the
+listing and its open withholds the pair when the captured index NAMES it and the bucket does
+not hold it -- membership being the test, since an index that never named it cannot send a
+reader to it, and an owner deleting a conversation is ordinary use. This cannot freeze the
+index the way an unreachable entry would: the verdict is a race within one cycle rather than a
+shape on disk, so a file that is really deleted is not listed by the next cycle at all. A
+captured index that cannot be READ counts every candidate rather than none, because guessing
+"names nothing" would commit an index this cycle could not read against bytes it knows are
+absent.
+
+A cycle that put the WHOLE pair in the bucket then commits ONE pointer object as the last
+thing it does: a single object naming the generation whose pair was just published whole.
+Each cycle publishes into a WRITER-UNIQUE, immutable generation id (``gen/<id>/``),
+so the pair a cycle uploads never overwrites another generation's pair, and a publication
+interrupted halfway damages only an id nothing yet points at. There is no shared ``a``/``b``
+slot and no ``list``: the durability process holds only ``get`` and ``put``, so no cycle
+ever surveys the bucket for an orphaned pair. The pointer is settled by COMPARE-AND-SWAP on
+its ETag -- a cycle writes it ``If-Match`` the ETag it read (or ``If-None-Match: *`` for the
+first pointer) -- so two writers racing to commit cannot both win, and the loser re-reads
+and retries. An INCARNATION fence rides alongside the CAS: the pointer records the incarnation of the
+task that wrote it, and a commit is refused when the committed counter is strictly greater
+than this task's, or equal with a different token. A pointer that carries a provisional
+claim refuses the predecessor's commit as retryable, so a replacement that aborts cannot
+fence a healthy predecessor; once a replacement makes a real commit, the predecessor's
+commit is refused as superseded and its sidecar exits non-zero, which the supervisor
+treats as the end of the task. The sidecar exits non-zero for a configuration it cannot
+work with (2, no bucket), a bucket that cannot be written (3), a committed pointer it
+cannot read at startup (4) and a superseding replacement (5); a failed ordinary cycle is
+logged and retried at the next interval.
+
+The restore reads only the committed generation, by the id the pointer names, and decides
+FOUR cases. (1) No pointer: the bucket is empty and both authority files are absent, which
+is a first boot. Nothing else in the bucket is consulted -- there is no pre-protocol
+``data/`` layout to read and no survey of generation ids, because the durability process
+holds only ``get`` and ``put`` and never a ``list``. A file already on local disk is still
+read, validated and loaded by the backend. (2) A pointer whose generation holds every name
+it was committed with: the ordinary restore, fetched by that id. (3) A pointer whose
+generation is MISSING one committed name: refused, because the pair lost a member, and the
+next complete cycle mints a fresh generation and commits it, repairing the bucket. (4) A
+pointer present but UNUSABLE (unreadable, unparseable, or carrying a malformed
+incarnation): refused, since unusable is not absent. A read that fails for any other
+reason, including a denial, is failure too: reading a denial as absence is the same route
+to booting with an empty slot table.
+
+The ARCHIVE root is the one root whose refusal must not withhold the pair. A link or a
+non-directory there is a SHAPE, so every later cycle meets the identical error and a withholding
+started there never ends: the index would freeze at the moment the name appeared while live
+transcripts keep uploading past it. It buys nothing even once, because the front deliberately
+never fetches archived segments -- finding them would require listing -- so the published pair
+cannot send a reader into the subtree that went unenumerated. Such a refusal is recorded as
+unreachable instead: the cycle still fails loudly and names the entry, and the pointer is free to
+advance. The live root keeps withholding, because the pair does name the transcripts a reader
+fetches. Every error the archive walk itself meets is collected on that same permanence rule
+rather than skipped, since a directory the task's uid cannot open otherwise contributed no
+segments, no refusal and no log, and the archive lives on an ephemeral disk.
+
+One more place the two sides speak different languages. The index names a conversation by its
+SLOT KEY while its transcript file carries a ``dashboard_`` prefix plus a character substitution,
+so anything comparing a filename with an index entry maps the slot keys FORWARD through the
+function that names the file, rather than stripping the prefix off the filename a second time.
+
+Teardown drains the front first, then the backend so it flushes what it holds, then
+the sidecar, whose final cycle BEGINS after it is signalled and must complete before
+the process returns. That ordering is what makes an orderly replacement lossless:
+a cycle already in flight when the signal arrives started before the backend's
+flush, so it cannot contain what that flush wrote. That final cycle's verdict reaches
+the task's exit code, because it is the only copy of the turns in the flush.
+
+An overlapping deployment -- one that starts the replacement task before the old
+task has finished draining -- is outside the lossless guarantee. The replacement claims
+writer ownership before it restores, which fences the old task: its commits are refused as
+retryable while the pointer carries the replacement's provisional claim, and as superseded
+once the replacement makes its first real commit, at which point its sidecar exits
+non-zero. Generations and transcript blobs are writer-unique, so neither task overwrites
+the other's objects, but the turns the old task takes after the replacement's restore are
+in no committed generation. The loss is bounded by that window rather than total, and the
+deployment driver is expected to serialize stop before start; where it cannot, this is the
+residual.
+
+The cycle is `container/sidecar/backup.py`, the module the sidecar's entrypoint and the
+container suite import. It keeps the enumeration, the data phase and `run_cycle` -- the code
+that reads the names the suite patches on that module -- and three sibling owners hold the
+rest: `backup_record.py` (the plan and result records and their sample caps),
+`backup_durable.py` (snapshots, fingerprints, the lifetime state map, the reads through a
+snapshot's descriptor and the drain-window gate) and `backup_commit.py` (the authority phase,
+the transcript index and the incarnation fence). New work goes to the owner of its
+responsibility. The module forwards nothing: a patch of `backup.<name>` reaches only code that
+reads the name from `backup.py`, so a function that reads a patched name stays there or reads
+it as `backup.<name>` at call time, and `test/test_backup_sidecar_facade.py` pins that.
+
+### The front layer
+
+Two customer routes and nothing else. Everything is classified once, on the path
+AFTER any configured route prefix is stripped, because classifying the prefixed
+path would let a control route read as a customer route:
+
+| Route | Auth | What it does |
+|---|---|---|
+| `POST /v1/chat/completions` | none of its own | one turn, forwarded to the backend |
+| `GET /health` | none of its own | liveness; `{"status": "ok"}` and no internals |
+| everything else | `SMC_CONTROL_SECRET` in `X-SMC-Control-Secret` | 404: no control operation is served yet |
+
+Both outcomes of the control-authorization decision are recorded before the response is
+sent -- the grant as well as the deny, because a trail holding only grants records exactly
+the events nobody needed to investigate, and the deny is what answers who tried. **A
+decision that cannot be recorded is not acted on**: the request gets a 503
+`control_audit_unavailable` rather than the 403 or the 404 it would otherwise get, because
+serving the grant would be the unaudited grant the record exists to prevent, and serving
+the deny would leave a denial nobody can later account for. 503 rather than 403 says the
+failure is the container's, not the caller's.
+
+The record mirrors `kiro_crew.sel` -- the `SecurityEvent` field names, its `event_type`
+vocabulary (`tool_approval` / `tool_denial`), and the audit-or-deny discipline
+`log_tool_invocation(critical=True)` exists for -- and is mirrored rather than called
+because of the SINK, not importability. The wheel is installed in this image, so
+`kiro_crew.sel` would import; what does not survive the move is where SEL keeps its log.
+`sel._default_dir()` resolves under `config_dir()` with the HMAC key in `trust/` beside
+it, which here means the persistent volume, and the supervisor and the model worker run as
+the same user -- so the audited party could delete both and write a self-consistent
+replacement, and there is no trust root in the container to anchor a chain. Nothing
+harvests that file either: the container's only writer to the owner's bucket is the
+transcript store. So the record goes to the process log stream, which leaves the task as
+it is written. It carries no `prev_hash` or `entry_hash`, because claiming SEL's integrity
+fields for an unchained line would assert a property the record does not have. Durability
+of that stream is the task definition's log driver, which belongs to the deploy track
+rather than to this image.
+
+No header value is ever recorded -- not the control secret, not any other header -- so
+what the record says is only whether the header was presented.
+
+**The sink is the container's own, and `emit` refuses when a record would not be
+delivered.** This is a different shape of defect from the rest of this document: the guard
+above is present, its logic is right, and it does refuse when it should -- but under
+uvicorn's own logging configuration a module logger in this process resolves to an
+effective level of WARNING with no reachable handler, and `logging.lastResort` sits at
+WARNING too, so an INFO audit call writes zero bytes. A dropped record is not an error, so
+nothing raised, the audit-or-deny path never fired, and every control decision was acted
+on with no record -- in production only, since a test session has a root handler. A guard
+that is live only where it is not needed cannot be told from no guard.
+
+Two halves, both load-bearing. `configure_sink()` attaches an INFO-capable handler that
+this module owns, called from `build_app` rather than from the process entrypoint so that
+an app which can serve a request has one -- a lazy "configure on first emit" would let
+whichever request arrives first decide whether the audit works. And `emit` checks that a
+record would actually reach a handler before writing it, which is what stops a later
+logging change from switching the audit off silently. The check is not
+`logger.hasHandlers()`: that ignores the logger's effective level and every handler's own
+level, so it answers yes for a logger whose only reachable handler is at WARNING, which is
+exactly the arrangement that drops an INFO record.
+
+`/health` is registered twice, prefixed and bare, so liveness can be probed
+without knowing the crew's prefix. The route prefix is optional and empty by
+default; nothing in this repository sets `SMC_ROUTE_PREFIX`, and a wrong value
+fails closed because a path that does not strip to one of the two customer routes
+is control and is refused.
+
+The control gate sits IN FRONT of the 404 rather than behind it. Adding a control
+route is then adding a handler rather than also remembering to authorise it, and
+an unauthorised caller cannot learn which control paths exist by reading which
+ones 404. `_control_authorized` fails closed when no control secret is configured
+and compares in constant time, on bytes rather than `str`, because
+`hmac.compare_digest` raises `TypeError` on a non-ASCII `str` and a caller could
+otherwise turn a 403 into an unhandled 500.
+
+**How an endpoint gets added.** Decide first whether it is a customer route or a
+control route, because that decision is the security boundary and not a detail of
+registration. A customer route is added to the allowlist that `gateway` checks and
+inherits no authentication of its own, so it must be safe for anyone who can reach
+the port; a control route needs only a handler, since the gate already refuses
+without the secret. Either way the path is matched on the STRIPPED path, and the
+turn path stays the only route that accepts a caller-supplied conversation id.
+
+**Authorisation, and what this process cannot do.** Reaching port 8080 is an
+authorised call in the owner's own account, decided before the request arrives; the
+task is not published to the internet and has no external DNS name. That decision's
+result is not passed through to the front process, so it has no caller identity to
+bind a forwarded conversation id to, and a binding written against an absent
+identity would fail open. What it does instead is refuse to serve customer turns at
+all unless the deployment has declared `SMC_SINGLE_PRINCIPAL`, which is the RFC's
+one-owner invariant made explicit and enforced at startup rather than assumed. The
+refusal is at startup for the reason `require_model_identity` refuses at startup: a
+container that answers its port while mixing two callers' conversations looks
+healthy and is not.
+
+### The loopback hop
+
+The front forwards to the gateway's own `POST /v1/chat/completions` with
+`{model, messages, id, stream}`, returning one JSON completion or an SSE stream.
+`model` is derived from the DEPLOYED crew and never copied from the payload, and
+`id` is the slot id, which is what continues a conversation.
+
+The value it carries is the crew's AGENT ID -- `crew-<crew_name>`, the name inside the
+crew namespace the supervisor installs the crew's spec under -- rather than the bare
+crew name. The bare name resolves to whatever else in the agents directory declares it,
+and for a crew sharing a name with one of Kiro Crew's own derived specs that is the
+derived spec. The namespace does not leave this process in either direction: a customer
+addresses the crew by its own name, and the front puts that name back into the `model`
+of the completion it returns and of every projected chunk, so a client that reads the
+field and sends it again addresses the same crew.
+
+Facts the front must respect, each established by reading the gateway's source and
+each wrong once in a way that produced no error:
+
+- **Authenticate with `X-Internal-Secret`, read from disk on EVERY attempt.** The
+  boot secret is `os.urandom(16)` per boot and is never persisted, so a cached copy
+  works until the backend restarts and then 403s on every request in a way that
+  looks like a client fault. On a 403 the front re-reads the secret once and retries
+  once, then relays the failure.
+- **Do not forward the client's `Origin` or any `X-Forwarded-*` header.** Loopback
+  with no Origin is trusted by the gateway's CSRF check and a forwarded foreign
+  Origin trips it. Outbound headers are built from scratch rather than copied and
+  stripped, so a header the caller sends cannot reach the backend by accident.
+- **A busy slot answers 409.** Requests for one slot id are serialised in the front
+  process rather than surfacing 409 to the caller.
+- **The stream is OpenAI-format, not ACP.** Completion chunks, keepalives, a
+  terminal sentinel and an error object, with no event names at all. The ACP
+  `sessionUpdate` vocabulary lives on the owner control stream, which this process
+  does not serve, so the projection is keyed on frame shape and is fail-closed: a
+  kind added later is dropped rather than relayed.
+- **Readiness proves less than it looks like.** A backend with no model credential
+  answers its port and then returns `503 kiro_prerequisite_required` on every turn,
+  so a usable stored identity is not a working one and only a real turn establishes
+  that it is.
+
+A restored transcript is bounded by SIZE as well as by shape. The bytes come from the
+bucket and are held in memory for the length of a turn, so without a ceiling one stored
+object decides how much memory the task uses. `ContentLength` is checked first and then
+not trusted -- a header is a claim by the source -- and the read is streamed in chunks
+against the same 64 MiB ceiling, one chunk past it so an object of exactly that size can
+be told from a larger one. The refusal is a `TranscriptUnavailable`, so an oversized
+object fails that turn rather than letting the backend serve one with the conversation
+missing.
+
+The front finds a conversation's transcript through the committed generation: it reads the
+pointer, then that generation's transcript index, then the one blob the index names for
+the slot's stem, three single-key reads and never a listing. A bucket with no pointer is
+empty and a stem the committed index does not name is a new conversation, so both serve
+fresh; no per-stem key is tried. A pointer or index that does not parse, an index the
+pointer references that is absent, or a blob the index references that is absent fails the
+turn with `TranscriptUnavailable`, because serving the conversation empty would let the
+next cycle replace its history. A local transcript is never overwritten by a fetched one.
+
+### Launching the backend
+
+Verified names only, because the plausible ones are read by nothing:
+`KIROCREW_BIND=127.0.0.1` (the published image sets `0.0.0.0`, and a deployment
+that does not override it puts the backend on the network while every local test
+still passes); `KIROCREW_HOME` equal to `SMC_DATA_HOME`, which is what makes the
+boot secret path resolve; `KIROCREW_TELEMETRY_DISABLED=1` to silence the beacon;
+`--no-crons`, because arming the scheduler fires any overdue job immediately; and
+`--approval yolo`, which the gateway refuses unless `KIROCREW_HOME` is explicitly
+non-default. Nothing in the container is there to click Approve, so an interactive
+prompt would be an indefinite stall rather than a question, and the cost is stated
+plainly: every tool the crew carries is auto-approved for whatever a caller's
+message causes it to do. The boot update check cannot be disabled by config; it is
+recorded as an outbound request the deployment makes rather than suppressed.
+
+**The container serves no messaging channel, and disables them positively.** Before
+the backend starts, the supervisor writes `<config dir>/config.json` with every
+channel section's `enabled` false, merged over anything already there so a shipped
+file cannot outvote it, and the launch environment carries no channel credential.
+Both halves are required and neither covers the other's case: `imessage` and
+`whatsapp` carry no credential in the gateway's channel registry, so they start on
+their config flag alone, and `slack` has no `enabled` key at all, so it starts on
+its tokens alone. Both name lists are ratcheted against that registry in both
+directions by `test_crew_container_config_isolation.py` -- a channel the gateway
+can start that the container does not disable fails, and so does a name the gateway
+does not have, because that reads as coverage while doing nothing.
+
+**The backend environment drops what the worker must not hold.** The task role
+(`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` and its peers) and the front's
+`SMC_CONTROL_SECRET` are removed: the backend spawns the model subprocess with this
+environment, that subprocess auto-approves every tool, and a turn could otherwise
+read the task role from its own environment and act as it. The model credential is
+removed on the same grounds, in both of its shapes: the identity reaches the engine
+from the crew's vault through the host auth callback, so the worker needs none in its
+environment.
+
+**The crew's spec is installed inside a namespace the derivation cannot own.** It lands
+at `<kiro agents>/crew-<crew_name>.json` and DECLARES `crew-<crew_name>`; `mcp.json` and
+`skills/` go to the data home unchanged. Kiro Crew derives specs of its own into the same
+agents directory -- `kirocrew.json`, `kirocrew-lite.json`, and the `kirocrew-worker.json`
+mirror it rebuilds from the default -- and rewrites them without reading who wrote what,
+so a crew occupying one of those names is installed, digest-checked and then replaced
+before the first turn. A crew called `kirocrew-worker` is not hypothetical: it is a
+crew the deployment ships.
+
+The namespace covers the declared name as well as the filename because only one of them
+dispatches: kiro-cli and the gateway's snapshot of dispatchable agents both enumerate
+agents by the spec's declared `name`, so a file renamed without its name is reachable
+under no id at all -- the bare name is then declared twice and refused as ambiguous,
+while the namespaced one is declared by nothing and falls back to the default agent. The
+declared name is therefore the one field the install rewrites; every other key is the
+bundle's own, and the digest still covers the bundle's bytes in the image layer. A crew
+name whose namespaced id cannot fit the gateway's 64-character agent-name grammar is
+refused at boot rather than answering 400 per turn. `crew-` is free of every name Kiro
+Crew manages, and because the container imports no `kiro_crew` that claim is pinned by a
+test that imports both rather than by a comment.
+
+The derivation holds the other end: it refuses to overwrite a `kirocrew-worker.json` that
+does not carry the marks every derived mirror carries -- its declared name and a
+reference to the `kirocrew-work` server -- on the boot path and on the spawn path alike.
+Provenance, not existence, which is what covers a spec placed by hand or by an older
+exporter, neither of which the namespace reaches.
+
+**A reinstall replaces the bundle's own files and prunes nothing else.**
+`install_bundle` runs at every boot and the data home may be a persistent volume, so
+the skills install has two jobs that pull against each other: a skill a later bundle
+DROPPED must not stay active, and a skill the running crew created must not be
+deleted. Replacing the whole tree satisfies the first and violates the second, so the
+two sets are separated. The bundle-managed set is derived from the tree in the image
+layer, which needs no trust and cannot be forged by the crew; the marker records that
+set so the NEXT install can prune exactly what this one installed. Pruning is per
+FILE, not per directory, because a directory can hold both the bundle's file and the
+crew's. When the marker is absent, hand-edited or from an older build, the previous
+set is unknown and NOTHING is pruned: a stale skill an operator can delete is a
+smaller harm than the crew's work disappearing silently, and the log says which of the
+two happened. A symlink at a bundle-managed path is unlinked before that file is
+written -- a pointer is not work, and its target is never opened -- while a link at the
+skills ROOT is still refused outright, since that one redirects the whole install.
+
+**The install marker is authenticated, because it lives where the crew can write.**
+The record the prune reads sits in the data home, so its contents are an INPUT and not
+state this code owns; constraining what the list may contain does not change that. It
+carries an HMAC tag keyed on `SMC_CONTROL_SECRET` -- the one value the supervisor holds
+that the worker provably does not, since `build_backend_env` removes it from the
+environment the backend is launched with and the worker inherits that environment.
+Relocating the marker instead is not available: the image runs the supervisor and the
+worker as the same user, so no directory on the persistent volume is writable by one and
+not the other, and a location in the read-only image layer cannot record what a previous
+task installed, which is the marker's whole purpose. Every untrusted case -- no tag, a
+tag that does not verify, no control secret to verify with -- prunes nothing and is
+logged as itself, because "the tag is wrong" and "there is no marker" are different
+things to be told.
+
+**Every directory the container creates on that volume refuses rather than crashes.**
+`mkdir(exist_ok=True)` raises `FileExistsError` when a regular file holds the path, and a
+previous task can leave one where a skill directory belongs. Uncaught, that crashes the
+supervisor, ECS restarts the task, and the next boot hits the same file on the same
+volume -- a boot loop that spends the owner's money and never says what is wrong. A boot
+loop is worse than a refusal for the reason a crash is worse than a refusal, so each
+directory goes through one helper that names the path it could not create.
+
+**The prune's bound is in the code, not in the record.** The marker lives in the data
+home, which the crew can write, so what it says is an INPUT: an absolute entry, a
+non-normalised one, one carrying `..`, or a clean-looking one whose parent is a symlink
+would each turn "delete the bundle's own file" into "delete a file of the entry's
+choosing". Pruning from a recorded list is narrower than replacing the tree and would
+be strictly worse if the list decided where the deleting happens.
+
+So the bound is enforced twice. Any entry that is not a plain relative path is refused
+by name, and one bad entry discards the WHOLE record rather than only itself: a
+malformed entry means the record is corrupt or hostile, which says nothing good about
+the entries beside it, so the install falls back to pruning nothing and logs an error.
+It does not fail the boot, because refusing to start over a corrupt bookkeeping file
+would be a worse outcome than the residue. Then each deletion walks descriptors from
+the skills directory with `O_NOFOLLOW | O_DIRECTORY` and unlinks relative to the last
+one, so a component swapped for a symlink is refused by the kernel as it is traversed
+and the directory verified is the directory deleted from -- there is no window in which
+the path is re-resolved by name. A resolved-containment check runs first as well, not
+because the walk needs it but because it turns "this entry leaves the tree" into its
+own named refusal instead of a bare `ELOOP`. The leaf's own type is read by `lstat` on
+that descriptor, so a link at the recorded path is left alone rather than followed.
+
+**A transcript entry that is not a file is refused, not opened.** Boot restores no
+transcripts, so what is on disk was put there by an earlier turn or by the restore,
+and the restore's bytes and keys come from the backup bucket -- names and files from
+outside the container. Before the backend is handed a path it will open and append to,
+the entry's shape is checked: a directory, a FIFO, a socket, a symlink or a
+hard-linked file is refused by name with `TranscriptUnavailable`, which fails that one
+turn. A crash mid-turn on whatever `open()` raises would be worse, because a refusal
+is auditable and a crash is not.
+
+Shape is decided on the DESCRIPTOR, never on the name. `Path.exists()` follows a
+symlink, answers true for a directory, and is a separate resolution from the open that
+follows it, so a check by name plus an open by name is the check-to-use gap every
+finding in this area lives in. The probe opens with the link refused and `O_NONBLOCK`
+(a FIFO open would otherwise wait for a writer and hang the turn rather than answer),
+then `fstat`s that descriptor, so the entry validated is the entry that was opened.
+`st_nlink > 1` is refused as well as a non-regular type, because a hard link is a
+regular file and the backend appends to this path. This mirrors
+`hooks.safe_read_file_bytes_nolink`, which the container cannot import, the way
+`supervisor/bundle.py` mirrors the agents-dir resolver. The write side refuses a
+symlinked sessions directory for the same reason `mkdir(exist_ok=True)` cannot be
+trusted, and still installs by `os.link` so an existing target is never clobbered.
+
+A publish COLLISION goes through the same check. `os.link` failing means the entry the
+turn will use is not the one just written and has had none of these checks applied to
+it, so the winner is validated by the same helper before it is accepted. Keeping it is
+still right when it is a transcript -- whoever wrote it has the newer history -- and a
+shape that fails the check fails that turn rather than being handed to the backend.
+
+**The container writes the sandbox settings rather than inheriting them.** The
+gateway reads `agent.sandbox` and two unsandboxed-fallback flags from the same
+`config.json`, so a file supplied to the task could turn the sandbox off while the
+supervisor's refusal reported nothing wrong. All three are forced -- `sandbox` to
+`auto`, both flags to false -- and forcing rather than defaulting matters because
+`sandbox_allow_unsandboxed_exec` resolves an undeclared value through a platform
+default, so silence is not a constant. The rule is by PREFIX rather than by that list
+of three: `test_crew_container_config_isolation.py` requires every `AgentConfig`
+field whose name begins with `sandbox` to appear in `FORCED_AGENT_SETTINGS`, with the
+value checked as well as the key, so a sandbox knob added to the gateway reds CI
+until the container decides what to write for it.
+
+**The config is published atomically.** The file's failure is in the future: nothing
+reads it during the write, and a truncated write is read at the NEXT start, on a
+container that boots on a config it cannot parse and with the run that produced it
+already gone. So the write is a sibling temp in the destination's own directory
+opened `O_EXCL | O_NOFOLLOW`, fsynced, then one `os.replace`, with the directory
+fsynced after so the rename itself survives a power loss. A symlink at the
+destination is refused rather than replaced: `rename` would unlink the link rather
+than follow it, so nothing would be written through it, but a link there means
+something else chose the path and consuming it silently hides that.
+
+**A link planted where the boot secret goes stops the task.** The gateway writes
+`run/gateway-<port>.secret` itself, with an ordinary link-following open, and
+truncates it on every start; the model worker can write inside the data home and
+what it writes is driven by prompt content. Nothing in the container can make the
+gateway's writer link-safe, so the supervisor refuses to start when the run
+directory or the secret path is a symlink, or when the secret path is not a regular
+file. The checks are `lstat`-based, because `exists()` follows the link they are
+looking for. The container's own writes into the data home already refuse a link at
+the destination (`bundle._write_nofollow`); this is the same guard for a file
+another process writes.
+
+### Sandboxed by default, and why removing the credential does not change that
+
+kiro-cli runs the model subprocess inside an unprivileged user namespace, and
+without one `wrap_argv` fails closed. This container is sandboxed by default: the
+supervisor refuses to start on a host that cannot provide one, loudly, rather than
+answering its port and failing every turn. The one exception is a deployment that
+declares the internal-only trust boundary (`SMC_INTERNAL_ONLY`, derived from
+`cloud.json` `fargate.internal_only`; see [Security model](#security-model)): there a
+DENIED verdict starts the model subprocess unsandboxed, and
+`INTERNAL_ONLY_AGENT_SETTINGS` sets `sandbox_allow_unsandboxed_exec` to `true`.
+
+The credential is nevertheless kept out of the worker's environment, because that is
+worth doing on every host. `build_backend_env` withholds both shapes. The delivered
+identity arrives in the SUPERVISOR's environment as `KIRO_IDENTITY`, is written into
+the crew's encrypted vault by `seed_model_identity`, and is then popped along with
+`KIRO_API_KEY`, which nothing delivers. `acp_backend` is forced to `kas` for the same
+reason: the harness strips the key from the relay's environment and the relay asks the
+host for a token over `_kiro/auth/getAccessToken`, answered by
+`acp/kas_host_auth.answer_get_access_token` inside the backend process.
+
+Seeding the vault is necessary and not sufficient. `kiro-cli acp` validates its OWN
+credential store before it offers an ACP handshake, so on a store it has never signed
+into it exits `rc=1` "You are not logged in" and that token request is never reached:
+the container answers `/health` 200 and every dashboard turn with
+`503 kiro_prerequisite_required`. So `kiro_login.seed_kiro_cli_login` runs after
+`require_model_identity` and after `write_backend_config` -- which program owns the
+sign-in is a property of the WRITTEN config (a crew bundle may ship one), so the seed
+reads that file first (`kiro_login.kas_bundle_route`). It empties that store's `auth_kv` table
+(`DELETE FROM auth_kv`; `$XDG_DATA_HOME/kiro-cli/data.sqlite3`, falling back to
+`$HOME/.local/share/...`, plain JSON), writes one row, and then requires
+`kiro-cli whoami` to accept it; a non-zero exit is a startup refusal. Emptying the
+table first means the check passes on this row and no other.
+
+**That row is a non-secret sentinel, not a copy of the credential.** It carries a
+labelled placeholder access token, no refresh token, and a fixed far-future expiry;
+nothing in it comes from the vault, and it takes no argument, so nothing in it is
+worth reading. That is sound because Crew is the auth owner: the engine raises its
+credential request on the wire and `answer_get_access_token` answers it from the
+vault, which the shipped binary confirms by logging `Auth: --auth=acp-callback
+(host-mediated refresh via _kiro/auth/getAccessToken)` with this exact row in the
+store. The row answers only "has this store been signed into".
+
+A real identity here would be strictly worse, and the reason is the same threat model
+as `build_backend_env`'s: this store is pinned OUT of the sandbox masking tiers on
+purpose, so a raw `open()` from a spawned shell reads it, and the model worker
+auto-approves every tool it calls on untrusted prompt content. A sentinel's expiry is also a fixed
+far-future constant rather than the vault's, so a long-lived task's later spawns pass
+the same check as its first, and an aged delivery the vault can still renew does not
+become a startup refusal.
+
+It is written in the container supervisor and nowhere else, which is what keeps it
+internal-only: a desktop host signs kiro-cli in by itself. Every failure inside it is
+a startup refusal, because the alternative is the 503 above with a healthy-looking
+task in front of it.
+
+**On the KAS bundle route none of this runs.** When the written config names the KAS
+harness with `agent.kas_bundle` on -- positive on both halves, the shape
+`kiro_prerequisite_service._kas_bundle_route` reads -- the backend spawns the installed
+engine directly: there is no kiro-cli in the task, no login check in front of the
+engine's credential request, and so no store to seed. The vault `seed_model_identity`
+fills is the engine's only credential there, exactly as on a bundle-route desktop
+([kas-auth.md](kas-auth.md)). Whether the engine is installed is not re-checked here:
+the gateway's own readiness gate (`kiro_prerequisite_service`) names a missing engine on
+every turn, and the image this spec describes pins kiro-cli and ships no engine, so the
+route is reachable today only by a crew bundle or data home that carries one. A config
+that cannot be read answers "relay route", the one the image was measured on.
+
+**That is defence in depth, not a licence to drop the sandbox.** What decides whether
+an auto-approved worker is safe is whether it can REACH a credential, not whether one
+is resident in its own environment, and the vault is a route the container cannot
+close. The backend answers the token request from the vault, so the backend's uid must
+be able to decrypt it, and the worker is a child of the backend under that same uid. A
+uid-1000 process reads and decrypts that vault directly. So a clean environment cannot
+be traded for the sandbox: `sandbox_allow_unsandboxed_exec` stays false unless the
+deployment declares the internal-only boundary, and that declaration accepts exactly
+this exposure — an unsandboxed worker that untrusted content can inject can reach the
+vault and read the model credential. It is the operator's statement that these are their
+own crews and that they bear that risk.
+
+`verify_sandbox` therefore does two separate things, and the split matters. It ASSERTS
+that the environment handed to the backend carries no credential, refusing on any
+verdict, because that withholding is an invariant this code maintains rather than a
+property of the host — and a value there means it was removed or defeated. It then
+DECIDES on the host's sandbox verdict alone. Taking the posture decision from the
+environment it was handed would be the builder confirming itself: the code that fills
+that dictionary is the code that empties it, so the check could never fail.
+
+The probe returns an available verdict, a denied verdict, or an `undetermined: <why>`
+verdict. Available proceeds; denied proceeds only under the internal-only boundary,
+because it is a definite answer that boundary can accept. Undetermined refuses on every
+deployment and names what could not be
+determined, and so does any verdict the guard does not recognise. Reading "could not
+determine" as "probably fine" fails open as new hosts appear, which is the same defect
+as reading the environment through a denylist.
+
+Consequence for Fargate: unprivileged user namespaces are not available there
+([aws/containers-roadmap#2102](https://github.com/aws/containers-roadmap/issues/2102)),
+Fargate offers no `privileged` flag and no custom seccomp profile, and
+`linuxParameters` admits only `CAP_SYS_PTRACE` — so no task-definition field can
+supply one. The crew container runs on Fargate only under the internal-only boundary,
+unsandboxed. Closing the remaining route is not something this module can do: it needs a user namespace, a worker under a
+different uid from the BACKEND (the gateway's own spawn path, not this container's), or
+a credential not worth stealing — short-lived and narrowly scoped, issued to the task
+rather than to a process. Tracked in
+[#9355](https://github.com/kirodotdev/KiroCrew/issues/9355).
+
+### Shutdown
+
+A kiro-cli worker spawns with `start_new_session`, so it `setsid`s into its own
+process group and ESCAPES a `killpg` on the backend. Only the backend's own SIGTERM
+handling reaps it, which makes the drain window load-bearing rather than a
+courtesy: too short a drain SIGKILLs the backend before it finishes reaping and
+orphans a worker that goes on to finish its turn. Teardown order is front, then
+backend, then the backup sidecar -- stop new turns arriving, let the backend drain and
+flush, then let the writer's final cycle upload what that flush produced -- and anything
+still alive afterwards is an escaped worker, which the teardown sweeps by
+process group over bounded rounds, because a killed process's children reparent to
+PID 1 and surface in the next round.
+
+The drain windows are 5 s for the front, 25 s for the backend and 75 s for the sidecar,
+declared in the image's `container/common/config.py`. The platform must wait for all of
+them plus a 10 s reap margin before it SIGKILLs the supervisor, so the task definition
+sets `stopTimeout` to their sum, 115 s, which stays under Fargate's 120 s cap; Fargate's
+30 s default would kill the writer before its final cycle starts. The gateway's
+`CREW_STOP_TIMEOUT_SECS` is a deliberate copy of that total, because the image tree
+cannot be imported there, and a test pins the two equal.
+
+A child in the supervisor's OWN process group is withheld from that discovery. The sweep's
+remedy is a group signal, and on its own group that SIGKILLs the supervisor -- so the
+remaining rounds never run and every real orphan is left alive. One such child is enough,
+and it is a reachable shape: a library the supervisor itself uses can hold a pool of helper
+children (the sensitive-path resolver keeps several), and those are its children in its own
+group. Nothing the sweep exists to reach is lost, because every one of those is in a group of
+its own -- an escaped worker by `setsid`, the front and backend by being spawned into theirs
+-- and a same-group child dies with the supervisor when it exits, which is the next thing to
+happen. The group is read from the same `/proc` line the parent is, so a candidate has one
+source of truth and no second syscall on a pid that may already be gone.
+
+The exit code distinguishes the reasons, because it is the only thing the
+platform reads: a stop signal and a spent task lifetime are the success cases, and
+any other reason, including one this code cannot account for, exits non-zero.
+Reporting all of them as 0 told ECS that a crash loop was a clean shutdown.
+
+The lifetime is a cost bound the launcher derives into `SMC_TASK_TTL_SECONDS`, and
+the supervisor's wait carries the deadline: an unattended task then stops billing
+with no scheduler and no further launch, which is the case the launcher's own sweep
+cannot reach. Zero, and an absent variable, mean unbounded. A stop on that deadline
+is ORDERLY -- the task ran for as long as it was allowed -- so it exits 0 and says
+why in the log, rather than sitting on the console beside a crash.
+
+An orderly reason is success only when the sidecar's final cycle also committed. That
+cycle runs after the backend's flush and holds the only copy of the turns in it, so a
+non-zero status from it -- a refused upload, or a kill when the drain window elapses
+mid-upload -- exits non-zero, and so does a status that could not be read. This applies
+to a spent lifetime as much as to a signal: both stop a task that was serving turns a
+moment earlier. A task with no bucket has no sidecar and nothing to weigh.
 
 ## Where launch state lives
 
@@ -1058,7 +1958,12 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   get SIGTERM (unless the teardown already sent one), then SIGKILL, each followed
   by a bounded wait for the group to empty (`platform_compat.pgroup_exists`). Only
   that one group is signalled, so another forward's plugin is never touched; a
-  Popen-like object without the record keeps the pid-resolved group signal. Every
+  Popen-like object without the record keeps the pid-resolved group signal. On
+  **Windows** `open_port_forward` records the wrapper's creation time and the
+  port, and every teardown ends by draining the tree the exited wrapper anchors
+  through `kill_process_tree_pinned`, after a successful `taskkill /T` too (the
+  wrapper can exit before `taskkill` walks it). One WARNING names the port when
+  that drain cannot pin the wrapper or does not complete. Every
   no-URL exit reaps its tunnel too: `connect()` folds a mint failure — whether
   `mint_token` returns `""` **or raises** — into a `ready=False` Connection after
   `_terminate`; and the **social-login** paths close their callback tunnel on the

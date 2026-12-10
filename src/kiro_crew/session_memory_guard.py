@@ -16,9 +16,10 @@ which:
 * picks ONE tree: the largest test-runner tree (tier 1), else the largest tree
   rooted at a shell the agent process itself started (tier 2), never one under :data:`TREE_FLOOR_MB`, preferring a
   session not stopped in the last :data:`COOLDOWN_SECS`;
-* on Linux stops it leaf first through ``terminate_pids_pinned`` (SIGTERM, SIGKILL
-  after :data:`GRACE_SECS`), which re-identifies each pid before signalling it;
-  elsewhere it stops nothing, because the pinned terminator signals nothing there;
+* on Linux with pidfd support stops it leaf first through ``terminate_pids_pinned``
+  (SIGTERM, SIGKILL after :data:`GRACE_SECS`), which re-identifies each pid before
+  signalling it; elsewhere it stops nothing, because the pinned terminator signals
+  nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
   ledger summary to ``SessionManager.on_memory_guard_stop``.
 
@@ -36,7 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.session_pid_harness import (
     _MANAGED_AGENT_RUNTIME_BASENAMES,
     _argv_tokens,
@@ -73,6 +74,19 @@ _HANDLED_MAX = 256
 
 TIER_TEST = "test"
 TIER_TOOL = "tool"
+#: The trigger ``memory_fall_watch`` raises when free memory falls fast.
+TRIGGER_FALL = "fall"
+
+#: On a ``fall`` trigger the trees are scanned twice this far apart, and the one
+#: that grew the most is stopped: free memory is falling, but nothing is low yet, so
+#: the largest tree is not the cause unless it is the one growing.
+GROWTH_REMEASURE_SECS = 1.0
+#: The least a tree must grow between the two measures to be stopped on ``fall``.
+GROWTH_TREE_MIN_MB = 256
+#: How long a pass's view of a tree member names it for a later kernel OOM kill.
+SEEN_TTL_SECS = 300.0
+#: Members kept at most; the oldest view is dropped past it.
+SEEN_MAX = 4096
 
 
 @dataclass(frozen=True)
@@ -93,6 +107,21 @@ class ProcessView:
     #: an MCP server whose configured command is ``bash -c ...`` has the same shape
     #: and parent as the shell tool, but not its environment.
     is_shell_tool: Callable[[int], bool] = lambda _pid: False
+    #: The ACP session id a shell-tool root carries (``KIRO_SESSION_ID``), or None.
+    #: On a runtime several sessions share it names which of them started the tree.
+    session_id: Callable[[int], str | None] = lambda _pid: None
+
+
+@dataclass(frozen=True)
+class Member:
+    """One process of a candidate tree, kept to name a victim the kernel kills later."""
+
+    pid: int
+    start: str
+    #: The basenames of argv0 and argv1, each cut to 15 bytes as the kernel's ``comm``
+    #: is: a script run through its shebang has its own name as ``comm``.
+    names: tuple[str, ...]
+    rss_mb: int
 
 
 @dataclass(frozen=True)
@@ -109,6 +138,24 @@ class Candidate:
     procs: int
     #: ``(pid, start_id)`` leaf first, as ``terminate_pids_pinned`` takes them.
     targets: tuple[tuple[int, str], ...]
+    members: tuple[Member, ...] = ()
+    #: The root's ``KIRO_SESSION_ID``, or None.
+    acp_session: str | None = None
+
+
+@dataclass(frozen=True)
+class Seen:
+    """A process a pass saw in a session's tree, kept for :data:`SEEN_TTL_SECS`."""
+
+    member: Member
+    #: Who a kill of it is told to, settled when the pass saw it (:func:`owners`):
+    #: a chat that leaves the runtime later must not hand its kill to a co-tenant.
+    told: tuple[str, ...]
+    seen_at: float
+    #: The work item the one chat in ``told`` was bound to when the pass saw it, or
+    #: None: a kill read later is reported on that item only, never on one the chat
+    #: was bound to since.
+    item: str | None = None
 
 
 @dataclass
@@ -122,6 +169,11 @@ class MemoryGuardState:
     #: on every pass, and a later successful stop is still told.
     failed_told: set[tuple[int, str]] = field(default_factory=set)
     unsupported_warned: bool = False
+    #: Every tree member the recent passes saw, by pid, so a kernel OOM kill of one
+    #: can be told to the session that started it (``session_memory_guard_oom``).
+    seen: dict[int, Seen] = field(default_factory=dict)
+    #: Kernel OOM reports still being told, held so the loop keeps them alive.
+    oom_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
 
 def _safe_label(raw: bytes) -> str:
@@ -150,13 +202,25 @@ def _rss_mb(pid: int) -> float:
 SHELL_TOOL_MARKERS = (b"KIRO_SESSION_ID=",)
 
 
-def _linux_is_shell_tool(pid: int) -> bool:
+def _linux_environ(pid: int) -> list[bytes] | None:
     try:
         with open(f"/proc/{pid}/environ", "rb") as handle:
-            env = handle.read().split(b"\x00")
+            return handle.read().split(b"\x00")
     except OSError:
-        return False
+        return None
+
+
+def _linux_is_shell_tool(pid: int) -> bool:
+    env = _linux_environ(pid) or []
     return any(item.startswith(SHELL_TOOL_MARKERS) for item in env)
+
+
+def _linux_session_id(pid: int) -> str | None:
+    for item in _linux_environ(pid) or []:
+        if item.startswith(SHELL_TOOL_MARKERS[0]):
+            value = item[len(SHELL_TOOL_MARKERS[0]) :].decode("ascii", errors="ignore")
+            return value or None
+    return None
 
 
 def _darwin_is_shell_tool(pid: int) -> bool:
@@ -182,6 +246,7 @@ def host_view() -> ProcessView | None:
             parent_of=platform_compat.parent_pid,
             verifies_parents=True,
             is_shell_tool=_linux_is_shell_tool,
+            session_id=_linux_session_id,
         )
     if platform_compat.IS_MACOS:
         # Nothing is signalled here (``can_stop_trees``), so no parent re-read.
@@ -220,8 +285,9 @@ def scan_host(
 
 
 def can_stop_trees() -> bool:
-    """Whether this host can stop a tree: the pinned terminator signals on Linux only."""
-    return platform_compat.IS_LINUX is True
+    """Whether this host can stop a tree: the pinned terminator signals only through a
+    Linux pidfd, which a kernel before 5.3 or a seccomp filter refuses."""
+    return platform_compat.IS_LINUX is True and _process_group_supervisor.can_reap()
 
 
 def is_test_runner(cmdline: bytes) -> bool:
@@ -403,6 +469,9 @@ def _measure(
     else:
         heaviest = max(order, key=lambda pid: sizes[pid])
         label = _safe_label(_work_orphan_basename(cmd(heaviest)))
+    members = tuple(
+        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), int(sizes[pid])) for pid in order
+    )
     return Candidate(
         session_key=key,
         runtime_pid=runtime,
@@ -413,6 +482,16 @@ def _measure(
         rss_mb=int(sum(sizes.values())),
         procs=len(order),
         targets=targets,
+        members=members,
+        acp_session=view.session_id(root),
+    )
+
+
+def _comm_names(cmdline: bytes) -> tuple[str, ...]:
+    """argv0's and argv1's basenames as the kernel's 15-byte ``comm`` would show them."""
+    return tuple(
+        _basename_of(token)[:15].decode("ascii", errors="replace")
+        for token in _argv_tokens(cmdline)[:2]
     )
 
 
@@ -434,6 +513,105 @@ def pick(candidates: list[Candidate], stopped_at: dict[str, float], now: float) 
         ]
         return max(fresh or eligible, key=lambda c: c.rss_mb)
     return None
+
+
+def pick_growing(before: list[Candidate], after: list[Candidate]) -> tuple[Candidate, int] | None:
+    """The tree in *after* that grew the most since *before*, and by how many MB, or None.
+
+    Both are whole scans, so a tree's growth counts the children it started in
+    between; trees are matched by root identity, and a root new in *after* grew
+    from nothing. The candidate returned is the *after* one, with the members a
+    stop must reach now. Tier and cool-down do not count here: free memory is
+    falling, and a tree that is not growing is not why. One that grew under
+    :data:`GROWTH_TREE_MIN_MB`, or is under :data:`TREE_FLOOR_MB` now, is never
+    picked.
+    """
+    was = {(c.root_pid, c.root_start): c.rss_mb for c in before}
+    best: tuple[Candidate, int] | None = None
+    for candidate in after:
+        grown = candidate.rss_mb - was.get((candidate.root_pid, candidate.root_start), 0)
+        if grown < GROWTH_TREE_MIN_MB or candidate.rss_mb < TREE_FLOOR_MB:
+            continue
+        if best is None or grown > best[1]:
+            best = (candidate, grown)
+    return best
+
+
+def owners(
+    candidate_sharers: list[str], acp_session: str | None, acp_ids: dict[str, str]
+) -> list[str]:
+    """Who to tell about a tree: the one sharer whose ACP session id the tree's root
+    carries, else every sharer of its runtime.
+
+    The id is read from the root's environment, which the tree itself can set, so it
+    only chooses among the sessions already sharing that runtime: a wrong value tells
+    the wrong co-tenant, never a session outside the runtime.
+    """
+    if acp_session and len(candidate_sharers) > 1:
+        matched = [key for key in candidate_sharers if acp_ids.get(key) == acp_session]
+        if len(matched) == 1:
+            return matched
+    return candidate_sharers
+
+
+def remember(
+    state: MemoryGuardState,
+    candidates: list[Candidate],
+    now: float,
+    tenants: dict[int, list[str]] | None = None,
+    acp_ids: dict[str, str] | None = None,
+    items: dict[str, str | None] | None = None,
+) -> None:
+    """Keep every member of *candidates* in ``state.seen``; drop views past their TTL.
+
+    *tenants* and *acp_ids* are the pass's :func:`session_runtimes` reading, which
+    settles who each member's kill is told to; *items* is each such chat's bound item
+    then (:func:`bound_items`).
+    """
+    seen = {pid: item for pid, item in state.seen.items() if now - item.seen_at < SEEN_TTL_SECS}
+    for candidate in candidates:
+        told = tuple(
+            owners(
+                (tenants or {}).get(candidate.runtime_pid, [candidate.session_key]),
+                candidate.acp_session,
+                acp_ids or {},
+            )
+        )
+        item = (items or {}).get(told[0]) if len(told) == 1 else None
+        for member in candidate.members:
+            seen[member.pid] = Seen(member, told, now, item)
+    if len(seen) > SEEN_MAX:
+        logger.warning(
+            "Memory guard: %d tree member view(s) dropped past the %d kept; a kernel OOM kill "
+            "of one of them is logged but told to no chat",
+            len(seen) - SEEN_MAX,
+            SEEN_MAX,
+        )
+        newest = sorted(seen.items(), key=lambda kv: kv[1].seen_at)[-SEEN_MAX:]
+        seen = dict(newest)
+    state.seen = seen
+
+
+def bound_items(
+    manager: Any,
+    candidates: list[Candidate],
+    tenants: dict[int, list[str]],
+    acp_ids: dict[str, str],
+) -> dict[str, str | None]:
+    """Each sole owner's bound work item now, by session key. BLOCKING (a file read each).
+
+    Read through ``manager.memory_guard_binding`` (wired by the dashboard); empty when
+    it is not wired.
+    """
+    read = getattr(manager, "memory_guard_binding", None)
+    if read is None:
+        return {}
+    keys = set()
+    for c in candidates:
+        told = owners(tenants.get(c.runtime_pid, [c.session_key]), c.acp_session, acp_ids)
+        if len(told) == 1:
+            keys.add(told[0])
+    return {key: read(key) for key in keys}
 
 
 def stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:
@@ -459,6 +637,8 @@ def _gb(mb: int) -> str:
 
 def _state_words(trigger: str) -> str:
     # The PSI arms fire on a stall: memory stalls, it is not below critical.
+    if trigger == TRIGGER_FALL:
+        return "falling fast"
     return "under heavy pressure" if trigger in ("psi", "psi-cgroup") else "critically low"
 
 
@@ -468,34 +648,46 @@ def _state_words(trigger: str) -> str:
 _OUT_OF_VIEW = "stalled in Crew's cgroup, whose memory use Crew cannot read"
 
 
-def _subject_and_reading(status: Any, trigger: str) -> tuple[str, str]:
+def _subject_and_reading(status: Any, trigger: str, rate: float | None) -> tuple[str, str]:
     """What the figure measures and how it reads; the host figure when out of view."""
     if trigger == "psi-cgroup":
         return "Memory", f"{_OUT_OF_VIEW}; ~{status.available_gb:.1f} GB free on the host"
+    if trigger == TRIGGER_FALL and rate is not None:
+        return "Host memory", f"~{status.available_gb:.1f} GB free, falling ~{rate:.1f} GB/s"
     return status.memory_subject, status.memory_reading()
 
 
-def _was_low(status: Any, trigger: str) -> str:
+def _was_low(status: Any, trigger: str, rate: float | None = None) -> str:
     """``Host memory was critically low (~1.4 GB free)``, naming the agent ceiling when it binds."""
-    subject, reading = _subject_and_reading(status, trigger)
+    subject, reading = _subject_and_reading(status, trigger, rate)
     return f"{subject} was {_state_words(trigger)} ({reading})"
 
 
-def _is_low(status: Any, trigger: str) -> str:
-    subject, reading = _subject_and_reading(status, trigger)
+def _is_low(status: Any, trigger: str, rate: float | None = None) -> str:
+    subject, reading = _subject_and_reading(status, trigger, rate)
     return f"{subject} is {_state_words(trigger)} ({reading})"
 
 
+def _which(trigger: str) -> str:
+    return "fastest-growing" if trigger == TRIGGER_FALL else "largest"
+
+
 def chat_notice(
-    candidate: Candidate, status: Any, *, stopped: bool, can_stop: bool, trigger: str = "critical"
+    candidate: Candidate,
+    status: Any,
+    *,
+    stopped: bool,
+    can_stop: bool,
+    trigger: str = "critical",
+    rate: float | None = None,
 ) -> str:
     """The one notice the owning chat gets about this tree."""
     what = f"`{candidate.label}` ({_gb(candidate.rss_mb)}, {candidate.procs} processes)"
-    low = _was_low(status, trigger)
+    low = _was_low(status, trigger, rate)
     if not can_stop:
         return (
-            f"{_is_low(status, trigger)}. {what}, which this "
-            "chat started, is the largest Crew tool process tree, but Crew cannot stop it "
+            f"{_is_low(status, trigger, rate)}. {what}, which this "
+            f"chat started, is the {_which(trigger)} Crew tool process tree, but Crew cannot stop it "
             "safely on this host, so it keeps running. Stop it, or wait until memory frees."
         )
     if not stopped:
@@ -517,19 +709,20 @@ def shared_notice(
     stopped: bool,
     can_stop: bool,
     trigger: str = "critical",
+    rate: float | None = None,
 ) -> str:
     """The notice each chat on a shared runtime gets: which of them started it is unknown."""
     what = f"`{candidate.label}` ({_gb(candidate.rss_mb)}, {candidate.procs} processes)"
     if stopped:
-        outcome = f"{_was_low(status, trigger)}, so Crew stopped {what}."
+        outcome = f"{_was_low(status, trigger, rate)}, so Crew stopped {what}."
     elif can_stop:
         outcome = (
-            f"{_was_low(status, trigger)}, so Crew tried to "
+            f"{_was_low(status, trigger, rate)}, so Crew tried to "
             f"stop {what}, but it could not be stopped."
         )
     else:
         outcome = (
-            f"{_is_low(status, trigger)}. {what} is the largest "
+            f"{_is_low(status, trigger, rate)}. {what} is the {_which(trigger)} "
             "Crew tool process tree, but Crew cannot stop it safely on this host."
         )
     return (
@@ -539,10 +732,14 @@ def shared_notice(
     )
 
 
-def ledger_summary(candidate: Candidate, status: Any, trigger: str = "critical") -> str:
+def ledger_summary(
+    candidate: Candidate, status: Any, trigger: str = "critical", rate: float | None = None
+) -> str:
     """The ``summary`` of the ``question`` report on the owning worker's item."""
     if trigger == "psi-cgroup":
         reading = f"memory {_OUT_OF_VIEW} (~{status.available_gb:.1f} GB free on the host)"
+    elif trigger == TRIGGER_FALL and rate is not None:
+        reading = f"host memory ~{status.available_gb:.1f} GB free, falling ~{rate:.1f} GB/s"
     else:
         reading = f"{status.memory_subject.lower()} {status.memory_reading()}"
     return (
@@ -570,20 +767,43 @@ async def pressure_reclaim(manager: Any, status: Any, psi: float | None, trigger
         logger.exception("Memory guard: pass failed")
 
 
-async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> None:
-    from kiro_crew.executors import maintenance_executor
+async def session_runtimes(
+    manager: Any,
+) -> tuple[dict[int, list[str]], dict[int, str | None], dict[str, str]]:
+    """``(runtime pid -> session keys, runtime pid -> spawn start id, key -> ACP session id)``.
 
-    state: MemoryGuardState = manager._memory_guard
-    loop = asyncio.get_running_loop()
+    Read under the session manager's lock, on the loop.
+    """
     tenants: dict[int, list[str]] = {}
     spawned: dict[int, str | None] = {}
+    acp_ids: dict[str, str] = {}
     async with manager._lock:
         for key, pid, session in manager._cleanup_boundary().session_runtime_pids():
             tenants.setdefault(pid, []).append(key)
             client = getattr(getattr(session, "provider", None), "client", None)
             spawned[pid] = getattr(client, "_start_time", None)
-    # A tree is credited to its runtime's one session; on a runtime several sessions
-    # share (the chat-runtime-sharing preview) nothing says which one started it.
+            acp_id = getattr(client, "session_id", None)
+            if isinstance(acp_id, str) and acp_id:
+                acp_ids[key] = acp_id
+    return tenants, spawned, acp_ids
+
+
+def _psi_field(trigger: str) -> str:
+    # ``psi-cgroup`` hands over the visible cgroup's stall share, ``fall`` the rate.
+    if trigger == "psi-cgroup":
+        return "psi_full_pct"
+    return "fall_gb_per_s" if trigger == TRIGGER_FALL else "psi_full_avg10"
+
+
+async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> None:
+    from kiro_crew.executors import maintenance_executor
+
+    state: MemoryGuardState = manager._memory_guard
+    loop = asyncio.get_running_loop()
+    tenants, spawned, acp_ids = await session_runtimes(manager)
+    # A tree is credited to its runtime's first session; on a runtime several sessions
+    # share (the chat-runtime-sharing preview) the root's ACP session id names the
+    # one that started it, when it carries one (:func:`owners`).
     runtimes = {pid: keys[0] for pid, keys in tenants.items()}
     # Read on the loop: ``_pool_pids`` drains the warm pool's asyncio queue.
     protected = frozenset(
@@ -605,11 +825,29 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
             )
         return
     now = time.monotonic()
+    items = await loop.run_in_executor(executor, bound_items, manager, candidates, tenants, acp_ids)
+    remember(state, candidates, now, tenants, acp_ids, items)
     for key in [k for k, at in state.stopped_at.items() if now - at >= COOLDOWN_SECS]:
         del state.stopped_at[key]
-    chosen = pick(candidates, state.stopped_at, now)
-    if chosen is None:
-        return
+    grew_mb: int | None = None
+    if trigger == TRIGGER_FALL:
+        await asyncio.sleep(GROWTH_REMEASURE_SECS)
+        again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
+        # A chat that started its first tool between the scans is read now too.
+        fresh = await loop.run_in_executor(
+            executor, bound_items, manager, again or [], tenants, acp_ids
+        )
+        items = {**fresh, **items}
+        remember(state, again or [], time.monotonic(), tenants, acp_ids, items)
+        growing = pick_growing(candidates, again or [])
+        if growing is None:
+            return  # memory falls, but no Crew tree is the one growing
+        chosen, grew_mb = growing
+    else:
+        picked = pick(candidates, state.stopped_at, now)
+        if picked is None:
+            return
+        chosen = picked
     identity = (chosen.root_pid, chosen.root_start)
     can_stop = can_stop_trees()
     first = identity not in state.handled
@@ -619,6 +857,10 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     if can_stop:
         ended, signal = await loop.run_in_executor(executor, stop, chosen, protected)
         state.stopped_at[chosen.session_key] = time.monotonic()
+        if ended:
+            # The guard ended these: no later kernel kill may be credited to them.
+            for member in chosen.members:
+                state.seen.pop(member.pid, None)
     if len(state.handled) >= _HANDLED_MAX:
         state.handled.clear()
         state.failed_told.clear()
@@ -626,12 +868,15 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         # A failed stop is not "handled": the next pass retries it, and a retry
         # that succeeds still tells the chat and files the report.
         state.handled.add(identity)
+    sharers = owners(
+        tenants.get(chosen.runtime_pid, [chosen.session_key]), chosen.acp_session, acp_ids
+    )
     logger.warning(
         "Memory guard: %s tier=%s session=%s tenants=%d root_pid=%d start=%s cmd=%s tree_rss_mb=%d "
-        "procs=%d available_gb=%.1f %s=%s trigger=%s signal=%s freed=%s",
+        "procs=%d available_gb=%.1f %s=%s trigger=%s grew_mb=%s signal=%s freed=%s",
         "stopped" if can_stop else "could not stop (unsupported host)",
         chosen.tier,
-        chosen.session_key,
+        sharers[0] if len(sharers) == 1 else chosen.session_key,
         len(tenants.get(chosen.runtime_pid, ())),
         chosen.root_pid,
         chosen.root_start,
@@ -639,10 +884,10 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         chosen.rss_mb,
         chosen.procs,
         status.available_gb,
-        # ``psi-cgroup`` hands over the visible cgroup's stall share, not an avg10.
-        "psi_full_pct" if trigger == "psi-cgroup" else "psi_full_avg10",
+        _psi_field(trigger),
         "-" if psi is None else f"{psi:.2f}",
         trigger,
+        "-" if grew_mb is None else grew_mb,
         signal,
         "yes" if ended else "no",
     )
@@ -656,16 +901,24 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     if callback is None:
         return
     stopped = bool(ended)
-    sharers = tenants.get(chosen.runtime_pid, [chosen.session_key])
+    rate = psi if trigger == TRIGGER_FALL else None
     if len(sharers) > 1:
         # No owner can be named, so no item gets a report: a report on the wrong
         # item would replace another worker's status. Every sharer is told.
         text = shared_notice(
-            chosen, status, len(sharers), stopped=stopped, can_stop=can_stop, trigger=trigger
+            chosen,
+            status,
+            len(sharers),
+            stopped=stopped,
+            can_stop=can_stop,
+            trigger=trigger,
+            rate=rate,
         )
         for key in sharers:
             callback(key, text, None)
         return
-    notice = chat_notice(chosen, status, stopped=stopped, can_stop=can_stop, trigger=trigger)
-    summary = ledger_summary(chosen, status, trigger) if stopped else None
-    callback(chosen.session_key, notice, summary)
+    notice = chat_notice(
+        chosen, status, stopped=stopped, can_stop=can_stop, trigger=trigger, rate=rate
+    )
+    summary = ledger_summary(chosen, status, trigger, rate) if stopped else None
+    callback(sharers[0], notice, summary)

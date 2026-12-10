@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.hook_output import bounded_hook_output
+from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     fire_tool_hooks,
@@ -115,10 +115,8 @@ class ChannelTurnHooks:
 
         if not admits_tools:
             return cls(provider, turn, spec_hooks.TurnSpecHooks([], None, False, False))
-        # The agent the live session runs, when it records one, wins over the one
-        # the channel resolved for this message: a reused session keeps its agent
-        # after a default-agent switch elsewhere, and its guards are the ones that
-        # apply.
+        # A KAS session's recorded agent (a mode switch moves it) wins over the one
+        # the caller names: its guards are the ones that apply.
         agent = spec_hooks.running_agent(provider, agent)
         return cls(
             provider,
@@ -220,15 +218,22 @@ class ChannelTurnHooks:
             )
         return None, None
 
+    def note_permission_request(self, event: Any) -> None:
+        """Record the id *event*'s permission request names the tool by.
+
+        That id is what the call's PostToolUse matches on: KAS states a built-in's
+        id (``fs_write``) only on the permission request, not on the tool-call frame.
+        """
+        self._name(event, is_shell=False, keep=True)
+
     async def pre_tool_refusal(self, event: Any) -> str | None:
         """Why the PreToolUse hooks refuse *event*'s permission request, or ``None``."""
-        # The id the request names the tool by is what its PostToolUse matches on.
-        self._name(event, is_shell=False, keep=True)
+        self.note_permission_request(event)
         if self.spec.unreadable:
             # deferred: tool_permission imports llm_helpers, which reaches messaging.
             from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-            return SPEC_HOOKS_UNREADABLE
+            return self.spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
         sid = self._acp_session_id()
         return await permission_pre_tool_block(
             get_global_hook_store(),
@@ -281,15 +286,23 @@ class ChannelTurnHooks:
             return
         output, _ = redact_exfiltration_urls(str(getattr(event, "tool_output", "") or ""))
         output, _ = redact_credentials(output)
+        # The spec's hooks get the longer copy of a result the ACP hold cut.
+        spec_output = str(getattr(event, "hook_tool_output", "") or "")
+        if spec_output:
+            spec_output, _ = redact_exfiltration_urls(spec_output)
+            spec_output, _ = redact_credentials(spec_output)
         try:
             await store.fire(
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=title,
                 tool_response=bounded_hook_output(output),
+                extra_hooks_tool_response=spec_hook_output(
+                    spec_output or output, bool(getattr(event, "hook_tool_output_cut", False))
+                ),
                 session_key=self.turn.session_key,
                 tool_match_names=match_names,
                 extra_hooks_tool_names=spec_names if self.observed.hooks else None,
                 **spec_hook_kwargs(self.observed, self._acp_session_id()),
             )
         except Exception:
-            logger.debug("PostToolUse hook error on a channel turn", exc_info=True)
+            logger.warning("PostToolUse hook error on a channel turn", exc_info=True)

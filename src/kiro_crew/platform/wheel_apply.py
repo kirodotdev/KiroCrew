@@ -59,7 +59,6 @@ from kiro_crew.platform.wheel_engine import (
     WheelUpdateNotReady,
     WheelUpdateSnapshotFailed,
 )
-from kiro_crew.platform.wheel_engine_contract import _PUT_OFF_REASON
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -338,9 +337,9 @@ def userns_reattach_needed(version: str) -> bool:
     install`` attaches the ``kirocrew-userns`` AppArmor profile to the RESOLVED
     launcher, and promotion makes that path resolve into the new tree. An
     attachment naming every versioned tree's launcher
-    (``crew-venv-*/bin/kirocrew``, what ``service install`` renders for a
-    managed install, :func:`apparmor.service_attachment`) covers the new tree
-    too. One naming a single tree's exact path does not: the running gateway
+    (``crew-venv-*/bin/kirocrew``, or ``crew-venv{,-*}/bin/kirocrew`` with the
+    installer's venv, what ``service install`` renders for a managed install,
+    :func:`apparmor.service_attachment`) covers the new tree too. One naming a single tree's exact path does not: the running gateway
     keeps its label, but the next fresh service start would run unconfined and
     the agent sandbox could not be built. True only when the profile applies to
     the launcher today (the same predicate ``kirocrew doctor`` reports) and its
@@ -515,34 +514,6 @@ class _Running:
 _IN_FLIGHT: set[_Running] = set()
 
 
-def _user_put_off(version: str, config: object | None = None) -> bool:
-    """Whether the update prompt's "Remind me tomorrow" or "Skip this version"
-    holds *version* now, read from *config* or from a fresh load."""
-    from kiro_crew.update_deferral import user_deferred_update
-
-    if config is None:
-        from kiro_crew.config import KiroCrewConfig
-
-        config = KiroCrewConfig.load()
-    return user_deferred_update(config, version)
-
-
-def stop_put_off_applies(config: object) -> int:
-    """Stop each unattended apply whose version *config* says the user put off.
-
-    The update coordinator reads the deferral only before it starts a build, and
-    a build runs for minutes while the prompt is on screen, so an answer given
-    during it would otherwise be installed anyway. A person's approve and a
-    floor's mandatory update are left running. Returns how many were stopped.
-    """
-    stopped = 0
-    for running in list(_IN_FLIGHT):
-        if running.unattended and _user_put_off(running.version, config):
-            running.cancel.set(_PUT_OFF_REASON)
-            stopped += 1
-    return stopped
-
-
 def applies_in_flight() -> int:
     """How many applies this process is running (in-flight work for a restart gate)."""
     return len(_IN_FLIGHT)
@@ -595,9 +566,7 @@ async def run_wheel_apply(
 
     *refuse_if_unattended_off* is for a routine install nobody asked for: it is
     refused at the swap, as ``deferred``, when the security policy has turned
-    unattended installs off, or the user put *version* off in the update prompt,
-    since the caller decided to install; :func:`stop_put_off_applies` ends it
-    sooner, as ``cancelled``, the moment that answer is saved. A person's
+    unattended installs off since the caller decided to install. A person's
     approve and a floor's mandatory update leave it False.
 
     ``busy`` at once, without queueing, when this process already runs one,
@@ -644,10 +613,6 @@ async def run_wheel_apply(
 
             if not unattended_apply_allowed():
                 raise WheelUpdateNotReady("the security policy turned off unattended installs")
-            # The prompt stays open while this builds, so its answer can land
-            # after the coordinator decided to install.
-            if _user_put_off(version):
-                raise WheelUpdateNotReady(f"{version} was {_PUT_OFF_REASON}")
 
     def _before_promote() -> None:
         # Read at the swap, after the download and build: before the memory copy
@@ -750,7 +715,6 @@ __all__ = [
     "shown_failure_text",
     "snapshot_memory_before_update",
     "snapshot_refusal",
-    "stop_put_off_applies",
     "stop_wheel_applies",
     "userns_reattach_after_apply",
     "userns_reattach_needed",

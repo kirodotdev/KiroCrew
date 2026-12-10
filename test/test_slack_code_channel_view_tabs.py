@@ -36,6 +36,7 @@ from slack_code_channel_view_tabs_helpers import (  # noqa: F401 - fixtures by n
     _v,
     env_fixture,
     no_host_dns_fixture,
+    two_pr_slots_fixture,
 )
 from slack_code_channels_helpers import OWNER
 
@@ -44,13 +45,16 @@ from kiro_crew.slack.code_channels.board import model, publisher, render, source
 from kiro_crew.slack.code_channels.surface_store import store as surface_store
 
 
-def test_agent_tabs_go_first_then_the_oldest_pr_and_never_plan_or_workers() -> None:
-    for protected in ("workers", "plan", "diff"):
-        order = [v["key"] for v in views._candidates(list(_OURS), protected)]
-        assert order == ["chart", "report", "pr-12", "pr-30"]
-    # A PR tab never displaces another PR tab, and an agent's view never displaces one.
-    assert [v["key"] for v in views._candidates(list(_OURS), "pr-44")] == ["chart", "report"]
-    assert [v["key"] for v in views._candidates(list(_OURS), "notes")] == ["chart", "report"]
+def test_only_agent_tabs_make_room_and_never_a_pr_tab_plan_or_workers() -> None:
+    # Slack counts PR tabs apart: removing one frees no room for another kind of tab.
+    for key in ("workers", "plan", "diff", "notes"):
+        order = [v["key"] for v in views._candidates(list(_OURS), key)]
+        assert order == ["chart", "report"]
+    # When Slack's PR tabs are full, only the PR tabs the caller named give way,
+    # the oldest PR first, and no other tab does.
+    spare = [v["key"] for v in views._candidates(list(_OURS), "pr-44", {"pr-30", "pr-12", "chart"})]
+    assert spare == ["pr-12", "pr-30"]
+    assert views._candidates(list(_OURS), "pr-44", set()) == []
 
 
 def test_a_view_under_a_pr_key_is_a_pr_tab_only_when_recorded_as_one() -> None:
@@ -74,50 +78,6 @@ async def test_at_the_cap_the_workers_tab_removes_an_agent_tab_before_a_pr_tab(e
 
 
 @pytest.mark.asyncio
-async def test_a_pr_tab_the_workers_tab_removed_is_unlinked_by_an_armed_pass(env: Any) -> None:
-    """The Workers tab linking a PR tab it removed to fit is rewritten without it.
-
-    No other trigger fires on a finished board, so the removal itself arms the
-    pass (through the board's re-arm, :func:`tabs.take_retry`).
-    """
-    binding = _bind(env)
-    surface_store().update(CH, views=[_v("pr-12", "pull_request", "1")])
-    listed = [{"view_id": "Vpr12"}] + [{"view_id": f"Vtheirs{n}"} for n in range(4)]
-    _set_views(env, listed, refuse="too_many_views")
-    row = _row(state=model.DONE, session_key="chat-w1", pr_number=12, pr_url=PR_URL.format(n=12))
-    snap = model.BoardSnapshot(rows=(row,))
-    assert await tabs.publish_workers(binding, snap, link_for=_link) == "written"
-    assert _calls(env, "agents.conversations.removeView") == [
-        {"channel_id": CH, "view_id": "Vpr12"}
-    ]
-    assert "Vpr12" in json.dumps(_calls(env, "agents.conversations.setView")[-1])
-    assert tabs.take_retry(CH) == tabs.WORKERS_MIN_GAP_SECS
-    env.clock.now += tabs.WORKERS_MIN_GAP_SECS
-    assert await tabs.publish_workers(binding, snap, link_for=_link) == "written"
-    assert "Vpr12" not in json.dumps(_calls(env, "agents.conversations.setView")[-1])
-    assert tabs.take_retry(CH) == 0.0  # settled: nothing more is armed
-
-
-@pytest.mark.asyncio
-async def test_a_pr_tab_the_plan_tab_removed_refreshes_the_board(
-    env: Any, monkeypatch: Any
-) -> None:
-    from kiro_crew.slack.code_channels import board
-
-    _bind(env)
-    surface_store().update(CH, views=[_v("pr-12", "pull_request", "1")])
-    listed = [{"view_id": "Vpr12"}] + [{"view_id": f"Vtheirs{n}"} for n in range(4)]
-    _set_views(env, listed, refuse="too_many_views")
-    env.api.responses["conversations.canvases.create"] = {"ok": True, "canvas_id": "F9"}
-    refreshed: list[str] = []
-    monkeypatch.setattr(board, "_schedule", lambda ch, delay=None: refreshed.append(ch) or True)
-    out = await tools.run_tool(env.state, SESSION, tools.PUBLISH_PLAN_CANVAS, {"markdown": "# P"})
-    assert out.ok, out.text
-    assert "pull request tab 'pr-12' was removed" in out.text
-    assert refreshed == [CH]  # the board and the Workers tab drop the link
-
-
-@pytest.mark.asyncio
 async def test_a_pr_tab_removed_for_a_write_that_then_fails_still_refreshes_the_board(
     env: Any, monkeypatch: Any
 ) -> None:
@@ -126,17 +86,20 @@ async def test_a_pr_tab_removed_for_a_write_that_then_fails_still_refreshes_the_
 
     _bind(env)
     surface_store().update(CH, views=[_v("pr-12", "pull_request", "1")])
-    listed = [{"view_id": "Vpr12"}] + [{"view_id": f"Vtheirs{n}"} for n in range(4)]
+    listed = [{"view_id": "Vpr12"}] + [{"view_id": f"Vtheirs{n}"} for n in range(9)]
     _set_views(env, listed)
     refreshed: list[str] = []
     monkeypatch.setattr(board, "_schedule", lambda ch, delay=None: refreshed.append(ch) or True)
-    answers = ["too_many_views", "internal_error"]  # full, then the retry fails
+    # Slack's PR tabs are full, then the retry fails.
+    answers = ["too_many_pull_request_views", "internal_error"]
 
     async def write() -> Any:
         raise CodeChannelApiError("agents.conversations.setView", answers.pop(0))
 
     with pytest.raises(CodeChannelApiError):
-        await views.write_view(surface.client(), CH, key="plan", type="canvas", write=write)
+        await views.write_view(
+            surface.client(), CH, key="pr-40", type="pull_request", write=write, spare={"pr-12"}
+        )
     assert _calls(env, "agents.conversations.removeView") == [
         {"channel_id": CH, "view_id": "Vpr12"}
     ]
@@ -163,13 +126,13 @@ async def test_a_plan_tab_that_removed_an_agent_tab_does_not_refresh_the_board(
 
 
 @pytest.mark.asyncio
-async def test_a_pr_tab_never_removes_another_pr_tab_to_fit(env: Any) -> None:
+async def test_a_wanted_pr_tab_never_gives_way_to_another_pr_tab(env: Any) -> None:
     binding = _bind(env)
     surface_store().update(
         CH, views=[_v("pr-12", "pull_request", "1") | {"url": PR_URL.format(n=12)}]
     )
-    listed = [{"view_id": "Vpr12"}] + [{"view_id": f"Vtheirs{n}"} for n in range(4)]
-    _set_views(env, listed, refuse="too_many_views", times=99)
+    listed = [{"view_id": "Vpr12"}] + [{"view_id": f"Vtheirs{n}"} for n in range(9)]
+    _set_views(env, listed, refuse="too_many_pull_request_views", times=99)
     wanted = [
         tabs.PrRef(12, PR_URL.format(n=12), "open"),
         tabs.PrRef(40, PR_URL.format(n=40), "open"),
@@ -203,7 +166,7 @@ async def test_the_set_view_tool_no_longer_says_pull_request_tabs_publish_themse
     assert "published from the worktree" not in out.text
 
 
-def test_wanted_prs_are_the_two_newest_open_confirmed_prs() -> None:
+def test_wanted_prs_are_the_newest_open_confirmed_prs_up_to_slacks_limit() -> None:
     own = tabs.PrRef(10, PR_URL.format(n=10), "open")
     rows = [
         _row("it_00000001", pr_number=31, pr_url=PR_URL.format(n=31), pr_state="draft"),
@@ -212,8 +175,14 @@ def test_wanted_prs_are_the_two_newest_open_confirmed_prs() -> None:
         _row("it_00000004", pr_number=10, pr_url=PR_URL.format(n=10), pr_state="open"),
         _row("it_00000005", pr_number=22, pr_url=PR_URL.format(n=22), pr_state="open"),
     ]
-    assert [p.number for p in tabs.wanted_prs(own, rows)] == [31, 22]
+    assert [p.number for p in tabs.wanted_prs(own, rows)] == [31, 22, 10]
     assert [p.number for p in tabs.wanted_prs(own, rows[:1])] == [31, 10]
+    # Eleven open PRs: the ten newest, Slack's limit for pull request views.
+    many = [
+        _row(f"it_{n:08d}", pr_number=n, pr_url=PR_URL.format(n=n), pr_state="open")
+        for n in range(50, 60)
+    ]
+    assert [p.number for p in tabs.wanted_prs(own, many)] == list(range(59, 49, -1))
 
 
 @pytest.mark.asyncio
@@ -265,7 +234,9 @@ async def test_a_merged_or_displaced_pr_loses_its_tab_and_only_ours_are_removed(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_that_could_not_read_a_pr_leaves_its_tab_alone(env: Any) -> None:
+async def test_a_pass_that_could_not_read_a_pr_leaves_its_tab_alone(
+    env: Any, two_pr_slots: None
+) -> None:
     binding = _bind(env)
     _set_views(env)
     both = [
@@ -497,7 +468,7 @@ def test_each_worker_shows_title_status_pr_and_its_buttons() -> None:
     )
     assert {"type": "text", "text": "pytest -q", "style": {"code": True}} in first
     assert _texts(by_id["worker-it_00000003-text"]) == (
-        "Ship\nWaiting on you: approve git push origin x"
+        "Ship\nNeeds you: approve git push origin x"
     )
     assert _texts(by_id["worker-it_00000004-text"]) == "Icons\nStuck · needs a token"
     assert _texts(by_id["worker-it_00000005-text"]) == "Gone\nLost"

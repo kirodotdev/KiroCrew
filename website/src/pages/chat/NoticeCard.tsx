@@ -68,6 +68,7 @@ export default memo(function NoticeCard({
   icon: iconOverride,
   body,
   action,
+  below,
 }: {
   content: string
   tone?: NoticeTone
@@ -80,6 +81,9 @@ export default memo(function NoticeCard({
   /** A small control that follows the copy on its last line, such as a
    *  Dismiss link. It wraps with the text, so a narrow column keeps it. */
   action?: ReactNode
+  /** Content that belongs to the card but not to its sentence, such as a list a
+   *  control in `action` opens: drawn inside the card, under the text. */
+  below?: ReactNode
 }) {
   // Language-generation subscription: this memo() boundary renders i18nT()
   // strings, so a language switch must invalidate it.
@@ -115,6 +119,7 @@ export default memo(function NoticeCard({
           {action && <>{' '}{action}</>}
         </span>
       </div>
+      {below && <div className="px-3 pb-2 pl-[2.1rem] min-w-0">{below}</div>}
     </div>
   )
 })

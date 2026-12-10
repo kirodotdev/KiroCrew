@@ -1,9 +1,10 @@
 """Agent templates in a portability archive, both ways.
 
 Which templates a crew refers to and which of them an export leaves behind or misses,
-the opted-in export of installed templates with their MCP secrets replaced by
-:data:`AGENT_TEMPLATE_SECRET_PLACEHOLDER`, and, on import, the archive's template
-members read, vetted, previewed and installed (:func:`_install_agent_templates`).
+the opted-in export of installed templates with their MCP ``env``, ``headers`` and
+``oauth.clientSecret`` values replaced by :data:`AGENT_TEMPLATE_SECRET_PLACEHOLDER`, and,
+on import, the archive's template members read, vetted, previewed and installed
+(:func:`_install_agent_templates`).
 """
 
 from __future__ import annotations
@@ -59,8 +60,9 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
 
     The two config-level selectors that also name a template, ``agent.default_agent``
     and ``session.pool_agent``, are listed under those keys in place of a crew name.
-    A bundle never carries ``<kiro home>/agents``, so every name listed here must
-    already exist on whichever machine applies the config. The templates Kiro Crew
+    A name listed here must already exist on whichever machine applies the config,
+    unless the bundle carries that template (:func:`bundled_agent_templates`, an
+    opted-in export) and the import installs it. The templates Kiro Crew
     writes itself (``OWNED_KIRO_AGENT_FILES``) are left out: every install
     regenerates them. An unreadable, malformed or pathologically nested file
     answers ``[]``: this feeds a warning, never a refusal.
@@ -134,8 +136,9 @@ def missing_crew_templates(config_path: Path) -> tuple[list[dict[str, str]], int
 #: Archive directory (under the export prefix) that carries opted-in agent templates.
 AGENT_TEMPLATES_DIR = "agents"
 
-#: Stands in for every ``mcpServers.*.env`` and ``mcpServers.*.headers`` value of a
-#: bundled template: those values hold tokens and keys, and an export carries none.
+#: Stands in for every ``mcpServers.*.env`` and ``mcpServers.*.headers`` value and every
+#: ``mcpServers.*.oauth.clientSecret`` of a bundled template: those values hold tokens and
+#: keys, and an export carries none.
 AGENT_TEMPLATE_SECRET_PLACEHOLDER = "<redacted: set on this machine>"
 
 #: Most templates one export carries; the reference walk stops there.

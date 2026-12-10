@@ -80,10 +80,15 @@ def _no_managed_agent_shadow_scan(_floor_monkeypatch):
     # resolver, which fails closed when a loaded runner misses its budget. These
     # tests own spawn lifecycle, not that gate, whose contract
     # test_managed_agent_shadow covers; stub it as test_kiro_acp_engine_pin does.
-    from kiro_crew.acp import managed_agent_shadow
+    # The project-agent command gate resolves it the same way;
+    # test_project_agent_commands covers that one.
+    from kiro_crew.acp import managed_agent_shadow, project_agent_commands
 
     _floor_monkeypatch.setattr(
         managed_agent_shadow, "managed_agent_shadow_refusal", lambda agent, work_dir: None
+    )
+    _floor_monkeypatch.setattr(
+        project_agent_commands, "project_agent_command_refusal", lambda agent, work_dir: None
     )
 
 
@@ -290,17 +295,32 @@ class TestEnsureReadyWorkDir:
         one off-loop mkdir on the FIRST call and no syscall afterwards —
         restoring a per-prompt mkdir fails this test."""
         loop_thread = threading.current_thread()
-        client = AcpClient(work_dir=tmp_path / "workspace", session_key="k")
+        work_dir = tmp_path / "workspace"
+        client = AcpClient(work_dir=work_dir, session_key="k")
         proc = MagicMock()
         proc.returncode = None
         client._process = proc
         client._session_id = "sess-1"
 
+        # ``Path.mkdir`` is patched for the whole process, so a thread that has
+        # nothing to do with this client (the audit writer, a pool worker) can
+        # make a directory of its own inside the block. Only the work dir's
+        # mkdir is counted, and every call goes through to the real one.
+        real_mkdir = Path.mkdir
         mkdir_threads: list[threading.Thread] = []
-        with patch(
-            "pathlib.Path.mkdir",
-            side_effect=lambda *a, **kw: mkdir_threads.append(threading.current_thread()),
-        ):
+
+        def _rec_mkdir(self, *a, **kw):
+            if self == work_dir:
+                mkdir_threads.append(threading.current_thread())
+            return real_mkdir(self, *a, **kw)
+
+        bystander = threading.Thread(
+            target=lambda: (tmp_path / "elsewhere").mkdir(), name="bystander-mkdir"
+        )
+        with patch.object(Path, "mkdir", autospec=True, side_effect=_rec_mkdir):
+            bystander.start()
+            await asyncio.to_thread(bystander.join, 30)
+            assert (tmp_path / "elsewhere").is_dir(), "another thread's mkdir must go through"
             await client.ensure_ready()
             assert len(mkdir_threads) == 1, "first ensure_ready must create the work dir"
             assert mkdir_threads[0] is not loop_thread, "work-dir mkdir ran on the loop thread"
@@ -533,11 +553,14 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
         killed.assert_awaited_once_with(force=True)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("record_error", [None, OSError("tracking file locked")])
     async def test_client_spawn_skips_the_early_scan_where_the_walk_sees_nothing(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, record_error
     ) -> None:
         """The wait before the early scan and the scan itself are one step, and
-        neither runs on a platform whose walk cannot see a descendant.
+        neither runs on a platform whose walk cannot see a descendant. The tree
+        is recorded there through the guarded pass instead, and a failed record
+        does not fail the spawn.
 
         The settle delay is set far beyond the test, so the spawn can only come
         back because it did not take it."""
@@ -571,12 +594,16 @@ class TestSpawnFailureCannotLeaveAnUntrackedProcess:
             patch("kiro_crew.session._track_pid"),
             patch("kiro_crew.session._track_session_pid"),
             patch.object(client_mod, "_get_child_pids") as scan,
+            patch.object(
+                AcpClient, "refresh_process_tree", new=AsyncMock(side_effect=record_error)
+            ) as record,
         ):
             await await_until(asyncio.ensure_future(client._spawn()))
 
         await _stop_stderr_drain(client)
 
         scan.assert_not_called()
+        record.assert_awaited_once_with()
         assert client._child_pids == {}
 
     @pytest.mark.asyncio
@@ -655,7 +682,7 @@ class TestRuntimeSpawnCarriesItsInstance:
             pass
 
         mock_proc = MagicMock()
-        mock_proc.pid = 5152
+        mock_proc.pid = UNALLOCATABLE_PID
         mock_proc.returncode = None
         mock_proc.stderr = None
         mock_proc.stdout = None
@@ -852,7 +879,7 @@ class TestRuntimeProjectedLaunchDocuments:
         monkeypatch.setattr(
             runtime_mod,
             "_pooled_session_servers_and_ref_spec",
-            lambda *_args, **_kwargs: ([], None, ()),
+            lambda *_args, **_kwargs: ([], None, (), ()),
         )
         monkeypatch.setattr(runtime, "_unpooled_control_planes", AsyncMock(return_value=[]))
         monkeypatch.setattr(runtime, "_own_stub_session", AsyncMock(return_value=([], "")))
@@ -1323,7 +1350,14 @@ class TestRuntimeShieldSurvivesAFailedAppend:
         monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: list(argv))
         monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
         monkeypatch.setattr(runtime_mod, "inject_xdist_auto_cap", lambda env: None)
-        monkeypatch.setattr("kiro_crew.platform_compat.get_process_start_id", lambda pid: 1.0)
+        # Only the fake process has an identity. Every other number reads as gone,
+        # so a real process or thread that holds a number the spawn's cleanup walks
+        # to (a failed start records and SIGKILLs the root's descendants) is never
+        # read as ours.
+        monkeypatch.setattr(
+            "kiro_crew.platform_compat.get_process_start_id",
+            lambda pid: 1.0 if pid == mock_proc.pid else None,
+        )
 
         async def fake_spawn(*_a, **_kw):
             return mock_proc
@@ -1606,7 +1640,7 @@ class TestRuntimeShieldSurvivesAFailedAppend:
             pass
 
         mock_proc = MagicMock()
-        mock_proc.pid = 5150
+        mock_proc.pid = UNALLOCATABLE_PID
         mock_proc.returncode = None
         mock_proc.stderr = None
         mock_proc.stdout = None
@@ -1639,13 +1673,60 @@ class TestRuntimeShieldSurvivesAFailedAppend:
         with caplog.at_level("ERROR"), pytest.raises(_StopSpawn):
             await runtime.spawn()
 
-        assert protected == [5150], (
+        assert protected == [UNALLOCATABLE_PID], (
             "a failed PID-file append must not cost the live runtime its "
             "sweep shield — register_protected_pid has to run first"
         )
         assert any(
-            r.levelname == "ERROR" and "5150" in r.getMessage() for r in caplog.records
+            r.levelname == "ERROR" and str(UNALLOCATABLE_PID) in r.getMessage()
+            for r in caplog.records
         ), "a runtime that could not be recorded leaks silently unless this is an ERROR"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_start_never_signals_a_real_process_its_walk_reaches(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The fake root's number can belong to a real process or thread on the host.
+
+        A failed start walks the root's tree and SIGKILLs the descendants it can
+        confirm by identity. When the fake number is a thread of the xdist
+        controller, the walk lists every worker; this worker stands in for them.
+        """
+
+        class _StopSpawn(Exception):
+            pass
+
+        mock_proc = MagicMock()
+        mock_proc.pid = UNALLOCATABLE_PID
+        mock_proc.returncode = None
+        mock_proc.stderr = None
+        mock_proc.stdout = None
+        self._patch_prelude(monkeypatch, tmp_path, mock_proc)
+        monkeypatch.setattr(runtime_mod, "register_protected_pid", lambda pid: None)
+        monkeypatch.setattr(runtime_mod, "_track_pid", lambda pid: None)
+        monkeypatch.setattr(runtime_mod, "_track_session_pid", lambda pid, token=None: None)
+        monkeypatch.setattr(
+            runtime_mod, "_get_child_pids", lambda pid, _visited=None: [os.getpid()]
+        )
+        signalled: list[tuple[int, int]] = []
+        monkeypatch.setattr(
+            "kiro_crew.platform_compat.kill_pid", lambda pid, sig: signalled.append((pid, sig))
+        )
+
+        async def _no_reader(_self) -> None:
+            return None
+
+        monkeypatch.setattr(AcpRuntime, "_reader_loop", _no_reader, raising=True)
+        monkeypatch.setattr(
+            AcpRuntime, "_send_and_await", AsyncMock(side_effect=_StopSpawn()), raising=True
+        )
+        monkeypatch.setattr(AcpRuntime, "kill", AsyncMock(), raising=True)
+
+        runtime = AcpRuntime(work_dir=tmp_path / "workspace")
+        with pytest.raises(_StopSpawn):
+            await runtime.spawn()
+
+        assert signalled == [], "a failed fake start signalled a real process"
 
 
 class TestRuntimeRootTrackingOffLoop:

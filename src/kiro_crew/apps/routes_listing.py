@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import list_app_processes
 from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
 from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
@@ -107,6 +108,11 @@ def _listed_apps_with_trust() -> list[dict[str, Any]]:
     installed = list_apps()
     for app in installed:
         _stamp_installed_trust_repository(app)
+        # For a script listing the apps, as `kirocrew app list` prints it; absent
+        # when its read raises. The dashboard's own marks read the grant rows.
+        waiting = permissions_waiting_note.has_permissions_waiting(app["name"])
+        if waiting is not None:
+            app["permissionsWaiting"] = waiting
     # Same ``update`` field the single-app route carries, and for a reason that
     # is not symmetry for its own sake: a side-panel tab reads its row from this
     # endpoint while a routed page reads the other, so an app's own
@@ -131,6 +137,15 @@ async def handle_list_apps(request: web.Request) -> web.Response:
     # this endpoint re-runs it on every dashboard refresh — so the walk goes off
     # the loop (its cost scales with installed app count).
     apps = await asyncio.to_thread(_listed_apps_with_trust)
+    # Each app's `ui.startup` state, recomputed on every read (apps.startup_modules).
+    from kiro_crew.apps.startup_modules import stamp_startup
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    try:
+        owner = is_owner_dashboard_request(request)
+    except KeyError:  # an application with no dashboard state has no owner to match
+        owner = False
+    await asyncio.to_thread(stamp_startup, apps, owner=owner)
     # Enrich with backend process status
     procs = {p["app_name"]: p for p in list_app_processes()}
     # ...and with in-process hook wiring health, which has no process to inspect:
@@ -222,7 +237,11 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
-    return web.json_response(apps)
+    from kiro_crew.dashboard.conditional_get import conditional_json_response
+
+    # The dashboard re-reads this list on every load, tab return and reconnect, and
+    # each row carries its app's whole manifest: an unchanged list answers 304.
+    return await conditional_json_response(request, json.dumps(apps).encode())
 
 
 def _provider_is_configured(app_name: str, pp: dict[str, Any]) -> bool:
@@ -434,7 +453,20 @@ APP_RELEASED_CODE = "app_released"
 async def handle_get_app(request: web.Request) -> web.Response:
     """GET /api/apps/{name} — get single app details."""
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    # Imported here, not at module level, so the ``routes`` facade does not
+    # serve it as one of its own names.
+    from kiro_crew.apps.manager import InstalledRecordShapeError
+
+    try:
+        info = await asyncio.to_thread(get_app, name)
+    except InstalledRecordShapeError as exc:
+        return web.json_response(
+            {
+                "error": f"app {name!r} has a damaged installed.json: {exc}",
+                "code": "app_record_damaged",
+            },
+            status=409,
+        )
     if not info:
         # Compat: migrated deploy-web requests hit this generic handler before
         # the deploy module's /api/apps/deploy-web/{tail} redirect (aiohttp

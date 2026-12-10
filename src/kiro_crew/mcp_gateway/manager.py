@@ -27,17 +27,24 @@ import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
-from kiro_crew.env import mcp_runtime_path, pinned_gateway_spec_path, resolve_krb5_ccname
+from kiro_crew.env import (
+    hand_registered_path_dirs,
+    mcp_runtime_path,
+    pinned_gateway_spec_path,
+    resolve_krb5_ccname,
+)
 from kiro_crew.jsonl_util import rotate_jsonl_at
 from kiro_crew.mcp_gateway import agent_socket, backend_record, transport
+from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
 from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, gateway_path
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
 from kiro_crew.mcp_gateway.shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
+from kiro_crew.mcp_gateway.tab_tenancy import ceiling_bundled
 from kiro_crew.metrics.events import (
     LIVENESS_ESCALATED_LATENCY_MS,
     LIVENESS_ESCALATED_PROBES,
@@ -361,7 +368,14 @@ class GatewayManager:
         port = self._owner_port
         if port is None:
             return False
-        reply = await self._control_roundtrip({"type": "owner-port", "port": port})
+        reply = await self._control_roundtrip(
+            {
+                "type": "owner-port",
+                "port": port,
+                "shared_crew_off": shared_crew_off(),
+                "ceiling_bundled": ceiling_bundled(),
+            }
+        )
         if reply is not None and reply.get("type") == "owner-port-set" and reply.get("port") == port:
             self._owner_port_warned = False
             logger.info("mcp-gateway: the daemon on %s has owner port %d", self._spec.socket_path, port)
@@ -399,7 +413,13 @@ class GatewayManager:
             return
         if pong.get("owner_port") == 0 and pong.get("owner_port_unverifiable") is True:
             return
-        if pong.get("owner_port") != self._owner_port:
+        if (
+            pong.get("owner_port") != self._owner_port
+            or ("shared_roots" in pong and pong.get("shared_roots") is not shared_crew_off())
+            or ("tab_tenancy" in pong and pong.get("tab_tenancy") is ceiling_bundled())
+        ):
+            # A respawned daemon starts with Shared Crew read as on and with
+            # no tab calls of its own.
             await self._send_owner_port()
 
     @staticmethod
@@ -863,7 +883,15 @@ class GatewayManager:
         # backend it forks would otherwise inherit AWS secrets, SSH agent
         # sockets, etc.  See ``_scrub_sensitive_env`` docstring for why the
         # sandbox's per-session env scrub is not enough on its own here.
-        base_env = _scrub_sensitive_env(dict(os.environ))
+        # ``agent.env`` goes over the inherited env first, as the agent launch lays
+        # it over a kiro-cli child's env, so a shared backend sees the operator's
+        # variables a per-chat server would. The scrub still drops credential names.
+        # shortcut: read at spawn only, so a changed agent.env reaches shared
+        # backends at the next daemon start; upgrade if it must apply live.
+        from kiro_crew.mcp_gateway.rewriter_env import _configured_agent_env
+
+        agent_env = await asyncio.to_thread(_configured_agent_env)
+        base_env = _scrub_sensitive_env({**os.environ, **agent_env})
         env = {**base_env, **self._spec.mcp_target_env}
         # The backend cwd is this spec's, never one inherited from this process.
         env.pop(BACKEND_WORK_DIR_ENV, None)
@@ -873,6 +901,7 @@ class GatewayManager:
         # daemon folds it out of launch approvals as the rewriter does
         # (``hashing.gateway_path``). Computed before PATH is rewritten below.
         env[GATEWAY_PATH_ENV] = await asyncio.to_thread(gateway_path)
+        hand_registered_path_dirs(env)  # gatewayd composes no platform of its own
         # Repair the Kerberos ccache pointer for pooled MCP backends so a
         # long-lived background daemon's forked children inherit a usable
         # ticket for any credential-gated MCP server. Off the loop: it stats
@@ -930,9 +959,9 @@ class GatewayManager:
             argv += ["--keep-alive-server", name]
         # Admission: the spawn gate's fixed capacity and bounds, the queue wait
         # and initialize budgets, and the host-budget ceilings. Ceilings left at
-        # 0 are derived in the daemon from ``--host-available-mb``, which is
-        # sampled HERE: the gateway process already runs the memory probe for
-        # its own sub-agent cap, and the daemon must not import that machinery.
+        # 0 are derived in the daemon from ``--host-memory-mb``, which is
+        # read HERE: the gateway process already carries the memory and cgroup
+        # probes for its own sub-agent cap, and the daemon must not import them.
         argv += [
             "--spawn-concurrency", str(self._spec.spawn_concurrency_initial),
             "--spawn-concurrency-min", str(self._spec.spawn_concurrency_min),
@@ -942,7 +971,7 @@ class GatewayManager:
             "--host-budget-max-procs", str(self._spec.host_budget_max_procs),
             "--host-budget-max-rss-mb", str(self._spec.host_budget_max_rss_mb),
             "--host-budget-max-fds", str(self._spec.host_budget_max_fds),
-            "--host-available-mb", str(await asyncio.to_thread(self._host_available_mb)),
+            "--host-memory-mb", str(await asyncio.to_thread(self._host_memory_mb)),
         ]
         # Credential-rotation drain (seam-routed): the daemon is a separately
         # spawned process that never boots the platform, so the already-booted
@@ -968,19 +997,26 @@ class GatewayManager:
         # 0600 from creation: this log captures every pooled backend's
         # stdout/stderr, which routinely includes tokens / API keys in error
         # output — never world-readable on a multi-user host. fchmod also
-        # tightens a pre-existing looser file.
-        _log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        # os.fchmod is a silent no-op on Windows, where mode bits carry no
-        # access meaning -- the real carrier is the DACL. restrict_to_owner is
-        # the fail-loud owner-only variant and is called by attribute so the
-        # hermetic-test stub in conftest can intercept it. It does blocking
-        # filesystem work, so it runs off the event loop.
+        # tightens a pre-existing looser file. Opened off the loop, and wrapped in
+        # the same hop: a cancellation that abandons the thread's result then
+        # drops a file object, which closes its descriptor, not a bare int that
+        # would leak it.
+
+        def _open_log() -> BinaryIO:
+            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            return os.fdopen(fd, "ab", buffering=0)
+
+        log_fh = await asyncio.to_thread(_open_log)
         try:
-            await asyncio.to_thread(platform_compat.restrict_to_owner, log_path)
-        except OSError as exc:
-            logger.warning("could not restrict gatewayd log %s: %s", log_path, exc)
-        log_fh = os.fdopen(_log_fd, "ab", buffering=0)
-        try:
+            # os.fchmod is a silent no-op on Windows, where mode bits carry no
+            # access meaning -- the real carrier is the DACL. restrict_to_owner
+            # is the fail-loud owner-only variant and is called by attribute so
+            # the hermetic-test stub in conftest can intercept it. It does
+            # blocking filesystem work, so it runs off the event loop.
+            try:
+                await asyncio.to_thread(platform_compat.restrict_to_owner, log_path)
+            except OSError as exc:
+                logger.warning("could not restrict gatewayd log %s: %s", log_path, exc)
             self._process = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -996,25 +1032,57 @@ class GatewayManager:
             # MemoryError) that would otherwise leak ``log_fh`` until
             # GC — a real risk under a watchdog respawn storm.
             log_fh.close()
+        # A freshly spawned daemon holds no agent bindings (they live only in a
+        # daemon's memory). Replay them once it is serving, so a stub that
+        # reconnects before its session's next turn still resolves its declaring
+        # agent and its private backend reads the right declared env. Covers
+        # every respawn path, not only an owner-port announce the daemon that
+        # already has the port on its argv never triggers.
+        self._schedule_binding_replay()
+
+    def _schedule_binding_replay(self) -> None:
+        """Replay this gateway's session claims and agent bindings to its daemon, in the background.
+
+        Fire-and-forget so it never blocks the watchdog; best-effort like the
+        owner-port announce. A foreign daemon we did not spawn refuses the
+        bindings (it is not our owner), so a stray replay is a harmless no-op.
+        """
+        task = asyncio.ensure_future(self._replay_bindings_when_ready())
+        self._telemetry_tasks.add(task)
+        task.add_done_callback(self._telemetry_tasks.discard)
+
+    async def _replay_bindings_when_ready(self) -> None:
+        from kiro_crew.mcp_gateway import claim as _claim
+
+        try:
+            # The startup path's own window: a daemon slower than the 5s fast
+            # poll is still starting, and its live stubs need these bindings.
+            if await self._wait_for_socket(self._spec.socket_path, _SOCKET_READY_SLOW_START_SECS):
+                # Claims first, as a turn's own re-push sends them: a stub that
+                # reconnects is refused until a claim names its token.
+                await _claim.replay_claims(str(self._spec.socket_path))
+                await _claim.replay_agent_bindings(str(self._spec.socket_path))
+        except Exception:
+            logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
 
     @staticmethod
-    def _host_available_mb() -> float:
-        """Available host memory in MiB from the ``resource_status`` probe, or
-        ``-1.0`` when it is unavailable (the daemon then uses its floors).
+    def _host_memory_mb() -> float:
+        """MiB this gateway may use, or ``-1.0`` when it cannot be read (the daemon
+        then uses its floors): the total half of ``session_transfer_intake._gateway_memory``,
+        host RAM clamped to its cgroup's limit, the one figure import admission reads.
 
-        Blocking (reads ``/proc`` or calls the platform API); callers offload
-        it. Never raises: a failed sample must not stop the daemon spawning.
+        Total, not available: a free-memory sample moved the derived process
+        ceiling on every broker start and put it lowest when the host was busy.
+        Blocking; callers offload it. Never raises.
         """
         try:
-            from kiro_crew.resource_status import probe
+            from kiro_crew.dashboard.session_transfer_intake import _gateway_memory
 
-            available_gb = probe().available_gb
+            total_bytes = _gateway_memory()[0]
         except Exception:
-            logger.debug("host memory sample for the daemon's host budget failed", exc_info=True)
+            logger.debug("memory read for the daemon's host budget failed", exc_info=True)
             return -1.0
-        if available_gb is None or available_gb < 0:
-            return -1.0
-        return float(available_gb) * 1024.0
+        return total_bytes / (1024.0 * 1024.0) if total_bytes else -1.0
 
     @staticmethod
     def _credential_watch_paths() -> list[Path]:
@@ -1382,8 +1450,17 @@ class GatewayManager:
         applied = reply.get("capacity")
         return int(applied) if isinstance(applied, int) and not isinstance(applied, bool) else None
 
-    async def stats(self) -> dict:
-        """Return the daemon's pool snapshot, or ``{}`` on any error."""
+    async def stats(self, *, include_fallbacks: bool = True, include_backends: bool = True) -> dict:
+        """Return the daemon's pool snapshot, or ``{}`` on any error.
+
+        With *include_fallbacks* false the request asks the daemon to leave the
+        stub-fallback counts out of the reply, so it skips reading and parsing
+        the whole stub fallback log. With *include_backends* false it also leaves
+        out the per-backend snapshot, so the daemon skips the /proc RSS walk. The
+        adaptive controller samples this frame every few seconds and reads only
+        ``admission``, so it passes both false; callers that want the counts or
+        the backend rows leave the defaults true.
+        """
         try:
             reader, writer = await asyncio.wait_for(
                 transport.connect(
@@ -1396,7 +1473,12 @@ class GatewayManager:
             logger.warning("mcp-gateway stats connect failed: %s", exc)
             return {}
         try:
-            writer.write(b'{"type":"stats"}\n')
+            req: dict[str, object] = {"type": "stats"}
+            if not include_fallbacks:
+                req["fallbacks"] = False
+            if not include_backends:
+                req["backends"] = False
+            writer.write(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
             await asyncio.wait_for(writer.drain(), timeout=_PING_TIMEOUT_SECS)
             line = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=_PING_TIMEOUT_SECS)
             msg = json.loads(line.decode("utf-8"))

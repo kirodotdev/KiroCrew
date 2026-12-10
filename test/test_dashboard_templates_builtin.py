@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from configparser import ConfigParser
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
+from node_vm_child import NodeVmChild
 
 from kiro_crew.crew_log.projection import PROJECTION_NAMES, SLOT_PROJECTION_NAMES
 from kiro_crew.dashboard_templates import instance
@@ -31,11 +31,24 @@ from kiro_crew.dashboard_templates.manifest import (
     TemplateManifest,
     load_template,
 )
-from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 BUILTIN = Path(__file__).resolve().parents[1] / "src/kiro_crew/dashboard_templates/builtin"
 FIXTURES = Path(__file__).resolve().parent / "fixtures/dashboard_templates"
 FIXTURE = FIXTURES / "pod_folds.json"
+
+# One ``node`` serves every case in this module, so the module stays on one worker.
+pytestmark = pytest.mark.xdist_group(name="node_child_dashboard_templates_builtin")
+_NODE = NodeVmChild()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_child():
+    """Always reap the module's one ``node``."""
+    try:
+        yield
+    finally:
+        _NODE.close()
+
 
 #: Folds a built-in reads that the pod capture PREDATES, resolved against
 #: ``sample_<fold>.json`` instead. Closed and short on purpose: every entry here is a
@@ -648,9 +661,7 @@ def _flow_tiles(html: str, fields: dict[str, Any]) -> list[dict[str, Any]]:
             _FLOW_PROBE,
         )
     )
-    done = subprocess.run([node, "-"], input=program, capture_output=True, timeout=60, **UTF8_TEXT)
-    assert done.returncode == 0, done.stderr
-    return list(json.loads(done.stdout.strip().splitlines()[-1]))
+    return list(_NODE.run(program))
 
 
 class TestFlowCountsTheItemsTheFoldForgot:

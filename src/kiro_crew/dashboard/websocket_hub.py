@@ -9,12 +9,14 @@ import time
 from collections.abc import Callable, Collection, Mapping
 from typing import Any, Protocol
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 
 from kiro_crew.dashboard import redaction_audience
 from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
 from kiro_crew.dashboard import ws_snapshot_hold as snapshot_hold
 from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY, close_from_server
+from kiro_crew.gateway_shutdown_budget import SHUTDOWN_WS_CLOSE_SECS
 from kiro_crew.write_buffer_level import level_is_progress_signal
 
 #: Capability a dashboard tab declares in the ``caps`` query parameter of
@@ -396,6 +398,7 @@ class WebSocketHub:
         """
         remove = self._owner_method("_remove_ws", self._remove_ws)
         remove(ws)
+        ws[CLOSE_SIDE_KEY] = "server"
         transport = getattr(getattr(ws, "_req", None), "transport", None)
         abort = getattr(transport, "abort", None)
         if callable(abort):
@@ -465,10 +468,12 @@ class WebSocketHub:
             # boundary the ``/api/members`` reads apply. A non-owner dashboard
             # session (a Telegram, Teams or Webex allowlist link) is a dashboard
             # user too, so the owner set decides: ``register_ws`` fills it from
-            # ``is_owner_dashboard_request``.
+            # ``is_owner_dashboard_request``. The gateway log's live fan-out
+            # rechecks every send here, so ``log`` takes the same boundary as
+            # ``GET /api/logs`` and the ``subscribe_logs`` replay in ``ws.py``.
             from kiro_crew.dashboard.ws_event_scope import MEMBER_LOG_EVENTS
 
-            if msg_type in MEMBER_LOG_EVENTS and ws not in (
+            if (msg_type in MEMBER_LOG_EVENTS or msg_type == "log") and ws not in (
                 getattr(self._owner, "_owner_ws_clients", None) or set()
             ):
                 try:
@@ -1214,6 +1219,14 @@ class WebSocketHub:
         self._owner._ws_clients.append(ws)
         if owner:
             self._owner._owner_ws_clients.add(ws)
+        # Before any await: a non-owner joining mid-card reads each running card's text
+        # so far, so the card's next slice cannot finish a value it never read.
+        try:
+            if not redaction_audience.socket_reads_as_owner(ws, self._owner._owner_ws_clients):
+                cards = self._owner_method("native_subagent_snapshots", list)()
+                redaction_audience.seed_card_streams(ws, cards)
+        except Exception:
+            self._log.debug("card streams not seeded for a joining socket", exc_info=True)
         self._serving_loop_provider()
         if owner and self._fold_watch_listeners:
             # A new owner socket is legacy until it is flagged capable.
@@ -1397,12 +1410,31 @@ class WebSocketHub:
         if self._owner._flush_task:
             self._owner._flush_task.cancel()
             self._owner._flush_task = None
-        for ws in list(self._owner._ws_clients):
-            try:
-                await ws.close()
-            except Exception:
-                # A socket that fails to close is still dropped with the rest below.
-                pass
+        await self.close_ws_for_shutdown()
+
+    async def close_ws_for_shutdown(self) -> None:
+        """Close every socket with 1001 and clear the socket registries.
+
+        1001 (going away) is the code the page reads as an outage at once; 1000
+        it reads as a proxy's quiet close and reconnects to this stopping
+        gateway (``website/src/hooks/websocket/relayClose.ts``). The closes run
+        together and are bounded by ``SHUTDOWN_WS_CLOSE_SECS``: each waits for
+        the browser's close reply, and the shutdown calls this first, before
+        the steps that save the chats. A close cut at the bound has already
+        sent its close frame.
+        """
+        closes = [
+            asyncio.ensure_future(close_from_server(ws, WSCloseCode.GOING_AWAY, b""))
+            for ws in list(self._owner._ws_clients)
+            if not ws.closed
+        ]
+        if closes:
+            _done, pending = await asyncio.wait(closes, timeout=SHUTDOWN_WS_CLOSE_SECS)
+            for close in pending:
+                close.cancel()
+            # Retrieved so a failed close is not reported unretrieved; a socket
+            # that fails to close is still dropped with the rest below.
+            await asyncio.gather(*closes, return_exceptions=True)
         self._owner._ws_clients.clear()
         self._owner._owner_ws_clients.clear()
         self._owner._ws_log_subscribers.clear()

@@ -378,7 +378,9 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:filed1", "user", "hello")
-        log.update_metadata("dashboard:filed1", {"channel_folder_filed": True})
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:filed1", {"channel_folder_filed": True}
+        )
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -405,8 +407,10 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:modeled1", "user", "hello")
-        log.update_metadata(
-            "dashboard:modeled1", {"model": "test-model-x", "reasoning_effort": "high"}
+        await asyncio.to_thread(
+            log.update_metadata,
+            "dashboard:modeled1",
+            {"model": "test-model-x", "reasoning_effort": "high"},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:
@@ -421,7 +425,7 @@ class TestHistorySaveOnClose:
 
         slot.append("user", "next turn")
         slot.drain()
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         meta = log._read_metadata("dashboard:modeled1")
         assert meta.get("model") == "test-model-x", "save after resume erased the model"
         assert meta.get("reasoning_effort") == "high"
@@ -433,7 +437,7 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:badmodel1", "user", "hello")
-        log.update_metadata("dashboard:badmodel1", {"model": {"x": 1}})
+        await asyncio.to_thread(log.update_metadata, "dashboard:badmodel1", {"model": {"x": 1}})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -1019,7 +1023,7 @@ class TestPinnedResumeOfALiveSlotBoundToAnOlderTranscript:
         workflow_slot.created_at = self.CONSTRUCTION_STAMP
         workflow_slot.append("assistant", "workflow result")
         workflow_slot.drain()
-        assert _save_slot_to_history(state, workflow_slot)
+        assert await asyncio.to_thread(_save_slot_to_history, state, workflow_slot)
         assert workflow_slot._disk_meta_created_at == transcript_created_at
         assert workflow_slot.created_at == self.CONSTRUCTION_STAMP
 
@@ -1131,7 +1135,7 @@ class TestResumeDedupe:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:orchhist", "user", "plan this")
-        log.update_metadata("dashboard:orchhist", {"mode": "orchestrator"})
+        await asyncio.to_thread(log.update_metadata, "dashboard:orchhist", {"mode": "orchestrator"})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             r = await (
@@ -1247,7 +1251,7 @@ class TestResumeDedupe:
             await client.delete("/api/chat/slots/s1")
             # Closed BEFORE the second resume begins, whatever the clock's resolution;
             # a refused resume would leave this second cycle with nothing to test.
-            close_before_resume(log, "dashboard:s1")
+            await asyncio.to_thread(close_before_resume, log, "dashboard:s1")
 
             # Resume again and close without changes
             resp = await client.post("/api/chat/slots/s1/resume", json={"key": "dashboard:s1"})
@@ -1289,7 +1293,9 @@ class TestCronTranscriptResume:
         assert slot.linked_session_key == "cron:job1"
         slot.append("user", "follow-up after resume")
         slot.drain()
-        assert _save_slot_to_history(state, slot) is True, "the resumed tab's save was refused"
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
         assert log.read_messages("cron:job1")[-1]["content"] == "follow-up after resume"
         assert log.read_messages("dashboard:cron_job1") == []
 
@@ -1342,7 +1348,9 @@ class TestCronTranscriptResume:
         assert slot.linked_session_key == "cron:0a1b2c3d"
         slot.append("user", "follow-up after resume")
         slot.drain()
-        assert _save_slot_to_history(state, slot) is True, "the resumed tab's save was refused"
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
         assert log.read_messages("cron:0a1b2c3d")[-1]["content"] == "follow-up after resume"
         assert log.read_messages("dashboard:cron_0a1b2c3d") == []
 
@@ -1379,7 +1387,9 @@ class TestTaskReviewTranscriptResume:
         assert slot.linked_session_key == "taskrunner:t1:chat:abc"
         slot.append("user", "follow-up after resume")
         slot.drain()
-        assert _save_slot_to_history(state, slot) is True, "the resumed tab's save was refused"
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
         assert (
             log.read_messages("taskrunner:t1:chat:abc")[-1]["content"] == "follow-up after resume"
         )
@@ -1547,7 +1557,7 @@ class TestCronRunTranscriptResume:
                 assert resp.status == 200, await resp.text()
                 await resp.text()
 
-        assert _save_slot_to_history(state, slot, force=True) is True
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True) is True
         assert self._rows(state, own)[-2:] == ["follow-up", "the answer"]
 
     @pytest.mark.asyncio
@@ -1568,7 +1578,7 @@ class TestCronRunTranscriptResume:
         assert getattr(slot, "cron_run_read_only", False) is False
         slot.append("user", "follow-up after resume")
         slot.drain()
-        assert _save_slot_to_history(state, slot) is True
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot) is True
 
 
 # ── History key prefix handling ──
@@ -1648,7 +1658,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_reconciles_partial_assistant_and_tool_tail(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-interrupted",
@@ -1681,7 +1692,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_preserves_a_deliberate_stop(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-stopped",
@@ -1711,7 +1723,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_ignores_a_malformed_boolean_marker(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-malformed",
@@ -1719,8 +1732,10 @@ class TestHistoryResumeInterruptedTurnMarker:
             generation=0,
         )
         assert state.conversation_log is not None
-        state.conversation_log.update_metadata(
-            "dashboard:resume-malformed", {"turn_in_flight_generation": True}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            "dashboard:resume-malformed",
+            {"turn_in_flight_generation": True},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:

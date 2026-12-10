@@ -17,6 +17,7 @@ import { initI18n } from '../i18n'
 import SttSettings from '../pages/settings/SttSettings'
 import { api } from '../api/client'
 import { getPreferredMicId, setPreferredMicId } from '../hooks/mic'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -150,6 +151,7 @@ describe('SttSettings streaming gate', () => {
       enumerate.mockRestore()
       setPreferredMicId(previousMic)
     }
+    await waitForMenuFocusRestore()
   })
 
   it('offers the streaming toggle for the on-device apple provider', async () => {

@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
-import logging
 import os
-import re
 
-__version__ = "0.15.0"
+# A relayed MCP server that re-ran itself to wait light for its first request waits
+# here, before this package imports anything (kiro_crew.mcp_light_wait). One lookup
+# for every other process.
+if os.environ.get("KIROCREW_MCP_LIGHT_WAIT"):
+    from kiro_crew.mcp_light_wait import run_from_package as _wait_light
+
+    _wait_light()
+
+import asyncio  # noqa: E402
+import logging  # noqa: E402
+import re  # noqa: E402
+
+__version__ = "0.16.0"
 
 # A distribution that repackages one core release as several builds of its own
 # (an enterprise bundle vending ``0.6.0.10``, ``0.6.0.11``, ... of the same

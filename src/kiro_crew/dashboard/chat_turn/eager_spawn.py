@@ -13,9 +13,15 @@ from kiro_crew import resource_status
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
 from kiro_crew.config.loader import normalize_agent_model
+from kiro_crew.dashboard.effort_overlay_mark import (
+    effort_overlay_clear_kwargs,
+    settle_effort_overlay_clear,
+)
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
+from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -86,6 +92,9 @@ _EAGER_SPAWN_DEBOUNCE_SECS = 1.5
 # A start Windows policy refused (``AcpSpawnBlocked``, read by its
 # ``windows_spawn_blocked`` tag) goes to the cap at once, with no stop row of its
 # own: every retry meets the same policy, and the next send shows the policy card.
+# A start refused because an update removed this gateway's install
+# (``AcpInstallRemoved``, read by its ``install_removed`` tag) does the same: every
+# retry meets the same missing interpreter.
 _EAGER_SPAWN_FAILURE_CAP = 3
 
 
@@ -484,9 +493,10 @@ def schedule_eager_spawn(
     ``allow_resume`` opts this spawn into resume prefetch (the slot-focused
     intent signal): a resumable key performs the speculative ``session/load``
     instead of skipping, with the ``resumed=True`` observation armed for the
-    first real turn and a TTL teardown if no turn ever claims it. The other
-    intent signals keep the refusal — slot create has no mapping, and the
-    agent/project switch handlers reset the session themselves.
+    first real turn and a TTL teardown if no turn ever claims it. The agent
+    switch passes it too, since its reset keeps the resume sid of a chat with
+    history. The other intent signals keep the refusal — slot create has no
+    mapping, and the project switch handler resets the session itself.
 
     ``start_priority`` is FOREGROUND only from a handler serving the dashboard
     owner's own slot action (create, agent or project switch, the tab menu's
@@ -571,13 +581,21 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
     either side is not a copy of this contract, it is a silent inversion of it —
     a field present here and missing there makes the comparison unequal on every
     call, so the guard removes the session it is supposed to keep.
+
+    The store is compared by the store it names, not by its spelling: the agent
+    switch commits the global store as ``"default"`` and the first turn's
+    admission rewrites it as ``""`` (``MemoryStoreRef.legacy_name``). Both name
+    the same store, so a send landing during the handshake of a switched chat
+    must not read as a binding change and discard the session it is about to use.
     """
+    from kiro_crew.memory_stores import named_store_or_empty
+
     return (
         slot.agent,
         slot.model,
         slot.project,
         slot.reasoning_effort,
-        slot.memory_store,
+        named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
     )
@@ -661,6 +679,13 @@ async def _eager_spawn(
             return  # a real turn owns session creation (and the pending reset)
         if app_agent_binding_applies(slot):
             return  # bound after the debounce: the per-turn check owns resolution
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        # A Bot worker's close cleanup may be removing the folder its project names.
+        if not await settle_worker_project(state, slot):
+            return
+        if state.get_slot(slot.key) is not slot or slot.running:
+            return
         if _eager_spawn_sem.locked():
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
@@ -867,6 +892,7 @@ async def _eager_spawn(
                     cfg.agent.acp_backend,
                     backend_override=pick,
                     crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+                    required_pick=None,
                 ),
                 channel_id=None,
                 session_key=session_key,
@@ -1032,11 +1058,12 @@ async def _spawn_admitted_prefetch(
         _requested_model = slot.model or agent_model or ""
         from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
+        _overlay_mark = effort_overlay_clear_kwargs(slot)
         try:
             # The tab's own next turn is its person's, so the start it prefetches is
             # marked as that turn's (``kas_project_hooks.PERSON_TURN``).
             with person_turn_claim(True):
-                _, is_new, resumed = await sessions.get_or_create(
+                _provider, is_new, resumed = await sessions.get_or_create(
                     session_key,
                     agent=kiro_agent or slot.agent or None,
                     # Canonical crew identity — the resolver's alias, which
@@ -1054,8 +1081,10 @@ async def _spawn_admitted_prefetch(
                     reasoning_effort_override=slot.reasoning_effort or None,
                     start_priority=start_priority,
                     focus_resume=focus_resume,
+                    **_overlay_mark,
                     **_app_allocation_kwargs(slot),
                     **_slot_backend_allocation_kwargs(slot),
+                    **_context_scope_allocation_kwargs(slot),
                 )
         except (SpeculativeResumeRefused, SessionClosingError, SessionEndingError):
             # A refusal, a gateway shutdown, or a key being ended: no agent
@@ -1072,6 +1101,14 @@ async def _spawn_admitted_prefetch(
                 logger.error(
                     "Eager spawn: Windows policy blocked the agent for slot %s; "
                     "background starts stay off until a start succeeds or the gateway restarts",
+                    slot.key,
+                )
+            elif getattr(exc, "install_removed", False) is True:
+                slot._eager_spawn_failures = _EAGER_SPAWN_FAILURE_CAP
+                logger.error(
+                    "Eager spawn: an update removed the install this gateway runs from, "
+                    "slot %s; background starts stay off until a start succeeds or the "
+                    "gateway restarts",
                     slot.key,
                 )
             elif not _is_pre_spawn_refusal(exc):
@@ -1124,7 +1161,10 @@ async def _spawn_admitted_prefetch(
     # winner registered with its own current bindings, so the stale-
     # bindings hazard these guards exist for does not apply to it.
     if not is_new:
-        sessions.release(session_key)
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
     # The slot can be deleted while the handshake ran; the delete
@@ -1136,7 +1176,7 @@ async def _spawn_admitted_prefetch(
         logger.info("Eager spawn: slot %s vanished mid-handshake, removing session", slot.key)
         # Shielded as in _prefetch_ttl: a later slot signal cancels this task, and
         # a cancel after the pop would leak the process holding the session lock.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     # Same shape for a binding change: a switch handler's reset ran
     # before registration and found nothing, so the session we just
@@ -1149,9 +1189,10 @@ async def _spawn_admitted_prefetch(
             slot.key,
         )
         # Shielded for the same reason as the vanished-slot removal above.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     sessions.release(session_key)
+    settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=_provider)
     if not resumed:
         # Stamp first, matching the turn site. This call IS the allocation, so the
         # two agree whenever a tier resolved one, and the stamp additionally carries

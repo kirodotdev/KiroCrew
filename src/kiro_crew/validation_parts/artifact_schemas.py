@@ -37,7 +37,7 @@ from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, Valid
 #: it past a small bounded factor), so it never refuses a tag the store accepts.
 MAX_RAW_TAG_LEN = 1024
 
-# Artifact tools — slug pattern matches kiro_crew.artifacts._SLUG_RE. The tag
+# Artifact tools — slug pattern matches kiro_crew.artifact_store.rules._SLUG_RE. The tag
 # rule is NOT a pattern: a tag is Unicode letters, marks and digits, which are
 # general categories ``re`` cannot spell, so the artifact schemas below carry
 # only the tag count and length caps as fields and check each tag's characters
@@ -664,7 +664,10 @@ DEPLOY_ARTIFACT_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("site_id", str, required=True, max_len=64),
         FieldSpec("artifact_slug", str, max_len=80, pattern=_ARTIFACT_SLUG_RE),
-        FieldSpec("local_dir", str, max_len=4096),
+        # A path must reach the deploy handler byte-for-byte (item_no_sanitize):
+        # normalising it would rewrite a decomposed (NFD) non-ASCII folder name
+        # and stop it matching the real directory. _do_deploy applies the charset.
+        FieldSpec("local_dir", str, max_len=4096, item_no_sanitize=True),
         FieldSpec("profile", str, max_len=64),
         FieldSpec("ttl_hours", int, min_val=0, max_val=8760),
     ],

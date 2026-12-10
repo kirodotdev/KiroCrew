@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
     split_package_key,
 )
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.link_screen_memo import ancestor_link_memo
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted
 from kiro_crew.skills import _with_canonical_globs
@@ -42,13 +43,18 @@ _KIRO_SKILL_FRONTMATTER_BYTES = 4096
 def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
     """Return ``(label, path)`` pairs for the open-standard skill locations.
 
-    label is one of: ``kiro-user``, ``kiro-workspace``.  Used as the
-    ``source`` field on listed skills so the UI can show provenance.
+    label is one of: ``kiro-user``, ``kiro-org``, ``kiro-cloud``, ``kiro-workspace``.
+    Used as the ``source`` field on listed skills so the UI can show provenance.
+    ``kiro-org`` and ``kiro-cloud`` are the skills Kiro cloud syncs for the
+    organization and the user (:mod:`kiro_crew.kiro_cloud_skills`).
     """
+    from kiro_crew.kiro_cloud_skills import replica_skill_roots
+
     out: list[tuple[str, Path]] = []
     user_dir = Path.home() / ".kiro" / "skills"
     if user_dir.is_dir() and not is_sensitive_path(str(user_dir)):
         out.append(("kiro-user", user_dir))
+    out.extend(replica_skill_roots())
     if project_dir:
         ws_dir = project_dir / ".kiro" / "skills"
         if ws_dir.is_dir() and not is_sensitive_path(str(ws_dir)):
@@ -425,7 +431,8 @@ def skill_rows_for_globs(
     when ANY spelling matches, so a glob naming only the dropped spelling (a
     crew skill symlinked into ``~/.kiro/skills``) still finds the skill.
     """
-    index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
+    with ancestor_link_memo():
+        index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
     return [
         row
         for row in rows
@@ -505,10 +512,15 @@ def annotate_skills_with_agents(
     glob — the same project the runtime resolves it against. Without it such a
     row is never credited to a user-dir agent, so the agent-scoped listing
     would drop every project skill for that agent.
+
+    The Windows link screen behind each glob's canonicalisation, and the skills
+    root's, keeps each ancestor's answer for the call
+    (:func:`~kiro_crew.link_screen_memo.ancestor_link_memo`), so globs that share
+    parent folders test each folder once.
     """
-    index = _build_agent_match_index(
-        _expand_agent_globs(_load_parsed_agents(), project_dir=project_dir)
-    )
+    parsed = _load_parsed_agents()
+    with ancestor_link_memo():
+        index = _build_agent_match_index(_expand_agent_globs(parsed, project_dir=project_dir))
     for s in skills:
         path = s.get("path") or ""
         if not path:
@@ -630,7 +642,9 @@ def _qualify_colliding_package_rows(rows: list[dict[str, Any]], project_dir: Pat
     colliding = [
         group
         for group in groups.values()
-        if len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
+        # A row alone under its leaf shares it with no other file.
+        if len(group) > 1
+        and len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
     ]
     if not colliding:
         return
@@ -692,11 +706,17 @@ def _row_rank(row: dict[str, Any]) -> int:
     folder (``package``, ``kiro-user``): its key is the one the agent-skill
     catalog keys that folder by, so a mapping saved from it resolves. A
     ``kirocrew`` row reached through ``skills.extra_paths`` or an edition root
-    (``owned: False``) is last: nothing can edit it and that catalog does not
-    key it.
+    (``owned: False``) comes after those: nothing can edit it and that catalog
+    does not key it. A Kiro cloud row is last, as it is list-only.
     """
     if _row_is_editable(row):
         return 0
+    from kiro_crew.kiro_cloud_skills import REPLICA_LAYERS
+
+    if row.get("source") in {source for _layer, source in REPLICA_LAYERS}:
+        # A Kiro cloud row is list-only (every picker drops it), so a usable row
+        # for the same file -- ``skills.extra_paths`` naming the replica -- wins.
+        return 3
     if row.get("source") == "kirocrew":
         return 2
     return 1

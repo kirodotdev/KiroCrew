@@ -100,7 +100,7 @@ def cfg(monkeypatch):
 @pytest.fixture
 def host(monkeypatch):
     monkeypatch.setattr(kas_bundle, "host_platform_key", lambda: "linux-x64")
-    monkeypatch.setattr(kas_bundle, "host_node_key", lambda: "linux-x64")
+    monkeypatch.setattr(kas_bundle, "host_node_key", lambda *a: "linux-x64")
 
 
 @pytest.fixture
@@ -523,9 +523,31 @@ class TestInstallWhenAlreadyInstalled:
 
 
 class TestStatus:
+    @pytest.fixture(autouse=True)
+    def _relay_route(self, _floor_monkeypatch):
+        # The route never depends on whether the runner has kiro-cli.
+        _set_route(_floor_monkeypatch, bundle=False)
+
     def _run(self, capsys) -> tuple[int, str]:
         code = cli_kas.kas_cmd(argparse.Namespace(kas_action="status"))
         return code, capsys.readouterr().out
+
+    def test_the_route_line_names_the_route_in_effect_not_the_setting(
+        self, cfg, tmp_path, monkeypatch, capsys
+    ):
+        """agent.kas_bundle off, no kiro-cli: the bundle runs, and status says so."""
+        from kiro_crew.acp.kas_route import REASON_NO_KIRO_CLI
+
+        _set_route(monkeypatch, bundle=True, reason=REASON_NO_KIRO_CLI)
+        monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: _installed(tmp_path))
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda *, root: [_PIN])
+        code, out = self._run(capsys)
+        assert code == 0
+        assert (
+            "bundle route:  on  -- KAS runs on Kiro Crew's own engine "
+            "because kiro-cli is not installed"
+        ) in out
 
     def test_nothing_installed_route_off_is_an_error(self, cfg, tmp_path, monkeypatch, capsys):
         """Engine guarantee: missing on a host that can run it fails."""
@@ -552,13 +574,18 @@ class TestStatus:
         assert code == 0
 
     def test_nothing_installed_route_on_is_an_error(self, cfg, tmp_path, monkeypatch, capsys):
+        from kiro_crew.acp.kas_route import REASON_CONFIGURED
+
         cfg.kas_bundle = True
+        _set_route(monkeypatch, bundle=True, reason=REASON_CONFIGURED)
         monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path)
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
         monkeypatch.setattr(kas_bundle, "installed_versions", lambda *, root: [])
         code, out = self._run(capsys)
         assert code == 1
-        assert "bundle route:  on" in out
+        assert (
+            "bundle route:  on  -- KAS runs on Kiro Crew's own engine (agent.kas_bundle is on)"
+        ) in out
 
     def test_installed_names_the_engine_and_the_other_versions_on_disk(
         self, cfg, tmp_path, monkeypatch, capsys

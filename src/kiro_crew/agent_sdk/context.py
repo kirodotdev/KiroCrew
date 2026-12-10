@@ -77,3 +77,6 @@ class ContextPromptProvider(Protocol):
 
     @property
     def served_model(self) -> str: ...
+
+    @property
+    def loads_project_memory(self) -> bool: ...

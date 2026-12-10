@@ -310,40 +310,33 @@ class TestSkills:
         assert rec.skills[0].path == os.path.realpath(root / "shared" / "s")
 
 
-# Nesting this deep exhausts the JSON and YAML parsers' stacks while staying far
-# under every size cap.
+# Nesting this deep exhausts the JSON parser's stack and is far past the YAML
+# loader's nesting cap, yet stays under every size cap.
 _DEEP_JSON = "[" * 100_000
 _DEEP_YAML = "a: " + "[" * 50_000
 
 
 class TestParserFailuresStayContained:
-    def test_bad_timestamp_frontmatter_skips_only_that_skill(self, tmp_path):
+    @pytest.mark.parametrize(
+        "bad, text",
+        [
+            pytest.param(
+                "dated",
+                "---\nname: dated\ndescription: x\ncreated: 2026-13-01\n---\n",
+                id="bad_timestamp",
+            ),
+            pytest.param("deep", f"---\n{_DEEP_YAML}\n---\n", id="deeply_nested"),
+        ],
+    )
+    def test_bad_frontmatter_skips_only_that_skill(self, tmp_path, bad, text):
         install(
             tmp_path,
             "p",
-            **{
-                "skills__good__SKILL.md": skill("good"),
-                "skills__dated__SKILL.md": (
-                    "---\nname: dated\ndescription: x\ncreated: 2026-13-01\n---\n"
-                ),
-            },
+            **{"skills__good__SKILL.md": skill("good"), f"skills__{bad}__SKILL.md": text},
         )
         rec = _one(tmp_path)
         assert rec.state == "off" and [s.name for s in rec.skills] == ["good"]
-        assert [i.entry for i in rec.issues if i.component == "skills"] == ["dated"]
-
-    def test_deeply_nested_frontmatter_skips_only_that_skill(self, tmp_path):
-        install(
-            tmp_path,
-            "p",
-            **{
-                "skills__good__SKILL.md": skill("good"),
-                "skills__deep__SKILL.md": f"---\n{_DEEP_YAML}\n---\n",
-            },
-        )
-        rec = _one(tmp_path)
-        assert rec.state == "off" and [s.name for s in rec.skills] == ["good"]
-        assert [i.entry for i in rec.issues if i.component == "skills"] == ["deep"]
+        assert [i.entry for i in rec.issues if i.component == "skills"] == [bad]
 
     def test_deeply_nested_manifest_rejects_only_that_plugin(self, tmp_path):
         install(tmp_path, "deep", manifest=_DEEP_JSON)

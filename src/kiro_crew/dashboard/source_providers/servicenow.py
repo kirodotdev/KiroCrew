@@ -26,6 +26,7 @@ single-issue read, as ``linear`` does.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import string
@@ -39,7 +40,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from yarl import URL
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     cache,
@@ -50,6 +51,7 @@ from kiro_crew.dashboard.source_providers import (
 )
 from kiro_crew.dashboard.source_providers.contract import SourceProviderError, SourceRef
 from kiro_crew.dashboard.source_providers.issue_search import IssueQuery, IssueQueryError
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -201,11 +203,12 @@ async def _get(url: str, key: str) -> tuple[int, str, bytes]:
     """GET *url* (already encoded); ``(status, X-Total-Count, body)``, body capped."""
     headers = {"x-sn-apikey": key, "Accept": "application/json"}
     timeout = ClientTimeout(total=_FETCH_TIMEOUT)
+    proxy = await asyncio.to_thread(resolve_proxy, url)
     async with ClientSession(timeout=timeout) as session:
         async with session.get(
-            URL(url, encoded=True), headers=headers, allow_redirects=False
+            URL(url, encoded=True), headers=headers, allow_redirects=False, proxy=proxy
         ) as resp:
-            body = await _shared.read_capped_response(resp, sanitize._MAX_PAYLOAD_BYTES)
+            body = await upstream_read.read_capped_response(resp, sanitize._MAX_PAYLOAD_BYTES)
             return resp.status, resp.headers.get("X-Total-Count", ""), body
 
 
@@ -392,8 +395,13 @@ def _ascii_fold(char: str) -> str:
 
 def _has_script(value: str) -> bool:
     """Whether *value* holds ``javascript:`` in any letter case, Unicode look-alike
-    case forms included, since the instance may compare it case-blind."""
-    return _SCRIPT_PREFIX in "".join(map(_ascii_fold, value)).lower()
+    case forms included, since the instance may compare it case-blind. The
+    entity-decoded form is checked too (``javascript&colon;``, ``&#58;``), as the
+    instance's own list filters spell it that way."""
+    return any(
+        _SCRIPT_PREFIX in "".join(map(_ascii_fold, form)).lower()
+        for form in (value, html.unescape(value))
+    )
 
 
 def _is_value(value: str) -> bool:

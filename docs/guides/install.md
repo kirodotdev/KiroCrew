@@ -113,17 +113,12 @@ duty cycle, while waiting interactive queries take priority. A full inference
 queue leaves new rows pending and permits keyword retrieval, so additional
 members do not create unbounded native work.
 
-Private V2 execution requires `agent.sandbox=auto` and working Linux/WSL namespaces
-or macOS outer Seatbelt. Native Windows, unconfined execution, unsupported MCP
-backends and Kiro internal delegation refuse private member turns with a reason.
-The owner can still manage memory in the dashboard. A member's memory store is
-chosen when the member is created and cannot be rebound afterwards. Existing
-members, including the default assistant selection, keep their declared V1
-memory after upgrading. To give a Bot private V2 memory, create a new crew
-member: new members receive V2 automatically, starting empty, and V1 stores
-remain available for an explicit copy of selected starting knowledge. Check the
-execution requirements above first. A V2 member never falls back to V1 on
-failure.
+A member's memory store is chosen when the member is created and cannot be
+rebound afterwards. Existing members, including the default assistant
+selection, keep their declared V1 memory after upgrading. To give a Bot private
+V2 memory, create a new crew member: new members receive V2 automatically,
+starting empty, and V1 stores remain available for an explicit copy of selected
+starting knowledge. A V2 member never falls back to V1 on failure.
 
 ## Install paths
 
@@ -252,7 +247,25 @@ gateway's automatic update) build each new version as its own tree beside it,
 tree, the previous one (a recovery target), and any tree a running `kirocrew`
 process still uses; older ones are removed. A direct installer run still
 rebuilds the fixed `crew-venv` in place (and a pipx install reinstalls into its
-own venv), so a gateway that is running during the re-run keeps the old version
+own venv). `kirocrew service install` run from the fixed `crew-venv` names its
+launcher through `crew-venv-current` in `ExecStart`, so the next service start
+after an update runs the version the update installed; it keeps the venv's own
+launcher only where the sandbox profile below cannot cover the update trees too.
+A unit an earlier build installed from the fixed `crew-venv` names that tree's
+launcher, so after an update it keeps starting the version the installer put
+there. `kirocrew service status` and `kirocrew doctor` then
+print one line that names the loaded program and the fix: for the system unit,
+run the `crew-venv-current/bin/kirocrew service install` it names (without
+`sudo`; it asks for sudo itself); for the per-user unit, point `ExecStart=` in
+the unit file at that path and run `systemctl --user daemon-reload`. A re-run and an update both install the new version with every
+optional extra the install being replaced has, and a re-run whose carried extra
+cannot be installed fails and keeps the previous install. Neither carries a
+package that is not a declared extra (such as `faiss-cpu`): each names, once,
+the packages the previous install had that the new one does not, with the
+`pip install` command that adds them back (a package installed from a local
+path or a URL is named without one: reinstall it from where it came from). The
+update that ships this note is still built by the older running version, so
+that first update prints none. A gateway that is running during the re-run keeps the old version
 loaded while it reads the new files. The installer never restarts it: when it
 finds one running (an active `kirocrew` systemd unit, the
 `dev.kirocrew.gateway` launchd agent, or a `kirocrew gateway` process holding
@@ -319,9 +332,9 @@ or — on a host that does have a toolchain and the headers — opt back into
 compiling with `KIROCREW_ALLOW_SOURCE_BUILDS=1`. The same policy applies to
 `install.sh`'s editable install (the dependency set only; the local kirocrew
 tree is still built) and to the update engine that builds the shadow venv on a
-managed-venv install, where an extra the update carries with no wheel for the
-host also fails the update; uninstall the package that has no wheel from the
-running install to stop carrying that extra.
+managed-venv install, where an extra an update or an installer re-run carries
+with no wheel for the host also fails it; uninstall the package that has no
+wheel from the existing install to stop carrying that extra.
 The opt-in is not remembered. To compile a dependency
 during an update, run `KIROCREW_ALLOW_SOURCE_BUILDS=1 kirocrew update` from a
 shell where the toolchain is on `PATH`: that command builds with the shell's own
@@ -472,27 +485,42 @@ The pip install name is **`kirocrew`**; the import package is `kiro_crew`.
 
 #### Installing a PUBLISHED wheel with pip
 
-Kiro Crew is not on PyPI, so `pip` reaches it through the release CDN. Two forms
-are published, and they serve different needs:
+Kiro Crew is not on PyPI, and a different project named `kirocrew` is. pip
+pools the candidates from every index it is given and takes the highest
+version, so `pip install kirocrew` and any `--extra-index-url` form that adds
+the channel index beside PyPI install that project instead of Kiro Crew. Both
+supported forms below take `kirocrew` from one source only:
 
 ```bash
-# 1. Track a channel. A PEP 503 simple index per channel, so pip resolves the
-#    newest version itself. Stable versions carry no prerelease suffix, so the
-#    stable line needs no --pre. Every insider and nightly version does carry
-#    one, so those channels need it — and --pre then applies to every package
-#    pip resolves, third-party dependencies included:
-#      pip install --pre kirocrew --extra-index-url https://updates.crew.kiro.dev/feed/insider/simple/
-#    NOTE: --extra-index-url ADDS the channel index beside default PyPI, so pip
-#    pools `kirocrew` candidates across both and a higher-versioned public-PyPI
-#    package of the name would win. Prefer form 2 (or verify the installed
-#    artifact) where that exposure matters.
-pip install kirocrew --extra-index-url https://updates.crew.kiro.dev/feed/stable/simple/
+# 1. Track a channel with uv. The channel index is a PEP 503 simple index, and
+#    uv's default index strategy (first-index) takes `kirocrew` only from the
+#    first index that lists it; PyPI serves only the dependencies. The CDN
+#    answers 403 for a package it does not host, so the index needs
+#    ignore-error-codes for uv to move on to PyPI for those.
+cat > kirocrew-uv.toml <<'EOF'
+[[index]]
+url = "https://updates.crew.kiro.dev/feed/stable/simple/"
+ignore-error-codes = [403]
+EOF
+uv tool install --config-file kirocrew-uv.toml kirocrew
+#    uv stores the index in the tool's receipt, so `uv tool upgrade kirocrew`
+#    stays on the channel. Into a venv you manage, the same file works with
+#    `uv pip install --config-file kirocrew-uv.toml kirocrew`.
 
-# 2. Pin one exact wheel by hash. Every version directory publishes a SHA256SUMS
-#    file beside the wheel; take your wheel's hash from there. pip verifies it and
-#    consults no index for Kiro Crew itself — so there is no name to squat.
+# 2. Pin one exact wheel by hash, with pip or uv. The channel's latest-cli.json
+#    names the current wheel_url and sha256 (every version directory also
+#    publishes a SHA256SUMS file beside the wheel). pip verifies the hash and
+#    consults no index for Kiro Crew itself, so there is no name to squat.
+curl -fsS https://updates.crew.kiro.dev/feed/stable/latest-cli.json
 pip install "https://download.crew.kiro.dev/cli/stable/<version>/kirocrew-<version>-py3-none-any.whl#sha256=<sha256>"
 ```
+
+Form 1 suits `stable` and `nightly`. The `nightly` index lists only prerelease
+versions, which uv then takes without a flag. The `insider` index lists stable
+releases beside its release candidates, and uv takes a prerelease only when it
+must, so form 1 there installs the stable release; `--prerelease allow` would
+fix that but also lets uv pick prerelease versions of third-party
+dependencies. Use form 2 for `insider`.
 
 Create the venv and run either form under `umask 022`. Under umask `002`,
 `python -m venv` and pip leave the venv group-writable, and `kirocrew service
@@ -500,7 +528,7 @@ install` then refuses to attach the
 [AppArmor profile](#linux-the-agent-sandbox-and-unprivileged-user-namespaces);
 `chmod -R g-w <venv>` repairs an existing install.
 
-Swap `stable` for `insider` or `nightly` in either URL. The two names split by
+Swap `stable` for another channel in the URLs. The two names split by
 class as a convention — `updates.crew.kiro.dev` for mutable pointers and indexes,
 `download.crew.kiro.dev` for the bytes — and today both alias the same
 distribution, which is why `KIROCREW_CDN_BASE` (or `cli.sh --cdn`) overrides both
@@ -508,14 +536,13 @@ at once. Use the documented name for each class rather than relying on the
 aliasing.
 
 Form 2 pins a byte-exact artifact and consults no index for the `kirocrew` name,
-so it is the one to use where a public-PyPI squat of the name is a concern, or
-when a deployment must pin a byte-exact artifact anyway — a locked requirements
-file, an airgapped mirror, or a reproducible image build. The in-place upgrade
+so it is also the one to use when a deployment must pin a byte-exact artifact
+anyway — a locked requirements file, an airgapped mirror, or a reproducible
+image build. The in-place upgrade
 command Kiro Crew emits for a plain-pip install uses the form-2 pinned wheel for
 exactly this reason, and when it cannot fetch or verify the signed wheel it
 reports that and points at the channel's artifact directory rather than fall
-back to the form-1 name-resolving command. Form 1 tracks a channel hands-free
-when that exposure is acceptable.
+back to a name-resolving pip command. Form 1 tracks a channel hands-free.
 
 Installed console script:
 
@@ -529,12 +556,13 @@ there and ignores `setup.cfg`'s `console_scripts`, so `kirocrew` is the only
 command installed on `PATH`.
 
 Optional extras. Kiro Crew is not on PyPI, so `pip install "kirocrew[voice]"`
-cannot resolve — install an extra's own distributions into the environment that
-runs the gateway instead (e.g. `pip install "boto3>=1.34,<2"
+would fetch the unrelated PyPI project of that name — install an extra's own
+distributions into the environment that runs the gateway instead (e.g. `pip install "boto3>=1.34,<2"
 "amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"` for `voice`). The dashboard
 prints the exact command, already pointed at the right interpreter. On a
-`cli.sh` managed-venv install, an update keeps every extra the running install
-has.
+`cli.sh` managed-venv install, an update and an installer re-run keep every
+extra the existing install has, and name any other package they did not carry,
+with the command that adds it back.
 
 | Extra | Adds | For |
 |-------|------|-----|
@@ -580,12 +608,14 @@ and the three Linux formats come from one backend tree packaged three times.
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
 app's own updater. By default a new release downloads in the background and
-installs the next time you quit the app (by default closing the window only hides
-it to the tray, and the first time it does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → Display → View → Desktop app so the close button quits). To be asked first, turn off
-**Install app updates automatically** on the About page (an **Update the gateway
-automatically** switch beside it sets only an attached gateway's `auto_update`); the app then offers each release and
-downloads it when you click Download, in the update popup or on the About page.
+installs shortly after midnight in your time zone (on macOS and a Linux AppImage;
+on Windows and from a .deb or .rpm it waits for your quit), or the next time you
+quit the app, whichever comes first; chats that were running pick up where they stopped
+(by default closing the window only hides it to the tray, and the first time it
+does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
+after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
+choose, turn off **Update overnight** on the About page; the app then shows each
+release on the About page, and downloads it when you click Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
 another read-only volume, from a macOS translocated copy (move it to
@@ -612,7 +642,9 @@ step is required. The fixed install path is what makes all of that durable.
 Updates arrive through the app's updater described above (or **Check for
 updates** on the About page), which hands the package to `dpkg` / `rpm`. That needs root, so expect one
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
-manager doing the write, not the app. `sudo apt remove kirocrew` /
+manager doing the write, not the app. If that install fails, the app says so
+before it quits and shows the `sudo dpkg -i` / `sudo rpm -U` command that
+installs the downloaded package by hand. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -714,8 +746,8 @@ same account store.
 
 The built-in KAS engine is an alternative that needs no Kiro CLI. A packaged
 install (the desktop app or the one-line install) prefers it once you are
-signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli and the
-chat asks you to sign in once. The one-line install (`cli.sh`) and `bash install.sh` download
+signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
+Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
 the engine version this release pins by default, by running `kirocrew kas
 install` once Kiro Crew is installed, unless the platform wheel already carries
 it. `--no-kas` skips that download and saves the Kiro CLI choice
@@ -904,7 +936,11 @@ On a Linux host that systemd did not boot (no `/run/systemd/system`, as in a
 container whose PID 1 is something else, or WSL without systemd),
 `service install` refuses before anything is written, because no system unit
 could start there. Run `kirocrew gateway` under that host's own supervisor or
-boot script instead.
+boot script instead. On Linux and macOS, `kirocrew restart` keeps that gateway
+under its supervisor when the supervisor runs it inside its own process group
+with no terminal on stdin, as a supervisor script or loop does: the gateway
+restarts itself in place, with the same pid. Any other gateway is stopped and
+started again detached, as before.
 
 The gateway runs untrusted agent tools, so it must run as a **non-root** user:
 the installer sets `User=` to the account behind `sudo` (`$SUDO_USER`, else
@@ -1121,12 +1157,15 @@ writes `/etc/apparmor.d/kirocrew-userns` and loads it. The profile grants
 exactly one permission (`userns`) and is **attached** to the kirocrew launcher
 script the unit's `ExecStart` resolves to, the same approach stock Ubuntu
 already uses for `chrome` and `brave`. For the managed install the attachment
-is `~/.kiro/crew-venv-*/bin/kirocrew`: an update installs each version as its
-own `crew-venv-<version>` tree, and the `*`, which never matches a `/`, covers
-each tree's launcher, so the profile keeps applying after an update. That form
+is `~/.kiro/crew-venv{,-*}/bin/kirocrew`: an update installs each version as its
+own `crew-venv-<version>` tree, and the group covers the installer's
+`crew-venv` and each tree's launcher (the `*` never matches a `/`), so the
+profile keeps applying after an update and after an installer re-run. That form
 is used only when the directory holding those trees is owned by the service's
-account and writable by no other; anywhere else the profile is attached to the
-one resolved launcher path. The unit carries no
+account and writable by no other (it is `~/.kiro/crew-venv-*/bin/kirocrew`,
+without the installer's `crew-venv`, when that venv's launcher does not pass the
+same check); anywhere else the profile is attached to the one resolved launcher
+path. The unit carries no
 `AppArmorProfile=` directive: that directive labels only the unit's own
 top-level process, and the gateway's sandbox probe runs in a child reached
 through a fork the directive's labelling never reaches.
@@ -1269,7 +1308,8 @@ sandbox probe names the failing step so you can tell them apart:
 | Symptom | Mechanism | Remedy |
 |---|---|---|
 | `unshare(CLONE_NEWNS)` fails `EPERM`, sysctl is `1` | Ubuntu >= 23.10 AppArmor userns restriction | `kirocrew service install`, or `kirocrew sandbox install-profile` for the AppImage (this page) |
-| `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` | `user.max_user_namespaces=0` (CIS-hardened host) | Raise that sysctl |
+| `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and `/proc/sys/user/max_user_namespaces` reads `0` (token `userns_cap_zero`) | User namespaces are disabled: `user.max_user_namespaces=0`, a deliberate hardening setting on CIS-hardened and IT-managed hosts | Check with whoever manages the host, then raise it (`sudo sysctl -w user.max_user_namespaces=15000`) and persist it in a file under `/etc/sysctl.d/`. On ENOSPC the result is not cached, so no restart is needed once the value is raised. On EUSERS the result is cached for the life of the gateway, so restart the gateway after raising the value. |
+| `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and that file reads non-zero or cannot be read (token `max_user_namespaces`) | The per-user cap was reached, or (`ENOSPC` only) momentary resource pressure | Retry; if it keeps happening, raise that sysctl |
 | `unshare` fails and `kernel.unprivileged_userns_clone=0` | Debian-family legacy knob (defaults to 1 since Debian 11) | Set it to 1 |
 | `unshare` fails `EINVAL` / `ENOSYS` | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
 | Fails inside Docker/Podman | The container's seccomp filter denies `unshare` | Container run flags, **not** host config |
@@ -1287,8 +1327,9 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 `kirocrew doctor` reports the same verdict without the one-liner, and the
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
-`apparmor_userns`, `max_user_namespaces`, `userns_denied`, `no_user_ns` or
-`mount_denied`, which is the row of the table above that applies to you.
+`apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
+`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+to you.
 
 ## Troubleshooting
 

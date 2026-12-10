@@ -26,7 +26,7 @@ there the id is what a Hooks-page PreToolUse matcher and a spec's ``postToolUse`
 matcher meet; it is read by hook matching alone, and a hook can only refuse or
 observe a call.
 
-Most ids below are tools the live harness offered, measured on goose 1.50.1 (its
+Most ids below are tools the live harness offered, measured on goose 1.61.1 (its
 tool list as its request log sent it to the model) and on opencode 1.18.30 (as
 ``opencode debug agent build`` resolved it; the lane's pin is in
 ``test/real_adapters/package.json``). opencode also has writers and a lister it
@@ -287,7 +287,7 @@ CLAUDE_READ_ONLY_BUILTINS: dict[str, str] = {
 #: The pair is the ownership proof. goose names an MCP or config extension's tool
 #: ``<extension>__<tool>``, so a server called ``developer`` that serves ``tree``
 #: arrives as ``("developer", "developer__tree")`` and matches nothing here (measured
-#: on goose 1.50.1). Only the builtin ``developer`` extension Crew loads with
+#: on goose 1.61.1). Only the builtin ``developer`` extension Crew loads with
 #: ``--with-builtin`` states a bare name. ``analyze`` is not listed: goose serves it
 #: from an extension named ``analyze``, which the identity-drift refusal turns down
 #: on every goose session. No tool that returns a file's text is listed, because
@@ -341,7 +341,8 @@ HARNESS_UNASKED_TOOL_IDS: dict[str, frozenset[str]] = {
     # ``ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL`` (``fs_read``, ``grep``, ``glob``) and
     # nothing that writes, fetches or starts a sub-agent. The tripwire is fail-closed:
     # any other call that completes unasked, a read whose name was never recorded
-    # included, stops the session after it ran.
+    # included, stops the session after it ran, except the ``edit_file`` step an
+    # allowed ``create_file`` ask vouches for (``acp.antigravity_new_file_ask``).
     ACP_BACKEND_ANTIGRAVITY: frozenset(
         {
             *ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL["fs_read"],
@@ -668,9 +669,10 @@ def harness_tool_match_names(tool_id: str) -> tuple[str, ...] | None:
 def _fused_server_spelling(backend: str, server: str) -> str:
     """*server* as *backend* writes it in a fused ``<server>_<tool>`` title.
 
-    The same spelling its ``_mcp_splits`` compares against, so the fused name a
-    matcher is handed is the one the harness stated: MiMo Code's writes a
-    character outside the BMP as ``__`` (:func:`mimocode_spelling`).
+    The same spelling ``_opencode_mcp_splits`` / ``_mimocode_mcp_splits`` compare
+    against, so the fused name a matcher is handed is the one the harness stated:
+    MiMo Code's writes a character outside the BMP as ``__``
+    (:func:`mimocode_spelling`).
     """
     if backend == ACP_BACKEND_MIMOCODE:
         return mimocode_spelling(server)

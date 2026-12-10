@@ -191,7 +191,7 @@ def test_session_start_renders_provider_items_in_crews_frames(served) -> None:
     )
     blocks = _budgets.ContextParts()
     route = resolver.route_for("default")
-    index = chokepoints.replace_session_parts(
+    placed = chokepoints.replace_session_parts(
         blocks,
         route,
         memory_store="default",
@@ -209,6 +209,7 @@ def test_session_start_renders_provider_items_in_crews_frames(served) -> None:
     # A whole document keeps its lines.
     assert "the preferences document" in text and "- Tabs.\n- Short replies." in text
     assert "[Memory tools]" in text
+    index = placed.rules_index
     assert index is not None and "Never force-push main." in blocks.parts[index]
     assert chokepoints.compaction_rules(route, "dashboard:x") == blocks.parts[index]
     # A chat this process never started (resumed slim after a restart) reads them again.
@@ -641,6 +642,7 @@ def test_a_copy_keeps_the_v1_lessons_file_as_the_lesson_authority() -> None:
     from kiro_crew.learn import Lesson
 
     saved: list = []
+    new_lesson_flags: list = []
     vectors = SimpleNamespace(
         algorithm_version="v1",
         get_lessons=lambda: [],
@@ -648,7 +650,9 @@ def test_a_copy_keeps_the_v1_lessons_file_as_the_lesson_authority() -> None:
     )
     lessons = SimpleNamespace(
         load_all=lambda: [Lesson(ts="2026-01-01", rule="Use zsh.", category="tool"), *saved],
-        save=lambda lesson: saved.append(lesson) or "inserted",
+        save=lambda lesson, new_lesson=True: (
+            new_lesson_flags.append(new_lesson) or saved.append(lesson) or "inserted"
+        ),
     )
     scope = ProviderScope("default", None, "persistent", "dashboard")
     memory = SimpleNamespace(vector_store=vectors)
@@ -660,6 +664,8 @@ def test_a_copy_keeps_the_v1_lessons_file_as_the_lesson_authority() -> None:
             scope, NewItem(kind="rule", text="Use tabs in Makefiles."), "k"
         )
     assert result.outcome == "inserted" and [s.rule for s in saved] == ["Use tabs in Makefiles."]
+    # A new item met the length cap in the content screen; the file write is a copy.
+    assert new_lesson_flags == [False]
     assert result.id and result.id.startswith("lesson:jsonl.")
 
 
@@ -772,6 +778,29 @@ def test_an_onboarding_import_runs_crews_screens_before_put() -> None:
     assert outcome.status == "rejected" and puts == []
 
 
+def test_an_onboarding_import_into_a_provider_keeps_an_instruction_over_the_lesson_cap() -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import onboarding_import
+    from kiro_crew.constants import MAX_SHORT_STRING
+    from kiro_crew.memory_provider.contract import WriteResult
+
+    puts: list = []
+
+    def put(scope, new, key):
+        puts.append(new)
+        return WriteResult("inserted", id="x1")
+
+    # The import keeps the planner's paragraph limit, not the new-lesson cap.
+    rule = "Always run the full suite. " * 25
+    assert MAX_SHORT_STRING < len(rule.strip()) <= 2_000
+    item = SimpleNamespace(payload={"rule": rule}, source_id="s", fingerprint="f")
+    outcome = onboarding_import._write_to_provider(
+        item, "instructions", SimpleNamespace(provider=SimpleNamespace(blocking_put=put))
+    )
+    assert outcome.status == "imported" and [new.text for new in puts] == [rule.strip()]
+
+
 def test_an_onboarding_import_into_a_provider_keeps_value_types_and_importance() -> None:
     from types import SimpleNamespace
 
@@ -880,6 +909,36 @@ async def test_changing_a_lessons_tier_keeps_its_origin_and_meta(served) -> None
     (stored,) = served.items("default")
     assert stored["kind"] == "finding" and stored["origin"]["id"] == "lesson:abc"
     assert stored["meta"]["crew.source"] == "user_explicit" and stored["source"] == "user_explicit"
+
+
+@pytest.mark.asyncio
+async def test_learn_add_measures_the_lesson_after_redaction(served) -> None:
+    from kiro_crew.constants import MAX_SHORT_STRING
+    from kiro_crew.memory_provider import lesson_routes
+
+    set_provider("replace", FIXTURE_ID)
+
+    async def create(rule: str) -> dict:
+        response = await lesson_routes.create(
+            served.env.state,
+            resolver.route_for("default"),
+            store="",
+            session_key="dashboard:ui",
+            rule=rule,
+            category="tool",
+            negative=None,
+            repo_scope=None,
+            applies=None,
+        )
+        return json.loads(response.text)
+
+    # At the cap as sent; the redaction marker is longer than the password.
+    head = "Fetch from https://user:abcdefghijk@example.com/x before the build. "
+    body = await create(head + "x" * (MAX_SHORT_STRING - len(head)))
+    assert (body["outcome"], body["reason"]) == ("refused", "rule_too_long")
+    assert served.items("default") == []
+    assert (await create("x" * MAX_SHORT_STRING))["ok"] is True
+    assert len(served.items("default")) == 1
 
 
 @pytest.mark.asyncio

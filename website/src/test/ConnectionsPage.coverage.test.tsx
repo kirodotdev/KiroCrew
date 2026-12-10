@@ -114,6 +114,7 @@ import {
   openGoogleEntry,
   deferred,
 } from './ConnectionsPage.coverageTestUtils'
+import { pressMouse } from './mousePress'
 
 const STRIPE_URL = 'https://mcp.stripe.com'
 
@@ -410,7 +411,7 @@ describe('the provider gallery', () => {
     mount()
 
     const github = await waitFor(() => byId('connection-github', '[data-state="needs-configuration"]'))
-    const setup = /GitHub needs a one-time setup\. Set up GitHub opens it on this card/
+    const setup = /Register an app with GitHub, then enter its client ID and secret/
 
     // Nothing but the badge, the value prop, Documentation and the action row
     // renders inline: the explanation is not in the document until asked for.
@@ -432,7 +433,7 @@ describe('the provider gallery', () => {
     expect(bubble).toHaveTextContent('client ID and secret')
     fireEvent.click(icon)
     expect(icon).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
@@ -472,7 +473,7 @@ describe('the provider gallery', () => {
 
     fireEvent.mouseEnter(within(linear).getByRole('button', { name: 'Linear prerequisites' }))
     expect(screen.getByRole('tooltip')).toHaveTextContent(
-      "You're already signed in to Linear on this machine, but Kiro Crew isn't set up to use it yet, which is why it isn't connected. Connect sets it up and uses that saved sign-in when it can, so it may still ask you to sign in again.",
+      "Connect sets up Kiro Crew to use the Linear sign-in on this machine. It may still ask you to sign in again.",
     )
   })
 
@@ -655,7 +656,7 @@ describe('the provider gallery', () => {
     expect(screen.getByRole('tooltip')).toBeInTheDocument()
 
     // ...and a click anywhere else dismisses it.
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     expect(icon).toHaveAttribute('aria-expanded', 'false')
 

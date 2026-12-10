@@ -85,6 +85,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _contained_channel_caller,
         _own_ledger,
         _reaches_a_channel,
+        _readmit_caller,
+        _refuse_non_internal,
         _worker_binding,
         caller_admission_with_route,
         contained_channel_caller,
@@ -92,6 +94,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         session_is_bound_worker,
     )
     from kiro_crew.dashboard.handlers.work_ledger_conductor import (  # noqa: F401
+        _RELEASE_LOCKS,
+        CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
         RECORD_ACTIONS,
         _bootstrap,
@@ -108,15 +112,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_dispatch_without_ledger,
         _refuse_dispatched_worker,
         _refuse_granted_bind_too_deep,
+        _refuse_release,
         _refuse_unowned_worker,
+        _release_deleted_worker_locked,
         _set_pair_field,
         _widest_retired_bindings,
+        _work_ledger_record,
         _worker_slot,
         _write,
         api_work_ledger_rebuild,
         api_work_ledger_record,
         holds_ledger,
         nests_too_deep,
+        release_deleted_worker,
         release_on_handoff,
     )
     from kiro_crew.dashboard.handlers.work_ledger_handback import (  # noqa: F401
@@ -133,13 +141,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.work_ledger_read import (  # noqa: F401
         _CHANNEL_ANSWER_FIELDS,
         _COMPACT_ROW_FIELDS,
+        _GOAL_LINE_MAX,
         _MAX_EVENT_TAIL,
         _PUBLISHED_NOTE,
         _QUERY_FALSE,
         _QUERY_TRUE,
         _UNPLACED_WHY,
         _bar_is_placed,
+        _conductor_slot_open,
         _find_slot,
+        _goal_line,
         _passes_filters,
         _published_payload,
         _read_options,
@@ -215,6 +226,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _report,
         _steer_unit,
         _waits_on_approval,
+        _work_report,
         api_work_brief,
         api_work_report,
         note_approval_answered,
@@ -242,6 +254,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard import (  # noqa: F401
         session_control,
+        session_control_replay,
         session_managers,
         trace_binding,
     )

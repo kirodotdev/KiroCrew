@@ -19,6 +19,7 @@ _SRC_ROOT = _REPO_ROOT / "src" / "kiro_crew"
 # Keeping the inventory explicit makes a new process boundary a reviewed change.
 _INTERNAL_PYTHON_SPAWN_SITES = (
     ("platform_compat_runtime.py", "reexec_python_module"),
+    ("platform_compat_runtime.py", "_run_opener_child"),
     ("agent_parts/kirocrew_launcher.py", "_kirocrew_mcp_invocation"),
     ("apps/backend_runtime/provisioning.py", "_provision_app_deps_locked"),
     ("apps/backend.py", "_start_app_backend_body"),
@@ -31,13 +32,14 @@ _INTERNAL_PYTHON_SPAWN_SITES = (
     ("embeddings_child.py", "_ChildState.spawn"),
     ("consolidation_write_child.py", "WriteChild._spawn"),
     ("sandbox_pin_scan_child.py", "scan_in_child"),
-    ("recall_pool.py", "RecallPool._spawn"),
+    ("recall_pool.py", "spawn_child"),
     ("cli_server_restart.py", "_spawn_detached_gateway"),
     ("cli_server_update.py", "_refresh_agent_config"),
     ("computer_use/overlay.py", "CursorOverlay._spawn"),
     ("dashboard/handlers/computer_use.py", "_probe_permissions"),
     ("dashboard/handlers/memory_embeddings.py", "_ensure_pip_available"),
     ("dashboard/handlers/memory_embeddings.py", "api_memory_enable_embeddings"),
+    ("dashboard/memory_index_install.py", "_pip_install"),
     ("mcp_gateway/manager.py", "GatewayManager._spawn_once"),
     ("mcp_gateway/rewriter_spec.py", "_build_stub_entry"),
     ("pod/unit.py", "_kirocrew_argv"),

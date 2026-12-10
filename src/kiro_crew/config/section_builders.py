@@ -68,6 +68,7 @@ from kiro_crew.config.memory_sections import (
     STARTUP_RECALL_TIMEOUT_MAX_SECS,
     KnowledgeConfig,
     MemoryConfig,
+    MemoryIndexConfig,
     MemoryProviderConfig,
     SessionSummaryConfig,
     SkillsConfig,
@@ -76,11 +77,14 @@ from kiro_crew.config.memory_sections import (
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
+    inject_lessons_per_turn_mode_from,
     kind_routing_mode_from,
     lesson_fold_mode_from,
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
+    lesson_topic_index_mode_from,
     member_lesson_dedup_mode_from,
+    pinned_memory_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -144,7 +148,7 @@ from kiro_crew.instances.crew_ref import clean_crew_ref
 
 # Runtime-budget policy and coercion live in the monitoring limits leaf module,
 # keeping the section builders free of duplicated bounds.
-from kiro_crew.monitoring.limits import coerce_runtime_ceiling
+from kiro_crew.monitoring.limits import coerce_budget_notice_pct, coerce_runtime_ceiling
 
 # The speech-to-text bounds come from the package that owns them, so a tuning
 # knob cannot be clamped past what the session accepts; its defaults are the
@@ -233,7 +237,10 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
     section = SectionReader(MonitoringConfig, data)
     return MonitoringConfig(
         prefer_structured_arming=prefer_structured_arming,
+        # Only a JSON ``true`` turns it on.
+        require_system_cli=section.get("require_system_cli") is True,
         max_runtime_secs=coerce_runtime_ceiling(section.get("max_runtime_secs")),
+        budget_notice_pct=coerce_budget_notice_pct(section.get("budget_notice_pct")),
     )
 
 
@@ -415,22 +422,28 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
             section.get("extraction_instructions")
         ),
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
+        pinned_memory=pinned_memory_mode_from(section.get("pinned_memory")),
+        lesson_topic_index=lesson_topic_index_mode_from(section.get("lesson_topic_index")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
         fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
+        defer_unattended_consolidation=section.read("defer_unattended_consolidation", _safe_bool),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
         dream=dream_mode_from(section.get("dream")),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
-        inject_lessons_per_turn=section.read("inject_lessons_per_turn", _safe_bool),
+        inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
+            section.get("inject_lessons_per_turn")
+        ),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
         ),
         migrated=section.get("migrated"),
         provider=MemoryProviderConfig.from_raw(memory_data.get("provider")),
+        index=MemoryIndexConfig.from_raw(memory_data.get("index")),
     )
 
 
@@ -473,6 +486,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         embed_rate_limit=section.read(
             "embed_rate_limit", _safe_nonnegative_int, EMBED_RATE_LIMIT_MAX
         ),
+        extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
             "extraction_pool_size",
@@ -491,6 +505,8 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
     return SkillsConfig(
         max_triggered=section.read("max_triggered", _safe_int),
         lazy_load=section.read("lazy_load", _safe_bool),
+        index_budget_chars=section.read("index_budget_chars", _safe_int),
+        project_always_budget_chars=section.read("project_always_budget_chars", _safe_int),
         auto_create_from_sessions=section.read("auto_create_from_sessions", _safe_bool),
         auto_refine_on_deviation=section.read("auto_refine_on_deviation", _safe_bool),
         auto_min_tool_calls=section.read("auto_min_tool_calls", _safe_int),
@@ -557,6 +573,14 @@ def _name_list(value: Any) -> list[str]:
     return [s.strip() for s in value if isinstance(s, str) and s.strip()]
 
 
+def _entry_list(value: Any) -> list[str]:
+    """Every entry of *value* when it is a list, stripped, a non-string as ``""``; else
+    ``[]``. Nothing is dropped, so the reader's own check sees a bad entry."""
+    if not isinstance(value, list):
+        return []
+    return [s.strip() if isinstance(s, str) else "" for s in value]
+
+
 def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
     # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
@@ -567,7 +591,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     _spawn_min = section.read("spawn_concurrency_min", _safe_int, 1)
     _spawn_max = section.read("spawn_concurrency_max", _safe_int, _spawn_min)
     return McpGatewayConfig(
-        enabled=bool(section.get("enabled")),
+        enabled=section.read("enabled", _safe_bool),
         # Absent -> True so installs that never configured this keep
         # rendering. A malformed value cannot be distinguished here: the
         # schema validator REMOVES an invalid value before the loader
@@ -653,6 +677,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),
@@ -673,6 +698,7 @@ def _build_instances_config(
         managed_env_endpoint=section.read("managed_env_endpoint", _safe_str),
         managed_env_start_url=section.read("managed_env_start_url", _safe_str),
         managed_env_profile_arn=section.read("managed_env_profile_arn", _safe_str),
+        managed_env_scopes=_entry_list(section.get("managed_env_scopes")),
         managed_env_ssh_region=section.read("managed_env_ssh_region", _safe_str),
         managed_env_kas_endpoint=section.read("managed_env_kas_endpoint", _safe_str),
         managed_env_kas_control_plane_endpoint=section.read(
@@ -880,6 +906,9 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         thread_conductor_public_channels=section.read(
             "thread_conductor_public_channels", _safe_bool
         ),
+        # Only a real boolean is a choice: anything else reads as unset, which opens
+        # no Conductor thread and leaves new code channels to the earlier key.
+        conductor_mode=mode if isinstance(mode := section.get("conductor_mode"), bool) else None,
         # Default False: an unparseable value must never add user scopes or PKCE.
         slack_mcp=section.read("slack_mcp", _safe_bool),
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),
@@ -956,6 +985,19 @@ def _threshold_pair(section: SectionReader) -> tuple[int, int]:
     return soft, hard
 
 
+def _owner_user_id(raw: object) -> int:
+    """A channel owner's numeric user id, or 0 (no owner) for anything but a positive int.
+
+    Fail closed: a string, a boolean or a group id (negative) names nobody.
+    """
+    return raw if type(raw) is int and raw > 0 else 0
+
+
+def _owner_text(raw: object) -> str:
+    """A channel owner's identity string, or empty (no owner) for a non-string."""
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def _build_telegram_config(telegram_data: dict) -> TelegramConfig:
     section = SectionReader(TelegramConfig, telegram_data)
     return TelegramConfig(
@@ -963,6 +1005,7 @@ def _build_telegram_config(telegram_data: dict) -> TelegramConfig:
         enabled=bool(section.get("enabled")),
         bot_token=str(section.get("bot_token")),
         allowed_user_ids=_coerce_int_ids(section.get("allowed_user_ids")),
+        owner_user_id=_owner_user_id(section.get("owner_user_id")),
         soft_threshold_pct=section.read("soft_threshold_pct", _threshold_pct, unclamped=_safe_int),
         show_thinking=bool(section.get("show_thinking")),
         allow_forum=bool(section.get("allow_forum")),
@@ -993,6 +1036,7 @@ def _build_weixin_config(weixin_data: dict) -> WeixinConfig:
         base_url=str(section.get("base_url") or section.default("base_url")),
         dm_policy=str(section.get("dm_policy") or section.default("dm_policy")),
         allowed_user_ids=_coerce_opaque_str_ids(section.get("allowed_user_ids")),
+        owner_user_id=_owner_text(section.get("owner_user_id")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
     )
@@ -1031,6 +1075,7 @@ def _build_discord_config(discord_data: dict) -> DiscordConfig:
         soft_threshold_pct=section.read("soft_threshold_pct", _threshold_pct, unclamped=_safe_int),
         reactions_enabled=bool(section.get("reactions_enabled")),
         show_thinking=bool(section.get("show_thinking")),
+        show_timing_footer=bool(section.get("show_timing_footer")),
     )
 
 
@@ -1046,6 +1091,7 @@ def _build_webex_config(webex_data: dict) -> WebexConfig:
             if isinstance(section.get("allowed_emails"), list)
             else section.default("allowed_emails")
         ),
+        owner_email=_owner_text(section.get("owner_email")),
         # Group spaces are a SECURITY decision, so the read is as explicit
         # as the write: a field the loader forgets is not merely lost, it
         # silently reverts to the safe default on the next restart while
@@ -1096,6 +1142,7 @@ def _build_teams_config(teams_data: dict) -> TeamsConfig:
             if isinstance(section.get("allowed_emails"), list)
             else section.default("allowed_emails")
         ),
+        owner_id=_owner_text(section.get("owner_id")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
     )

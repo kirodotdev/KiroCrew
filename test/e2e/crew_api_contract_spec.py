@@ -40,11 +40,13 @@ from referencing.jsonschema import DRAFT202012
 OWNER = "owner"
 #: An app the owner approved through local authorization, with its access token.
 APP = "app"
+#: An app the owner approved with ``bots:chat`` and every Bot this Kiro Crew has.
+APP_WITH_BOTS = "app with Bots"
 #: No credential.
 ANONYMOUS = "anonymous"
 #: A Bearer this gateway never signed.
 INVALID = "invalid"
-CALLERS = (OWNER, APP, ANONYMOUS, INVALID)
+CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID)
 
 #: ``Case.json`` when the request has no body.
 NO_BODY: Any = object()
@@ -54,8 +56,8 @@ NO_BODY: Any = object()
 class Case:
     """One call and the answer the spec gives for it.
 
-    ``json`` and ``path`` may be a function of the booted gateway, for a value only a
-    running gateway has (a model id, the id of something the case made first).
+    ``json``, ``path`` and ``query`` may be a function of the booted gateway, for a value
+    only a running gateway has (a model id, the id of something the case made first).
     ``before`` runs on the booted gateway ahead of the call, to make what the call needs.
     ``check`` receives the parsed body after every spec check passed.
     """
@@ -66,6 +68,7 @@ class Case:
     code: str = ""
     json: Any = NO_BODY
     path: Mapping[str, str] | Callable[[Any], Mapping[str, str]] = field(default_factory=dict)
+    query: Mapping[str, str] | Callable[[Any], Mapping[str, str]] = field(default_factory=dict)
     check: Callable[[Any], None] | None = None
     before: Callable[[Any], None] | None = None
 

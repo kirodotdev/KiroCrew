@@ -85,13 +85,19 @@ def _plan_blocking(
     native_steering: bool,
     native_launch_sources: tuple[str, ...] = (),
     binding_project: Any = _SAME_PROJECT,
+    loads_project_memory: bool = False,
 ) -> list[dict[str, str]]:
     """The rows for one chat. *binding_project* is the project turn admission
-    resolves the agent with when it differs from the one context is built for."""
+    resolves the agent with when it differs from the one context is built for.
+    *loads_project_memory* is the live provider's record that its harness loads the
+    project's memory files (False with no live provider), read as the turn reads it."""
     from pathlib import Path
 
     from kiro_crew import context as ctx
-    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+    from kiro_crew.context_assembly.agent_spec import (
+        harness_reads_agents_md,
+        steering_resource_documents,
+    )
     from kiro_crew.context_assembly.inclusion import (
         _folder_steering_delivery_snapshot,
     )
@@ -158,7 +164,9 @@ def _plan_blocking(
         for path, resolved, body in (
             steering_resource_documents(
                 project,
-                harness_reads_agents_md=ctx.acp_driver.reads_project_agents_md(provider_type),
+                harness_reads_agents_md=harness_reads_agents_md(
+                    provider_type, project, loads_project_memory=loads_project_memory
+                ),
             )
             if ctx.acp_driver.crew_loads_spec_steering(provider_type)
             else ()
@@ -180,11 +188,16 @@ def _plan_blocking(
 
 
 def _resolved_str(path: str) -> str:
-    """*path* resolved, the spelling :mod:`kiro_crew.steering_off` stores."""
+    r"""*path* resolved, the spelling :mod:`kiro_crew.steering_off` stores.
+
+    Without Windows' ``\\?\`` prefix, like every other steering identity.
+    """
     from pathlib import Path
 
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
     try:
-        return str(Path(path).resolve())
+        return strip_extended_length_prefix(str(Path(path).resolve()))
     except (OSError, RuntimeError):
         return path
 
@@ -374,8 +387,10 @@ def _plan_for_provider(
     context_provider = context_provider_of(provider) if provider is not None else None
     launched: tuple[str, ...] = ()
     context_project = project
+    loads_project_memory = False
     if context_provider is not None:
         launched = tuple(context_provider.native_context_documents)
+        loads_project_memory = bool(context_provider.loads_project_memory)
         if project is None and not session_key.startswith("subagent:"):
             context_project = context_provider.cwd or None
     return _plan_blocking(
@@ -387,4 +402,5 @@ def _plan_for_provider(
         native_steering,
         launched,
         binding_project=project,
+        loads_project_memory=loads_project_memory,
     )

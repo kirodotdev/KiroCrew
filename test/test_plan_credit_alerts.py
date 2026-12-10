@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import logging
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -148,7 +150,9 @@ def _alerts(tmp_path):
         return patch.object(
             plan_credit_alerts.KiroCrewConfig,
             "load",
-            return_value=SimpleNamespace(telemetry=SimpleNamespace(plan_alert_pcts=pcts)),
+            return_value=SimpleNamespace(
+                telemetry=SimpleNamespace(plan_alert_pcts=pcts, day_spike_factor=0.0)
+            ),
         )
 
     with patch.object(plan_credit_alerts, "config_dir", lambda: tmp_path):
@@ -216,7 +220,7 @@ class TestNotify:
         assert _told(path) == [[50.0, 80.0]]
 
     @pytest.mark.asyncio
-    async def test_unreadable_record_is_treated_as_empty(self, _alerts):
+    async def test_a_record_that_is_not_json_is_treated_as_empty(self, _alerts):
         cfg, path = _alerts
         (path / plan_credit_alerts.STATE_FILE).write_text("not json", encoding="utf-8")
         bus = MagicMock()
@@ -299,6 +303,38 @@ class TestPerAccount:
             await plan_credit_alerts.notify_if_crossed(state, _usage(85, email="a@example.com"))
         assert bus.push.call_count == 1
         assert _told(path) == [[50.0, 80.0], []]
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_cannot_be_read_is_not_rewritten_from_nothing(
+        self, _alerts, caplog
+    ):
+        # The file is there but another program holds it open (a sharing violation on
+        # Windows reads as PermissionError), so this refresh's check is skipped and the
+        # other accounts' told crossings stay in the record.
+        cfg, path = _alerts
+        bus = MagicMock()
+        state = SimpleNamespace(notification_bus=bus)
+        record = path / plan_credit_alerts.STATE_FILE
+        real_open = Path.open
+
+        def held_open(self, *args, **kwargs):
+            if self.name == plan_credit_alerts.STATE_FILE:
+                raise PermissionError("held open by another program")
+            return real_open(self, *args, **kwargs)
+
+        with cfg(PCTS):
+            await plan_credit_alerts.notify_if_crossed(state, _usage(85, email="a@example.com"))
+            kept = record.read_text(encoding="utf-8")
+            with (
+                patch.object(Path, "open", held_open),
+                caplog.at_level(logging.WARNING, logger=plan_credit_alerts.logger.name),
+            ):
+                await plan_credit_alerts.notify_if_crossed(state, _usage(85, email="b@example.com"))
+            assert record.read_text(encoding="utf-8") == kept
+            warnings = [r for r in caplog.records if r.name == plan_credit_alerts.logger.name]
+            assert [r.levelno for r in warnings] == [logging.WARNING]
+            await plan_credit_alerts.notify_if_crossed(state, _usage(85, email="a@example.com"))
+        assert bus.push.call_count == 1
 
     @pytest.mark.asyncio
     async def test_the_record_keeps_at_most_the_newest_accounts(self, _alerts):

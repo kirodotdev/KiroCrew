@@ -12,6 +12,8 @@ import { useFilteredDropdown } from '../hooks/useFilteredDropdown'
 import { usePressActivation } from '../hooks/usePressActivation'
 import { i18nT } from '../i18n/t'
 import HookSkillsDropdown from './HookSkillsDropdown'
+import ErrorNotice from './ErrorNotice'
+import { isListOnlySkill } from '../lib/skillsPayload'
 
 interface CatalogSkill {
   key: string
@@ -19,6 +21,7 @@ interface CatalogSkill {
   description?: string
   /** Other keys that name this same file (see AgentSkillsEditor's CatalogSkill). */
   aliases?: string[]
+  source?: string
 }
 
 interface Props {
@@ -29,7 +32,11 @@ interface Props {
 export default function SkillsMultiSelect({ selected, onChange }: Props) {
   const btnRef = useRef<HTMLButtonElement>(null)
 
-  const { data: catalog = [] } = useQuery<CatalogSkill[]>({
+  const {
+    data: catalog = [],
+    isError: catalogFailed,
+    status: catalogStatus,
+  } = useQuery<CatalogSkill[]>({
     queryKey: ['skills'],
     queryFn: async () => {
       const rows = await api.skills()
@@ -47,6 +54,7 @@ export default function SkillsMultiSelect({ selected, onChange }: Props) {
 
   const candidates = useMemo(
     () => catalog
+      .filter(s => !isListOnlySkill(s))
       .filter(s => !selected.includes(s.key) && !(s.aliases ?? []).some(a => selected.includes(a)))
       .sort((a, b) => compareText(a.name, b.name)),
     [catalog, selected],
@@ -61,6 +69,13 @@ export default function SkillsMultiSelect({ selected, onChange }: Props) {
 
   return (
     <div>
+      {/* No hand-off: the notice sits inside the unsaved hook form, and the hand-off
+          navigates away, which would discard the hook being written. */}
+      <ErrorNotice
+        askAgent={false}
+        testId="hook-skills-catalog-error"
+        message={catalogFailed ? i18nT('components.agentSkillsEditor.could_not_load_the_skill_catalog') : ''}
+      />
       <div className="flex flex-wrap items-center gap-1.5 min-h-[32px]">
         {selected.map(key => {
           const skill = byKey.get(key)
@@ -92,6 +107,7 @@ export default function SkillsMultiSelect({ selected, onChange }: Props) {
           filter={filter}
           setFilter={setFilter}
           onClose={() => setOpen(false)}
+          catalogStatus={catalogStatus}
           selected={selected}
           filtered={filtered}
           byKey={byKey}

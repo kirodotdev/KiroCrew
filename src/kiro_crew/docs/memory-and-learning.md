@@ -91,6 +91,56 @@ Markdown notebook carry no dates, so a timed query does not search them. The
 filters narrow the ranked candidates: a date range asks for the best matches inside
 it, not for every record in it.
 
+### Choosing how to search
+
+`memory_recall` takes an optional `mode`. Leave it out (or pass `auto`) and the
+answer is the ranked one above. The other modes list up to 8 whole rows, each
+with the date it was recorded, and take no filters:
+
+| Mode | Lists |
+|---|---|
+| `words` | Rows holding every word of the query, in the order the Memory page's word search lists them. When no row holds every word, the rows holding the most of its words, most first, with a line naming the words no row holds. A word that redacting the query changed is not quoted; the reply says one was left out. When the query names an identifier (a PR or issue number, a bare number of five or six digits, a SHA, a version), the rows that mention it come first in either list, newest first; a bare four-digit number, often a year or a port, does not change the order. |
+| `meaning` | Rows closest in meaning to the query, in the order the Memory page's meaning search lists them. |
+| `exact` | Rows naming an identifier in the query (a PR or issue number, a bare number of 4 to 6 digits, a session key, a SHA, a version), newest first. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
+| `latest` | Rows holding every word of the query, newest first by the date each was last written or confirmed (an experience's creation; a fact or lesson's last write, which a write of the same value also moves). The newest row is not proof that a value is still current. |
+| `browse` | Fact and lesson rows whose key starts with the query, by key. |
+
+These modes list only rows ordinary recall could show the session: retired,
+superseded and blocked rows, and lessons scoped to another project, are left out.
+Each mode reads every such row before it answers, so "none" means none of them.
+When a list is cut, its last line says, where the order makes it true, whether the rows not shown are older or newer than the ones shown.
+On a very large memory, or a busy computer, that read can run out of time; the
+call then fails with "Memory recall timed out" and says nothing about the rows.
+
+Every `memory_recall` result that came back from the search says how many
+seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
+and the default answer carries it as `took_seconds`. A call refused before the
+search runs, such as a filter passed with a mode, has no time to report.
+
+The modes work on a Bot's memory. A session with no Bot also keeps a notebook,
+which these modes do not read, so there they are refused and `auto` is the way
+to search. The same holds while a memory provider is on: its rows are not in
+the read.
+
+### Opening one memory
+
+Every listed row starts with `[memory:<id>]`. `mode: "open"` with that `id` (and
+no query) returns the one memory and, for a Bot's own memory, the quote stored
+with it and the conversation turns it was recorded from: two turns before and after, at most 20 turns, each
+cut to 600 characters. Use it to see why something was decided or what exactly
+was said.
+
+Turns are shown only for a Bot's own memory, and only while the conversation
+they came from can still be read by that Bot. Otherwise the reply is the memory
+with one line saying why there are no turns: the conversation is
+no longer available, the turns were rewritten later, the fact, lesson or experience
+was edited after it was recorded, or the memory has no recorded position (older
+memories have none).
+
+If a provider replaces or adds to your session's Crew memory, use `mode: "auto"`;
+`open` is unavailable. For a notebook page (`markdown:` id), `open` returns only a
+notice. Read the page snippet in the recall reply that listed it.
+
 ### Lessons
 
 Corrections and rules you teach Kiro Crew. Two ways to create:
@@ -100,8 +150,8 @@ Corrections and rules you teach Kiro Crew. Two ways to create:
 Member lessons live in the member's SQLite database. Global V1 also supports the
 legacy `lessons.jsonl` fallback when vector memory is unavailable.
 
-Lessons have two scopes:
-- **Global** (default): shared across all workspaces
+Lessons have two scopes inside the memory store that holds them:
+- **Global** (default): applies in every workspace of the sessions that use that store
 - **Repository-scoped**: an optional `repo_scope` path fragment restricts a lesson to sessions whose active project is inside that repository tree
 
 Each lesson records its `source`, the writer that saved it: `user_explicit` for a
@@ -136,14 +186,15 @@ Switches that change what is written or injected:
 | `memory.lesson_extraction_enabled: false` | No extracted lessons; other writes and `learn_add` unchanged | Unchanged |
 | `memory.kind_routing: "enforce"` (default) | Consolidation skips a `state` fact; facts and events are written as before (`"off"` writes every fact) | Unchanged |
 | `memory.extraction_instructions: "<text>"` | Consolidation is asked to follow your text about what to keep and what never to store; an empty value (default) changes nothing | Unchanged |
-| `memory.lesson_origin_gate: "enforce"` | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
+| `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
 | `memory.fact_origin_gate: "enforce"` | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
-| `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message back it; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
+| `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the origin gate's default (default `false` consolidates as before) | Unchanged |
+| `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
 | `memory.member_lesson_dedup: "enforce"` | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
-| `memory.relevance_rule: "enforce"` | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese or Japanese pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"shadow"` only records what would change; default `"off"` does neither) |
-| `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status and old untagged rules it would clean up; read the list with `kirocrew memory dream list`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
+| `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
+| `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status, old untagged rules, experiences no chat used for 30 days, and groups of three or more rules that say one topic in different words that it would clean up; read the list with `kirocrew memory dream list`, and mark a sample agree or disagree with `kirocrew memory dream label`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
 | `memory.inject_memory: false` | Unchanged | Stored memory block withheld |
 | `memory.inject_lessons: false` | Unchanged | Lessons and user-profile blocks withheld |
 
@@ -151,6 +202,13 @@ Incognito sessions still read stored memory but write none, and Temporary
 sessions neither read nor write it, whatever these keys say. The keys apply to
 every surface (dashboard, channels, cron, sub-agents) at once, where a memory
 mode is chosen per session.
+
+To withhold stored memory and lessons from one agent only, set
+`"includeCrossSessionContext": false` in that agent's spec: its sessions are
+built as if `memory.inject_memory` and `memory.inject_lessons` were both off.
+Nothing is written differently, and `memory_recall` still answers an agent
+whose tools include it
+([Agent Spec Field Reference](agent-spec-fields.md#session-context)).
 
 To see what the `"shadow"` (and `"propose"`) stages above have recorded, run
 `kirocrew memory shadow report`. Per stage it prints the flag, when its window
@@ -177,6 +235,28 @@ and session starts and reports the next UTC midnight as `window_start`. This
 conservatively undercounts readiness by at most one day, avoiding counters that
 mix policy versions. A start exactly at UTC midnight keeps that day.
 
+`memory.inject_lessons_per_turn` adds lessons rather than dropping them, so its
+row reads the other way round. Seen is the follow-up turns it checked and changed
+is the lessons `enforce` would have added. Its miss is a would-add lesson that
+the same session later recalled or re-taught: a lesson `off` held back that the
+session needed. Its control is a hashed sample of the session-start lessons,
+scored the same way. It passes when at least one would-add lesson was needed and
+its rate is no lower than the control's. A line under the table counts the
+would-add lessons by tier and source, including `legacy` rows labelled
+`user_explicit`.
+
+`memory.lesson_topic_index` is read the same way round. Seen is the sampled
+session starts whose rule block left rules out, and changed is the rules the
+index would name. Its miss is a rule in an indexed topic that the same session
+later recalled or re-taught; its control is a hashed sample of the session-start
+lessons. Under `shadow` the model sees no index, so these recalls are the
+baseline `enforce` should beat. A line under the table gives the sampled topics,
+rules and characters, and splits the misses into recalls and re-teaches.
+
+To try the index locally: `kirocrew config set memory.lesson_topic_index shadow`,
+then `kirocrew memory shadow report --stage lesson_topic_index` after some
+sessions. `enforce` shows it; `off` turns it off again.
+
 ## Memory Modes
 
 Each session can operate in one of three memory modes:
@@ -202,11 +282,14 @@ If `config.json` or its `dashboard` section cannot be read, new chats fail close
 to Temporary until the file is fixed and the gateway restarts.
 
 Set via the dashboard Welcome view (ghost button), the mode icon in the chat
-header, Slack (`!incognito` / `!temporary` prefix), or Telegram (`/incognito` /
-`/temporary`). Telegram spells them as commands because it has a command grammar;
-the modes, the guarantees and the durability are the same on both channels, and
-both accept a question after the modifier to mark the conversation and answer in
-one message. The gateway keeps one small record per private conversation and
+header, Slack (`!incognito` / `!temporary` prefix), Telegram (`/incognito` /
+`/temporary`), or Discord (`!incognito` / `!temporary`, or the same names in its
+`/` menu). Telegram spells them as commands because it has a command grammar;
+the modes, the guarantees and the durability are the same on all three channels,
+and each accepts a question after the modifier to mark the conversation and answer
+in one message. On a chat channel the mode is Kiro Crew's alone: the agent process
+is not told about it, so ACP frame recording, when it is on, still records the
+conversation, and a Claude Code agent still uses its own automatic memory. The gateway keeps one small record per private conversation and
 retains at most 10,000 of them; if that limit is ever reached, a modifier on a
 conversation that is not yet private is refused with a message saying so, and the
 message it was attached to is NOT processed -- it is never run with the mode
@@ -239,11 +322,43 @@ Just tell it naturally:
 - "Prefer ruff over flake8 for linting"
 
 Kiro Crew saves these via the `learn_add` MCP tool. View them with `learn_list`
-or in the Lessons table of the Memory page (**Settings → Overview → Memory**).
+or in the Lessons table of the Memory page (**Settings → Memory**).
 
-To change whether a saved lesson applies in every session (`always`) or only
-when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
+To change whether a saved lesson applies in every session that uses its memory
+store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
+
+### Pinned memory
+
+Pinned memory is a preview: it is off until you turn it on with the switch in
+**Settings → Memory**, which carries a Preview badge.
+With it on, a chat can pin memories it already has: a fact, a lesson or a past
+event from the chat's own memory (Global memory for an ordinary chat, the bot's own
+memory in a bot's chat). Tell the agent what must not be forgotten for the rest of the
+chat; it pins that memory, or saves it first and then pins it. Every time the chat is
+compacted, each pinned memory is sent to the agent again as it reads now, so an edit
+on the Memory page shows up there. A pinned memory that is deleted is no longer pinned,
+and the chat says so once; the chat also says once when a pinned lesson was replaced by
+a newer one (the newer one stays pinned), or when a pinned memory has expired (it is
+still sent). A line in the chat shows each memory pinned or unpinned. Press the line of
+a memory that is still pinned to read it whole in the chat's side panel, under
+**Pinned memory**, which lists every memory the chat pins now, newest first. A chat forked from
+this one keeps its pins when it uses the same memory. A chat can pin as many memories
+as it needs; when all of them together are too much to send, the most recently pinned are sent, and the agent is told which were left
+out so it can unpin the ones the chat no longer needs.
+The agent is told the feature is on, and is reminded to pin what matters as the
+chat nears compaction and to tidy once its pins near the size that can be sent.
+When you correct the agent and it saves a standing rule as a lesson in that turn,
+the lesson is pinned to the chat at once, and the chat shows one **Pinned** line.
+A chat that starts a worker chat can pin its own memories onto that worker when
+both use the same memory; the worker cannot unpin those.
+Pinned memory works in ordinary chats and bot chats. It is not available in
+scheduled (cron) chats, in a chat connected to Slack or another channel, or in a
+chat saved in an old format; use an ordinary chat. In an incognito chat the agent can
+pin and unpin memories you already have but saves no new one; a temporary chat
+keeps no pins.
+Turning the switch off again stops it and keeps the pins;
+[Configuration](configuration.md) names the setting.
 
 ## Workspaces
 
@@ -335,11 +450,11 @@ Kiro Crew automatically consolidates conversations into memory:
 - **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)
 
 No manual action needed — it happens in the background. The manual trigger
-(**Summarize now** on the Memory page, **Settings → Overview → Memory**, or `POST /api/memory/consolidate`) refuses
+(**Summarize now** on the Memory page, **Settings → Memory**, or `POST /api/memory/consolidate`) refuses
 an Incognito or Temporary session with a 403 no matter which session triggers it,
-and the background paths skip those sessions — including a Slack or Telegram
-thread marked `!incognito` / `!temporary`, whose mode is recorded in the thread's
-own transcript header so it holds across restarts — so the mode table above holds
+and the background paths skip those sessions — including a Slack, Telegram or
+Discord conversation marked incognito or temporary, whose mode is recorded in the
+conversation's own transcript header so it holds across restarts — so the mode table above holds
 for every route. Summarize now reports those sessions as skipped, not failed.
 A real failure shows as an error notice with the server's reply and a link to
 the affected session; press Summarize now again to retry. The button writes
@@ -365,13 +480,18 @@ scheduled jobs.
 - `kirocrew memory stats` — counts for the default store: active and deleted
   facts and episodes, how many episodes have embeddings, and the search index.
   Rows that wait for embeddings are still found by keyword search.
+  `--store <name>` reads a named store instead; `memory list` and
+  `memory search` take it too (a named store's search covers its episodes,
+  not the default store's markdown history).
 - `kirocrew memory audit` — scan every memory store for suspicious content,
   such as text that tries to give the agent instructions. It lists each finding
   with its store, or says memory is clean.
 - `kirocrew memory import <file> [--store <name>]` — load a file written by
   `kirocrew memory export` into the default store, or into the named one. The
   file is checked before anything is written; a bad file imports nothing and
-  exits 1. The `markdown` collection is never imported, and a private Bot (V2)
+  exits 1. A skipped row is explained on stderr (a fact's key must start with
+  an allowed prefix such as `pref.` or `project.`), and an import that landed
+  none of the file's rows exits 1. The `markdown` collection is never imported, and a private Bot (V2)
   store refuses the import: use the dashboard copy, which keeps provenance.
   Embeddings are built later by the gateway; `memory stats` shows the progress.
 - `kirocrew memory import-text <file> [--store <name>] [--yes | --dry-run]` — save what
@@ -399,5 +519,5 @@ answering and grading may take. Nothing runs until you start the planned run.
 
 ## Editing Memory
 
-- **Dashboard**: **Settings → Overview → Memory**, then edit preferences.md or projects.md
+- **Dashboard**: **Settings → Memory**, then edit preferences.md or projects.md
 - **Chat**: ask Kiro Crew to remember or correct a fact through its memory tools

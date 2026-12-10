@@ -1,9 +1,9 @@
-import type { RefObject, Dispatch, SetStateAction, ReactNode } from 'react'
+import { useState, type RefObject, type Dispatch, type SetStateAction, type ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import type { ChatNavigationData } from '../../../hooks/useChatNavigation'
 import type { UseVirtualChatReturn, VirtualItem } from '../../../hooks/virtualizer/types'
 import type { ChatSlot, ChatMessage } from '../../../types'
-import type { PinnedPromptState } from '../../../utils/pinnedPrompt'
+import { PROMPT_ABOVE_IDX, type PinnedPromptState } from '../../../utils/pinnedPrompt'
 import type { TurnItem, DisplayItem } from '../types'
 import { isHiddenInvisibleAssistantRow } from '../../../utils/invisibleText'
 import { ChatTranscriptSkeleton } from '../../../components/ChatTranscriptSkeleton'
@@ -26,6 +26,9 @@ import { preparingCaption } from '../../../components/chat/preparingCaption'
 import PreparingReplyBubble from '../../../components/chat/PreparingReplyBubble'
 import type { ChatConfig } from '../ChatSettings'
 import TurnBlock from '../TurnBlock'
+import type { ThinkingTipRowFn } from '../ThinkingTip'
+import { lazyRetry } from '../../../components/lazyRetry'
+import { i18nT } from '../../../i18n/t'
 
 /**
  * Height of the transcript's tail spacer, in px.
@@ -38,9 +41,22 @@ import TurnBlock from '../TurnBlock'
  */
 const TRANSCRIPT_TAIL_SPACER_PX = 16
 
+// The exploratory tip hooks, loaded after the first paint so they stay out of
+// the dashboard's first load (ThinkingTip.tsx); until then the footer shows no
+// tip. No hand-off: this sits above the chat composer, whose draft is unsaved
+// local state the hand-off's navigation would discard.
+const ThinkingTipController = lazyRetry(async () => ({ default: (await import('../ThinkingTip')).ThinkingTipController }), {
+  layout: 'inline',
+  title: () => i18nT('pages.chat.thinkingTip.load_failed'),
+  scope: 'thinking-tip-controller',
+  askAgent: false,
+})
+
 interface ChatTranscriptViewProps {
   embedded?: boolean
   popout?: boolean
+  /** The composer under this transcript is a crew worker's steer-only one, with no Steer / Queue menu. */
+  steerOnly?: boolean
   activeSlot: string | null
   appToolCallIds: ReadonlySet<string>
   titleInTopbar: boolean
@@ -114,7 +130,7 @@ interface ChatTranscriptViewProps {
  * The transcript column: the welcome hero, or the turn minimap and the scroll shell with its rows, the earlier-messages bar, the measurement farm, the footer, the pulse survey and the tail spacer; and the restore skeleton.
  */
 export default function ChatTranscriptView({
-  embedded, popout, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
+  embedded, popout, steerOnly = false, activeSlot, appToolCallIds, titleInTopbar, workerBreadcrumb = false, activityOpen, completedTurnCount, cursorIsForActiveSlot, kiroCrewVersion, loadingOlder, olderFailed, setTurnDisclosureFor, slotHasMore,
   slotLoading, slotRunning, slotState, environmentStart, slotStopping, slotSwitchTarget, turnDisclosure, turnRowMayBeLive, setInput, isWelcomeState, crewModeOn, openTaskBoard, chatConfig, scrollerRef, bindScroller, handleSurveyLayoutChange,
   onScrollPin, pinned, decideRow, currentSlot, projectDir = null, regenerating, sendUnconfirmed, dockH, lastRole, streamTick, footerActivityKey, footerSentHere = false, footerToolsReturned = false, liveFoot, toggleAct, renderedDisplayItems, stableMsgKey, virtualKey, handleLoadEarlier,
   spinnerNearTop, virt, visibleDisplayItems, chatNav, navigateToTurn, turnStepAnnouncement, announcement, renderFarmItem, renderMessage, renderTurnItem,
@@ -124,6 +140,22 @@ export default function ChatTranscriptView({
   // hides the rows behind the skeleton: loaded is not yet visible.
   // The scroller is what the on-screen backstop probes.
   useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
+  // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
+  // on a desktop or a phone. Embedded and popped-out chats, crew worker chats
+  // (no ghost loader) and temporary sessions show none.
+  const [thinkingTipRow, setThinkingTipRow] = useState<ThinkingTipRowFn | null>(null)
+  const thinkingTipController = (
+    <ThinkingTipController
+      running={slotRunning}
+      slotKey={activeSlot}
+      localKey={currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null}
+      blocked={!!embedded || !!popout || steerOnly || currentSlot?.memory_mode === 'temporary'}
+      turnId={currentSlot?.turn != null ? `${currentSlot.turn_gen ?? ''}:${currentSlot.turn}` : null}
+      projectDir={projectDir}
+      splitSend={!steerOnly}
+      onChange={setThinkingTipRow}
+    />
+  )
   return (
     <RunInTerminalOriginSlot.Provider value={activeSlot}>
     <ChatProjectDirCtx.Provider value={projectDir}>
@@ -238,7 +270,8 @@ export default function ChatTranscriptView({
         />
         {liveFoot}
         {/* Footer */}
-        <ChatFooter statusLabel={environmentStart} running={slotRunning} stopping={slotStopping} state={slotState} lastRole={lastRole} streamTick={streamTick} regenerating={regenerating} stopState={currentSlot?.stop_state} sendUnconfirmed={sendUnconfirmed} browserSessionKey={activeSlot} activityKey={footerActivityKey} sentHere={footerSentHere} toolsReturned={footerToolsReturned} waitingOnUser={!!currentSlot?.pending_approval || !!currentSlot?.needs_input} />
+        {thinkingTipController}
+        <ChatFooter statusLabel={environmentStart} admissionQueued={!!currentSlot?.admission_queued} running={slotRunning} stopping={slotStopping} state={slotState} lastRole={lastRole} streamTick={streamTick} regenerating={regenerating} stopState={currentSlot?.stop_state} sendUnconfirmed={sendUnconfirmed} browserSessionKey={activeSlot} activityKey={footerActivityKey} sentHere={footerSentHere} toolsReturned={footerToolsReturned} waitingOnUser={!!currentSlot?.pending_approval || !!currentSlot?.needs_input} thinkingTipRow={thinkingTipRow} />
         {/* The warm catch-up being prepared outside a turn: the gateway's
             caption inside a reply bubble, where the welcome then lands. */}
         <PreparingReplyBubble caption={preparingCaption(currentSlot)} shown={!!currentSlot?.preparing && !slotRunning} testId="chat-preparing-catch-up" />
@@ -304,13 +337,16 @@ export default function ChatTranscriptView({
           // height of scroll after it: the card rests at its clamp while the
           // strip, hanging under the bubble, is still sliding under it, so a
           // marker keyed on the fold alone dropped the strip out from under
-          // the pointer for that last stretch. Once the strip is under the card
+          // the pointer for that last stretch. It reads `strip` instead while the
+          // row's pinned mark, above the strip, is already under the card: the
+          // strip shows and the mark stays hidden. Once the strip is under the card
           // or behind the header the marker is empty and the strip hides with
           // its row again, or Tab would stop on controls nobody can see.
-          const pinnedStandin = !!(pinned && (pinned.ts != null
+          // A prompt older than the list (PROMPT_ABOVE_IDX) has no row to stand in for.
+          const pinnedStandin = !!(pinned && pinned.idx !== PROMPT_ABOVE_IDX && (pinned.ts != null
             ? (item.kind === 'single' && item.msg.ts === pinned.ts)
             : pinned.idx === displayIdx))
-          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full py-1 empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? 'folding' : '') : undefined} style={{
+          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full py-1 empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? (pinned?.markCovered ? 'strip' : 'folding') : '') : undefined} style={{
             maxWidth: 'var(--mc-content-width, 900px)',
             // The pinned banner is styled as this row's own bubble and sits
             // at the exact position and width the bubble had when its top

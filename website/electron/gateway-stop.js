@@ -362,6 +362,10 @@ async function postShutdown({
   // True for a stop the user chose (Quit). The body then says so, and the gateway
   // ends the YOLO and chat trust it would keep across any other exit.
   userStop = false,
+  // True when the app relaunches right after this stop. The gateway then records
+  // the chats it cuts as a planned restart's, so the next start resumes them even
+  // on the same build.
+  restart = false,
 }) {
   const target = dialTarget(backendUrl);
   if (!target || !kirocrewHome) return false;
@@ -379,7 +383,9 @@ async function postShutdown({
   let u;
   try { u = new URL(`${target.origin}/api/shutdown`); } catch { return false; }
 
-  const body = userStop ? JSON.stringify({ user_stop: true }) : "";
+  const body = userStop
+    ? JSON.stringify({ user_stop: true })
+    : restart ? JSON.stringify({ restart: true }) : "";
   const attempt = (secret) => new Promise((resolve) => {
     const headers = { "X-Local-Secret": secret };
     if (body) {
@@ -573,6 +579,8 @@ function syncDir(dir, fsMod) {
  *   fit inside this function's deadline — it is awaited, never pre-empted, since
  *   cutting it short would kill the parent alone and orphan the very descendants
  *   it exists to reap.
+ * @param {(line:string) => void} [opts.log] where a rejected tree kill is
+ *   reported, once per rejection, before the single-pid kill it falls back to.
  * @param {(pid:number) => Promise<number[]>} [opts.listDescendantsFn] POSIX:
  *   every live descendant of pid, deepest first. With getCommandFn, turns on
  *   the shim handling above; without either, POSIX signals the child alone.
@@ -606,11 +614,14 @@ async function stopGatewayGracefully(
     listDescendantsFn = null,
     getCommandFn = null,
     signalPidFn = (pid, signal) => process.kill(pid, signal),
+    log = () => {},
     survivorPollMs = 200,
     survivorGraceMs = 10000,
     termGraceMs = survivorGraceMs,
     // A stop the user chose (Quit): passed to postShutdown, see there.
     userStop = false,
+    // A stop before the app's own relaunch: passed to postShutdown, see there.
+    restart = false,
   } = {}
 ) {
   // A Quit marks its stop first, before anything is sent, and also when the child
@@ -661,7 +672,17 @@ async function stopGatewayGracefully(
       const killPid = () => {
         if (proc.exitCode === null) { try { proc.kill(signal); } catch {} }
       };
-      if (useTreeKill) { treeKillInFlight = killTreeFn(proc.pid).catch(killPid); return; }
+      if (useTreeKill) {
+        treeKillInFlight = killTreeFn(proc.pid).catch((err) => {
+          // The code only: an exec error's message carries taskkill's path and
+          // output. A rejection with neither code nor signal was refused before
+          // taskkill ran, as windowsTaskkill's identity check does.
+          const code = (err && (err.code ?? err.signal)) ?? "refused";
+          log(`gateway tree kill failed for pid=${proc.pid}: ${code}; falling back to a single-pid kill`);
+          killPid();
+        });
+        return;
+      }
       if (!listsTree || !proc.pid || signal !== "SIGTERM") { killPid(); return; }
       // List BEFORE signalling: the signal re-parents the tree to init.
       termPending = true;
@@ -701,7 +722,7 @@ async function stopGatewayGracefully(
     armEscalation(deadline);
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
-    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop }).then((ok) => {
+    postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });

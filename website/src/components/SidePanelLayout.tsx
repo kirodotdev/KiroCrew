@@ -16,13 +16,16 @@ import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { Glass } from './Glass'
+import { guideAnchor } from '../uiLocations/targetRegistry'
 export interface SidePanelTab {
   key: string
   label: string
   icon: React.ReactNode
   /** Background of a coloured rounded tile drawn behind `icon` (a `--tile-*`
    *  token), the way System Settings marks each section. Omitted: the bare icon
-   *  in `--muted`, as every other host of this layout renders it. */
+   *  in `--muted`, as every other host of this layout renders it. The tile
+   *  sizes a Lucide `svg` and a masked brand glyph (`BrandGlyph`'s `span`, whose
+   *  inline size it overrides) alike. */
   tile?: string
   description?: string
   /** The pane draws its own visible header (Settings > Kiro account's centered
@@ -63,7 +66,7 @@ export interface SidePanelTab {
    *  chrome, and nothing on that page would flag it. */
   hostsSubNav?: boolean
   /** Query params holding THIS tab's own drill-in (Settings > Overview's
-   *  `?view=memory`). Every rail selection drops them, like a SubNav
+   *  `?view=usage`). Every rail selection drops them, like a SubNav
    *  selection, so a picked tab opens at its root. */
   drillInParams?: readonly string[]
 }
@@ -125,8 +128,23 @@ interface SidePanelLayoutProps {
 export const SidePanelDockContext = React.createContext<'header' | 'bottom-float' | 'nav'>('header')
 
 /** A mounted pane's answer to "may I leave you?". `true` allows the switch,
- *  `false` keeps the pane exactly where it is. */
-export type SidePanelLeaveGuard = () => boolean
+ *  `false` keeps the pane exactly where it is. A guard that refuses so it can
+ *  ask in an in-app dialog calls `proceed` once the person confirms, which
+ *  finishes the leave they started. `proceed` is absent for a leave this layout
+ *  cannot replay (an app-shell route change, browser Back); the person repeats
+ *  that one. */
+export type SidePanelLeaveGuard = (proceed?: () => void) => boolean
+
+/** Ask `guards` from index `from` on; `true` when none refuses. A refusing
+ *  guard's `proceed` asks the guards after it and then runs `leave`, so a
+ *  later draft still gets its own question. */
+function askLeaveGuards(guards: SidePanelLeaveGuard[], from: number, leave?: () => void): boolean {
+  for (let i = from; i < guards.length; i++) {
+    const proceed = leave && (() => { if (askLeaveGuards(guards, i + 1, leave)) leave() })
+    if (guards[i](proceed) === false) return false
+  }
+  return true
+}
 
 /** How a pane hands its guard to the shell. Null outside a SidePanelLayout, so
  *  the hook below is a no-op for a pane rendered standalone (tests, embedded
@@ -134,6 +152,18 @@ export type SidePanelLeaveGuard = () => boolean
 const SidePanelLeaveGuardContext = React.createContext<
   ((guard: SidePanelLeaveGuard) => () => void) | null
 >(null)
+
+/** The layout's own ask, for a second-level list inside a pane (`SettingsSubNav`)
+ *  whose selection also unmounts what the pane holds. Null outside a layout. */
+const SidePanelMayLeaveContext = React.createContext<((leave: () => void) => boolean) | null>(null)
+
+/** `mayLeavePane` of the enclosing `SidePanelLayout`, for an exit the layout does
+ *  not own. Call it from an event handler only. True means no guard refused and
+ *  the caller leaves now; false means a guard asked, and it runs `leave` itself
+ *  once the person confirms. */
+export function useMayLeaveSidePanelPane() {
+  return React.useContext(SidePanelMayLeaveContext)
+}
 
 /**
  * Let the mounted pane veto a tab switch that would unmount it.
@@ -199,7 +229,7 @@ export function useSidePanelLeaveGuard(guard: SidePanelLeaveGuard, atStake = fal
   useRegisterNavigationLeaveGuard(() => (alsoGuardAppShell && !register ? latest.current() : true))
   React.useEffect(() => {
     if (!register) return
-    return register(() => latest.current())
+    return register(proceed => latest.current(proceed))
   }, [register])
 }
 
@@ -325,22 +355,22 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   // teleports into last week's tab reads as being lost, not resumed.
   const mobileTab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : null
 
-  // The pane currently on screen may publish ONE veto. A single slot rather than
-  // a registry: this layout renders exactly one pane at a time, so two
-  // simultaneous registrants cannot exist, and a set sized for a case with no
-  // instances is speculation. Cleanup is identity-checked, which is not
-  // speculative: it is what stops an outgoing pane's unmount from clearing the
-  // incoming pane's guard if the two ever interleave.
-  const leaveGuard = React.useRef<SidePanelLeaveGuard | null>(null)
+  // The pane on screen is one tab, but one tab can compose several components
+  // that each guard their own draft (Settings > Developer > Config mounts the
+  // workspace list and the agent config editor together). Each registrant gets
+  // its own entry, so a later one never replaces an earlier one's veto.
+  const leaveGuards = React.useRef(new Set<SidePanelLeaveGuard>())
   const registerLeaveGuard = React.useCallback((guard: SidePanelLeaveGuard) => {
-    leaveGuard.current = guard
-    return () => { if (leaveGuard.current === guard) leaveGuard.current = null }
+    leaveGuards.current.add(guard)
+    return () => { leaveGuards.current.delete(guard) }
   }, [])
   /** Ask the mounted pane before an action that would unmount it. A pane with
-   *  nothing at stake registers no guard and this is a bare `true`. The guard
-   *  may show a confirm, so this must only ever be called from an event
-   *  handler — never during render. */
-  const mayLeavePane = () => leaveGuard.current?.() !== false
+   *  nothing at stake registers no guard and this is a bare `true`. Guards are
+   *  asked in registration order and the first refusal stops the leave
+   *  without asking the rest. `leave` is the action itself, handed to the
+   *  refusing guard as its `proceed`. A guard may show a confirm, so this must
+   *  only ever be called from an event handler — never during render. */
+  const mayLeavePane = React.useCallback((leave?: () => void) => askLeaveGuards([...leaveGuards.current], 0, leave), [])
   // The pane's guard answers for exits this layout owns. An in-app route change
   // unmounts this whole layout and takes the pane's draft with it, and that click
   // belongs to the app shell. Forwarding the SAME guard keeps a pane registering
@@ -348,14 +378,16 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   // the channel — the rail here, the global sidebar, the command palette — reads
   // it. An in-app navigation surface that has NOT been wired still bypasses it;
   // see PromptsTab for what that leaves open.
-  useRegisterNavigationLeaveGuard(mayLeavePane)
+  useRegisterNavigationLeaveGuard(() => mayLeavePane())
   /** The pane, with the leave-guard channel open to it. A function, not a
    *  precomputed element: the mobile root list renders no pane, and building
    *  one there would start invoking the host's render prop on a branch that
    *  never called it before. */
   const renderPane = () => (
     <SidePanelLeaveGuardContext.Provider value={registerLeaveGuard}>
-      {children(tab)}
+      <SidePanelMayLeaveContext.Provider value={mayLeavePane}>
+        {children(tab)}
+      </SidePanelMayLeaveContext.Provider>
     </SidePanelLeaveGuardContext.Provider>
   )
 
@@ -374,7 +406,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
     // destroy anything. (PromptsTab's own row select carries the same caveat
     // for re-clicking the selected row.)
     const leavesDrillIn = (tabs.find(x => x.key === tab)?.drillInParams ?? []).some(p => params.has(p))
-    if ((t !== tab || leavesDrillIn) && !mayLeavePane()) return
+    if ((t !== tab || leavesDrillIn) && !mayLeavePane(() => switchTab(t))) return
+    switchTab(t)
+  }
+  const switchTab = (t: string) => {
     // Synchronously, in the same batched update as the param write: picking the
     // FIRST tab deletes the param, so a fallback still holding the previous tab
     // would render it for a frame AND get re-written into the URL by the sync
@@ -429,7 +464,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
     // The mobile back bar is the other exit that unmounts the pane: the root
     // list replaces it entirely. Same ask as a tab switch — a phone user one
     // thumb-width from the back bar loses the same draft.
-    if (!mayLeavePane()) return
+    if (!mayLeavePane(goBackToRoot)) return
+    goBackToRoot()
+  }
+  const goBackToRoot = () => {
     if ((location.state as Record<string, unknown> | null)?.[SUBNAV_PUSH_STATE]) {
       navigate(-1)
       return
@@ -530,14 +568,14 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             <div className="text-2xl font-bold tracking-tight text-text-strong">{title}</div>
             {headerRight && headerRightDock === 'header' && headerRight}
           </div>
-          {/* role=list, not listbox: these rows NAVIGATE (push a level), they
-            * are not a selection — and a listbox may contain only options and
-            * groups, which the separators and headers here are not. Groups
-            * carry the header text as their accessible name; the visual header
-            * stays aria-hidden so it is not announced twice. No row is
-            * `aria-current`: nothing is open at the root, and `tab` is only the
-            * default for the pane. */}
-          <div role="list" aria-label={title} className="flex flex-col gap-0.5 pb-2">
+          {/* A group of lists, not one list and not a listbox: these rows
+            * NAVIGATE (push a level), they are not a selection, and a list may
+            * own only listitems, so the section groups cannot sit between the
+            * list and its items. Each section is a labelled group holding its
+            * own list; the visual header stays aria-hidden so it is not
+            * announced twice. No row is `aria-current`: nothing is open at the
+            * root, and `tab` is only the default for the pane. */}
+          <div role="group" aria-label={title} className="flex flex-col gap-0.5 pb-2">
             {groupedTabs.map(({ group, items }, gi) => {
               const rows = items.map(t => (
                 <div key={t.key} role="listitem">
@@ -547,7 +585,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                     onClick={() => setTab(t.key)}
                   >
                     {t.tile
-                      ? <span className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded-[8px] text-[color:var(--tile-fg)] [&_svg]:w-4 [&_svg]:h-4" style={{ background: t.tile }}>{t.icon}</span>
+                      ? <span className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded-[8px] text-[color:var(--tile-fg)] [&_svg]:w-4 [&_svg]:h-4 [&>span]:!w-4 [&>span]:!h-4" style={{ background: t.tile }}>{t.icon}</span>
                       : <span className="w-5 h-5 shrink-0 flex items-center justify-center text-muted">{t.icon}</span>}
                     <span className="flex-1 min-w-0 truncate">{t.label}</span>
                     {t.dot && <span className="w-2 h-2 bg-accent rounded-full shrink-0" role="status" aria-label={t.dotLabel ?? i18nT('components.sidePanelLayout.update_available')} />}
@@ -561,10 +599,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                   <div className="text-[11px] text-muted uppercase tracking-wider font-medium px-2.5 pt-3 pb-1 select-none" aria-hidden="true">
                     {group}
                   </div>
-                  {rows}
+                  <div role="list">{rows}</div>
                 </div>
               ) : (
-                <React.Fragment key={`g${gi}`}>{rows}</React.Fragment>
+                <div key={`g${gi}`} role="list" className="flex flex-col gap-0.5">{rows}</div>
               )
             })}
           </div>
@@ -606,7 +644,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
-      {!isMobile && <nav className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+      {!isMobile && <nav aria-label={title} className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
           <div data-testid="side-panel-nav-title" className="text-sm font-semibold text-muted px-2.5 py-2 mb-1 shrink-0">{title}</div>
           {/* Pinned sidebar-top slot: stays put while the tab list scrolls. The
             * dropdown it may open renders full-rail-width and downward (dock
@@ -643,7 +681,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                 onClick={() => setTab(t.key)}
               >
                 {t.tile
-                  ? <span className="w-5 h-5 shrink-0 flex items-center justify-center rounded-[5px] text-[color:var(--tile-fg)] [&_svg]:w-3 [&_svg]:h-3" style={{ background: t.tile }}>{t.icon}</span>
+                  ? <span className="w-5 h-5 shrink-0 flex items-center justify-center rounded-[5px] text-[color:var(--tile-fg)] [&_svg]:w-3 [&_svg]:h-3 [&>span]:!w-3 [&>span]:!h-3" style={{ background: t.tile }}>{t.icon}</span>
                   : <span className={`w-4 h-4 shrink-0 flex items-center justify-center ${tab === t.key ? 'text-accent' : 'text-muted'}`}>
                       {t.icon}
                     </span>}
@@ -680,7 +718,8 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             * page using either does NOT also stamp headerRight in this row. */}
           {headerRightDock === 'header' && headerRight}
         </div>}
-        <div data-testid="side-panel-pane" className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
+        {/* The tab the page shows open, which a guide's page-tab find waits for: a URL can name a tab this page does not draw. */}
+        <div data-testid="side-panel-pane" {...guideAnchor(`open-tab:${tab}`)} className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
           {renderPane()}
         </div>
       </div>

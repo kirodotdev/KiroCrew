@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from kiro_crew.cron_service.schedule import _job_tz
 
@@ -41,6 +41,9 @@ _ALERT_AFTER_DEFAULT = 1
 # What the job's own ``cron-<id>`` tab shows when a run re-creates it after the
 # person closed it: its history (``resume``) or none of it (``fresh``).
 ON_TAB_CLOSE_VALUES = ("resume", "fresh")
+
+#: What :meth:`CronJob.health` reports for a job that needs attention.
+JobHealth = Literal["auto_paused", "error"]
 
 
 def validate_on_tab_close(value: object) -> str:
@@ -168,6 +171,11 @@ class CronJob:
     last_run_ts: float | None = None
     last_status: str | None = None  # "ok" | "error"
     last_error: str | None = None
+    # Which kind of failure ``last_error`` is, never read from its text: from the
+    # error's own transport tags, "throttle" or "capacity" (the model was
+    # unavailable on the backend); "never_started" when the job callback returned
+    # with ``run_never_started`` set; "" for any other failure and for a success.
+    last_error_kind: str = ""
     created_ts: float = 0.0
     delete_after_run: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run was
@@ -207,6 +215,20 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): set by the gateway when THIS run was
+    # skipped before anything ran (its Bot is paused), so the run leaves the
+    # previous run's outcome and the failure count as they were. Reset at the
+    # start of every run.
+    run_skipped: bool = False
+    # Runtime-only (never serialized): the end of what THIS script run printed,
+    # already redacted, so its history row's trace shows it whatever the run's
+    # outcome. Reset at the start of every run.
+    run_output: str = ""
+    # Runtime-only (never serialized): the redacted title of the tool call whose
+    # approval THIS run is waiting on, set by the gateway's cron approver
+    # (``fields.approval_wait_marker``) while the prompt is open, so a deadline
+    # that ends the run during the wait names it. Reset at the start of every run.
+    awaiting_approval: str = ""
     last_result: str | None = None
     # Epoch at which ``last_result`` was produced, written by
     # :meth:`set_run_result` and PERSISTED. Carries the run's identity for
@@ -227,6 +249,12 @@ class CronJob:
     # repeated result from none. Command and script jobs clear ``last_result``
     # on every result-less exit. Reset at each run start by _run_job_isolated.
     result_produced: bool = False
+    # Runtime-only (never serialized): True once THIS run's "ended without a
+    # result" rows were written into its tab
+    # (dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard), so the
+    # failure handler and the timeout alert write one pair between them.
+    # Reset at each run start by _run_job_isolated.
+    run_ending_written: bool = False
     # Runtime-only, reset by _execute_with_timeout at the start of every run:
     # True once THIS run's failure has been counted via record_failure(). The
     # timeout handler consults it so a run that already recorded its failure
@@ -298,8 +326,19 @@ class CronJob:
     # and make the next manifest change skip the job.
     app_manifest_digest: str = ""
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
+    # The caption a result post in Slack or a chat channel starts with, used as
+    # written in place of the default ``Cron: <name>`` line: ``None`` keeps that
+    # default, ``""`` posts no caption. Failure messages, reminders and the
+    # dashboard notification keep their own titles.
+    header: str | None = None
     session_key: str = ""  # session that created this job (for scoped removal)
     person_owner_key: str = ""  # session_key MCP cron_add saw as a live person's tab
+    # The app whose job made this one, kept when the maker is released (its job
+    # removed, or its run's history deleted) and ``session_key`` is cleared. Written
+    # only at that release, and only when the maker chain is an app's; cleared by the
+    # owner's ``cron adopt``. Read by the app caller limit, the fire-time no-agent
+    # rule and session control. No create or update path takes it. "" = none.
+    released_app_origin: str = ""
     # The Bot that made this job through ``cron_add`` and the Profile approval mode
     # it held then (``cron_service.owner_grant``). Read at each fire together with
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
@@ -332,6 +371,9 @@ class CronJob:
     # one run alone. The store refuses it with ``persistent_session=True``, whose
     # one tab already holds every run. ``hide_in_chat`` still wins.
     new_chat_per_run: bool = False
+    # True → a reminder: each run delivers ``message`` to the user as written and
+    # starts no agent turn, so no tool runs (``cron_reminder``).
+    notify_only: bool = False
     # ``fresh`` → the first run after the person closed the job's tab reopens it
     # empty: the rows stay in ``cron:<id>`` below the tab's display floor
     # (``cron_inject.start_fresh_cron_tab``). ``resume`` shows them again.
@@ -345,12 +387,19 @@ class CronJob:
     model: str = ""  # per-job model override (canonical key or provider id); "" = inherit
     # The CHAT sidebar folder (``folders.json``) the job's ``cron-{id}`` tab is
     # filed into; "" = not filed. Independent of ``folder_id``, which groups the
-    # job's ROW on the Schedule page. PERSISTENT jobs only: the store refuses it
-    # with ``persistent_session=False`` (no job-wide tab). Filing adds to
+    # job's ROW on the Schedule page. A ``new_chat_per_run`` job files each
+    # run's newly minted ``cron-<id>-<run>`` tab here instead (later runs only;
+    # tabs earlier runs opened are never moved). The store refuses it on any
+    # other stateless job (no tab), and clears it when an update leaves a filed
+    # job with no tab without naming the folder. Filing adds to
     # delivery, never replaces it. CONTRACT: an id with no matching folder MUST
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).
     chat_folder_id: str = ""
+    # The dashboard chat (``dashboard:<slot>``) a result is ALSO posted into,
+    # named on ``POST /api/crons``. Delivery only: the job keeps its own tab,
+    # session and identity. ``""`` posts into no other chat.
+    target_session_key: str = ""
     # Optional project directory an agent job's session runs in.
     # ``""`` (and a record written before the field existed) keeps
     # today's cwd: the bound agent's workspace, else the per-session scratch
@@ -495,6 +544,30 @@ class CronJob:
             )
         except Exception:
             logger.debug("SEL logging failed in cron auto-pause transition", exc_info=True)
+
+    def health(self) -> JobHealth | None:
+        """``"auto_paused"``, ``"error"`` or ``None``: whether this job needs attention.
+
+        The ONE test of a job's health. ``kirocrew doctor`` asks it of the job it
+        builds from each stored record (:func:`~kiro_crew.cron.unhealthy_jobs_from_disk`)
+        and ``kirocrew cron list`` of each loaded job, so the two commands cannot
+        disagree about which jobs are failing.
+
+        A user's own pause is not a health signal and hides both states; a
+        one-shot its own run parked is not a user pause
+        (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
+        over a recorded error: re-triggering a paused job does not un-pause it.
+        """
+        parked = parked_by_its_run(
+            self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
+        )
+        if self.user_paused and not parked:
+            return None
+        if self.auto_paused:
+            return "auto_paused"
+        if self.last_status == "error":
+            return "error"
+        return None
 
     def auto_pause_limit(self) -> int | None:
         """Consecutive failures that auto-pause this job, or ``None`` for never.
@@ -654,15 +727,16 @@ class CronJob:
     def record_success(self) -> None:
         """Reset the failure counter and lift any execution auto-pause.
 
-        Clearing an auto-pause also re-enables the job: :func:`_job_enabled`
+        Clearing an auto-pause also re-enables the job: ``store._record_is_enabled``
         rebuilds ``enabled`` on load as ``not user_paused and not auto_paused``,
         so leaving it False would pause the job in memory only, until a restart
         silently resumed it. A user pause stays: ``user_paused`` is never changed
         by execution; lifting it is ``enable_job``'s job.
 
-        This is the ONE place that resets the failure-alert dedup fields: every
-        success path routes here, so a relapse after recovery alerts fresh instead
-        of being suppressed for up to ``_FAILURE_REMINDER_SECS``.
+        Every success path resets the failure-alert dedup fields here, so a
+        relapse after recovery alerts fresh instead of being suppressed for up to
+        ``_FAILURE_REMINDER_SECS``. A resume that lifts an auto-pause resets them
+        too (``CronService._enable_job_locked``), and so does a timeout.
 
         Drops ``auto_paused_at_start``: a pause this run lifts itself is not an
         outside resume, so a later failure of the same run still counts.

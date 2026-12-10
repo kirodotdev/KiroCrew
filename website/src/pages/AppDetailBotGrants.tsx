@@ -14,6 +14,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { AppBotGrants } from '../api/client/apps'
 import { membersRosterQuery } from '../api/membersQuery'
+import { crewDisplayName } from '../components/AgentSelector'
 import { Btn, Card, CardTitle, Checkbox } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
@@ -25,13 +26,6 @@ const SCOPE_TEXT: Record<string, () => string> = {
   read: () => i18nT('pages.appDetailPage.bots_scope_read'),
   wake: () => i18nT('pages.appDetailPage.bots_scope_wake'),
   tools: () => i18nT('pages.appDetailPage.bots_scope_tools'),
-}
-
-/** The declared Bot scopes outside the approved set (`approvedGrants.bots` is omitted while empty). */
-export function stagedBotScopes(app: { approvedGrants?: { bots?: string[] }; manifest?: { permissions?: { bots?: string[] } } } | null | undefined): string[] {
-  if (!app?.approvedGrants) return []
-  const approved = app.approvedGrants.bots || []
-  return (app.manifest?.permissions?.bots || []).filter(s => !approved.includes(s))
 }
 
 /** The Bot scopes an update added that wait for approval, for the reconsent notice. */
@@ -65,7 +59,7 @@ export default function AppDetailBotGrants({ appName, declared }: { appName: str
 
   const current = ticked ?? grants.data?.bots ?? []
   const approved = grants.data?.scopes ?? []
-  const bots = [...(roster.data ?? [])].sort((a, b) => compareText(a.display_name || a.name, b.display_name || b.name))
+  const bots = [...(roster.data ?? [])].sort((a, b) => compareText(crewDisplayName(a), crewDisplayName(b)))
   // With no Bot to tick, the card points at creating one instead of a Save that can never apply.
   const noBots = Boolean(roster.data) && bots.length === 0
   const toggle = (slug: string) => {
@@ -119,10 +113,11 @@ export default function AppDetailBotGrants({ appName, declared }: { appName: str
       <div className="mt-2 grid gap-1">
         {bots.map(bot => {
           const id = `bot-grant-${appName}-${bot.slug}`
+          const label = crewDisplayName(bot)
           return (
             <label key={bot.slug} htmlFor={id} className="flex items-center gap-2 text-[13px] text-text cursor-pointer select-none">
-              <Checkbox id={id} aria-label={bot.display_name || bot.name} checked={current.includes(bot.slug)} onChange={() => toggle(bot.slug)} disabled={!grants.data || saving} />
-              <span className="truncate">{bot.display_name || bot.name}</span>
+              <Checkbox id={id} aria-label={label} checked={current.includes(bot.slug)} onChange={() => toggle(bot.slug)} disabled={!grants.data || saving} />
+              <span className="truncate">{label}</span>
             </label>
           )
         })}

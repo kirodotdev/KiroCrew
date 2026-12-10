@@ -545,7 +545,7 @@ class TestBoundedRecordReaders:
         """A pending carriage return is a TERMINATOR half, not body.
 
         `readline(cap + 1)` stops after the carriage return of a CRLF whose line
-        feed is in the next read. `_boundary_end` rightly refuses to split there,
+        feed is in the next read. `_BoundaryScan.end` rightly refuses to split there,
         so that byte sits in the buffer -- but counting it as body makes an
         exactly-at-cap record look like cap + 1 and rejects a record that is
         legal. Downstream that suppressed a real activity entry.
@@ -730,6 +730,7 @@ class TestBoundedRecordReaders:
 # Kernel-synthesised pseudo-files: an agent cannot write a multi-GB newline-free
 # line into /proc, and the line lengths are fixed by the kernel.
 _KERNEL_PSEUDO_FILE_READERS = {
+    ("kernel_oom_log.py", "/proc/vmstat"),
     ("dashboard/handlers_system.py", "/proc/meminfo"),
     ("dashboard/handlers_system.py", "/proc/net/dev"),
     ("platform_compat_liveness.py", "/proc/<pid>/status"),

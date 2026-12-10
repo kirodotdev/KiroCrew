@@ -35,6 +35,25 @@ tooltip. With `pathTail` (`ChatEmbed` and a split pane's composer) rows show the
 start instead, and this rule does not apply.
 `website/src/test/FilePickerMenu.sameName.test.tsx` pins the rule.
 
+**An upload is shown by the name it was attached as.** The upload endpoint
+(`dashboard/file_api/uploads.py`) stores a dashboard upload as
+`uploads/<32 hex>_<name>`; the prefix only keeps names unique on disk.
+`uploadDisplayName` (`website/src/utils/pathBasename.ts`) reads `<name>` back
+for a file directly in an `uploads` folder and is null for every other path.
+`buildFileLabels` labels such an upload by that name and never widens it, since
+its parent segments are the host's upload folder; a name another label already
+holds gets a counter (`notes.txt (2)`). The composer tiles and the sent
+message's chips and cards give an upload that label as their tooltip and
+accessible name (`shownPath`), where any other file keeps its full path.
+`displayBasename` (the same file) is `pathBasename` with that one exception; the
+file panel's document tab, the pinned-prompt banner, the prompt stash's file names
+and the spoken text of a sent message use it, and the file panel's tab title,
+file header and image view apply the same check before `pathBasename`. It is
+display only: a click opens the stored path, `meta.files` and the
+`[attached_file N]` markers carry it, a file tab's tooltip keeps the full path,
+and tool and approval titles are shown as the tool reported them.
+`website/src/test/uploadDisplayName.test.tsx` pins the rule.
+
 **A spec pick lists the spec folders, not a fuzzy search.** An `@` query of
 `.kiro/specs/` or `.kiro/specs/<partial>` (`matchSpecQuery` in
 `website/src/components/composerTokens.ts`) asks for a spec, which is a folder
@@ -301,6 +320,15 @@ drift in what they bound. `test_a_flate_bomb_pdf_is_skipped_and_the_search_still
 pins the bound with a crafted single-page Flate stream that inflates past the
 ceiling, a `.docx` beside it so the assertion cannot pass by finding nothing.
 
+**A preview is the matching line, redacted whole and then cut around the match.**
+`_GREP_PREVIEW_CHARS` characters of it are kept. When the first occurrence of the
+query in the redacted line ends past that cap (a minified script, a log line, a long
+paragraph), the kept window starts a fifth of the cap before it, behind a leading
+`…`, so the rail can still mark the match; otherwise the head of the line is kept.
+The occurrence is found with `str.lower` and `str.find`, not a pattern, and a line
+whose fold changes its length (`İ`) or whose match the redactor removed keeps the
+head cut.
+
 **Every string a row carries is redacted**, asserted as a rule over the row rather
 than field by field: preview, label and path. The path uses the same
 `redact_path_segments` the tree and git listings use, so a clean path stays
@@ -458,7 +486,7 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/chat-core/composer/pickerSource.ts` | Where the menus read from; a read the host's source does not carry is a menu not mounted |
 | `website/src/components/dashboardPickerSource.ts` | The dashboard's source: its api client, under the query keys the dashboard already uses |
 | `website/src/app-sdk/embedPickerSource.ts` | `ChatEmbed`'s source: the app's scoped client, with a read only for an endpoint the app declared |
-| `website/src/components/chat-input/FilePreviewStrip.tsx` | Pending file/folder preview strip: basename-first folder labels, per-tile remove |
+| `website/src/components/chat-input/FilePreviewStrip.tsx` | The composer's attachment tray: staged files, folder references and uploads in flight in one row of 64px tiles, basename-first labels, per-tile remove |
 | `website/src/utils/fileTokens.ts` | Attachment-marker owner: file AND dir token parse/serialize/resolve |
 | `website/src/utils/chatFileTokenDrafts.ts` | Per-slot persistence of file-chip aliases beside the staged-file drafts |
 | `website/src/chat-core/composer/outgoingTurn.ts` | Send and steer serialization: `[attached_dir N]` + `meta.dirs` on a send, `@rel/` kept on the text-only steer |
@@ -489,6 +517,7 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/test/FilePickerMenu.dirs.test.tsx` | Folder rows, selection payloads, trailing slash |
 | `website/src/test/FilePickerMenu.specs.test.tsx` | Spec pick: lists `.kiro/specs/` (folders first, a loose file still pickable), names the project on each row, passes the typed prefix, inserts a folder mention, falls back to fuzzy search inside a spec or without a project |
 | `website/src/test/FilePickerMenu.sameName.test.tsx` | Same-named rows: shortest distinguishing parent, head-anchored cut, separator awareness, unique-named rows unchanged |
+| `website/src/test/uploadDisplayName.test.tsx` | An upload named as attached: the name read back, counted labels, the composer tiles, the sent message's chips and cards, the file tab, the pinned-prompt banner, the stash list, the spoken message, and a shell approval left as it runs |
 | `website/src/test/ChatInput.dirStripHeight.test.tsx` | Preview-strip height compensation for a folders-only strip |
 | `website/src/test/fileTokens.dirs.test.ts` | Token parse/serialize/resolve units, label widening, lossless spaced paths |
 | `website/src/chat-core/composer/outgoingTurn.test.ts` | Send and steer serialization at the turn: `[attached_dir N]` + `meta.dirs[N-1]` resolved against the project on a send, `@rel/` kept on a steer |

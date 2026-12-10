@@ -18,38 +18,32 @@ never wording or a model guess. Human is an ALLOWLIST, as
 
 ``memory.lesson_origin_gate`` picks the mode:
 
-* ``off`` (default) -- nothing is read or logged; prompts and writes are today's.
-* ``shadow`` -- every lesson is written as before; the log counts what
-  ``enforce`` would demote.
-* ``enforce`` -- a consolidation span with no human turn stores its standing
+* ``off`` -- nothing is read or logged; every lesson keeps the tier it was
+  submitted with.
+* ``enforce`` (default) -- a consolidation span with no human turn stores its standing
   lessons (``always`` or untagged) as ``on_topic`` findings, never dropping one.
   A ``learn_add`` whose triggering turn is not human is stored ``on_topic`` under
   :data:`LESSON_SOURCE_AGENT_LEARN_ADD`, so it never carries ``user_explicit``
   authority.
+
+Any other stored value, a retired ``shadow`` included, reads as the default.
 
 ``kirocrew learn add`` has no chat to read. Run from a shell inside an agent
 session (the markers ``cloud.aws._in_agent_session`` reads), it counts as a
 ``learn_add`` no person triggered, even when a person asked the agent to run it:
 the shell cannot tell. Run from a person's own terminal, it is never gated.
 A span that holds a human turn keeps its tiers, even when agent turns sit beside
-it: tracing one lesson to one turn is not deterministic, so a mixed span is a
-known gap. A ``learn_add`` from a session with no live chat (a sub-agent, a
-channel thread) has no turn to read and is left as it is.
+it: this gate does not trace one lesson to one turn. Judging each standing lesson
+by the person's own quote is ``memory.lesson_tier_policy``
+(:mod:`kiro_crew.memory_tier_policy`). A ``learn_add`` from a session with no
+live chat (a sub-agent, a channel thread) has no turn to read and is left as it
+is.
 
 The log follows the kind-routing log (:mod:`kiro_crew.memory_kind_routing`): it
-lives in the store's ``memory_meta`` table, holds lesson keys and counts only,
-never text, and is bounded:
-
-* one counter row per UTC day (``memory_origin_log:counts:<day>``), by mode, path
-  and count; rows older than ``COUNTER_DAYS_KEPT`` days are pruned;
-* id rows (``memory_origin_log:ids:<day>``), shadow mode only: at most
-  :data:`IDS_PER_DAY` a day and the kind-routing sample caps in all
-  (``SAMPLES_TOTAL`` rows, ``SAMPLE_BYTES_CAP`` bytes), oldest day dropped first;
-  each entry carries the session tag and time (:func:`kiro_crew.memory_shadow_trace.stamp`);
-* control rows (``memory_origin_log:control:<day>``), shadow mode only: a hashed
-  sample of the lessons the gate keeps (:func:`kiro_crew.memory_shadow_trace.add_control`);
-* ids stop ``SHADOW_SAMPLE_WINDOW_SECS`` after shadow first logged in the store,
-  and that window restarts when :data:`RULES_VERSION` changes.
+lives in the store's ``memory_meta`` table and holds counts only, never text or
+keys: one counter row per UTC day (``memory_origin_log:counts:<day>``), by mode,
+path and count; rows older than ``COUNTER_DAYS_KEPT`` days are pruned. The id and
+control rows an earlier shadow mode wrote stay as they are and are never read.
 """
 
 from __future__ import annotations
@@ -60,10 +54,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from kiro_crew import memory_kind_routing as _kind_log
-from kiro_crew import memory_shadow_trace as _trace
 from kiro_crew.config.memory_sections import lesson_origin_gate_mode_from
 from kiro_crew.crew_log.projection_workers import _RELAY_PREFIX
-from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY, is_retracted_steer_row
 from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC, authored_lesson_applies
 from kiro_crew.vector_memory_constants import _MAX_LESSONS_PER_CONSOLIDATION
 
@@ -79,7 +72,6 @@ TURN_AGENT: Final = "agent"
 TURN_AUTOMATIC: Final = "automatic"
 
 MODE_OFF: Final = "off"
-MODE_SHADOW: Final = "shadow"
 MODE_ENFORCE: Final = "enforce"
 
 PATH_CONSOLIDATION: Final = "consolidation"
@@ -95,16 +87,8 @@ LESSON_SOURCE_AGENT_LEARN_ADD: Final = "agent_learn_add"
 #: Roles the gateway writes for turns no person typed.
 _AUTOMATIC_ROLES: Final = frozenset({"nudge", "inject", "subagent", "system"})
 
-IDS_PER_DAY: Final = 150
-#: Bump when what counts as human, agent or automatic changes, so the log can
-#: tell ids taken under the old rules from the new ones.
-RULES_VERSION: Final = 1
-
 _META_PREFIX: Final = "memory_origin_log:"
 COUNTS_PREFIX: Final = _META_PREFIX + "counts:"
-IDS_PREFIX: Final = _META_PREFIX + "ids:"
-SHADOW_STARTED_KEY: Final = _META_PREFIX + "shadow_started_at"
-RULES_VERSION_KEY: Final = _META_PREFIX + "rules_version"
 
 
 def configured_mode() -> str:
@@ -126,7 +110,8 @@ def classify_turn(row: object) -> str | None:
     role = row.get("role")
     if role in _AUTOMATIC_ROLES:
         return TURN_AUTOMATIC
-    if role != "user":
+    if role != "user" or is_retracted_steer_row(row):
+        # A steer the person took back is no input: the turn never read it.
         return None
     meta = row.get("meta")
     meta = meta if isinstance(meta, dict) else {}
@@ -194,12 +179,8 @@ class OriginGate(NamedTuple):
     standing: int = 0
     #: True when no turn the gate read was a person's.
     no_human: bool = False
-    #: Standing lessons ``enforce`` demotes (or would, under ``shadow``).
+    #: Standing lessons ``enforce`` demotes.
     demoted: int = 0
-    #: The keys of those lessons, where derivable.
-    demoted_keys: tuple[str, ...] = ()
-    #: The keys of the lessons the gate keeps as submitted, where derivable.
-    kept_keys: tuple[str, ...] = ()
 
     @property
     def loggable(self) -> bool:
@@ -212,8 +193,7 @@ def gate_consolidation_lessons(
     """Apply *mode* to the ``lessons`` the model extracted from span *rows*.
 
     *rows* are the rows the model read. ``off`` returns *result* itself without
-    reading *rows*; ``shadow`` returns it unchanged; ``enforce`` returns a shallow
-    copy, for a span with no human turn, whose lessons all carry ``applies:
+    reading *rows*; ``enforce`` returns a shallow copy, for a span with no human turn, whose lessons all carry ``applies:
     on_topic`` and no NOT-clause. Only the first
     ``_MAX_LESSONS_PER_CONSOLIDATION`` lessons are read, the ones a writer reaches.
 
@@ -231,22 +211,11 @@ def gate_consolidation_lessons(
     lessons = [i for i in window if isinstance(i, dict) and isinstance(i.get("rule"), str)]
     standing = [i for i in lessons if _is_standing(i)]
     no_human = not has_human_turn(rows)
-    demote = standing if no_human else []
-    keys = tuple(k for k in (_candidate_key(i) for i in demote) if k)
-    demoted_ids = {id(i) for i in demote}
-    kept = tuple(k for k in (_candidate_key(i) for i in lessons if id(i) not in demoted_ids) if k)
+    demoted = len(standing) if no_human else 0
     gate = OriginGate(
-        result,
-        mode,
-        PATH_CONSOLIDATION,
-        len(lessons),
-        len(standing),
-        no_human,
-        len(demote),
-        keys,
-        kept,
+        result, mode, PATH_CONSOLIDATION, len(lessons), len(standing), no_human, demoted
     )
-    if mode == MODE_SHADOW or not no_human or not lessons:
+    if not no_human or not lessons:
         return gate
     # Every lesson of a span no person spoke in is written as a finding with no
     # NOT-clause, including one the model already tagged ``on_topic``: its clause
@@ -317,25 +286,40 @@ def gate_learn_add_turn(
     item = {"rule": rule, "applies": applies, "repo_scope": repo_scope}
     standing = _is_standing(item)
     no_human = trigger != TURN_HUMAN
-    demoted = int(standing and no_human)
-    key = _candidate_key(item)
-    gate = OriginGate(
-        {},
-        mode,
-        path,
-        1,
-        int(standing),
-        no_human,
-        demoted,
-        (key,) if key and demoted else (),
-        (key,) if key and not demoted else (),
-    )
-    if mode == MODE_ENFORCE and no_human:
+    gate = OriginGate({}, mode, path, 1, int(standing), no_human, int(standing and no_human))
+    if no_human:
         return LearnAddGate(LESSON_APPLIES_ON_TOPIC, LESSON_SOURCE_AGENT_LEARN_ADD, gate, True)
     return LearnAddGate(applies, "user_explicit", gate)
 
 
 # ── The bounded log ─────────────────────────────────────────────────────────
+
+
+def stamp_rules_version(db: "sqlite3.Connection", prefix: str, version: int, now: datetime) -> None:
+    """On the first write under a new *version*, stamp ``<prefix>rules_version`` and
+    ``<prefix>rules_changed_at``, and clear ``<prefix>shadow_started_at``. Shared
+    with :mod:`kiro_crew.memory_tier_policy`; this gate does not stamp.
+
+    The shadow report opens a stage's window at ``rules_changed_at``, so counters
+    written under the old rules are not summed with the new ones. The id window is
+    cleared rather than restarted, so the first shadow id write starts it: a store
+    that crosses the version under ``enforce`` and turns on ``shadow`` later still
+    gets its full window.
+    """
+    if _kind_log._read(db, prefix + "rules_version") == str(version):
+        return
+    stamp = now.isoformat()
+    _kind_log._upsert(db, prefix + "rules_version", str(version), stamp)
+    _kind_log._upsert(db, prefix + "rules_changed_at", stamp, stamp)
+    db.execute("DELETE FROM memory_meta WHERE key = ?", (prefix + "shadow_started_at",))
+
+
+def id_entries(labels: tuple[tuple[str, str, str | None], ...]) -> tuple[tuple[str, dict], ...]:
+    """``(key, quote label, support bucket)`` triples as id-row ``(key, fields)``."""
+    return tuple(
+        (key, {"quote": quote, **({"support": bucket} if bucket else {})})
+        for key, quote, bucket in labels
+    )
 
 
 def _bump_counts(db: "sqlite3.Connection", gate: OriginGate, now: datetime) -> None:
@@ -364,51 +348,15 @@ def _bump_counts(db: "sqlite3.Connection", gate: OriginGate, now: datetime) -> N
     )
 
 
-def _add_ids(db: "sqlite3.Connection", gate: OriginGate, now: datetime, session_key: str) -> None:
-    """Append the demoted keys to today's id row, within every cap."""
-    if not gate.demoted_keys:
-        return
-    stamp = now.isoformat()
-    if _kind_log._read(db, RULES_VERSION_KEY) != str(RULES_VERSION):
-        _kind_log._upsert(db, RULES_VERSION_KEY, str(RULES_VERSION), stamp)
-        _kind_log._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
-    started = _kind_log._parse_instant(_kind_log._read(db, SHADOW_STARTED_KEY))
-    if started is None:
-        started = now
-        _kind_log._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
-    if (now - started).total_seconds() >= _kind_log.SHADOW_SAMPLE_WINDOW_SECS:
-        return
-    today_key = IDS_PREFIX + now.date().isoformat()
-    today = _kind_log._loads_list(_kind_log._read(db, today_key))[:IDS_PER_DAY]
-    room = IDS_PER_DAY - len(today)
-    if room <= 0:
-        return
-    today += [
-        {"key": k, "path": gate.path, "rules": RULES_VERSION, **_trace.stamp(session_key, now)}
-        for k in gate.demoted_keys[:room]
-    ]
-    rows: dict[str, list] = {
-        str(key): _kind_log._loads_list(raw)
-        for key, raw in db.execute(
-            "SELECT key, value FROM memory_meta WHERE key GLOB ? ORDER BY key",
-            (IDS_PREFIX + "*",),
-        ).fetchall()
-    }
-    rows[today_key] = today
-    _kind_log._trim_samples(db, rows, today_key, stamp)
-
-
 def record_origin_gate(
     store: "VectorMemoryStore",
     gate: OriginGate,
     *,
     now: datetime | None = None,
-    session_key: str = "",
 ) -> bool:
-    """Write *gate*'s counters (and, under ``shadow``, its ids); return whether it committed.
+    """Write *gate*'s counters; return whether they committed.
 
-    *session_key* is the chat the lessons came from; only its tag is written. Its
-    own transaction under the store's lock. Never raises: a log is not worth a
+    Its own transaction under the store's lock. Never raises: a log is not worth a
     pass or a ``learn_add``.
     """
     if not gate.loggable:
@@ -420,16 +368,6 @@ def record_origin_gate(
             db.execute("BEGIN IMMEDIATE")
             try:
                 _bump_counts(db, gate, instant)
-                if gate.mode == MODE_SHADOW:
-                    _add_ids(db, gate, instant, session_key)
-                    _trace.add_control(
-                        db,
-                        _META_PREFIX,
-                        gate.kept_keys,
-                        session_key=session_key,
-                        rules=RULES_VERSION,
-                        now=instant,
-                    )
                 db.commit()
             except BaseException:
                 db.rollback()

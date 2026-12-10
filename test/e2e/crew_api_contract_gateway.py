@@ -13,15 +13,18 @@ import hashlib
 import http.client
 import json
 import secrets
+import threading
 import time
 import urllib.parse
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from e2e.crew_api_contract_spec import (
     ANONYMOUS,
     APP,
+    APP_WITH_BOTS,
     INVALID,
     JSON,
     NO_BODY,
@@ -32,16 +35,45 @@ from e2e.crew_api_contract_spec import (
     Reply,
 )
 
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _HOST = "127.0.0.1"
 _APP_CLIENT = "crew-api-contract-tests"
-_REDIRECT = "http://127.0.0.1:1/callback"  # never opened: the code is read off the redirect
+_BOT_APP_CLIENT = "crew-api-contract-tests-bots"
+_SCOPE = "responses:write conversations:read"
+_BOT_SCOPE = "responses:write bots:chat"
+REDIRECT = "http://127.0.0.1:1/callback"  # never opened: the code is read off the redirect
+_FORM = "application/x-www-form-urlencoded"
+#: The fake backend asks for approval of its tool call and waits for the answer.
+_GATED_INPUT = "[[GATED]] a tool call that waits for the owner"
+
+
+@dataclass(frozen=True)
+class Asking:
+    """One app's local authorization: what it asked, and the gateway's first answer."""
+
+    client_id: str
+    verifier: str
+    query: dict[str, str]
+    first: Reply
+    bots: tuple[str, ...] = ()
+
+    @property
+    def request_id(self) -> str:
+        return str(json.loads(self.first.body)["request_id"])
+
+
+def redirect_query(reply: Reply) -> dict[str, str]:
+    """The query of the address *reply* redirects to, one value per name."""
+    location = urllib.parse.urlsplit(reply.headers.get("location", ""))
+    return {name: values[0] for name, values in urllib.parse.parse_qs(location.query).items()}
 
 
 class Gateway:
     def __init__(self, handle: Any) -> None:
         self._handle = handle
+        # The approval a case raised and the turn that waits on it, until settled.
+        self._waiting: tuple[str, threading.Thread] | None = None
 
     def diagnostics(self) -> str:
         return str(self._handle.diagnostics())
@@ -93,62 +125,103 @@ class Gateway:
         body = None if payload is None else json.dumps(payload).encode()
         return self._http(method, target, headers=headers, body=body)
 
-    def _ask(self, client_id: str) -> tuple[str, Callable[[], str]]:
-        """Start local authorization for *client_id*.
+    def _ask(
+        self, client_id: str, scope: str = _SCOPE, bots: tuple[str, ...] = ()
+    ) -> tuple[str, Callable[[], str]]:
+        """Start local authorization for *client_id*, asking for *scope* and *bots*.
 
         Returns the pending request's id and a function that redeems it for the app's
         access token once the owner has approved it.
         """
+        asking = self.ask(client_id, scope, bots)
+        self._must(asking.first, 202, "GET /oauth/authorize")
+
+        def redeem() -> str:
+            approved = self._must(self.ask_again(asking), 302, "GET /oauth/authorize again")
+            code = redirect_query(approved).get("code", "")
+            redeemed = self._must(self.exchange(asking, code), 200, "POST /oauth/token")
+            return str(json.loads(redeemed.body)["access_token"])
+
+        return asking.request_id, redeem
+
+    def ask(
+        self, client_id: str | None = None, scope: str = _SCOPE, bots: tuple[str, ...] = ()
+    ) -> Asking:
+        """An app's first ``GET /oauth/authorize``; an app of its own unless one is named."""
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-        asked = {
+        query = {
             "response_type": "code",
-            "client_id": client_id,
+            "client_id": client_id or f"{_APP_CLIENT}-{uuid.uuid4().hex[:8]}",
             "client_name": "Crew API contract tests",
-            "redirect_uri": _REDIRECT,
-            "scope": "responses:write conversations:read",
+            "redirect_uri": REDIRECT,
+            "scope": scope,
             "state": secrets.token_urlsafe(8),
             "code_challenge": challenge.rstrip(b"=").decode(),
             "code_challenge_method": "S256",
         }
+        return Asking(query["client_id"], verifier, query, self._authorize(query, bots), bots)
 
-        def authorize(**more: str) -> Reply:
-            query = urllib.parse.urlencode({**asked, **more})
-            return self._http("GET", f"/oauth/authorize?{query}", headers={"Accept": JSON})
+    def _authorize(self, query: dict[str, str], bots: tuple[str, ...] = ()) -> Reply:
+        asked = [*query.items(), *(("bots", bot) for bot in bots)]
+        target = f"/oauth/authorize?{urllib.parse.urlencode(asked)}"
+        return self._http("GET", target, headers={"Accept": JSON})
 
-        pending = self._must(authorize(), 202, "GET /oauth/authorize")
-        request_id = str(json.loads(pending.body)["request_id"])
+    def ask_again(self, asking: Asking) -> Reply:
+        """The app's next ``GET /oauth/authorize``, with the request id it was given."""
+        query = {**asking.query, "request_id": asking.request_id}
+        answer = self._authorize(query, asking.bots)
+        # The route makes an app wait between two asks and says how long (Retry-After).
+        for _ in range(3):
+            if answer.status != 429:
+                break
+            time.sleep(float(answer.headers.get("retry-after", "1")))
+            answer = self._authorize(query, asking.bots)
+        return answer
 
-        def redeem() -> str:
-            # The route makes an app wait between two asks and says how long (Retry-After).
-            approved = authorize(request_id=request_id)
-            for _ in range(3):
-                if approved.status != 429:
-                    break
-                time.sleep(float(approved.headers.get("retry-after", "1")))
-                approved = authorize(request_id=request_id)
-            self._must(approved, 302, "GET /oauth/authorize again")
-            location = urllib.parse.urlsplit(approved.headers.get("location", ""))
-            form = {
+    def decide(self, asking: Asking, decision: str) -> None:
+        """The owner answers *asking* through the Owner route."""
+        self._must(
+            self._owner_call(
+                "POST",
+                f"/v1/crew/owner/grant-requests/{asking.request_id}/decision",
+                {"decision": decision},
+            ),
+            200,
+            f"the owner's {decision} of the app",
+        )
+
+    def _form(self, target: str, fields: dict[str, str]) -> Reply:
+        body = urllib.parse.urlencode(fields).encode()
+        return self._http("POST", target, headers={"Content-Type": _FORM}, body=body)
+
+    def exchange(self, asking: Asking, code: str, verifier: str | None = None) -> Reply:
+        """``POST /oauth/token`` with *code*, and the app's own verifier unless one is given."""
+        return self._form(
+            "/oauth/token",
+            {
                 "grant_type": "authorization_code",
-                "code": urllib.parse.parse_qs(location.query).get("code", [""])[0],
-                "redirect_uri": _REDIRECT,
-                "client_id": client_id,
-                "code_verifier": verifier,
-            }
-            redeemed = self._must(
-                self._http(
-                    "POST",
-                    "/oauth/token",
-                    headers={"Content-Type": "application/x-www-form-urlencoded"},
-                    body=urllib.parse.urlencode(form).encode(),
-                ),
-                200,
-                "POST /oauth/token",
-            )
-            return str(json.loads(redeemed.body)["access_token"])
+                "code": code,
+                "redirect_uri": REDIRECT,
+                "client_id": asking.client_id,
+                "code_verifier": asking.verifier if verifier is None else verifier,
+            },
+        )
 
-        return request_id, redeem
+    def revoke(self, token: str) -> Reply:
+        """``POST /oauth/revoke``: the app gives *token* back."""
+        return self._form("/oauth/revoke", {"token": token})
+
+    def metadata(self) -> Reply:
+        return self._http("GET", "/.well-known/oauth-authorization-server")
+
+    def read_own_grant(self, token: str) -> Reply:
+        """``GET /v1/crew/grant`` with *token* as the app's credential."""
+        return self._http("GET", "/v1/crew/grant", headers={"Authorization": f"Bearer {token}"})
+
+    @property
+    def origin(self) -> str:
+        return f"http://{_HOST}:{self._handle.port}"
 
     def _grant(self, client_id: str) -> str:
         """An access token for *client_id*: the app asks, the owner approves, the app redeems."""
@@ -167,6 +240,85 @@ class Gateway:
     @functools.cached_property
     def _app(self) -> str:
         return self._grant(_APP_CLIENT)
+
+    @functools.cached_property
+    def _app_with_bots(self) -> str:
+        """An app's token whose grant holds ``bots:chat`` and every Bot the owner lists."""
+        listed = self._must(self._owner_call("GET", "/v1/crew/bots"), 200, "GET /v1/crew/bots")
+        bots = tuple(str(row["id"]) for row in json.loads(listed.body)["data"])
+        request_id, redeem = self._ask(_BOT_APP_CLIENT, _BOT_SCOPE, bots)
+        self._must(
+            self._owner_call(
+                "POST",
+                f"/v1/crew/owner/grant-requests/{request_id}/decision",
+                {"decision": "approve", "scopes": _BOT_SCOPE.split(), "bots": list(bots)},
+            ),
+            200,
+            "the owner's approval of the app and its Bots",
+        )
+        return redeem()
+
+    def bot_app_asks(self, key: str) -> Reply:
+        """The app with Bots runs a turn with its Bot, with *key* as ``Idempotency-Key``."""
+        return self._http(
+            "POST",
+            "/v1/responses",
+            headers={
+                "Authorization": f"Bearer {self._app_with_bots}",
+                "Content-Type": JSON,
+                "Idempotency-Key": key,
+            },
+            body=json.dumps({"model": self.granted_bot, "input": "hello"}).encode(),
+        )
+
+    def bot_app_kept_response(self) -> str:
+        """The id of a turn the app with Bots ran, which the gateway keeps to be read back."""
+        ran = self._must(self.bot_app_asks("read-back"), 200, "POST /v1/responses as the app")
+        return str(json.loads(ran.body)["id"])
+
+    def bot_app_grant(self) -> str:
+        """The id of the grant the app with Bots holds."""
+        assert self._app_with_bots
+        listed = self._must(
+            self._owner_call("GET", "/v1/crew/owner/grants?limit=100"),
+            200,
+            "GET /v1/crew/owner/grants",
+        )
+        ids = [
+            row["id"]
+            for row in json.loads(listed.body)["data"]
+            if row["client_id"] == _BOT_APP_CLIENT
+        ]
+        assert len(ids) == 1, f"the app's grant is not listed once\n{self.diagnostics()}"
+        return str(ids[0])
+
+    def pause(self, grant_id: str) -> None:
+        self._must(
+            self._owner_call("PATCH", f"/v1/crew/owner/grants/{grant_id}", {"status": "paused"}),
+            200,
+            "the owner's pause of the grant",
+        )
+
+    def resume(self, grant_id: str) -> None:
+        self._must(
+            self._owner_call("POST", f"/v1/crew/owner/grants/{grant_id}/resume"),
+            200,
+            "the owner's resume of the grant",
+        )
+
+    @functools.cached_property
+    def granted_bot(self) -> str:
+        """A Bot the app with Bots can name as ``model``."""
+        listed = self._must(
+            self._http(
+                "GET", "/v1/models", headers={"Authorization": f"Bearer {self._app_with_bots}"}
+            ),
+            200,
+            "GET /v1/models as the app with Bots",
+        )
+        bots = [row["id"] for row in json.loads(listed.body)["data"]]
+        assert bots, f"the app's grant lists no Bot it can run\n{self.diagnostics()}"
+        return str(bots[0])
 
     def app_grant(self) -> None:
         """Make sure the app caller's grant exists."""
@@ -204,12 +356,147 @@ class Gateway:
         assert len(ids) == 1, f"the new grant is not listed once\n{self.diagnostics()}"
         return str(ids[0])
 
+    def paused_grant(self) -> str:
+        """The id of a grant of its own that the owner has paused."""
+        grant_id = self.revocable_grant()
+        self._must(
+            self._owner_call("PATCH", f"/v1/crew/owner/grants/{grant_id}", {"status": "paused"}),
+            200,
+            "the owner's pause of the grant",
+        )
+        return grant_id
+
+    def kept_response(self) -> str:
+        """The id of a turn the owner ran, which the gateway keeps to be read back."""
+        ran = self._must(
+            self._owner_call("POST", "/v1/responses", {"model": self.model, "input": "hello"}),
+            200,
+            "POST /v1/responses",
+        )
+        return str(json.loads(ran.body)["id"])
+
+    def conversation(self) -> str:
+        """The id of a conversation the owner made, with no turn in it."""
+        made = self._must(
+            self._owner_call("POST", "/v1/conversations", {}), 200, "POST /v1/conversations"
+        )
+        return str(json.loads(made.body)["id"])
+
+    def app_conversation(self) -> str:
+        """The id of a conversation the app made, with no turn in it."""
+        made = self._must(
+            self._http(
+                "POST",
+                "/v1/conversations",
+                headers={"Authorization": f"Bearer {self._app}", "Content-Type": JSON},
+                body=b"{}",
+            ),
+            200,
+            "POST /v1/conversations as the app",
+        )
+        return str(json.loads(made.body)["id"])
+
+    def artifact(self) -> str:
+        """The id of a markdown artifact the owner made."""
+        made = self._must(
+            self._owner_call(
+                "POST", "/v1/crew/artifacts", {"name": "Contract notes", "content": "# notes"}
+            ),
+            201,
+            "POST /v1/crew/artifacts",
+        )
+        return str(json.loads(made.body)["id"])
+
+    def conversation_with_a_turn(self) -> str:
+        """The id of a conversation the owner ran one turn in."""
+        ran = self._must(
+            self._owner_call("POST", "/v1/responses", {"model": self.model, "input": "hello"}),
+            200,
+            "POST /v1/responses",
+        )
+        return str(json.loads(ran.body)["conversation"]["id"])
+
+    def approval_state(self, approval_id: str) -> str:
+        read = self._must(
+            self._owner_call("GET", f"/v1/crew/owner/approvals/{approval_id}"),
+            200,
+            "GET /v1/crew/owner/approvals/{approval_id}",
+        )
+        return str(json.loads(read.body)["state"])
+
+    def _waiting_ids(self) -> set[str]:
+        listed = self._must(
+            self._owner_call("GET", "/v1/crew/owner/approvals"), 200, "GET /v1/crew/owner/approvals"
+        )
+        return {str(row["id"]) for row in json.loads(listed.body)["data"]}
+
+    def pending_approval(self) -> str:
+        """The id of a tool approval that waits for the owner.
+
+        The owner runs a turn whose tool call the gateway holds. The turn's request stays
+        open until someone answers, so it is sent from a thread; :meth:`settle` ends it.
+        One approval waits at a time: raising the next one settles the last.
+        """
+        self.settle()
+        known = self._waiting_ids()
+        payload = {"model": self.model, "input": _GATED_INPUT}
+        assert self._owner  # minted here, not in the thread
+
+        def run() -> None:
+            # An unanswered turn outlives the connection's timeout; settle() ends it.
+            try:
+                self._owner_call("POST", "/v1/responses", payload)
+            except OSError:
+                pass
+
+        turn = threading.Thread(target=run, name="crew-api-contract-gated-turn", daemon=True)
+        turn.start()
+        raised = wait_until(lambda: self._waiting_ids() - known, describe=self.diagnostics)
+        assert len(raised) == 1, f"one turn raised {sorted(raised)}\n{self.diagnostics()}"
+        approval_id = raised.pop()
+        self._waiting = (approval_id, turn)
+        return approval_id
+
+    def decided_approval(self) -> str:
+        """The id of a tool approval the owner has allowed, its turn ended."""
+        approval_id = self.pending_approval()
+        self._must(
+            self._owner_call(
+                "POST", f"/v1/crew/owner/approvals/{approval_id}/decision", {"decision": "allow"}
+            ),
+            200,
+            "the owner's answer to the approval",
+        )
+        self.settle()
+        return approval_id
+
+    def settle(self) -> None:
+        """End the turn of the approval a case raised: deny it if it still waits."""
+        if self._waiting is None:
+            return
+        approval_id, turn = self._waiting
+        self._waiting = None
+        if self.approval_state(approval_id) == "pending":
+            self._must(
+                self._owner_call(
+                    "POST",
+                    f"/v1/crew/owner/approvals/{approval_id}/decision",
+                    {"decision": "deny"},
+                ),
+                200,
+                "denying the approval a case left waiting",
+            )
+        turn.join(FALLBACK_TIMEOUT_SECS)
+        assert not turn.is_alive(), f"the gated turn did not end\n{self.diagnostics()}"
+
     def _credential(self, caller: str) -> str | None:
         if caller == ANONYMOUS:
             return None
         if caller == INVALID:
             return "not-a-credential-this-gateway-signed"
-        assert caller in (OWNER, APP), caller
+        assert caller in (OWNER, APP, APP_WITH_BOTS), caller
+        if caller == APP_WITH_BOTS:
+            return self._app_with_bots
         return self._owner if caller == OWNER else self._app
 
     @functools.cached_property
@@ -228,6 +515,18 @@ class Gateway:
         assert agents, f"the seeded gateway lists no agent\n{self.diagnostics()}"
         return str(agents[0])
 
+    @functools.cached_property
+    def bot(self) -> str:
+        """A Bot the owner can name as ``bot_id``."""
+        listed = self._must(
+            self._http("GET", "/v1/crew/bots", headers={"Authorization": f"Bearer {self._owner}"}),
+            200,
+            "GET /v1/crew/bots",
+        )
+        bots = [row["id"] for row in json.loads(listed.body)["data"]]
+        assert bots, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
+        return str(bots[0])
+
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""
         if case.before is not None:
@@ -237,6 +536,9 @@ class Gateway:
         for name in _placeholders(path):
             value = urllib.parse.quote(str(params.get(name, "unknown")), safe="")
             path = path.replace("{" + name + "}", value)
+        query = case.query(self) if callable(case.query) else case.query
+        if query:
+            path += "?" + urllib.parse.urlencode(query)
         request_id = "req_" + uuid.uuid4().hex
         headers = {REQUEST_ID: request_id}
         credential = self._credential(case.caller)

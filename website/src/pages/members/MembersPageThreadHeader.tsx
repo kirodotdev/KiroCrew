@@ -8,8 +8,9 @@
  * Crewmates page in its "See what it looks like" dialog. A visible change here
  * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
+import { useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
-import { ArrowLeft, ChevronRight } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Search } from 'lucide-react'
 import { PanelLeftLight, PanelLeftSolid, PanelRightSolid } from '../../components/icons/panels'
 import { useTranslation } from 'react-i18next'
 import { type MemberRosterRow } from '../../api/client'
@@ -19,9 +20,11 @@ import CrewMonitoredAvatar from '../../components/crew/CrewMonitoredAvatar'
 import Glass from '../../components/Glass'
 import HeaderControl from './HeaderControl'
 import BotLinkedChannels from './BotLinkedChannels'
-import CrewmateSwitcher, { CrewmateUnreadColumn } from './CrewmateSwitcher'
+import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
+import { fmtList } from '../../i18n/format'
 import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
+import { historySearchHint } from '../../components/chatHistorySearch/searchShortcut'
 import { type MembersPageProfileFlight, type MembersPageProfileState } from './MembersPageProfile'
 import { type MembersPageRosterView } from './MembersPageRoster'
 import { type MembersPageThreadState, type MembersPageThreadView } from './MembersPageThread'
@@ -30,6 +33,7 @@ import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
+import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -49,6 +53,8 @@ interface MembersPageThreadHeaderProps {
   createHeld: string | null
   importHeld: boolean
   active: MemberRosterRow
+  /** Opens the bot chat's history search; absent while no bot chat is mounted. */
+  onOpenSearch?: () => void
 }
 
 /** The side panel's opener. Icon-only, like the chat page's side-panel toggle,
@@ -79,10 +85,33 @@ function PanelOpener({ inBar, pressed, onToggle }: { inBar: boolean; pressed: bo
   )
 }
 
+/** The chat's history search, the shortcut's visible way in. Its tip names
+ *  the shortcut; its own component for the same reason as `PanelOpener`. */
+function SearchOpener({ inBar, onOpen }: { inBar: boolean; onOpen: () => void }) {
+  const { t } = useTranslation()
+  const hint = historySearchHint()
+  const tip = useLabelTip(hint.tip)
+  return (
+    <HeaderControl
+      inBar={inBar}
+      chipClassName="glass-hover flex items-center justify-center w-8 h-8 rounded-full shrink-0 text-text cursor-pointer"
+      barClassName="mc-touch-hit p-2 rounded-md shrink-0 text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none"
+      onClick={onOpen}
+      aria-label={t('components.chatHistorySearch.open')}
+      aria-keyshortcuts={hint.keyshortcuts}
+      data-testid="member-header-search"
+      {...tip.handlers}
+    >
+      <Search size={inBar ? 18 : 15} />
+      {tip.bubble}
+    </HeaderControl>
+  )
+}
+
 /** The thread header, portaled into the shell's top bar while the page has one there. */
 export function MembersPageThreadHeader({
   layout, profileCard, drawers, rosterView, thread, threadView, rosterSignals, profileFlight, navigation,
-  navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active,
+  navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
   const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener } = layout
@@ -96,6 +125,11 @@ export function MembersPageThreadHeader({
   const { automationOf, isLoopOn, signalsOf } = rosterSignals
   const { faceFlight } = profileFlight
   const { openMember } = navigation
+  const othersUnread = useMemo(
+    () => unreadOthers(orderedMembers, active.name, signalsOf).length > 0,
+    [orderedMembers, active.name, signalsOf],
+  )
+  const showUnreadDot = rosterDrawerAvailable && othersUnread
   // A page overlay that opens under the shell bar is on screen (phone).
   const overlayUnderBar = !!profile || panelVisible || sidePanelPhase !== 'closed' || rosterDrawerMounted
   // The phone stack is stepped out: painted at zero opacity and with its face
@@ -104,9 +138,15 @@ export function MembersPageThreadHeader({
   // focus on it and can press it again to close the card.
   const stackStepsOut = headerInBar && overlayUnderBar
   const stackHit = stackStepsOut ? 'pointer-events-none' : 'pointer-events-auto'
+  // In the shell bar the stack is capped by what the two side groups leave
+  // either side of the viewport's centre, measured (see `useBarStackCap`).
+  const barHeaderRef = useRef<HTMLElement>(null)
+  const leadCellRef = useRef<HTMLDivElement>(null)
+  const trailCellRef = useRef<HTMLDivElement>(null)
+  const stackCap = useBarStackCap(headerInBar, barHeaderRef, leadCellRef, trailCellRef)
   const threadHeader = (
     <header
-      ref={headerInBar ? undefined : threadHeaderRef}
+      ref={headerInBar ? barHeaderRef : threadHeaderRef}
       // Phone: the row lives in the shell's one top bar (`#mobile-topbar-slot`,
       // the chat page's single-bar hand-off), so it is a plain flex row
       // there, with no fade. Off the phone the cells align to the top: the
@@ -129,7 +169,7 @@ export function MembersPageThreadHeader({
           stack, so a long name chip can never take a side control's tap. The
           cells span to the middle of the bar, so there they pass input
           through and only their controls catch it, or they would cover the face. */}
-      <div className={`flex items-center justify-start min-w-0 gap-1 [&>*]:pointer-events-auto${headerInBar ? ' relative z-40 pointer-events-none' : ''}`} data-testid="member-thread-header-lead">
+      <div ref={leadCellRef} className={`flex items-center justify-start min-w-0 gap-1 [&>*]:pointer-events-auto${headerInBar ? ' relative z-40 pointer-events-none' : ''}`} data-testid="member-thread-header-lead">
         {/* The roster, folded into one chip (crewmate-panel IA): stacked
             faces and the count; open, a searchable list that switches
             the thread. Hidden below md, where the phone's back button
@@ -168,10 +208,10 @@ export function MembersPageThreadHeader({
         </div>
         <HeaderControl
           inBar={headerInBar}
-          chipClassName="md:hidden glass-hover inline-flex items-center justify-center w-8 h-8 rounded-full text-text cursor-pointer"
+          chipClassName="relative md:hidden glass-hover inline-flex items-center justify-center w-8 h-8 rounded-full text-text cursor-pointer"
           // In the shell bar it is the Sessions bar's own drawer toggle, bare
           // and the same size; over the pane it stays a Glass chip.
-          barClassName="md:hidden mc-touch-hit p-2 rounded-md text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none shrink-0"
+          barClassName="relative md:hidden mc-touch-hit p-2 rounded-md text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none shrink-0"
           // Back to the roster. On a phone the roster is the drawer over
           // this chat, so the control slides it in and nothing unmounts.
           // Otherwise, when this entry was pushed from the roster on
@@ -194,7 +234,11 @@ export function MembersPageThreadHeader({
             if (!schedAtStakeRef.current()) { go(); return }
             void schedGuardRef.current().then((ok) => { if (ok) go() })
           }}
-          aria-label={t('pages.membersPage.toggle_roster')}
+          aria-label={showUnreadDot
+            ? fmtList([t('pages.membersPage.toggle_roster'), t('pages.membersPage.unread_message')], { type: 'unit' })
+            : t('pages.membersPage.toggle_roster')}
+          // A static key: the generator reads the registered label off this attribute.
+          title={t('pages.membersPage.toggle_roster')}
           data-testid="member-back"
           aria-expanded={rosterDrawerAvailable ? rosterDrawerOpen : undefined}
           {...uiLocation('members.back')}
@@ -204,6 +248,14 @@ export function MembersPageThreadHeader({
           {rosterDrawerAvailable
             ? (rosterDrawerOpen ? <PanelLeftLight size={headerInBar ? 18 : 16} /> : <PanelLeftSolid size={headerInBar ? 18 : 16} />)
             : <ArrowLeft size={16} className="lucide-inline" />}
+          {showUnreadDot && (
+            <span
+              aria-hidden="true"
+              data-testid="member-back-unread-dot"
+              className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full border-2 border-bg"
+              style={{ background: 'var(--ok)' }}
+            />
+          )}
         </HeaderControl>
       </div>
       {/* The identity pill is one centred Glass chip holding the face,
@@ -243,11 +295,14 @@ export function MembersPageThreadHeader({
         // and the toggle would be unreachable from the keyboard.
         // Fixed and z-30, the button's box sits over the bar's side controls
         // wherever it is wider than its face, so there it is capped to the
-        // middle of the viewport clear of the side clusters (6rem each: the
-        // drawer toggle on one side, the panel opener and bell on the other;
-        // `truncate` shortens the name and activity line) and passes input
-        // through: only the face and the chip catch a tap.
+        // middle of the viewport clear of the side groups' touch targets
+        // (`stackCap`, measured: a remote crew's switcher widens the lead, the
+        // search and panel openers make the trail; `truncate` shortens the name
+        // and activity line), never below the chip's 7rem floor, and passes
+        // input through: only the face and the chip catch a tap. The class cap
+        // holds only until the first measurement.
         className={`group flex flex-col items-center min-w-0 justify-self-center cursor-pointer focus-ring bg-transparent border-none p-0 rounded-2xl ${headerInBar ? `fixed left-1/2 -translate-x-1/2 top-1 z-30 max-w-[calc(100vw-12rem)] pointer-events-none ${stackStepsOut ? 'opacity-0' : ''}` : 'relative max-w-full pointer-events-auto'}`}
+        style={headerInBar && stackCap !== null ? { maxWidth: `max(${BAR_STACK_FLOOR_REM}rem, ${stackCap}px)` } : undefined}
         title={t('pages.membersPage.profile_card')}
         aria-expanded={!!profile}
         data-testid="member-identity-pill"
@@ -341,7 +396,7 @@ export function MembersPageThreadHeader({
           announcing it taught the user a term for a thing that can
           never be otherwise. The member's edit entry is not a peer of
           this toggle: it is the identity pill in the middle. */}
-      <div className={`flex items-center justify-end gap-1.5 min-w-0 [&>*]:pointer-events-auto${headerInBar ? ' relative z-40 pointer-events-none' : ''}`} data-testid="member-thread-header-trail">
+      <div ref={trailCellRef} className={`flex items-center justify-end gap-1.5 min-w-0 [&>*]:pointer-events-auto${headerInBar ? ' relative z-40 pointer-events-none' : ''}`} data-testid="member-thread-header-trail">
         {/* The activity line for assistive tech: the same text, outside
             the button so it never joins the crewmate's name, and NOT a
             live region — a line that changes several times a turn
@@ -356,7 +411,10 @@ export function MembersPageThreadHeader({
             channel settings while nothing can be connected). Only on
             the CONFIRMED slot: these rows write, and a cached or roster key
             can name a session the thread endpoint refused. */}
-        {confirmedSlot && <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} />}
+        {/* Two peers at most (`max-two-buttons-per-row`): with the channel
+            chip on screen, Search is the first row of its menu; without it,
+            Search is a button of its own in the chip's place. */}
+        <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} onOpenSearch={onOpenSearch} searchFallback={onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />} />
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>
       {/* The unread column (issue #19045), hanging under the switcher

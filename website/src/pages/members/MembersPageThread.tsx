@@ -36,7 +36,6 @@ import { timeAgo } from '../../utils/timeAgo'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { selectSlotStreamState } from '../../store/chatSlice'
-import { useLanguage } from '../../i18n/LanguageProvider'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
 import { selectSlotLastTs } from '../../store/slotLastTs'
 import { emitSlotRead, flushSlotRead } from '../../lib/slotReadRelay'
@@ -95,10 +94,31 @@ function freshStartFailureKey(err: unknown): string {
  *  Coarser than the popover's per-second tick on purpose: the drawer line is
  *  an at-a-glance status, and a per-second re-render of the whole drawer for
  *  a readout that already drops seconds above a minute buys nothing. */
-const PATROL_TICK_MS = 15_000
+export const PATROL_TICK_MS = 15_000
 /** The phone identity stack's offset from the top of the viewport: the
  *  header's `top-1` on the stack button (MembersPageThreadHeader.tsx). */
 const PHONE_STACK_TOP_PX = 4
+
+/** The resting pill line, "Idle · 6m ago". The age is on screen for as long as
+ *  the thread rests, so it moves on its own, re-reading the clock on the
+ *  drawer's coarse tick. The clock lives in this leaf so that a tick re-renders
+ *  this text and not the page around it. The busy line carries no age, so a
+ *  busy pill unmounts the leaf and its timer stops with it. */
+function PillIdleLine({ since }: { since: number }) {
+  const { t, i18n } = useTranslation()
+  const [age, setAge] = useState('')
+  useEffect(() => {
+    const read = () => setAge(timeAgo(since))
+    read()
+    const timer = setInterval(read, PATROL_TICK_MS)
+    return () => clearInterval(timer)
+    // `i18n.language` is a deliberate extra dep: the age is formatted in the
+    // active language, so a language switch must re-read it at once rather
+    // than on the next tick. It changes only after the catalog swap, so the
+    // re-read formats in the new language.
+  }, [since, i18n.language])
+  return <>{age ? t('pages.membersPage.pill_idle_since', { when: age }) : t(PILL_ACTIVITY_KEY.idle)}</>
+}
 
 interface MembersPageThreadStateOptions {
   profileCard: MembersPageProfileState
@@ -441,7 +461,6 @@ export function useMembersPageThreadView({
   const pillStreamState = useAppSelector((s) => (pillSlotKey ? selectSlotStreamState(s, pillSlotKey) : 'idle'))
   const pillLiveSlot = useAppSelector((s) => (pillSlotKey ? slotRowByKey(s.dashboard.slots, pillSlotKey) : undefined))
   const pillQueued = useAppSelector((s) => (pillSlotKey ? (s.chat.subagentQueued?.[pillSlotKey] ?? 0) > 0 : false))
-  const uiLang = useLanguage().resolved
   const pillTurnAct = useSlotActivity(pillSlotKey, {
     running: !!active && !!isRunning(active),
     delegatedOnly: (!!pillLiveSlot?.subagents_running || pillQueued) && !pillLiveSlot?.running,
@@ -449,32 +468,20 @@ export function useMembersPageThreadView({
   })
   // Preparation outside a turn reads as working, never as the last turn's status.
   const pillAct = pillTurnAct.kind === 'idle' && pillLiveSlot?.preparing ? AWAITING_REPLY_ACTIVITY : pillTurnAct
-  // The resting line's age ("Idle · 6m ago") is on screen for as long as the
-  // thread rests, so it must move on its own: re-read the clock on the
-  // drawer's coarse tick while the pill is resting, and not at all while it is
-  // busy (the busy line carries no age). A separate clock from the Schedules card, because it runs under a different
-  // condition.
+  // A resting pill's line carries its age ("Idle · 6m ago"), and the age's
+  // clock lives in `PillIdleLine`: a tick re-renders that text, never this
+  // page. A separate clock from the Schedules card, because it runs under a
+  // different condition.
   const pillResting = !!active && !isRunning(active) && pillStreamState === 'idle'
   const pillLastActive = (activeView ?? active)?.last_active_ts
-  const [pillIdleAge, setPillIdleAge] = useState('')
-  useEffect(() => {
-    if (!pillResting || !pillLastActive) { setPillIdleAge(''); return }
-    const read = () => setPillIdleAge(timeAgo(pillLastActive))
-    read()
-    const timer = setInterval(read, PATROL_TICK_MS)
-    return () => clearInterval(timer)
-    // `uiLang` is a deliberate extra dep: the age is a formatted string in the
-    // UI language, so a language switch must re-read it at once rather than on
-    // the next tick.
-  }, [pillResting, pillLastActive, uiLang])
   const pillActivity = useMemo(() => {
     const label = pillAct.text !== undefined
       ? pillAct.text
-      : pillAct.kind === 'idle' && pillIdleAge
-        ? t('pages.membersPage.pill_idle_since', { when: pillIdleAge })
+      : pillAct.kind === 'idle' && pillResting && pillLastActive
+        ? <PillIdleLine since={pillLastActive} />
         : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
     return { kind: pillAct.kind, label }
-  }, [pillAct, t, pillIdleAge])
+  }, [pillAct, t, pillResting, pillLastActive])
   // Reactive document visibility AND focus, so the read effect below re-runs
   // when the user returns to a hidden tab or focuses the window — a plain
   // document.hidden read would leave the effect settled and the reveal
@@ -498,7 +505,7 @@ export function useMembersPageThreadView({
   const relayCovered = useAppSelector(s => s.instances?.relayActive != null)
   const threadShown = pageVisible && !createOpen && !relayCovered
   // What the PANE may count as seen: the thread is shown AND nothing floats
-  // over the chat. An overlay side panel (a phone sheet, a desktop overlay
+  // over the chat. An overlay side panel (full width on a phone, a desktop overlay
   // under its scrim), a floating Profile card and the phone roster drawer all
   // cover the transcript, while the docked placements sit beside it, so a reply
   // landing behind any of them stays unseen. Narrower than `threadShown` on
@@ -610,7 +617,7 @@ export function MembersPageThreadColumn({
 }: MembersPageThreadColumnProps) {
   const { t } = useTranslation()
   const { rosterQuery, loaded, loadError, members } = rosterRead
-  const { crewAgentsQuery, closeCrewEditor } = crewEditing
+  const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
   const { openRosterDrawer, rosterDrawerAvailable } = drawers
@@ -621,6 +628,11 @@ export function MembersPageThreadColumn({
   } = thread
   const { pillFaceRef } = profileCard
   const { reduceMotion } = profileFlight
+  // An agent-missing bot gets Delete bot… only when a successful registry read
+  // lists it as a non-default record the editor can open.
+  const canDeleteAgentMissing = !!active && profileRegistryQuery.isSuccess
+    && active.name !== (profileRegistryQuery.data.default_agent ?? '')
+    && profileRegistryQuery.data.agents.some(agent => agent.name === active.name)
   // What Mate says on stage: "your first Mate" only while it IS the only mate
   // on the roster, the same split the server's welcome kickoff makes
   // (`FIRST_WELCOME` vs `FIRST_WELCOME_WITH_CREW`); the reserved `default`
@@ -839,6 +851,7 @@ export function MembersPageThreadColumn({
                   profileFlight={profileFlight} navigation={navigation} navigate={navigate} location={location}
                   setSearchParams={setSearchParams} profile={profile} openQuick={openQuick}
                   createHeld={createHeld} importHeld={importHeld} active={active}
+                  onOpenSearch={sidePanel.openHistorySearch}
                 />
                 {/* Everything that can sit between the header and the pane —
                     notices, the greeting cards — stays in flow and is padded
@@ -960,6 +973,33 @@ export function MembersPageThreadColumn({
                     onDismiss={closeCrewEditor}
                     testId="member-crew-roster-load-error"
                   />
+                )}
+                {active.agent_missing && (
+                  /* Why this bot stopped answering. The bot is never dropped
+                     for the person: it holds its memory, chats and schedules.
+                     The button opens the editor's Danger zone, whose own
+                     confirm does the delete. The default bot cannot be deleted
+                     and its editor has no Danger zone, so it gets no button.
+                     Offer it only after a successful registry read lists this
+                     bot as a non-default record the editor can open; the line
+                     that explains the button shows under the same condition.
+                     The agent name is the roster's `kiro_agent`, a value (it
+                     may be the server's mask, or empty); never a file path,
+                     since the file can live in more than one folder. */
+                  <div className="flex items-center gap-3 px-4 py-2 text-[13px] text-warn" role="status" data-testid="member-agent-missing-notice">
+                    <div className="min-w-0 flex-1">
+                      <p>{active.kiro_agent ? t('pages.membersPage.agent_missing_notice', { agent: active.kiro_agent }) : t('pages.membersPage.agent_missing_notice_unnamed')}</p>
+                      <p className="text-muted">
+                        {t('pages.membersPage.agent_missing_fix')}
+                        {canDeleteAgentMissing && <> {t('pages.membersPage.agent_missing_delete_hint')}</>}
+                      </p>
+                    </div>
+                    {canDeleteAgentMissing && (
+                      <Btn danger className="shrink-0" onClick={() => openCrewDangerZone(active.name)} data-testid="member-agent-missing-remove">
+                        {t('pages.membersPage.agent_missing_delete')}
+                      </Btn>
+                    )}
+                  </div>
                 )}
                 {gone && gone.shown === active.name && (
                   /* Decision-critical (the user is about to type into a thread they
@@ -1139,7 +1179,13 @@ export function MembersPageThreadColumn({
                         pushToTalk={threadView.chatUncovered && !sidePanel.panelSessionFocused}
                         // ⌘F / Ctrl+F: Find in chat, on the same terms as the
                         // dictation key above (#39585).
-                        findInChat={threadView.chatUncovered && !sidePanel.panelSessionFocused}
+                        // An open search lives in the side panel, so the panel's
+                        // overlay covering the chat keeps it open.
+                        findInChat={(threadView.chatUncovered || sidePanel.historySearchOpen) && !sidePanel.panelSessionFocused}
+                        // The search opens as the side panel's Search tab.
+                        historySearchHost={sidePanel.historySearchHost}
+                        onHistorySearchOpenChange={sidePanel.onHistorySearchOpenChange}
+                        onHistorySearchOpener={sidePanel.setHistorySearchOpener}
                         // The failure notice above owns the verdict on this thread
                         // while a repair has failed; the pane's own "Session
                         // ready" would contradict it one line down.

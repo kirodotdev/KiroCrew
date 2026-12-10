@@ -39,6 +39,15 @@ from kiro_crew.monitoring.models import MonitorActionCompletion, MonitorActionDi
 
 CONDUCTOR = "chat-p-conductor"
 WORKER = "chat-p-worker"
+
+#: The kept-stop note spelled out rather than read off ``conductor_patrol``: a
+#: parametrize list is built at collection, so a name the module lacks would fail
+#: there, before any assertion could say the reply carried the wrong note.
+KEPT_STOP_NOTE = (
+    "No patrol runs on your session: its loop was stopped and is kept. Arm none and "
+    "do not wait on this round. If the user wants watching again, ask them to resume "
+    "or clear it in the goal popover."
+)
 WORKER_2 = "chat-p-worker-2"
 
 
@@ -266,7 +275,7 @@ async def test_a_stopped_retained_loop_is_left_alone(svc, audits):
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.added == []
     assert svc.loops[CONDUCTOR] is stopped
 
@@ -287,7 +296,7 @@ async def test_a_person_stopped_default_patrol_is_left_alone(svc, audits):
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.loops[CONDUCTOR] is stopped
 
 
@@ -777,7 +786,13 @@ async def test_an_audit_outage_that_races_closure_still_logs_its_refusal_at_warn
 def test_the_patrol_stays_open_while_work_is_queued_and_old_loops_still_pass():
     """Queued work lives outside the ledger, so the patrol's stop names it; the text
     from before that change stays a shipped one for loops armed with it."""
-    assert "every item is terminal and nothing is queued" in conductor_patrol.PATROL_MESSAGE
+    queued = next(
+        message
+        for message in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(message.encode("utf-8")).hexdigest()
+        == "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a"
+    )
+    assert "every item is terminal and nothing is queued" in queued
     old = next(
         message
         for message in conductor_patrol.SHIPPED_PATROL_MESSAGES
@@ -789,6 +804,33 @@ def test_the_patrol_stays_open_while_work_is_queued_and_old_loops_still_pass():
     assert old in conductor_patrol.SHIPPED_PATROL_MESSAGES
 
 
+def test_the_patrol_says_the_gateway_ends_it_and_keeps_stop_for_open_items():
+    """The final report goes out in the closing turn; no separate stop step for it."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert "the gateway ends this loop" in message
+    assert "open the next item in that same turn" in message
+    # autonudge_stop is left only for a user's stop while items are still open.
+    assert message.count("autonudge_stop") == 1
+    assert "says stop while items are open" in message
+
+
+def test_the_patrol_leaves_person_wait_items_to_the_user_and_old_loops_still_pass():
+    """An approval or needs_human item waits on a person: the patrol asks the user and
+    records the ask; the text from before that change stays a shipped one."""
+    message = conductor_patrol.PATROL_MESSAGE
+    assert "An item whose reason is approval waits on a person" in message
+    assert "needs_human unless your own rules let you decide it." in message
+    assert "Do not answer such an item yourself: load and call work_ask_record" in message
+    assert "put the question to the user in your reply, not with ask_question" in message
+    old = next(
+        text
+        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(text.encode("utf-8")).hexdigest()
+        == "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5"
+    )
+    assert "work_ask_record" not in old
+
+
 # Exact persisted text is the fire-time grant; fingerprints keep this expectation
 # independent of edits to PATROL_MESSAGE and its compatibility literals.
 SHIPPED_PATROL_FINGERPRINTS = (
@@ -798,6 +840,9 @@ SHIPPED_PATROL_FINGERPRINTS = (
     "53f137d75b5cd6efd277b5e5e7f604745609909b911b11398364435b4b82d98b",
     "8f43cc5a34af73ebbb070ed4fd95e8098b05f8cdd136abbb7bd3b2ba126bf599",
     "e7defe601f98ada0d43c9891bb6ee3bfe4a5c09851b95963e8f47e6c89b99963",
+    "4e646a98e7e0110a2ce2b34d3320984fcae6fbf547e5416383b816bcb2d1054a",
+    "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5",
+    "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546",
 )
 
 
@@ -846,3 +891,20 @@ async def test_each_shipped_patrol_survives_reload_and_passes_the_fixed_payload_
         assert not conductor_patrol.is_fixed_patrol_payload(stored)
     finally:
         reloaded.stop()
+
+
+@pytest.mark.parametrize(
+    ("reason", "active", "note"),
+    [
+        (conductor_patrol.REASON_USER_STOPPED, False, KEPT_STOP_NOTE),
+        (conductor_patrol.REASON_USER_STOPPED, True, None),
+        (conductor_patrol.REASON_OUTSIDE_ARM, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_ACTIVE_OTHER, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_ARM_FAILED, False, conductor_patrol.ARM_YOURSELF_NOTE),
+        (conductor_patrol.REASON_DISABLED, False, conductor_patrol.ARM_YOURSELF_NOTE),
+    ],
+)
+def test_only_a_kept_stop_swaps_the_arm_yourself_note(monkeypatch, reason, active, note):
+    """An active watch still wins; every other unpatrolled reason is told to arm."""
+    monkeypatch.setattr(conductor_patrol, "has_active_patrol", lambda _state, _key: active)
+    assert conductor_patrol.patrol_note(None, CONDUCTOR, reason) == note

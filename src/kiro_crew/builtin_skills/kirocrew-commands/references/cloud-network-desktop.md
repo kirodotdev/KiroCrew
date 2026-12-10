@@ -30,6 +30,19 @@ resolved by the `aws` CLI and never stored by Kiro Crew. All verbs accept
 | `kirocrew cloud iam-policy` | Print the least-privilege IAM policy to apply. Too big for an inline user policy: create it as a customer-managed policy and attach it to the user, group or role (or Identity Center permission set) behind the launch profile |
 | `kirocrew cloud iam-boundary` | Pre-create the immutable EC2 + Fargate permissions boundaries (admin, one-time) |
 
+## Crew bundle (remote crew image)
+
+Packages a local crew into the deny-by-default bundle a remote crew image is built from
+(the `bundle_dir` the MicroVM lane and the Fargate crew layer read). Nothing private
+ships unless a signed review plan selects it and its content still matches what was
+reviewed; with no `--allow` the bundle carries the crew's persona and tools only.
+
+| Command | Description |
+|---------|-------------|
+| `kirocrew crew-bundle plan --crew NAME --out DIR` | Write the deny-by-default review template (`curation-plan.json`) into DIR and print the decision set, with no bundle written |
+| `kirocrew crew-bundle build --crew NAME --out DIR --allow PLAN` | Write the bundle into DIR from the signed plan (`build` is the default verb; `--allow` repeats); the last line is `SMC_BUNDLE_JSON=<report>` |
+| `kirocrew crew-bundle --help` | The builder's own options (`--source DIR` reads the crew from another crew home) |
+
 ## Tailnet (Tailscale)
 
 Publishes this dashboard on your tailnet and trusts its origin, so a device on the
@@ -56,8 +69,9 @@ ownership before removing anything.
 Default-OFF behind a keystone enable (`~/.kiro/crew/computer_use.json`, **not**
 `config.json`). macOS and Windows carry the full tool set; Linux answers a typed
 unsupported refusal. On Windows there is no per-process input, so a keystroke takes
-the user's keyboard focus and a coordinate click moves their real cursor — say so
-rather than reporting a silent success. These are human debug/diagnostic twins of the
+the user's keyboard focus and a coordinate click moves their real cursor. On every
+platform the result says when the real cursor moved or keyboard focus was taken; say
+so rather than reporting a silent success. These are human debug/diagnostic twins of the
 `computer_*` MCP tools — the agent uses the MCP tools, not these.
 
 | Command | Description |
@@ -66,4 +80,4 @@ rather than reporting a silent success. These are human debug/diagnostic twins o
 | `kirocrew computer doctor --json` | Same as JSON |
 | `kirocrew computer apps` | List on-screen applications the accessibility layer can address |
 | `kirocrew computer call TOOL k=v …` | Run ONE computer-use tool through the same gated chokepoint the agent uses |
-| `kirocrew computer call --calls '[…]'` | Run a JSON array of calls in a SINGLE process, so `element_index` values stay resolvable |
+| `kirocrew computer call --calls '[…]'` | Run a JSON array of calls in a SINGLE process, so `element_index` values stay resolvable. On Windows, or from a PowerShell shell tool, write the array to a file and pass `--calls-file <that file>` instead |

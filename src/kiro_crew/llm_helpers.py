@@ -85,6 +85,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
+        _kas_gateway_worded,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
@@ -97,6 +98,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         acp_error_needs_sign_in,
         connection_recovery_open,
         connection_retry_delay,
+        credential_give_up_detail,
         credential_give_up_text,
         is_context_overflow_error,
         is_prompt_busy,
@@ -109,17 +111,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _background_crew_log_owner,
         _background_spawn_backend,
         _cleanup_memory_consolidation_session,
+        _close_cut_turn,
+        _delete_retired_conversation_record,
+        _fresh_member_conversation,
         _lite_resets_failed,
         _lite_rewrite_tasks,
         _lite_rewrites,
         _lite_spec_refusal,
         _lite_spec_unconfirmed,
+        _member_pass,
+        _MemberPassRuntime,
         _raise_if_unfinished,
         _record_background_crew_log,
         _refuse_while_memory_critical,
+        _retire_member_call,
         _rewrite_lite_spec,
         _start_fresh_conversation,
         background_turn,
+        begin_member_consolidation_pass,
+        end_member_consolidation_pass,
         repair_lite_spec,
         run_bg_oneliner,
     )
@@ -136,6 +146,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _consume_engine_promotion,
         _fallback_wire_spelling,
         _latch_identity,
+        _record_landed_candidate,
         _slot_switch_session_locks,
         advance_fallback_after_activity,
         advance_fallback_candidate,
@@ -162,6 +173,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
+        swap_landed_before_cancel,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,
@@ -195,8 +207,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         save_conversation_turn_off_loop,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import (  # noqa: F401
+        _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
+        _call_fingerprint,
         _join_continued,
+        _without_retried_stalls,
         stream_and_collect,
         stream_and_collect_json,
         unfinished_turn_error,
@@ -205,6 +220,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BILLING_STAT_HOLDERS,
         _NO_PRIOR_STATS,
         _TURN_BILLED_ATTR,
+        _TURN_BILLED_SO_FAR_ATTR,
         _WRAPPER_WALK_MAX_NODES,
         _attempt_usage,
         _billing_stat_holders,
@@ -213,6 +229,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sum_usage,
         provider_last_turn_usage,
         record_interaction_event,
+        turn_usage_so_far,
         usage_has_billing,
     )
 
@@ -250,6 +267,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         STOP_REASON_TIMEOUT,
         STOP_RECOVERY_MAX_RETRIES,
         AcpTimeoutError,
+        RefusalHopText,
         engine_served_model,
         same_model,
         timed_out_continuation,
@@ -282,6 +300,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         fire_tool_hooks,
         get_global_hook_store,
         hook_gate_kwargs,
+        is_fetch_url_text,
+        proven_fetch_url,
         title_is_trusted_mcp_identity,
         unattended_turn,
         untruncated_shell_title,
@@ -304,6 +324,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         OUTCOME_REJECTED_TRANSPORT_FLOOR,
     )
     from kiro_crew.platform.context import redact_via_context  # noqa: F401
+    from kiro_crew.platform.tool_paths import (  # noqa: F401
+        FETCH_PATH_FREE_FIELDS,
+    )
     from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS  # noqa: F401
     from kiro_crew.platform.tool_paths import (  # noqa: F401
         command_shaped_strings,
@@ -323,17 +346,19 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         redact_exfiltration_urls,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
+        would_deny,
     )
     from kiro_crew.security.mcp_body_fields import (  # noqa: F401
         body_field_keys,
+        body_field_match_refusal,
         is_kirocrew_server,
         named_size_refusal,
-        warn_body_field_matches,
     )
     from kiro_crew.security.paths_resolver import bounded_judgment  # noqa: F401
     from kiro_crew.security.readonly_bash import (  # noqa: F401
         command_invokes_git,
         is_read_only_bash,
+        looks_read_only_off_windows,
         may_write_through_git_flag,
     )
     from kiro_crew.sel import sel as _sel  # noqa: F401

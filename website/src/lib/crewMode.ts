@@ -23,6 +23,7 @@ import { featurePreviewLockKnown } from '../utils/editionLocks'
 import { tabStatus } from './sessionTabs'
 import type { ProfileTab } from '../pages/members/CrewProfilePanel'
 import type { ViewKind } from '../hooks/usePanelTabs'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** Whether this build offers conductor mode: every build but LTS, the one that
  *  turns every Feature Preview off. Off until the gateway's lock is known (a cached
@@ -188,6 +189,7 @@ export function resetCrewModeCatalog(): void {
   catalogKnown = false
   catalogDefaultAgent = ''
 }
+registerModuleStateReset(resetCrewModeCatalog)
 
 /** Whether an agent catalog has landed since load (or the last reset). */
 export function crewModeCatalogKnown(): boolean {
@@ -276,8 +278,9 @@ function rosterCopyOfTemplate(row: ConductorFilterRow): boolean {
   return row.source !== 'kirocrew' || (row.memory_store ?? 'default') === 'default'
 }
 
-/** The tabs conductor mode puts on a chat's strip: Crew and Dashboard. */
-export const BOARD_VIEWS: readonly ViewKind[] = ['workers', 'command-center']
+/** The tab conductor mode puts on a chat's strip: the Board. A conductor mode chat
+ *  shows no Dashboard tab (`SidePanel` withholds it), so the switch stores none. */
+export const BOARD_VIEWS: readonly ViewKind[] = ['workers']
 
 /** Whether `slot` is a conductor mode root that keeps its agent picker because its
  *  conductor is also the default agent, so every new chat starts on it: the

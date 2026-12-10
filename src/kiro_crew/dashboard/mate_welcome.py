@@ -99,7 +99,9 @@ FIRST_WELCOME_WITH_CREW_NO_TOOLS = (
 
 #: A created crewmate's first message: a hello with its name, then one plain
 #: question about its goal. The user just picked its name and look on the
-#: card, so the hello stays short and the question carries the message. The
+#: card, so the hello stays short and the question carries the message. A name
+#: that points at work is read for two or three goal guesses the user may pick
+#: from or pass over for a goal of their own; a plain name gets none. The
 #: answer becomes a ``set_goal`` card, and the goal's follow-up comes from the
 #: check-ins proposed once it is saved (``dashboard/goal_setup.py``,
 #: ``set_check_ins``), so the kickoff offers no schedule of its own.
@@ -113,7 +115,8 @@ GOAL_WELCOME = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_tools")
 GOAL_WELCOME_NO_TOOLS = _GOAL_HELLO + crewmate_prompts.text("welcome.goal_no_tools")
 
 #: Appended to :data:`GOAL_WELCOME` when the create carried a description, so
-#: the crewmate confirms that goal instead of asking blind.
+#: the crewmate confirms that goal instead of asking blind. The draft comes
+#: first: guesses from the name follow it and never replace it.
 _GOAL_DRAFT = crewmate_prompts.text("welcome.goal_draft")
 _GOAL_KNOWN = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_tools")
 _GOAL_KNOWN_NO_TOOLS = _GOAL_DRAFT + crewmate_prompts.text("welcome.goal_known_no_tools")
@@ -377,6 +380,7 @@ def dispatch_hidden_turn(
     human_seen: bool,
     actor: str = "gateway",
     mirror_reply_only: bool = False,
+    sound_automation: bool | None = None,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -392,7 +396,13 @@ def dispatch_hidden_turn(
     With *mirror_reply_only* a linked thread or channel gets only the turn's
     final reply (the goal check-ins' Heartbeat passes it).
 
-    Returns False, starting nothing, while the app is stopping
+    *sound_automation* is a server-only sound hint for runtime-authored turns such
+    as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
+    so unmarked ``gateway`` welcome and goal kickoffs chime. Callers pass True
+    only when the turn is known automation.
+
+    Returns False, starting nothing, while a pause holds *slot*
+    (``crew_pause.holds_slot``), or while the app is stopping
     (:func:`app_is_stopping`). A restart cancels every running turn, and a
     worker cut by it ends a turn that would wake its crewmate here; a turn
     started then writes its in-flight marker and is gone a moment later, so
@@ -406,6 +416,12 @@ def dispatch_hidden_turn(
 
     if app_is_stopping(state):
         logger.info("hidden gateway turn on %s not started: the app is stopping", slot.key)
+        return False
+    from kiro_crew import crew_pause
+
+    if crew_pause.holds_slot(slot):
+        # A paused Bot (or crew) starts nothing on its own until Resume.
+        logger.info("hidden gateway turn on %s not started: it is paused", slot.key)
         return False
     if human_seen:
         slot._human_seen = True
@@ -422,8 +438,12 @@ def dispatch_hidden_turn(
                 slot,
                 prompt,
                 _synthetic_payload=True,
+                # The gateway's prompt, not a message the person sent: it goes out as context,
+                # so a picture it names stays a path.
+                _text_injected=True,
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
+                _sound_automation=sound_automation,
             ),
         ),
     )

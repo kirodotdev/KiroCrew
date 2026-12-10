@@ -16,7 +16,8 @@ turn, so it is idle by then. A busy one (a turn in flight, a queued message,
 attached sub-agents) is marked, and reloaded the next time one of its turns
 ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
-runs while the turn still holds the slot.
+runs while the turn still holds the slot, and that the reload is still owed, so
+one owed reload runs once however many turn ends start a try.
 
 The same reload turns a crewmate's conductor onto its new tool list when the
 user applies the card that lets it ask for tools (``mate_tool_access``): the
@@ -189,20 +190,22 @@ def _workers_of(state: Any, member: str) -> list[Any]:
     return out
 
 
-async def reload_workers(state: Any, member: str) -> dict[str, str]:
+async def reload_workers(state: Any, member: str, *, notice: str = _NOTICE) -> dict[str, str]:
     """Reload every live worker of crewmate *member* (idle now, busy at turn end).
 
-    Returns ``{slot key: outcome}``. Never raises.
+    Each reloaded chat gets *notice*. Returns ``{slot key: outcome}``. Never raises.
     """
     try:
         workers = await asyncio.to_thread(_workers_of, state, member)
     except Exception:  # noqa: BLE001 - no roster names no worker
         logger.debug("Bot reload: workers of %s unreadable", member, exc_info=True)
         return {}
-    return {slot.key: await reload_if_idle(state, slot) for slot in workers}
+    return {slot.key: await reload_if_idle(state, slot, notice=notice) for slot in workers}
 
 
-def schedule_reload_workers(state: Any, member: str) -> "asyncio.Task[dict[str, str]] | None":
+def schedule_reload_workers(
+    state: Any, member: str, *, notice: str = _NOTICE
+) -> "asyncio.Task[dict[str, str]] | None":
     """:func:`reload_workers` as a task, so the route that changed the file answers first."""
     if state is None or not member:
         return None
@@ -210,7 +213,7 @@ def schedule_reload_workers(state: Any, member: str) -> "asyncio.Task[dict[str, 
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    task = loop.create_task(reload_workers(state, member))
+    task = loop.create_task(reload_workers(state, member, notice=notice))
     tasks = getattr(state, "_crewmate_reload_tasks", None)
     if not isinstance(tasks, set):
         tasks = set()
@@ -221,10 +224,19 @@ def schedule_reload_workers(state: Any, member: str) -> "asyncio.Task[dict[str, 
 
 
 async def _retry(state: Any, slot: Any) -> None:
+    key = getattr(slot, "key", "")
     for attempt in range(RETRIES):
         await asyncio.sleep(RETRY_SECS * (attempt + 1))
-        notice, on_reloaded = _owed(state).get(getattr(slot, "key", ""), (_NOTICE, None))
+        # Claim what is owed: another turn end's retry, or a direct reload, may
+        # already have run it, and one owed reload tears the chat down once.
+        owed = _owed(state).pop(key, None)
+        if owed is None:
+            return
+        notice, on_reloaded = owed
         outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
+        if outcome == GONE:
+            # A failed reload stays owed for the next turn end.
+            _owed(state).setdefault(key, owed)
         if outcome != BUSY:
             return
 

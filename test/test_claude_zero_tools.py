@@ -11,6 +11,7 @@ reads an empty ``tools`` as "none" rather than "unset".
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -31,6 +32,7 @@ _CAPTURE = (
 )
 
 _ZERO_TOOL_OPTIONS = {
+    "settingsDelivery": "argv",
     "tools": [],
     "strictMcpConfig": True,
     "allowDangerouslySkipPermissions": False,
@@ -134,6 +136,85 @@ def test_the_wire_guard_reads_only_a_zero_tool_session():
         refuse(True, [{"name": "foo"}])
 
 
+#: Crew's own Bot-chat mounts: session control, the crew panel and the goal tools.
+_MEMBER_MOUNTS = {"kirocrew-dashboard", "kirocrew-panel", "kirocrew-mate"}
+
+
+@pytest.fixture
+def seeded_client(tmp_path, agents_dir):
+    """Build a claude client on a user agent, its settings seed run as every spawn runs it.
+
+    The seed makes the permission surface Crew-owned, which every member mount needs,
+    so a mount withheld here is withheld for the spec and not for the surface. The
+    seed's claim is handed back at teardown, so a later test's work dir is free.
+    """
+    clients: list[AcpClient] = []
+
+    def build(session_key: str, spec: dict) -> AcpClient:
+        (agents_dir / "chat-only.json").write_text(
+            json.dumps({"name": "chat-only", **spec}), encoding="utf-8"
+        )
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        client = AcpClient(
+            work_dir=work_dir,
+            agent="chat-only",
+            acp_backend=ACP_BACKEND_CLAUDE,
+            session_key=session_key,
+        )
+        clients.append(client)
+        client._write_claude_local_settings()
+        assert client._permission_surface_governed
+        return client
+
+    yield build
+    for client in clients:
+        try:
+            asyncio.run(client._discard_claude_settings_seed())
+        finally:
+            client._reset_state()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_key",
+    ["dashboard:member-helper", "dashboard_member-helper", "cron:job-1", "dashboard:chat-1-1"],
+)
+@pytest.mark.parametrize("servers", [{}, {"foo": {"command": "/bin/foo"}}])
+async def test_a_zero_tool_session_takes_no_member_mount(
+    tmp_path, seeded_client, monkeypatch, session_key, servers
+):
+    """A Bot's own chat on a zero-tool spec starts as its schedule and plain chat do.
+
+    ``session/load`` re-declares the array from the same composition and runs the
+    same guard over it, so a resume starts too.
+    """
+    client = seeded_client(session_key, {"mcpServers": servers, "tools": []})
+    [params] = await _session_new_params(client, tmp_path, monkeypatch)
+    assert params["mcpServers"] == []
+    assert params["_meta"]["claudeCode"]["options"]["tools"] == []
+    assert client.member_dispatch_mounted is False
+    load_servers = [
+        *client._harness_session_mcp_servers(),
+        *client._adapter_session_mcp_servers(),
+        *client._pooled_mcp_servers(),
+    ]
+    assert load_servers == []
+    assert client._harness_session_meta(load_servers)["claudeCode"]["options"]["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_bot_chat_on_a_spec_with_tools_keeps_every_member_mount(
+    tmp_path, seeded_client, monkeypatch
+):
+    spec = {"mcpServers": {"foo": {"command": "/bin/foo"}}, "tools": ["@foo"]}
+    client = seeded_client("dashboard:member-helper", spec)
+    [params] = await _session_new_params(client, tmp_path, monkeypatch)
+    names = {e["name"] for e in params["mcpServers"]}
+    assert {"foo", *_MEMBER_MOUNTS} <= names
+    assert client.member_dispatch_mounted is True
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version", ["0.83.9", ""])
 async def test_a_zero_tool_session_on_an_unverified_adapter_is_stopped(
@@ -172,7 +253,8 @@ def test_the_capture_was_recorded_under_the_shipped_options(tmp_path):
     meta, _ = _capture()
     client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
     client._spec_zero_tools = True
-    assert meta["options"] == client._claude_session_meta()["claudeCode"]["options"]
+    shipped = dict(client._claude_session_meta()["claudeCode"]["options"])
+    assert meta["options"] == shipped
     assert {"Bash", "Write", "WebFetch"} <= set(meta["allow"])
 
 

@@ -28,8 +28,10 @@ Resolution principles (from the design + the grounding analysis):
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -80,6 +82,8 @@ class _Snapshot:
     by_bind: Dict[Tuple[str, str], str] = field(default_factory=dict)
     unrecoverable: Tuple[str, ...] = ()
     fallback_profiles: "frozenset[str]" = field(default_factory=frozenset)
+    # Files whose read raised OSError, re-opened by ``ProfileStore._unreadable_reopens``.
+    unreadable_files: "frozenset[str]" = field(default_factory=frozenset)
     loaded: bool = False
 
 
@@ -255,11 +259,12 @@ def _dir_fingerprint(directory: Path) -> Tuple:
 
     Per file: ``st_mtime_ns + st_size + st_ctime_ns`` plus the name set, so a
     create / edit / truncate / delete all change the fingerprint. ``st_ctime_ns``
-    is included specifically so a ``chmod`` that makes an unreadable
-    profile readable busts the cache: chmod/chown/rename-in-place bump ctime but
-    NOT mtime/size, so without ctime the unreadable fallback would stay cached
-    forever after a permission fix and the profile's restrictions would remain
-    bypassed indefinitely. A missing directory and an UNREADABLE directory yield
+    is there for a POSIX chmod/chown/rename-in-place, which moves ctime but NOT
+    mtime/size, so a permission fix on an unreadable profile reloads it. On Windows
+    ``st_ctime_ns`` is the creation time and an ACL fix moves none of the three;
+    ``ProfileStore._unreadable_reopens`` notices that one.
+
+    A missing directory and an UNREADABLE directory yield
     DISTINCT sentinels: otherwise a reload that PRESERVED profiles on an
     enumeration error would see the identical fingerprint after the dir is later
     DELETED and never rescan — leaving stale profiles active. Distinct sentinels
@@ -281,17 +286,20 @@ def _dir_fingerprint(directory: Path) -> Tuple:
             continue
         try:
             st = p.stat()
-            # ctime included so a chmod (perms fix on an unreadable file) — which
-            # changes ctime but not mtime/size — still busts the cache and forces
-            # a re-read, so a fixed-permissions profile recovers its restrictions.
+            # ctime for a POSIX chmod (see the docstring).
             sig.append((p.name, st.st_mtime_ns, st.st_size, st.st_ctime_ns))
         except OSError:
             sig.append((p.name, None))
     return tuple(sig)
 
 
-def _fallback_profile(name: str) -> Profile:
-    """The profile substituted for a stem whose FILE is unusable.
+def _unusable(path: Path, cause: str) -> str:
+    """The ``fallback_reason`` for the profile file at *path*, unusable because of *cause*."""
+    return f"profile {path.stem!r} is unusable: {cause}, so this is denied until {path} is fixed"
+
+
+def _fallback_profile(name: str, why: str = "") -> Profile:
+    """The profile substituted for a stem whose FILE is unusable; *why* is its ``fallback_reason``.
 
     Defaults to the most-restrictive :func:`deny_all_profile` (Validation rule 5):
     an unreadable / unparseable / broken-``extends`` profile denies its surface
@@ -318,10 +326,10 @@ def _fallback_profile(name: str) -> Profile:
         ceiling = getattr(current_context(), "governance", None)
         declared = getattr(ceiling, "fallback_profile", None) if ceiling is not None else None
         if declared is not None:
-            return replace(declared, name=name)
+            return replace(declared, name=name, fallback_reason=why)
     except Exception:
         logger.debug("fallback profile lookup unavailable; using deny-all", exc_info=True)
-    return deny_all_profile(name)
+    return replace(deny_all_profile(name), fallback_reason=why)
 
 
 # Monotonic counter of profile-layer RECOMPOSES, bumped by ``ProfileStore._ensure_fresh``
@@ -347,6 +355,10 @@ _PROFILE_GENERATION_LOCK = threading.Lock()
 # How long an UNPRIMED OFF-LOOP caller waits for the thread that owns the cold load.
 # Bounded, and never awaited on the event loop; ``_ensure_fresh`` gates it.
 _COLD_LOAD_WAIT_S = 2.0
+
+# How often a warm store re-opens the profiles that failed to open: a Windows ACL fix
+# moves nothing ``_dir_fingerprint`` reads.
+_UNREADABLE_PROBE_S = 5.0
 
 
 def _on_event_loop() -> bool:
@@ -407,7 +419,7 @@ def _publish_snapshot(store: "ProfileStore", snap: "_Snapshot") -> None:
     with _PROFILE_GENERATION_LOCK:
         moved = snap != store._snap
         store._snap = snap
-        if moved:
+        if moved and store._publishes_generation:
             _PROFILE_GENERATION += 1
 
 
@@ -432,7 +444,7 @@ def poll_profiles_fresh() -> None:
     on a status tick.
     """
     try:
-        _STORE._ensure_fresh()
+        _store()._ensure_fresh()
     except Exception:  # pragma: no cover - defensive; freshness is best-effort here
         logger.debug("profile freshness poll failed; serving last token", exc_info=True)
 
@@ -444,7 +456,7 @@ def profile_store_loaded() -> bool:
     still holds its never-loaded snapshot: no caller has consulted the profiles yet, so
     nothing derived so far depends on their content.
     """
-    return _STORE.snapshot().loaded
+    return _store().snapshot().loaded
 
 
 def governance_answer_generation() -> int:
@@ -525,7 +537,15 @@ class ProfileStore:
     back to deny-all.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, publishes_generation: bool = True, seed: "Optional[_Snapshot]" = None
+    ) -> None:
+        # A scope's own store (``_store``) publishes nothing the rest of the process
+        # compares against, so its reloads leave the profile generation alone. It
+        # starts from the process store's snapshot (*seed*), so a directory that cannot
+        # be enumerated keeps the same last-known-good profiles in the scope as outside
+        # it instead of loading cold to an empty index.
+        self._publishes_generation = publishes_generation
         # Gives the reload transaction (re-stat → reload → publish → commit) a
         # single owner. The inbound channels gate resolves profiles OFF the event
         # loop — all five transport dispatchers can call into the store from mc-gov
@@ -543,7 +563,8 @@ class ProfileStore:
         # whose bind could not be recovered — a GOVERNED fleet turns a non-empty set
         # into a boot-abort via ``assert_profiles_within_ceiling``; a standalone host
         # tolerates it (lenient).
-        self._snap: _Snapshot = _Snapshot()
+        self._snap: _Snapshot = _Snapshot() if seed is None else seed
+        self._unreadable_probed_at = 0.0
 
     def _ensure_fresh(self) -> bool:
         """Reload the profiles if the directory fingerprint changed.
@@ -578,15 +599,16 @@ class ProfileStore:
         it invites someone to later reach for the blocking path from the loop,
         reintroducing the wedge.
 
-        There is likewise NO same-metadata retry: an unreadable/malformed profile
-        fails CLOSED (its surface is a bind-preserving deny-all, see ``_reload``),
-        so there is nothing STALE being served that a retry would need to refresh.
+        An unreadable/malformed profile fails CLOSED (its surface is a
+        bind-preserving deny-all, see ``_reload``). The one same-metadata retry is
+        ``_unreadable_reopens``, for a file whose read raised ``OSError``.
         """
         directory = _profiles_dir()
         fp: Optional[Tuple] = None
+        reopened = False
         if self._snap.loaded:
             fp = (_dir_fingerprint(directory), _ceiling_token())
-            if fp == self._fingerprint:
+            if fp == self._fingerprint and not (reopened := self._unreadable_reopens(directory)):
                 return True
         # NEVER block on the event loop: this is reachable there (the synchronous
         # gate), and waiting on another thread's filesystem I/O there would wedge the
@@ -624,17 +646,34 @@ class ProfileStore:
             # fingerprint always describes the snapshot actually published.
             if fp is None:
                 fp = (_dir_fingerprint(directory), _ceiling_token())
-            if self._snap.loaded and fp == self._fingerprint:
+            if self._snap.loaded and fp == self._fingerprint and not reopened:
                 return True  # already fresh (another thread reloaded, or unchanged)
             self._reload(directory)
             # Commit the fingerprint. An unreadable/malformed file is a
             # bind-preserving deny-all (fail-closed), so the cached state is the SAFE
-            # (denying) state; a metadata change (fix/delete/chmod — all bump the
-            # ctime-inclusive fingerprint) busts the cache and reloads normally.
+            # (denying) state until a metadata change or ``_unreadable_reopens``.
             self._fingerprint = fp
+            self._unreadable_probed_at = time.monotonic()
         finally:
             self._lock.release()
         return True
+
+    def _unreadable_reopens(self, directory: Path) -> bool:
+        """Whether a file whose last read raised OSError opens now (a Windows ACL fix).
+
+        Tried once per ``_UNREADABLE_PROBE_S`` after a reload, and never without such a file.
+        """
+        names = self._snap.unreadable_files
+        if not names or time.monotonic() - self._unreadable_probed_at < _UNREADABLE_PROBE_S:
+            return False
+        self._unreadable_probed_at = time.monotonic()
+        for name in names:
+            try:
+                with (directory / name).open("rb"):
+                    return True
+            except OSError:
+                pass
+        return False
 
     def _reload(self, directory: Path) -> None:
         # Snapshot the last-known-good index BEFORE mutating, so a per-file blip can
@@ -648,6 +687,7 @@ class ProfileStore:
         by_bind: Dict[Tuple[str, str], str] = {}
         unrecoverable: list[str] = []
         fallback_stems: set[str] = set()
+        unreadable_files: set[str] = set()
         try:
             files = [p for p in sorted(directory.iterdir()) if p.suffix == ".json"]
         except FileNotFoundError:
@@ -726,7 +766,7 @@ class ProfileStore:
                 # skip it (don't manufacture a fail-closed for a surface that has
                 # no profile at all).
                 continue
-            except (OSError, UnicodeError):
+            except (OSError, UnicodeError) as exc:
                 # PRESENT but UNREADABLE — an IO/permission error (OSError) or an
                 # invalid encoding (UnicodeDecodeError, whose base is UnicodeError):
                 # either way the content, and thus the intended bind, cannot be read.
@@ -741,9 +781,9 @@ class ProfileStore:
                 # The surface resolves to a deny-all instead. Two sub-cases:
                 #   * PRIOR entry exists → reuse only its BIND, so the surface stays
                 #     BOUND to that deny-all rather than dropping to policy-only
-                #     (which would fail OPEN). A metadata change (fix / delete /
-                #     chmod — all bump the ctime-inclusive fingerprint) transitions
-                #     it out.
+                #     (which would fail OPEN). A metadata change (edit / delete /
+                #     POSIX chmod) or the file opening again (``unreadable_files``)
+                #     transitions it out.
                 #   * NO prior (first-ever load of an unreadable file) → the bind
                 #     cannot be recovered, so it is an UNBOUND deny-all recorded as
                 #     unrecoverable. We do NOT guess a bind from the filename: the
@@ -753,7 +793,7 @@ class ProfileStore:
                 #     fleet boot-aborts via assert_profiles_within_ceiling; a
                 #     standalone host tolerates it (lenient, no crash).
                 prior = prior_by_name.get(stem)
-                fallback = _fallback_profile(stem)
+                fallback = _fallback_profile(stem, _unusable(path, "the file could not be read"))
                 if prior is not None and prior.bind is not None:
                     logger.warning(
                         "profile %s is present but unreadable; denying its surface "
@@ -773,6 +813,8 @@ class ProfileStore:
                     by_name[stem] = fallback
                     unrecoverable.append(path.name)
                 fallback_stems.add(stem)
+                if isinstance(exc, OSError):  # a bad encoding opens fine: never re-opened
+                    unreadable_files.add(path.name)
                 continue
             try:
                 data = loads_user_json(raw)
@@ -796,7 +838,7 @@ class ProfileStore:
                 # else the prior entry's bind. Only when NEITHER yields a bind is it an
                 # UNBOUND deny-all recorded as unrecoverable (governed fleet
                 # boot-aborts; standalone tolerates).
-                fallback = _fallback_profile(stem)
+                fallback = _fallback_profile(stem, _unusable(path, "it is not a valid profile"))
                 salvaged = _salvage_bind(data)
                 if salvaged is None:
                     prior = prior_by_name.get(stem)
@@ -837,7 +879,19 @@ class ProfileStore:
                     # the gate would fall through to the policy ceiling ALONE —
                     # bypassing the operator's narrowing (fail-OPEN).  Mirrors the
                     # Pass-1 parse-error branch's ``_salvage_bind`` invariant.
-                    fallback = _fallback_profile(name)
+                    which = (
+                        "does not exist"
+                        if parent is None
+                        else "extends a profile itself (a profile can only extend one that "
+                        "extends nothing)"
+                    )
+                    fallback = _fallback_profile(
+                        name,
+                        _unusable(
+                            directory / f"{name}.json",
+                            f"it extends {profile.extends!r}, which {which}",
+                        ),
+                    )
                     if profile.bind is not None:
                         fallback = replace(fallback, bind=profile.bind)
                     by_name[name] = fallback
@@ -886,6 +940,7 @@ class ProfileStore:
                 by_bind=by_bind,
                 unrecoverable=unrec,
                 fallback_profiles=frozenset(fallback_stems),
+                unreadable_files=frozenset(unreadable_files),
                 loaded=True,
             ),
         )
@@ -981,6 +1036,28 @@ class ProfileStore:
 # Process-global store (cheap; hot-reloads itself on access).
 _STORE = ProfileStore()
 
+# The store a ``context.scoped_context`` block reads, paired with the scope it
+# belongs to. A scope reads under a ceiling the rest of the process does not, so it
+# gets a store of its own: the process-wide one is never reloaded under that ceiling
+# and so can never serve a snapshot composed against it outside the block.
+_SCOPED_STORE: "contextvars.ContextVar[Optional[Tuple[object, ProfileStore]]]" = (
+    contextvars.ContextVar("kiro_crew_scoped_profile_store", default=None)
+)
+
+
+def _store() -> ProfileStore:
+    """The profile store the caller reads: its scope's own, or the process-wide one."""
+    from kiro_crew.platform.context import active_scope
+
+    scope = active_scope()
+    if scope is None:
+        return _STORE
+    held = _SCOPED_STORE.get()
+    if held is None or held[0] is not scope:
+        held = (scope, ProfileStore(publishes_generation=False, seed=_STORE.snapshot()))
+        _SCOPED_STORE.set(held)
+    return held[1]
+
 
 def bound_surfaces() -> Tuple[str, ...]:
     """Surface ids that have a profile bound to them, sorted.
@@ -995,9 +1072,9 @@ def bound_surfaces() -> Tuple[str, ...]:
     first-load), matching the fail-quiet contract a display caller needs: an
     empty list renders as "no other bound surfaces", never as a wrong name.
     """
-    if not _STORE.resolved():
+    if not _store().resolved():
         return ()
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
     return tuple(
         sorted({bind_id for (bind_type, bind_id) in snap.by_bind if bind_type == "surface"})
     )
@@ -1019,9 +1096,25 @@ def fallback_profile_names() -> "frozenset[str]":
     Returns ``frozenset()`` when the store cannot be trusted yet (never-loaded,
     mid first-load), matching the fail-quiet contract a display caller needs.
     """
-    if not _STORE.resolved():
+    if not _store().resolved():
         return frozenset()
-    return _STORE.snapshot().fallback_profiles
+    return _store().snapshot().fallback_profiles
+
+
+def profile_load_failed() -> bool:
+    """Whether a present profile, or the profiles dir, could not be loaded.
+
+    True for any fallback substitution or unrecoverable file, including one whose
+    bind was lost with it, so no surface resolves to it and its pins are unknown.
+    Off the event loop the store is refreshed first, as ``resolve_active_scope``
+    does, and a store that cannot be resolved counts as failed. On the loop only
+    the published snapshot is read, so the loop never walks the profiles dir.
+    """
+    store = _store()
+    if not _on_event_loop() and not store.resolved():
+        return True
+    snap = store.snapshot()
+    return bool(snap.fallback_profiles or snap.unrecoverable)
 
 
 def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":
@@ -1043,10 +1136,10 @@ def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":
     Returns ``{}`` when the store cannot be trusted yet (never-loaded, mid
     first-load).
     """
-    if not _STORE.resolved():
+    if not _store().resolved():
         return {}
     out: Dict[str, Tuple[str, ...]] = {}
-    for stem, profile in _STORE.snapshot().by_name.items():
+    for stem, profile in _store().snapshot().by_name.items():
         if profile.unknown_scopes:
             out[stem] = tuple(profile.unknown_scopes)
     return out
@@ -1071,14 +1164,14 @@ def any_configured_profile_governs(ref: str) -> bool:
     """
     from kiro_crew.platform.governance import may_skip_gate
 
-    if not _STORE.resolved():
+    if not _store().resolved():
         return True
     # may_skip_gate is typed for a ceiling, but it only reads `.get(scope)`, which
     # Profile and GovernanceCeiling share — passing a profile answers "does THIS
     # profile govern the ref" (see resolve, which is scope-map-agnostic).
     return any(
         not may_skip_gate(ref, profile)  # type: ignore[arg-type]
-        for profile in _STORE.all_profiles()
+        for profile in _store().all_profiles()
     )
 
 
@@ -1104,16 +1197,16 @@ def session_profiles_govern(ref: str, session_key: str, *, app: Optional[str]) -
     """
     from kiro_crew.platform.governance import may_skip_gate
 
-    if not session_key or not _STORE.resolved():
+    if not session_key or not _store().resolved():
         return any_configured_profile_governs(ref)
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
     candidates = [
         snap.by_name.get(name)
         for (bind_type, bind_id), name in snap.by_bind.items()
         if bind_type == "task" or (bind_type == "app" and (app is None or bind_id == app))
     ]
     candidates.append(resolve_active_scope(session_key))
-    if _STORE.snapshot() is not snap:
+    if _store().snapshot() is not snap:
         return any_configured_profile_governs(ref)
     return any(
         profile is not None and not may_skip_gate(ref, profile)  # type: ignore[arg-type]
@@ -1132,11 +1225,11 @@ def any_configured_profile_constrains(scope: str) -> bool:
     from kiro_crew.platform.governance import _ruleset_has_an_opinion
     from kiro_crew.platform.governance_parts.evaluator import policy_level_control
 
-    if not _STORE.resolved():
+    if not _store().resolved():
         return True
     return any(
         _ruleset_has_an_opinion(policy_level_control(profile, scope))  # type: ignore[arg-type]
-        for profile in _STORE.all_profiles()
+        for profile in _store().all_profiles()
     )
 
 
@@ -1151,11 +1244,11 @@ def any_configured_profile_has_say(ref: str) -> bool:
     """
     from kiro_crew.platform.governance import _ceiling_has_no_say
 
-    if not _STORE.resolved():
+    if not _store().resolved():
         return True
     return any(
         not _ceiling_has_no_say(ref, profile)  # type: ignore[arg-type]
-        for profile in _STORE.all_profiles()
+        for profile in _store().all_profiles()
     )
 
 
@@ -1171,7 +1264,7 @@ def reset_store() -> None:
 
 def get_store_profile(name: str) -> Optional[Profile]:
     """Return a profile by file stem (read-only; used by ``policy``/``profile`` CLI)."""
-    return _STORE.get(name)
+    return _store().get(name)
 
 
 def all_profile_pinned_commands() -> "tuple[str, ...]":
@@ -1186,7 +1279,7 @@ def all_profile_pinned_commands() -> "tuple[str, ...]":
     rather than under-locks). Empty on an ungoverned standalone host.
     """
     pins: list[str] = []
-    for profile in _STORE.all_profiles():
+    for profile in _store().all_profiles():
         pins.extend(profile.pinned_command_patterns())
     # Order-preserving de-dup.
     return tuple(dict.fromkeys(pins))
@@ -1197,8 +1290,8 @@ def assert_profile_floor(ceiling: "object") -> None:
 
     Implements Validation rules 3 & 7 and the Combined-order "app/profile ≥
     ceiling for every control? no → ABORT fail-closed" step: a profile whose
-    ordinal (approval_mode / sandbox.min_level) is LOOSER than the policy mark
-    raises ``PlatformCompositionError``, rather than being silently re-tightened
+    ordinal (approval_mode / sandbox.min_level / command_chains) is LOOSER than the
+    policy mark raises ``PlatformCompositionError``, rather than being silently re-tightened
     only at runtime.  No-op when no ceiling is present (standalone, ungoverned).
 
     This is the half that answers "would this host run correctly UNDER this
@@ -1220,7 +1313,7 @@ def assert_profile_floor(ceiling: "object") -> None:
 
     if not isinstance(ceiling, GovernanceCeiling):
         return
-    for profile in _STORE.all_profiles():
+    for profile in _store().all_profiles():
         assert_governance_floor(ceiling, profile)  # raises PlatformCompositionError on weakening
 
 
@@ -1249,7 +1342,7 @@ def assert_profiles_within_ceiling(ceiling: "object") -> None:
     # reload too (the fail-closed deny-all IS the safe cached state), so a file
     # that is unreadable at boot aborts boot. Recovery is an operator fix +
     # restart, which is the correct response to a broken bundle.
-    unrecoverable = _STORE.unrecoverable_files()
+    unrecoverable = _store().unrecoverable_files()
     if unrecoverable:
         raise PlatformCompositionError(
             "governed fleet: profile file(s) present but unrecoverable "
@@ -1278,13 +1371,16 @@ def governance_permits(
     source and audit path — no chokepoint re-implements resolution.  Wired
     chokepoints today: the PreToolUse host gate (``tools``/``mcp``/``commands``,
     plus ``filesystem.read``/``filesystem.write``/``network.egress`` via the
-    tool kind + real args — see ``governance.classify_tool_args``); cron command
-    authoring (``commands``) and the cron on/off gate (``capabilities.cron``);
+    tool kind + real args — see ``governance.classify_tool_args``); the cron on/off
+    gate (``capabilities.cron``);
     sub-agent spawn (``capabilities.spawn``); outbound messaging
     (``capabilities.messaging``) and per-transport ``channels``; durable memory
     writes (``capabilities.memory_writes``); script-hook execution
     (``capabilities.script_hooks``); app activation (``apps``); and the sandbox
-    ordinal floor (``sandbox.min_level`` via ``governance_floor_ordinal``).  Only
+    ordinal floor (``sandbox.min_level`` via ``governance_floor_ordinal``).  The cron
+    ``command`` body (``mcp_cron_vet._vet_command_governance``) resolves the same
+    ceiling ∩ profile itself, because one snapshot answers both its ``commands``
+    question and ``command_chain_refusal``.  Only
     the *live* ``approval_mode`` clamp remains reserved (the ordinal is still
     boot-floor-checked) — see ``docs/system-specs/modules/governance.md`` →
     "Still-reserved in v1".
@@ -1456,10 +1552,10 @@ def resolve_task_bound_profile(agent: str) -> Optional[Profile]:
     """
     if not agent:
         return None
-    if not _STORE.resolved():
+    if not _store().resolved():
         logger.warning("profile store not yet loaded; denying task bind %r this call", agent)
         return deny_all_profile(f"_deny_all_unloaded:task:{agent}")
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
     name = snap.by_bind.get(("task", agent))
     return snap.by_name.get(name) if name else None
 
@@ -1498,7 +1594,7 @@ def resolve_active_scope(
       chain could mix bindings from two different states.
     """
     surface = _infer_surface(session_key)
-    if not _STORE.resolved():
+    if not _store().resolved():
         # The store has never loaded and another thread owns that first load. An
         # empty snapshot is indistinguishable from a genuine no-profiles host, so
         # reporting "no profile bound" here would let governance_permits answer
@@ -1510,7 +1606,7 @@ def resolve_active_scope(
             surface,
         )
         return deny_all_profile(f"_deny_all_unloaded:{surface}")
-    snap = _STORE.snapshot()
+    snap = _store().snapshot()
 
     def _for_bind(bind: Bind) -> Optional[Profile]:
         name = snap.by_bind.get((bind.type, bind.id))

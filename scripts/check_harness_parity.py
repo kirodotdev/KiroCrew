@@ -197,6 +197,26 @@ RULES: tuple[Rule, ...] = (
         fix="default to ACP_BACKEND_KIRO — an operator who configures nothing, "
         "and one whose configuration is unusable, both get the Kiro harness",
     ),
+    Rule(
+        rule_id="backend-identity-read",
+        invariant="H6, H14",
+        # Either side of the comparison, so the mirrored spelling is caught too.
+        # The call's own argument may hold one level of parentheses; matching to
+        # its close rather than greedily keeps a later ``.backend ==`` on the same
+        # line from being charged to it.
+        # Membership (``capabilities_of(p).backend in ACP_BACKENDS_X``) is the
+        # positive form and is not matched.
+        pattern=re.compile(
+            r"capabilities_of\((?:[^()]|\([^()]*\))*\)\.backend\b\s*[=!]="
+            r"|[=!]=\s*(?:[\w.]+\.)?capabilities_of\((?:[^()]|\([^()]*\))*\)\.backend\b"
+            r"""|getattr\(\s*[^,]+,\s*(?P<q>["'])_?is_\w+_backend(?P=q)"""
+        ),
+        message="a behaviour branched on which backend the session runs: a comparison "
+        "of `capabilities_of(...).backend`, or a `getattr` probe for an `is_*_backend` "
+        "attribute",
+        fix="read the answer as a `SessionCapabilities` field "
+        "(`capabilities_of(provider).<field>`) or as membership in a named set",
+    ),
 )
 
 
@@ -418,8 +438,8 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # verb is captured live, the same id answered before and 'not found' after.
     "ACP_BACKENDS_SESSION_EVICTION": None,
     "ACP_BACKENDS_CREW_OAUTH_BRIDGE": None,
-    # claude-agent-acp 0.94.0: a second session/new and a session/close on one
-    # process; the closed id answers 'Session not found', the new one still answers.
+    # claude-agent-acp 0.113.0: a second session/new and a session/close on one
+    # process; the closed id answers 'Resource not found', the new one still answers.
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": None,
     # KAS 0.66.70: the settings channel's neverDefer flips the probe tool's
     # toolOrigin to "client".
@@ -442,11 +462,11 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # Strands CLI 0.2.3: a second process with a changed --mcp-config loads the
     # same session; the added server's tool is offered, a withdrawn one's is not.
     "ACP_BACKENDS_MCP_RELAUNCH_RELOAD": None,
-    # claude-agent-acp 0.94.0: a `/compact` prompt run as the SDK's own command
+    # claude-agent-acp 0.113.0: a `/compact` prompt run as the SDK's own command
     # inside session/prompt.
     "ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS": None,
     "ACP_BACKENDS_NATIVE_WORKFLOWS": None,
-    # claude-agent-acp 0.94.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
+    # claude-agent-acp 0.113.0: session/new with _meta.claudeCode.emitRawSDKMessages, then
     # the _claude/sdkMessage task_* frames of a background shell and a Workflow run
     # (acp_frames/claude/raw-sdk-tasks-live.jsonl).
     "ACP_BACKENDS_RAW_SDK_TASKS": None,
@@ -481,10 +501,10 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_INTERNAL_SANDBOX": "off the wire: OS sandbox nesting",
     "ACP_BACKENDS_RELAY_INTERNAL_SANDBOX": "off the wire: OS sandbox nesting on the kiro-cli relay",
     "ACP_BACKENDS_POD_HOME_REMAP": "off the wire: pod HOME relocation",
-    "ACP_BACKENDS_SESSION_SHARING": "standard ACP: session/load after teardown",
+    "ACP_BACKENDS_SESSION_SHARING": "standard ACP: a restore after teardown",
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": "Crew-side: which chats Crew places on one AcpRuntime process",
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": "routing-only: AcpRuntime only for a shared dashboard chat",
-    "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: session/load by id",
+    "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
     "ACP_BACKENDS_CWD_BOUND_SESSIONS": "standard ACP: whether session/load is sent for a moved cwd",
@@ -493,13 +513,19 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "Crew-side: which servers Crew puts in the standard session/new array"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "standard ACP: available_commands_update and a /name session/prompt; "
+        "_meta.kiro.type only narrows the rows forwarded, and the corpus holds no command lists"
+    ),
     "ACP_BACKENDS_REMOTE_MCP_OAUTH": "off the wire: the agent file's remote-server oauth block",
     "ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION": "standard ACP: session/set_config_option",
     "ACP_BACKENDS_MODEL_AT_LAUNCH": "off the wire: the model is a launch argument",
+    "ACP_BACKENDS_MODEL_PER_SESSION": "standard ACP: the model request names its session",
     "ACP_BACKENDS_EFFORT_AT_LAUNCH": "off the wire: the effort is a launch argument",
     "ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION": "standard ACP: session/set_config_option",
     "ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION": "standard ACP: advertised config options",
     "ACP_BACKENDS_ADVERTISED_MODEL_SELECTION": "standard ACP: advertised model list",
+    "ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE": "Crew-side: when the saved model list drops ids",
     "ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL": "standard ACP: advertised configOptions model select",
     "ACP_BACKENDS_DEFAULT_PSEUDO_MODEL": "standard ACP: advertised model list and config options",
     "ACP_BACKENDS_ULTRACODE_CONFIG_OPTION": "standard ACP: advertised config options",
@@ -509,6 +535,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_UNASKED_NATIVE_TOOLS": "standard ACP: tool_call with no request_permission",
     "ACP_BACKENDS_INLINE_COMPACTION": "standard ACP: session/prompt terminal frame",
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": "standard ACP: agent_message_chunk shape",
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": "standard ACP: a text chunk, then the prompt error",
     "ACP_BACKENDS_PLAN_CHECKLIST": "standard ACP: legacy plan session update entries",
     "ACP_BACKENDS_HARNESS_NOTICES": "standard ACP: session.notices, notice and current_mode_update",
     "ACP_BACKENDS_READ_PATH_ARG": "standard ACP: a read tool_call's kind and rawInput",
@@ -1024,7 +1051,67 @@ PROBES: tuple[tuple[str, str, str, str | None], ...] = (
         "        default=ACP_BACKEND_CLAUDE,",
         "non-kiro-default",
     ),
+    (
+        "capability-backend-compare",
+        "src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py",
+        "    on_kas = capabilities_of(client).backend == ACP_BACKEND_KAS",
+        "backend-identity-read",
+    ),
+    (
+        "capability-backend-compare-through-a-module",
+        "src/kiro_crew/agent_sdk/kas_project_hooks.py",
+        "    if spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS:",
+        "backend-identity-read",
+    ),
+    (
+        "capability-backend-compare-mirrored",
+        "src/kiro_crew/dashboard/chat_turn/mcp_session.py",
+        "    if ACP_BACKEND_CODEX == capabilities_of(client).backend:",
+        "backend-identity-read",
+    ),
+    (
+        "identity-attribute-probe",
+        "src/kiro_crew/session_allocation_parts/memory_policy.py",
+        '    kas_backend = bool(getattr(provider, "is_kas_backend", False))',
+        "backend-identity-read",
+    ),
+    (
+        "private-identity-attribute-probe",
+        "src/kiro_crew/dashboard/server.py",
+        "    if getattr(client, '_is_claude_backend', False):",
+        "backend-identity-read",
+    ),
     # ── allowed forms: each must produce NO hit ──
+    (
+        "capability-field-read",
+        "src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py",
+        "    if capabilities_of(client).crew_merges_user_hook_files:",
+        None,
+    ),
+    (
+        "capability-backend-membership",
+        "src/kiro_crew/dashboard/chat_turn/mcp_session.py",
+        "    if capabilities_of(provider).backend not in ACP_BACKENDS_OPEN_EXTERNAL_URL:",
+        None,
+    ),
+    (
+        "capability-call-then-another-backend",
+        "src/kiro_crew/dashboard/chat_turn/mcp_session.py",
+        "    ok = capabilities_of(p).reports_mcp_sign_in_suspects and q(r).backend == x",
+        None,
+    ),
+    (
+        "capability-backend-compare-nested-argument",
+        "src/kiro_crew/dashboard/chat_turn/mcp_session.py",
+        "    if capabilities_of(slot.provider()).backend == ACP_BACKEND_KAS:",
+        "backend-identity-read",
+    ),
+    (
+        "unrelated-attribute-probe",
+        "src/kiro_crew/channel.py",
+        '    is_shell = bool(getattr(event, "is_shell", False))',
+        None,
+    ),
     (
         "positive-property",
         "src/kiro_crew/providers/acp.py",

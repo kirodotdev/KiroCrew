@@ -493,6 +493,36 @@ async def test_b02_a_socket_answering_as_another_gateway_is_refused():
     assert ws.sent == [], "nothing, not even ready, goes to a gateway the user did not approve"
 
 
+async def test_b02_the_upgrade_follows_no_redirect_from_the_unproved_peer():
+    """The default session stops at a 30x: the device id and nonce never reach
+    the URL a peer on the forwarded port names."""
+    hits: list[dict[str, str]] = []
+
+    async def target(request: web.Request) -> web.Response:
+        hits.append(dict(request.headers))
+        return web.Response(text="ok")
+
+    target_app = web.Application()
+    target_app.router.add_get("/{tail:.*}", target)
+    async with TestServer(target_app) as target_server:
+
+        async def bounce(request: web.Request) -> web.Response:
+            raise web.HTTPFound(str(target_server.make_url("/internal")))
+
+        bounce_app = web.Application()
+        bounce_app.router.add_get("/{tail:.*}", bounce)
+        async with TestServer(bounce_app) as bounce_server:
+            connector = Connector(
+                _grant(),
+                url=str(bounce_server.make_url("/x")),
+                plan=RefusingPlan(),
+                grant_still_active=lambda: True,
+            )
+            with pytest.raises(aiohttp.ClientError):
+                await asyncio.wait_for(connector.run(), 30)
+    assert hits == [], "the redirect target got a request carrying the device headers"
+
+
 async def test_b14_an_mcp_server_that_was_not_exposed_is_refused(monkeypatch):
     from kiro_crew.connected_computers import flag
 

@@ -30,6 +30,7 @@ from kiro_crew.autonudge_service.model import (
 )
 from kiro_crew.autonudge_service.subject import (
     _JUDGE_PR_SEEN_REMARKS,
+    _pr_facts_as_last_settled,
     _pr_facts_digest,
     _pr_observation_of,
     loop_subject,
@@ -97,8 +98,12 @@ _IDLE_LEDGER_QUIET_FLOOR = _MAX_QUIET_STREAK
 
 #: Quiet ticks before the floor turn of a pull-request watch that only waits on a
 #: reviewer (:func:`_pr_waits_only_on_review`): four times the shipped floor, since
-#: nothing the owner can do moves it and a floor turn only re-reads the same page.
+#: a floor turn there only re-reads the same page.
 _REVIEW_WAIT_QUIET_FLOOR = 4 * _MAX_QUIET_STREAK
+
+#: The marker a ``gh-pr`` reading puts in its ``unknown`` bucket when a bucket held
+#: more check identities than it keeps (``PrObservation._bounded_buckets``).
+_CLIPPED_CHECKS_MARK = "checks:incomplete"
 
 
 def _quiet_floor(loop: NudgeLoop, monitor: MonitorState) -> int:
@@ -111,38 +116,59 @@ def _quiet_floor(loop: NudgeLoop, monitor: MonitorState) -> int:
     Re-read every tick, so a worker report landing mid-streak, or a lane going
     red, puts the floor back to the shipped length at once.
     """
-    if _pr_waits_only_on_review(monitor):
+    if _pr_waits_only_on_review(monitor, loop.judge_pr_seen):
         return _REVIEW_WAIT_QUIET_FLOOR
     if _ledger_is_idle(loop, monitor):
         return _IDLE_LEDGER_QUIET_FLOOR
     return _MAX_QUIET_STREAK
 
 
-def _pr_waits_only_on_review(monitor: MonitorState) -> bool:
+def _pr_waits_only_on_review(monitor: MonitorState, baseline: object = None) -> bool:
     """Whether a watched pull request has nothing left but a reviewer's approval.
 
     Read whole, open, not a draft, mergeable, every check finished with none failed,
-    and ``REVIEW_REQUIRED``. Nothing the owner can do moves it, so a floor turn
-    every :data:`_MAX_QUIET_STREAK` ticks only re-reads the same page. A review or
-    a comment changes the reading, which the judge and the typed probe still wake
-    on at once; :data:`_REVIEW_WAIT_QUIET_FLOOR` bounds only the silence.
+    and ``REVIEW_REQUIRED``, or no review decision with the merge ``BLOCKED``: a
+    branch rule that requires no approving review count reports an empty decision
+    while the merge still waits on a maintainer. That reading cannot tell a
+    reviewer wait from a ``BLOCKED`` the owner could clear, and the longer floor is
+    accepted for both. A floor turn every :data:`_MAX_QUIET_STREAK` ticks would only
+    re-read the same page. A review or a comment changes the reading, which the
+    judge and the typed probe still wake on at once; :data:`_REVIEW_WAIT_QUIET_FLOOR`
+    bounds only the silence. A mergeability GitHub is still computing reads as the
+    value the judged *baseline* last settled it on, so a recompute does not cut the
+    wait's floor short. :data:`_CLIPPED_CHECKS_MARK` alone in ``unknown`` on a board
+    read whole means only that the passed list was longer than it keeps, as on a
+    repository whose pull requests carry over a hundred check runs.
     """
     from kiro_crew import autonudge_judge as judge
 
     facts = monitor.last_observation
     if monitor.kind != probes.GH_PR or judge.pr_target_is_unread(facts):
         return False
+    facts = _pr_facts_as_last_settled(facts, baseline)[0]
     checks = facts.get("checks")
     return (
         facts.get("state") == "OPEN"
         and facts.get("draft") is not True
         and facts.get("mergeability") == "MERGEABLE"
-        and facts.get("review_decision") == "REVIEW_REQUIRED"
+        and _waits_on_a_reviewer(facts)
         and facts.get("checks_complete") is True
         and isinstance(checks, Mapping)
         and bool(checks.get("passed"))
-        and not any(checks.get(bucket) for bucket in judge.NAMED_CHECK_BUCKETS)
+        and not any(
+            checks.get(bucket)
+            for bucket in judge.NAMED_CHECK_BUCKETS
+            if not (bucket == "unknown" and checks.get(bucket) == [_CLIPPED_CHECKS_MARK])
+        )
     )
+
+
+def _waits_on_a_reviewer(facts: Mapping[str, object]) -> bool:
+    """Whether the review decision leaves the merge to a reviewer."""
+    decision = facts.get("review_decision")
+    if decision == "REVIEW_REQUIRED":
+        return True
+    return not decision and facts.get("merge_state") == "BLOCKED"
 
 
 def _note_ledger_revision(monitor: MonitorState, probe: object) -> None:
@@ -221,13 +247,15 @@ def _record_delivered_revision(monitor: MonitorState) -> None:
 _SHORT_READING_HOLD_CEILING = _MAX_QUIET_STREAK
 
 
-def _short_reading_digest(monitor: MonitorState) -> str:
+def _short_reading_digest(monitor: MonitorState, baseline: object = None) -> str:
     """The digest of *monitor*'s published reading when that reading is SHORT, else ``""``.
 
     Short means a pull-request reading that reached its subject and is not whole, as
     decided by the one function that owns wholeness. ``""`` for a whole reading, for no
     reading, and for any other kind of watch, so nothing that is not a short pull-request
-    reading can ever be held.
+    reading can ever be held. A fact GitHub is still computing is digested as the value
+    the judged *baseline* last settled it on, as the whole-reading comparison does, so a
+    repeat that differs only in such a fact is still a repeat.
     """
     from kiro_crew import autonudge_judge as judge
 
@@ -236,7 +264,7 @@ def _short_reading_digest(monitor: MonitorState) -> str:
     facts = monitor.last_observation
     if not judge.pr_observation_has_facts(facts) or not judge.pr_target_is_unread(facts):
         return ""
-    return _pr_facts_digest(facts)
+    return _pr_facts_digest(_pr_facts_as_last_settled(facts, baseline)[0])
 
 
 def _reading_blockers(facts: Any) -> tuple[list[str], bool]:
@@ -318,7 +346,7 @@ def _delivery_basis(loop: NudgeLoop) -> _DeliveryBasis | None:
         monitor,
         loop.message,
         judge.spec_of(loop),
-        _short_reading_digest(monitor),
+        _short_reading_digest(monitor, loop.judge_pr_seen),
         failed,
         conflicting,
     )
@@ -639,9 +667,12 @@ async def _publish_pr_observation(
     # A match also requires the reading to be WHOLE, decided by the one function
     # that already owns that question: two byte-identical PARTIAL readings agree
     # only about the half that was read, so treating them as an unchanged subject
-    # would withhold a red lane sitting in the half that was not.
+    # would withhold a red lane sitting in the half that was not. A fact GitHub is
+    # still computing is compared as the value it last settled on, so its recompute
+    # is a change only once it settles somewhere new.
     judged = loop.judge_pr_seen if isinstance(loop.judge_pr_seen, dict) else {}
-    this_digest = _pr_facts_digest(facts)
+    comparable, settled = _pr_facts_as_last_settled(facts, judged)
+    this_digest = _pr_facts_digest(comparable)
     prior_digest = str(judged.get("digest") or "")
     unchanged = (
         bool(this_digest) and this_digest == prior_digest and not judge.pr_target_is_unread(facts)
@@ -714,7 +745,19 @@ async def _publish_pr_observation(
     # rather than assigned for the same reason the evidence collector returns its
     # cursors -- every path that leaves before the commit has to leave the baseline
     # exactly as it was.
-    return unchanged, {"digest": this_digest, "remarks": ids[:_JUDGE_PR_SEEN_REMARKS]}
+    staged_baseline: dict = {"digest": this_digest, "remarks": ids[:_JUDGE_PR_SEEN_REMARKS]}
+    if settled:
+        staged_baseline["settled"] = settled
+    return unchanged, staged_baseline
+
+
+def _ledger_moved_since_read(probe: Any) -> bool:
+    """Whether the ledger the probe read was written since, in this process.
+
+    True when the probe cannot say: doubt keeps the watch for another tick.
+    """
+    moved = getattr(probe, "board_moved_since_read", None)
+    return True if moved is None else bool(moved())
 
 
 def _terminal_note(observation: Any, merged: bool) -> str:
@@ -965,7 +1008,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
     observation = _pr_observation_of(probe)
     # Two channels reach terminal: the gh-pr fetcher through ``probe.observation``,
     # and the kernel's own ``Outcome.TERMINAL`` verdict (a subject that cannot be
-    # named). A work ledger whose every item is closed is a wake, not a terminal.
+    # named, or a board whose every item is closed once its conductor's turn is over).
     terminal = (
         observation is not None and observation.is_terminal
     ) or verdict.outcome is irq.Outcome.TERMINAL
@@ -1000,7 +1043,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             publish_failed = True
         else:
             reading_unchanged, staged_pr_seen = published
-            short_digest = _short_reading_digest(monitor)
+            short_digest = _short_reading_digest(monitor, loop.judge_pr_seen)
 
     if terminal:
         # The subject is finished (a merged or closed pull request). The session
@@ -1032,7 +1075,10 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         )
         # A subject with no pull-request reading (a kernel TERMINAL on a target
         # that cannot be named, e.g. a work ledger with no conductor) has no result
-        # to report, so a dashboard loop on one settles now with the bell alone.
+        # to report, so a dashboard loop on one settles now with the bell alone. A
+        # finished ledger reaches here from a dashboard conductor only: a channel
+        # conductor's probe answers a closed board with a wake instead.
+        ledger_finished = bool(probes.LEDGER_FINISHED_KEYS & set(verdict.keys))
         if observation is not None or is_channel_key(loop.slot_key):
             classification = "success" if succeeded else "blocked"
             if monitor.terminal_delivered == classification:
@@ -1097,6 +1143,20 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
                     loop.id,
                 )
                 return False
+            if ledger_finished and (
+                self._worker_running(loop.slot_key) or _ledger_moved_since_read(probe)
+            ):
+                # The board or the conductor moved after the probe read the closed
+                # board: a turn may be creating and binding the next item, whose bind
+                # would see this loop still active and arm nothing. Both reads are in
+                # memory with no await before the deactivation below, so a bind cannot
+                # land in between: keep the watch, and the next tick reads it again.
+                logger.info(
+                    "AutoNudge: loop %s's ledger or conductor moved before its finished "
+                    "ledger settled -- keeping the watch",
+                    loop.id,
+                )
+                return True
             monitor.outcome = MonitorOutcome.SUCCESS if succeeded else MonitorOutcome.BLOCKED
             monitor.stopped_reason = MONITOR_TERMINAL_REASON
             monitor.stopped_at = time.time()
@@ -1511,7 +1571,13 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         # overwrite text an earlier wake is still owed, and the follow-up tick that
         # retries a refused fire returns before polling and produces no verdict of
         # its own.
-        self._pending_monitor_wake[loop.id] = str(verdict.body or "")
+        #
+        # ADDED to a wake still owed, never written over it: a tick a worker's push
+        # brought forward polls while a wake is owed, and the probe has already
+        # spent the earlier report, so this verdict's body names only the newer one.
+        self._pending_monitor_wake[loop.id] = _with_owed_wake(
+            self._pending_monitor_wake.get(loop.id, ""), str(verdict.body or "")
+        )
     else:
         # A fallback is an OBSERVATION outcome, not a delivery, so it is
         # counted here where it happened.
@@ -1519,6 +1585,22 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
     monitor.last_observed_at = time.time()
     self._persist_soon()
     return False
+
+
+def _with_owed_wake(owed: str, body: str) -> str:
+    """The wake text to owe after a WAKE verdict: *owed*'s news, then *body*'s.
+
+    A *body* already inside *owed* adds nothing. The kernel ends every body with
+    its probe's footer (``irq.Probe.wake_suffix``), so when both texts end in
+    the same last paragraph *owed*'s copy is dropped and the footer stays once,
+    after every brief. Nothing else is dropped from either text.
+    """
+    if not owed or body in owed:
+        return owed or body
+    head, sep, footer = owed.rpartition("\n\n")
+    if sep and body.endswith(sep + footer):
+        return f"{head}{sep}{body}"
+    return f"{owed}\n\n{body}"
 
 
 def _publish_holds_settlement(loop: NudgeLoop, staged: NudgeLoop) -> None:

@@ -30,7 +30,13 @@ const {
   watchFullScreenTransitions,
   repairStalledFullScreenExit,
 } = require("./fullscreen-transition-watch");
-const { createNavigationGuard, createRedirectGuard, createWindowOpenHandler } = require("./external-scheme");
+const {
+  classifyNavigation,
+  createNavigationGuard,
+  createRedirectGuard,
+  createWindowOpenHandler,
+  sendOpenFailed,
+} = require("./external-scheme");
 const { sanitizeWindowState, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
 const { registerCaptureSurface } = require("./capture-trust");
@@ -59,6 +65,7 @@ const { DEFAULT_REMOTE_BIN, DEFAULT_REMOTE_PATH } = require("./remote-token");
 const { identityFamily } = require("./instance-guard");
 const { decideLinuxFrame, applyWindowControl } = require("./linux-frame");
 const { buildMenuTemplate } = require("./app-menu");
+const { TEXT_SIZE_TIERS } = require("./text-size");
 const { serializeMenuItems, executeMenuItem } = require("./windows-menu-model");
 const {
   SYMBOL_DARK: WINDOWS_TITLEBAR_SYMBOL_DARK,
@@ -66,6 +73,7 @@ const {
   OVERLAY_BACKGROUND: WINDOWS_TITLEBAR_BACKGROUND,
 } = require("./windows-titlebar");
 const { attachFrameLoadLogging } = require("./frame-load-log");
+const { attachWindowFocusLog } = require("./window-focus-log");
 const { attachPaneAssetJournal } = require("./pane-asset-journal");
 const { createMemoryWatchLog } = require("./memory-watch-log");
 const { createCageTrace } = require("./cage-trace");
@@ -80,6 +88,7 @@ const { createSessionSecurity } = require("./runtime/window/session-security");
 const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions");
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
+const { createRelaunchWindows } = require("./runtime/window/relaunch-windows");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -256,6 +265,9 @@ function createWindowLifecycle(options) {
     getZoom,
     setZoom,
     stepZoom,
+    getFontSize,
+    setFontSize,
+    trackFontSizeChrome,
   } = createWindowChrome({
     BaseWindow,
     nativeTheme,
@@ -273,6 +285,7 @@ function createWindowLifecycle(options) {
     store,
     getMainWindow: () => mainWindow,
   });
+  const relaunchWindows = createRelaunchWindows({ store });
   const { configureSessionSecurity, handleMicDenied } = createSessionSecurity({
     session,
     webContents,
@@ -350,6 +363,10 @@ function createWindowLifecycle(options) {
         // Frameless Linux is a launch-time decision, not a platform constant.
         // The preload reads this argument to reserve caption-control space.
         additionalArguments: LINUX_FRAMELESS ? ["--kc-linux-frameless"] : [],
+        // Content text size, the durable half (chrome.js holds the why). Both
+        // keys: standard alone leaves monospace at Chromium's 13px.
+        defaultFontSize: getFontSize(),
+        defaultMonospaceFontSize: getFontSize(),
       },
     });
     // The preload asks this on every load, so a crew configured or cleared for
@@ -390,6 +407,9 @@ function createWindowLifecycle(options) {
       isAlive: () => !win.isDestroyed() && !view.webContents.isDestroyed(),
       readNatural: () => readNaturalScrolling(systemPreferences),
     });
+    // A replaced renderer reads the font size captured in webPreferences above,
+    // which predates any pick the user has made since. Re-push it per load.
+    trackFontSizeChrome(view);
 
     // Teardown order is load-bearing: no embedded view may outlive the page it
     // is composited over. Close the dashboard WebContents only after releasing
@@ -420,8 +440,11 @@ function createWindowLifecycle(options) {
     // menu bar (a notched built-in display).
     const sendFullScreen = () => {
       if (win.isDestroyed() || view.webContents.isDestroyed()) return;
+      // `pageRaised`: a video raised this fullscreen and leaves it on Esc, so
+      // the renderer's "Press F11 to exit" hint stays out of its way.
       view.webContents.send("fullscreen-changed", win.isFullScreen(), {
         menuBarOverlap: menuBarCanOverlap(win, screen),
+        pageRaised: win._mcHtmlFullScreen?.raisedWindow() === true,
       });
     };
 
@@ -444,7 +467,12 @@ function createWindowLifecycle(options) {
     });
     win.on("enter-full-screen", () => {
       updateViewBounds();
-      sendFullScreen();
+      // Windows and Linux emit this before the page's `enter-html-full-screen`
+      // (html-fullscreen.js), so a video's claim, and with it `pageRaised`, is
+      // only readable on the next turn. macOS emits it after, and its layout
+      // wants the state at once.
+      if (IS_MAC) sendFullScreen();
+      else setImmediate(sendFullScreen);
       scheduleFullscreenSettle();
     });
     win.on("leave-full-screen", () => {
@@ -539,6 +567,7 @@ function createWindowLifecycle(options) {
       WebContentsView,
       shell,
       partition: BROWSER_PARTITION,
+      log: glog,
     });
 
     // The dashboard's own webContents, so the link block also gets the origin --
@@ -623,6 +652,8 @@ function createWindowLifecycle(options) {
     win.on("focus", () => {
       for (const entry of browserPanels.values()) entry.manager.reclaimFocus();
     });
+    // After the browser panels' hand-back above, so a focus line shows where it left focus.
+    attachWindowFocusLog(win, view, { window: win === mainWindow ? "main" : "connection", log: glog });
 
     // Same-origin windows remain in-app. Cross-origin web URLs and the audited
     // custom-scheme allowlist go to the OS; every other target fails closed.
@@ -643,6 +674,7 @@ function createWindowLifecycle(options) {
       },
       rememberedEditorTargets,
       log: glog,
+      onOpenFailed: (url, source) => sendOpenFailed(source || view.webContents, url),
     });
     // An allowed same-origin window.open (the session pop-out) is a child window
     // Electron creates on its own. Give it, and each of its own children, the
@@ -666,7 +698,7 @@ function createWindowLifecycle(options) {
       log: glog,
     });
     const armWindowOpen = (contents, guard) => {
-      contents.setWindowOpenHandler(windowOpenHandler);
+      contents.setWindowOpenHandler((details) => windowOpenHandler(details, contents));
       contents.on("will-navigate", guard);
       contents.on("will-redirect", redirectGuard);
       contents.on("did-create-window", (child, details) => {
@@ -675,6 +707,18 @@ function createWindowLifecycle(options) {
       });
     };
     armWindowOpen(view.webContents, navigationGuard);
+    // The token prompt hands a pasted token over by navigating to the dashboard
+    // with it in the address; sign in the way the shell's own loads do instead.
+    // Every other navigation is left to the guard, whose allow test this repeats.
+    view.webContents.on("will-navigate", (event, url) => {
+      if (fileShellPageBasename(view.webContents.getURL()) !== "token-prompt.html") return;
+      if (classifyNavigation(url, windowBackendUrl) !== "allow") return;
+      const token = new URL(url).searchParams.get("token");
+      if (!token) return;
+      event.preventDefault();
+      const target = dashboardUrlFor(windowBackendUrl, dashboardRetryPath(url, windowBackendUrl));
+      void loadDashboardWithToken(view.webContents, target, token);
+    });
 
     // Do not leak the dashboard URL/token as a Referer (dashboardRequestHeaders).
     // This listener remains attached at the same per-window setup point; moving
@@ -759,6 +803,8 @@ function createWindowLifecycle(options) {
       })),
       defaults: { width: 1280, height: 860 },
       minSize: { width: 550, height: 600 },
+      // Only macOS shows a way out of fullscreen (window-state.js explains).
+      restoreFullScreen: IS_MAC,
     });
 
     const opts = applyDashboardChrome({
@@ -1410,6 +1456,7 @@ function createWindowLifecycle(options) {
       connWin.setMenuBarVisibility(false);
     }
     setupWindowContents(connWin, connectionBackendUrl);
+    relaunchWindows.track(connWin, connectionPort);
 
     // initialPath can carry a one-shot intent (/chat?new=1). The retry target
     // must follow the URL that actually failed before token retry runs, or a 403
@@ -1462,6 +1509,19 @@ function createWindowLifecycle(options) {
       );
       await connectWindow(connWin, connectionBackendUrl);
     });
+  }
+
+  // A relaunch brings back each connection window the last run kept open, on
+  // its own gateway port, at the dashboard root: a New Session Window's
+  // one-shot /chat?new=1 is not replayed.
+  function restoreConnectionWindows() {
+    for (const connectionPort of relaunchWindows.takeRemembered()) {
+      const connectionBackendUrl = `http://localhost:${connectionPort}`;
+      const connWin = createConnectionWindow(connectionBackendUrl, connectionPort);
+      Promise.resolve(connectWindow(connWin, connectionBackendUrl)).catch((error) => {
+        glog(`relaunch: connection window on :${connectionPort} failed to connect: ${error && error.message}`);
+      });
+    }
   }
 
   function renameCurrentWindow() {
@@ -1545,6 +1605,21 @@ function createWindowLifecycle(options) {
     };
   }
 
+  function pickFontSize(px) {
+    const chosen = setFontSize(px);
+    try {
+      const tier = TEXT_SIZE_TIERS.find((candidate) => candidate.px === chosen);
+      const menu = Menu.getApplicationMenu();
+      const item = tier && menu && menu.getMenuItemById(tier.id);
+      // Only the chosen item. Writing `checked = false` over the siblings
+      // fights Electron's own radio-group handling, and the symptom was the
+      // menu showing the last tier whatever the user picked.
+      if (item) item.checked = true;
+    } catch {
+      // Menu is mid-rebuild; the next build seeds checked from the store.
+    }
+  }
+
   function buildApplicationMenu() {
     appMenu = Menu.buildFromTemplate(buildMenuTemplate({
       isMac: IS_MAC,
@@ -1576,6 +1651,8 @@ function createWindowLifecycle(options) {
       zoomOut: zoomMenuItem((wc) => {
         wc.setZoomFactor(stepZoomFactor(wc.getZoomFactor(), -1));
       }),
+      currentFontSize: getFontSize(),
+      setFontSize: pickFontSize,
       alwaysOnTop: !!(store.get("windowState") || {}).alwaysOnTop,
       toggleAlwaysOnTop,
       toggleFocusMode: () => {
@@ -1833,6 +1910,10 @@ function createWindowLifecycle(options) {
   return {
     createMainWindow: createWindow,
     createConnectionWindow,
+    connectionWindows: {
+      rememberOnQuit: relaunchWindows.rememberOnQuit,
+      restore: restoreConnectionWindows,
+    },
     openNewSessionWindow,
     openNewConnectionWindow,
     promptRemoteHost,

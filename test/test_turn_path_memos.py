@@ -1,11 +1,13 @@
-"""Per-turn and per-broadcast work answered from a memo, without changing an answer.
+"""Per-turn, per-broadcast and per-boot work answered from a memo, without changing an answer.
 
 Each memo below sits on a path that runs several times a turn or on every slots
 broadcast with the GIL held (on the event loop, for the preview): the skills off
 switch rebuilt the whole config per catalog read, the disabled-app filter resolved
 real paths for every skill per read, and every slot's last-message preview hashed
-the whole message. Each test pins both halves: the repeated call skips the work,
-and a change to any input the answer depends on is still seen.
+the whole message. Gateway boot rebuilt it once per builtin app for the adoption
+markers and once per clone-host check for the registry list. Each test pins both
+halves: the repeated call skips the work, and a change to any input the answer
+depends on is still seen.
 """
 
 from __future__ import annotations
@@ -181,6 +183,132 @@ class TestTurnTimeouts:
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(broken))
         assert turn_dispatch.chat_turn_timeout_secs() == CHAT_TURN_TIMEOUT
         assert turn_dispatch.chat_turn_timeout_secs() == CHAT_TURN_TIMEOUT
+
+
+def _set_remote_dispatch(on: bool) -> None:
+    """Write the switch the way the gateway's own config writers do."""
+    from kiro_crew.config.loader_document import update_config_locked
+
+    def mutate(doc: dict) -> dict:
+        doc.setdefault("work_ledger", {})["remote_dispatch"] = on
+        return doc
+
+    update_config_locked(mutate=mutate)
+
+
+class TestRemoteDispatchSwitch:
+    """The work tool server reads it on every ``work_report``; the gateway on every
+    report, ledger write, wake push and patrol tick."""
+
+    def test_repeated_reads_do_not_rebuild_the_config(self, data_home, monkeypatch):
+        from kiro_crew import mcp_work, work_preview
+
+        _set_remote_dispatch(False)
+        report = {"status": "progress", "summary": "step 2 of 5 done"}
+        for _ in range(2):
+            mcp_work._validate_args("work_report", dict(report))
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            mcp_work._validate_args("work_report", dict(report))
+            assert work_preview.remote_dispatch() is False
+        assert rebuilds == []
+
+    def test_a_changed_switch_is_seen_on_the_next_read(self, data_home):
+        from kiro_crew import work_preview
+
+        _set_remote_dispatch(False)
+        assert work_preview.remote_dispatch() is False
+        _set_remote_dispatch(True)
+        assert work_preview.remote_dispatch() is True
+        _set_remote_dispatch(False)
+        assert work_preview.remote_dispatch() is False
+
+
+def _write_file(path: Path, data: dict) -> None:
+    staged = path.with_name(path.name + ".tmp")
+    staged.write_text(json.dumps(data))
+    staged.replace(path)
+
+
+def _marker(state: str) -> dict:
+    return {
+        "state": state,
+        "repository": "https://github.com/example/app-one.git",
+        "commit": "a" * 40,
+        "addedName": False,
+        "setRepository": False,
+        "removedLocal": False,
+    }
+
+
+class TestBootPathReads:
+    """Gateway boot asks these once per builtin app and once per clone-host check."""
+
+    def test_adoption_markers_are_built_once_per_config_change(self, data_home, monkeypatch):
+        from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
+
+        # Overlay only, so the marker comes from the effective config, not the base file.
+        overlay = data_home / "config.local.json"
+        _write_file(overlay, {"agent": {"apps_builtin_adoption": {"app-one": _marker("granting")}}})
+        for _ in range(2):
+            assert read_adoption_markers()["app-one"]["state"] == "granting"
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            markers = read_adoption_markers()
+            assert markers["app-one"]["state"] == "granting"
+            markers["app-one"]["state"] = "adopted"  # a caller's edit stays its own
+        assert rebuilds == []
+        _write_file(overlay, {"agent": {"apps_builtin_adoption": {"app-one": _marker("adopted")}}})
+        assert read_adoption_markers()["app-one"]["state"] == "adopted"
+
+    def test_registries_are_built_once_per_config_change(self, data_home, monkeypatch):
+        from kiro_crew.apps.registry_pipeline.sources import _effective_registries
+
+        repo = "https://git.example.com/team/apps.git"
+        _write_file(data_home / "config.json", {"registries": [{"name": "team", "repo": repo}]})
+        for _ in range(2):
+            assert [reg.repo for reg in _effective_registries()] == [repo]
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            rows = _effective_registries()
+            assert [reg.repo for reg in rows] == [repo]
+            rows[0].repo = "https://git.example.com/other/apps.git"  # stays this caller's
+        assert rebuilds == []
+        moved = "https://git.example.com/moved/apps.git"
+        _write_file(data_home / "config.json", {"registries": [{"name": "team", "repo": moved}]})
+        assert [reg.repo for reg in _effective_registries()] == [moved]
+
+    def test_execution_grants_are_built_once_per_config_change(self, data_home, monkeypatch):
+        from kiro_crew.apps import execution
+
+        repo = "https://github.com/example/app-one.git"
+        grants = {
+            "apps_allow_third_party": True,
+            "apps_trusted": ["app-one", "app-two"],
+            "apps_trusted_repositories": {"app-one": repo},
+            "apps_trusted_local": ["app-two"],
+        }
+        _write_file(data_home / "config.json", {"agent": grants})
+
+        def answers() -> tuple:
+            return (
+                execution.third_party_execution_allowed(),
+                execution.trusted_app_names(),
+                execution.trusted_app_repository("app-one"),
+                execution.trusted_local_app_names(),
+            )
+
+        expected = (True, frozenset({"app-one", "app-two"}), repo, frozenset({"app-two"}))
+        for _ in range(2):
+            assert answers() == expected
+        rebuilds = _count_rebuilds(monkeypatch)
+        for _ in range(5):
+            assert answers() == expected
+        assert rebuilds == []
+        execution._trust_settings()["names"].clear()  # stays this caller's
+        assert answers() == expected
+        _write_file(data_home / "config.json", {"agent": {"apps_trusted": ["app-two"]}})
+        assert answers() == (False, frozenset({"app-two"}), "", frozenset())
 
 
 def _skill(root: Path, key: str) -> None:

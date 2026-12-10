@@ -11,6 +11,7 @@ import InfoTip from '../../../components/InfoTip'
 import { fmtDateTime, joinSentences } from '../../../i18n/format'
 import { useAppSelector } from '../../../store'
 import { membersRosterQuery } from '../../../api/membersQuery'
+import { crewDisplayName } from '../../../components/AgentSelector'
 import { missingSourcesNotice, useCommandCenter } from './useCommandCenter'
 import AttentionCard, { RestoredQuestionNotice } from './AttentionCard'
 import { APPROVAL_MODE_KEYS, isRootSession, runTitle } from './model'
@@ -171,7 +172,7 @@ export default function CommandCenterPanel({ slot, active, sessionReady = true, 
       {active && showingOverview && target && <CrewDynamicDashboard
         key={target.kind === 'member' ? `member:${target.slug}` : slot}
         target={target}
-        displayName={dm ? dm.display_name || dm.name : owner?.title || t('commandCenter.title')}
+        displayName={dm ? crewDisplayName(dm) : owner?.title || t('commandCenter.title')}
         onAct={onAct}
       />}
     </div>}

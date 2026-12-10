@@ -112,9 +112,11 @@ def _reading(value: object) -> float | None:
     compares this, so a reading just under an estimate stays under it."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or value < 0:
+    try:
+        number = float(value)
+    except OverflowError:  # an integer past float range, from a peer's payload
         return None
-    return float(value)
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _shown(value: float | None) -> float | None:
@@ -205,8 +207,59 @@ def bind_if_room(
         return headroom, short
 
 
+def busy_detail(short: str, headroom: object) -> str:
+    """What a ``crew_busy`` refusal measured, for its message and the peer's log.
+
+    The gate refuses ``memory`` or ``disk`` when the free reading minus one estimate
+    per open hub worker leaves no room for one more, so a host with ample memory is
+    refused as soon as enough workers are open; "short on memory" alone sends the
+    operator to look at the wrong thing. Reads only the snapshot's typed readings
+    (``mem_free_gb``, ``disk_free_gb``, ``load_per_cpu``, ``open_workers``), so a
+    peer's payload puts nothing but numbers into the hub's message; a field that is
+    missing or not a reading is left out, and with none readable the detail is "".
+    """
+    if not isinstance(headroom, dict):
+        return ""
+    parts: list[str] = []
+    if short == SHORT_MEMORY:
+        mem = _reading(headroom.get("mem_free_gb"))
+        if mem is not None:
+            parts.append(f"{mem:.1f} GB available")
+    elif short == SHORT_DISK:
+        disk = _reading(headroom.get("disk_free_gb"))
+        if disk is not None:
+            parts.append(f"{disk:.1f} GB free")
+    elif short == SHORT_CPU:
+        # A load under the threshold did not cause the refusal (the execution cap
+        # did, and the snapshot does not carry it), so naming it would mislead.
+        load = _reading(headroom.get("load_per_cpu"))
+        if load is not None and load >= CPU_LOAD_THRESHOLD:
+            parts.append(f"load {load:.2f} per cpu")
+    raw = headroom.get("open_workers")
+    counted = _reading(raw) if isinstance(raw, int) else None
+    if counted is not None:
+        open_workers = int(counted)
+        line = f"{open_workers} open hub {'worker' if open_workers == 1 else 'workers'}"
+        if open_workers and short in (SHORT_MEMORY, SHORT_DISK):
+            line += " each holding one estimate" if open_workers > 1 else " holding one estimate"
+        parts.append(line)
+    return ", ".join(parts)
+
+
 def crew_busy_response(short: str, headroom: dict[str, Any]) -> web.Response:
-    """The typed ``crew_busy`` refusal naming the short resource."""
+    """The typed ``crew_busy`` refusal naming the short resource.
+
+    Logged here too: the refusal otherwise leaves only an audit event, and the
+    operator reading the peer's gateway log for "why was my crew refused" finds
+    nothing. The snapshot holds numbers and status words only, so the line can
+    carry it.
+    """
+    detail = busy_detail(short, headroom)
+    logger.info(
+        "remote dispatch: work-item create refused crew_busy, short on %s%s",
+        short,
+        f" ({detail})" if detail else "",
+    )
     return web.json_response(
         {"error": "crew_busy", "code": "crew_busy", "short": short, "headroom": headroom},
         status=503,

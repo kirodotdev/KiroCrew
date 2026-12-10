@@ -579,9 +579,12 @@ def _set_default_agent(name: str) -> None:
         update_config_locked(path, mutate=_apply)
     except ConfigReadError as e:
         # Fail closed: writing back a {} baseline would drop every other setting.
-        raise ValueError(f"Failed to read config: {e}") from e
+        # The error names a host path; it goes to the log, and the chat gets a fixed line.
+        logger.warning("Default agent not saved: config unreadable", exc_info=True)
+        raise ValueError("Failed to read config. The gateway log has the details.") from e
     except OSError as e:
-        raise ValueError(f"Failed to write config: {e}") from e
+        logger.warning("Default agent not saved", exc_info=True)
+        raise ValueError("Failed to write config. The gateway log has the details.") from e
     if skipped_not_object:
         raise ValueError("Config entry 'agent' is not an object; fix config.json first")
     _cached_default_agent = name
@@ -604,6 +607,7 @@ def _persist_channel_config(
     channel_id: str,
     activation: str | None = None,
     agent: str | None = None,
+    bot: str | None = None,
 ) -> None:
     """Update a single channel's config in config.json (merge, not overwrite)."""
     path = config_path()
@@ -632,6 +636,11 @@ def _persist_channel_config(
             ch["activation"] = activation
         if agent is not None:
             ch["agent"] = agent
+            # This writer is the owner's: the agent stops being one a shared user
+            # set (``slack/shared_channel_agent.py``).
+            ch.pop("shared_agent", None)
+        if bot is not None:
+            ch["bot"] = bot
         return data
 
     try:
@@ -641,9 +650,11 @@ def _persist_channel_config(
         update_config_locked(path, mutate=_apply)
     except ConfigReadError as e:
         # Fail closed: writing back a {} baseline would drop every other setting.
-        raise ValueError(f"Failed to read config: {e}") from e
+        logger.warning("Channel config not saved: config unreadable", exc_info=True)
+        raise ValueError("Failed to read config. The gateway log has the details.") from e
     except OSError as e:
-        raise ValueError(f"Failed to write config: {e}") from e
+        logger.warning("Channel config not saved", exc_info=True)
+        raise ValueError("Failed to write config. The gateway log has the details.") from e
     if not_object:
         raise ValueError(f"Config entry '{not_object}' is not an object; fix config.json first")
 
@@ -781,11 +792,66 @@ async def route_linked_thread(
     admit: Callable[[], Awaitable[bool]] | None = None,
     had_voice_input: bool | None = None,
 ) -> LinkedRoute:
+    """:func:`_route_linked_thread`, after a channel's Bot or Conductor claims the thread.
+
+    In a channel with a Channel Bot or Channel Conductor
+    (:mod:`kiro_crew.slack.channel_handler`), the handler chat is first pointed at
+    this thread, under the channel's lock so a second thread cannot move it before
+    this message's turn has started. Interaction answers are claimed too, including
+    routes pinned to the handler chat. Commands and routes pinned to any other slot
+    (or no slot) keep their own routing.
+    """
+    from kiro_crew.slack import channel_handler
+
+    kwargs: dict[str, Any] = {
+        "target_slot": target_slot,
+        "route_pinned": route_pinned,
+        "user_meta": user_meta,
+        "turn_context": turn_context,
+        "interpret_commands": interpret_commands,
+        "admit": admit,
+        "had_voice_input": had_voice_input,
+    }
+    args = (text, session_key, user_id, channel, slack, reply_ts)
+    if route_pinned and (
+        target_slot is None
+        or target_slot is not channel_handler.handler_slot(_dashboard_state, channel)
+    ):
+        return await _route_linked_thread(*args, **kwargs)
+    if not await channel_handler.may_claim(
+        channel, text, commands=interpret_commands, session_key=session_key, reply_ts=reply_ts
+    ):
+        if interpret_commands and await channel_handler.refuse_modifier(
+            user_id, channel, text, slack, reply_ts
+        ):
+            return LinkedRoute.REFUSED
+        return await _route_linked_thread(*args, **kwargs)
+    async with channel_handler.lock(channel):
+        if await channel_handler.claim(user_id, channel, slack, reply_ts):
+            return LinkedRoute.REFUSED
+        return await _route_linked_thread(*args, **kwargs)
+
+
+async def _route_linked_thread(
+    text: str,
+    session_key: str,
+    user_id: str,
+    channel: str,
+    slack: SlackClientOps,
+    reply_ts: str,
+    target_slot: Any | None = None,
+    route_pinned: bool = False,
+    user_meta: dict[str, Any] | None = None,
+    turn_context: str | None = None,
+    interpret_commands: bool = True,
+    admit: Callable[[], Awaitable[bool]] | None = None,
+    had_voice_input: bool | None = None,
+) -> LinkedRoute:
     """Route a Slack message to a linked dashboard slot, if one is linked.
 
     Shared by the native ``handle_message`` path and the messaging-transport
     ``handle_message_transport`` path so a thread linked via
-    ``/kirocrew link-to-dashboard`` behaves identically on both.
+    ``!link-to-dashboard`` behaves identically on both.
 
     Returns :attr:`LinkedRoute.ROUTED` when the message was run or queued on
     the linked slot, and :attr:`LinkedRoute.REFUSED` when it was answered
@@ -810,7 +876,9 @@ async def route_linked_thread(
     echo show only *text*; appended to the queued entry's text otherwise, where
     a pending entry would be taken by whichever turn starts first.
     *interpret_commands* off (an OPTIONS answer) hands *text* over with commands
-    off, so the slot reads it as content, never as a ``/`` command.
+    off AND expansions off, so the slot reads it as content, never as a ``/``
+    command, and leaves its ``@prompt``, ``$skill`` and leading quick-prompt
+    tokens as written -- the label is the model's, not a person's typing.
     *admit* (the caller's live gate: a code channel's fences) is asked last,
     after every await here and right before the row is appended or the turn
     starts; False holds the message (:attr:`LinkedRoute.HELD`).
@@ -829,7 +897,8 @@ async def route_linked_thread(
             tell_owner_only,
         )
 
-        # *reply_ts* too: a Conductor thread is the owner's in any channel or DM.
+        # *reply_ts* too: a Conductor thread admits only a shared user still
+        # confirmed, in any channel or DM.
         if await asyncio.to_thread(
             shared_user_refused_in, channel, reply_ts, sender=user_id
         ) or await shared_user_refused_unbound(slack, channel):
@@ -853,6 +922,62 @@ async def route_linked_thread(
         # canonical ``slack:<ts>`` session keys still hit linked slots. session_key
         # is kept for the SEL logging below.
         _linked_slot = _dashboard_state.get_linked_slot(reply_ts)
+    # The indexes are keyed by ``ts`` alone, and the re-resolved passes below come
+    # back here pinned to what they answered; the link names one channel. A
+    # message from another channel is dropped, not handed to plain routing, which
+    # resolves the session by the same ``ts`` -- for a closed tab too, whose
+    # session plain routing would run. A link naming another thread, or no
+    # channel, is not judged here.
+    from kiro_crew.slack.linked_channel import (
+        closed_owner_channel_mismatch,
+        linked_channel_mismatch,
+        note_channel_mismatch,
+    )
+
+    if (
+        _linked_slot is not None
+        and await linked_channel_mismatch(_dashboard_state, _linked_slot, channel, reply_ts)
+    ) or (
+        _linked_slot is None
+        and not route_pinned
+        and await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel)
+    ):
+        note_channel_mismatch(user_id, channel, reply_ts)
+        return LinkedRoute.REFUSED
+    if not route_pinned and _dashboard_state.get_linked_slot(reply_ts) is not _linked_slot:
+        # The thread was relinked while the store was read: route once more,
+        # pinned to what it resolves to now, so the check judges that slot. A
+        # pinned pass with no slot skips the closed-owner checks, so a tab that
+        # closed meanwhile is judged here, as after the window load below.
+        if _dashboard_state.get_linked_slot(reply_ts) is None:
+            if await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel):
+                note_channel_mismatch(user_id, channel, reply_ts)
+                return LinkedRoute.REFUSED
+            if await closed_dashboard_owner_refused(
+                text,
+                session_key,
+                user_id,
+                channel,
+                slack,
+                reply_ts,
+                interpret_commands=interpret_commands,
+            ):
+                return LinkedRoute.REFUSED
+        return await _route_linked_thread(
+            text,
+            session_key,
+            user_id,
+            channel,
+            slack,
+            reply_ts,
+            target_slot=_dashboard_state.get_linked_slot(reply_ts),
+            route_pinned=True,
+            user_meta=user_meta,
+            turn_context=turn_context,
+            interpret_commands=interpret_commands,
+            admit=admit,
+            had_voice_input=had_voice_input,
+        )
     # A thread linked to a code channel's session (or a bound or revoked channel's
     # anchor) leads into that owner-only session wherever the thread lives, live
     # slot or closed tab alike, so a shared user (slack.shared_access) is refused
@@ -867,8 +992,8 @@ async def route_linked_thread(
 
             await _tell(slack, channel, user_id, reply_ts)
             return LinkedRoute.REFUSED
-    # A Conductor thread (``kiro_crew.slack.conductor_thread``): only the owner's
-    # messages reach its session, an ended one runs nothing and never falls back to
+    # A Conductor thread (``kiro_crew.slack.conductor_thread``): only the owner's and
+    # shared users' messages reach its session, an ended one runs nothing and never falls back to
     # plain routing, and the words that would change what it is are answered here.
     from kiro_crew.slack import conductor_thread
 
@@ -947,7 +1072,13 @@ async def route_linked_thread(
         await load_window_off_loop(_linked_slot)
         if not route_pinned and _dashboard_state.get_linked_slot(reply_ts) is not _linked_slot:
             # The tab may have closed during the load. The pinned pass below
-            # skips the closed-owner check, so run it here for this reply.
+            # skips the closed-owner checks, so run them here for this reply,
+            # the channel first.
+            if _dashboard_state.get_linked_slot(reply_ts) is None and (
+                await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel)
+            ):
+                note_channel_mismatch(user_id, channel, reply_ts)
+                return LinkedRoute.REFUSED
             if _dashboard_state.get_linked_slot(
                 reply_ts
             ) is None and await closed_dashboard_owner_refused(
@@ -960,7 +1091,7 @@ async def route_linked_thread(
                 interpret_commands=interpret_commands,
             ):
                 return LinkedRoute.REFUSED
-            return await route_linked_thread(
+            return await _route_linked_thread(
                 text,
                 session_key,
                 user_id,
@@ -1042,6 +1173,9 @@ async def route_linked_thread(
             return LinkedRoute.UNROUTED
         _relinked = _dashboard_state.get_linked_slot(reply_ts)
         if _relinked is None:
+            if await closed_owner_channel_mismatch(_dashboard_state, reply_ts, channel):
+                note_channel_mismatch(user_id, channel, reply_ts)
+                return LinkedRoute.REFUSED
             if await closed_dashboard_owner_refused(
                 text,
                 session_key,
@@ -1053,7 +1187,7 @@ async def route_linked_thread(
             ):
                 return LinkedRoute.REFUSED
             return LinkedRoute.UNROUTED
-        return await route_linked_thread(
+        return await _route_linked_thread(
             text,
             session_key,
             user_id,
@@ -1069,6 +1203,7 @@ async def route_linked_thread(
             had_voice_input=had_voice_input,
         )
     text = _stored
+
     if admit is not None:
         # The caller's own live gate, asked after every await above (the agent
         # read, the window load, the image copy) and right before anything is
@@ -1124,6 +1259,42 @@ async def route_linked_thread(
     )
 
     note_channel_sender(_linked_slot, user_id)
+    # A typed message into an available running slot steers by default.
+    # The hand-off owns its queue fallback; only a synchronous early decline
+    # reaches Slack's queue below, so a gated route never awaits a steer.
+    from kiro_crew import crew_pause
+    from kiro_crew.slack import midturn
+    from kiro_crew.slack.handler_runtime.access import slack_cfg
+
+    _inbound = midturn.take_inbound()
+    if turn_context is None and interpret_commands and not crew_pause.holds_slot(_linked_slot):
+        _steered = await midturn.steer_linked(
+            _dashboard_state,
+            _linked_slot,
+            text,
+            channel=channel,
+            slack=slack,
+            reply_ts=reply_ts,
+            cfg=slack_cfg(),
+            inbound=_inbound,
+            gated=admit is not None,
+            user_meta=user_meta,
+        )
+        if _steered == midturn.LINKED_REFUSED:
+            return LinkedRoute.REFUSED
+        if _steered == midturn.LINKED_DONE:
+            _dashboard_state.push_slots_update()  # type: ignore[attr-defined]
+            sel().log_tool_invocation(
+                session_key=session_key,
+                agent="kirocrew",
+                source="slack",
+                tool_name="linked_thread_intercept",
+                tool_kind="permission",
+                outcome="allowed",
+                metadata={"user_id": user_id, "slot": _linked_slot_key},
+            )
+            logger.info("Steered linked Slack message into dashboard slot %s", _linked_slot_key)
+            return LinkedRoute.ROUTED
     # Redact for UI display only — LLM receives original text so it can process
     # user intent fully (redaction strips URLs/creds that may be relevant
     # context). The LLM's own output is redacted before display.
@@ -1139,7 +1310,7 @@ async def route_linked_thread(
     # broadcast_user=True: append delivers the ONE identity-carrying frame
     # (a frame without ``meta.mid`` lets a client receiving the row through a
     # second door render it a second time as a duplicate).
-    append_and_surface(
+    _linked_row = append_and_surface(
         _dashboard_state,  # type: ignore[arg-type]
         _linked_slot,
         "user",
@@ -1151,14 +1322,29 @@ async def route_linked_thread(
     _queued_text = text
     # Conductor mode "Pause all" holds this session: the message queues as it does
     # behind a running turn, and Resume all (or its own Continue) runs it.
-    from kiro_crew import crew_pause
-
     _starts = not _linked_slot.running and not crew_pause.holds_slot(_linked_slot)
+    _seated: dict[str, Any] | None = None
+    # Queues behind sign-in-held prompts unless a no-model command (with commands on).
+    from kiro_crew.dashboard.chat_utils_injected_rows import signout_gate
+
+    _behind_signout = _starts and signout_gate(_linked_slot, text if interpret_commands else "")
+    if _behind_signout:
+        _starts = False
+    # A shared user's text marks the slot's session, whether it opens the turn or
+    # waits for one; the owner's clears it only when their own typed words (not a
+    # button's or card's answer) open the turn with nothing else queued or running
+    # on the session (slack.turn_requester).
+    from kiro_crew.slack.turn_requester import note_slack_text_for_slot
+
+    note_slack_text_for_slot(
+        _linked_slot,
+        user_id,
+        opens_turn=_starts and interpret_commands and not turn_context,
+    )
     if turn_context:
         from kiro_crew.context import _neutralize_structural_markers
 
         _safe_context = _neutralize_structural_markers(turn_context)
-        _seated: dict[str, Any] | None = None
         if _starts and hasattr(_linked_slot, "append_pending_context"):
             try:
                 from kiro_crew.dashboard.chat_handlers import _build_pending_context_entry
@@ -1181,6 +1367,13 @@ async def route_linked_thread(
                 logger.debug("action context not queued as pending context", exc_info=True)
         if _seated is None:
             _queued_text = f"{text}\n\n{_safe_context}"
+    elif _starts and interpret_commands and not _unmentioned.startswith("/"):
+        # A typed reply that starts a turn the model answers: the thread's opener, if
+        # one was left unanswered, rides that turn. A queued reply and a ``/`` command
+        # leave it for the next reply.
+        from kiro_crew.slack.thread_opener import seat_opener
+
+        _seated = seat_opener(_linked_slot, channel, reply_ts, user_id)
     if _starts:
         from kiro_crew.dashboard.chat import _run_chat
 
@@ -1194,11 +1387,14 @@ async def route_linked_thread(
                 # Admission judges the turn by this channel even if the thread
                 # is unlinked or relinked before the turn starts.
                 _directive_source_channels=(channel,),
-                # An OPTIONS answer is the slot's answer, never a ``/`` command.
+                # An OPTIONS answer is the slot's answer, never a ``/`` command,
+                # and its ``@prompt`` / ``$skill`` mentions stay text.
                 _commands_off=not interpret_commands,
+                _expansions_off=not interpret_commands,
                 _slack_voice=(
                     None if had_voice_input is None else (session_key, user_id, had_voice_input)
                 ),
+                _current_message=_linked_row,
             )
         )
         _linked_slot.task = _chat_task
@@ -1211,7 +1407,7 @@ async def route_linked_thread(
             note_turn_requester(_chat_task, user_id)
         _dashboard_state._background_tasks.add(_chat_task)  # type: ignore[attr-defined]
         _chat_task.add_done_callback(_dashboard_state._background_tasks.discard)  # type: ignore[attr-defined]
-        if turn_context and _seated is not None:
+        if _seated is not None:
             # The context belongs to THIS turn: one that ends before taking it
             # (a Stop during admission, a command label, a refusal) must not
             # leave it for whichever turn runs next.
@@ -1225,14 +1421,15 @@ async def route_linked_thread(
             _chat_task.add_done_callback(_drop_untaken)
     else:
         # circular import: both pull in dashboard modules at module level.
-        from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY
+        from kiro_crew.dashboard.chat_delivery import (
+            COMMANDS_OFF_META_KEY,
+            EXPANSIONS_OFF_META_KEY,
+        )
         from kiro_crew.dashboard.session_control import containment_meta
 
         # Stamp the admission-time containment. A linked slot records
         # linked=True here, so its own channel's queued messages keep draining;
         # only a constraint that appears AFTER this enqueue drops the entry.
-        from kiro_crew.dashboard.slot_queue_repository import stamp_source_channels
-
         # *user_meta* rides on the entry too: the drain writes the turn's own
         # user row from the entry's meta.
         _queue_id = _linked_slot.queue_append(
@@ -1240,14 +1437,31 @@ async def route_linked_thread(
             meta={
                 **{k: dict(v) if isinstance(v, dict) else v for k, v in (user_meta or {}).items()},
                 **containment_meta(_dashboard_state, _linked_slot),  # type: ignore[arg-type]
-                **({} if interpret_commands else {COMMANDS_OFF_META_KEY: True}),
+                **(
+                    {}
+                    if interpret_commands
+                    else {COMMANDS_OFF_META_KEY: True, EXPANSIONS_OFF_META_KEY: True}
+                ),
             },
             directive_user_origin=True,
             directive_channel_origin=True,
+            # The channel the words were typed in, which admission judges the
+            # drained turn by. On the entry when it joins the queue.
+            source_channels=(channel,),
         )
-        # The channel the words were typed in, which admission judges the
-        # drained turn by. Stamped with nothing suspending since the append.
-        stamp_source_channels(_linked_slot, _queue_id, (channel,))
+        if _behind_signout:
+            import uuid
+
+            from kiro_crew.dashboard import responsive_chat
+            from kiro_crew.dashboard.chat_runner import _drain_parked_queues
+            from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
+
+            # The drain reuses the row already written, so it writes no second one.
+            for _waiting in _linked_slot._queue:
+                if _waiting.get("id") == _queue_id:
+                    _waiting[PUT_BACK_KEY] = uuid.uuid4().hex
+                    responsive_chat.remember_row(_linked_slot, _waiting, _linked_row)
+            await _drain_parked_queues(_dashboard_state, [_linked_slot.key], signout_drain=True)  # type: ignore[arg-type]
     _dashboard_state.push_slots_update()  # type: ignore[attr-defined]
     sel().log_tool_invocation(
         session_key=session_key,

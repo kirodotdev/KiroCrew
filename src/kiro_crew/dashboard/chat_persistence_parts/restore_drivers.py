@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
+        first_row_time,
         foreground_slot_keys,
         live_loop_slot_keys,
         logger,
@@ -119,10 +120,25 @@ _TAIL_CLS_BOUND = 1024
 #: ``kind`` and ``notice`` (``is_system_notice``), a dispatching inject's
 #: ``injectKind`` (``_is_turn_inject``), and the applied quiet end's trusted tool
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
-#: through ``nothing_to_do`` reads as interrupted until the window loads. Each is
-#: kept only as a short scalar; every other key (tool payloads, variants,
-#: records) is left out of the tail.
-_TAIL_META_KEYS = ("kind", "injectKind", "notice", "tool_name", "mcp_server", "ends_turn")
+#: through ``nothing_to_do`` reads as interrupted until the window loads, and a
+#: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
+#: row an earlier release wrote with no ``kind``, and a note chip's
+#: ``optionAction`` (``is_option_note_row``), without which the ask the chip
+#: answered reads as waiting on the person. Each is kept only as a short scalar;
+#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
+#: ``True``, since the summary reads it as a flag and a session key can run past
+#: the bound. Every other key (tool payloads, variants, records) is left out of
+#: the tail.
+_TAIL_META_KEYS = (
+    "kind",
+    "injectKind",
+    "notice",
+    "tool_name",
+    "mcp_server",
+    "ends_turn",
+    "approval_mode",
+    "optionAction",
+)
 _TAIL_SCALAR_BOUND = 128
 
 
@@ -173,6 +189,8 @@ def _display_tail(rows: list[dict]) -> list[dict]:
                 for key in _TAIL_META_KEYS
                 if (value := _short_scalar(meta.get(key))) is not None
             }
+            if meta.get("noteSession"):
+                kept["noteSession"] = True
             if kept:
                 row["meta"] = kept
         shown.append(row)
@@ -777,6 +795,13 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
+                    first_row_at = (
+                        await asyncio.to_thread(
+                            first_row_time, conv_log, slot_transcript_key(key), meta
+                        )
+                        if meta and not meta.get("created_at")
+                        else ""
+                    )
                     restored += _apply_restored_open_slot(
                         state,
                         key,
@@ -787,6 +812,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         member_identity=member_identity,
                         agent=agent,
                         effort_marker=effort_marker,
+                        first_row_at=first_row_at,
                         unrestored=unrestored,
                         # Opts into the post-hop re-checks (close tombstone +
                         # deletion): this driver's read ran in a worker thread, so
@@ -1000,6 +1026,11 @@ async def restore_recent_sessions_async(
             )
             if meta is None or (messages is None and tail is None):
                 continue
+            first_row_at = (
+                await asyncio.to_thread(first_row_time, conv_log, key, meta)
+                if not meta.get("created_at")
+                else ""
+            )
             # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
             # seconds stale, so ask both again on the loop before mutating:
             #
@@ -1047,6 +1078,7 @@ async def restore_recent_sessions_async(
                     member_identity=_member_id,
                     agent=agent,
                     effort_marker=effort_marker,
+                    first_row_at=first_row_at,
                     pending_backfills=pending_backfills,
                     lazy_tail=tail,
                 )

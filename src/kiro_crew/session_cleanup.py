@@ -41,7 +41,9 @@ from kiro_crew.session_rss_rebound import (
     RssHold,
     RssRecycle,
     judge_rss_reading,
+    last_release_by_pid,
     prune_rss_records,
+    reading_settling,
     rss_recycle_reason,
 )
 from kiro_crew.watchdog import SessionWatchdog
@@ -113,6 +115,7 @@ class CleanupOwner(Protocol):
     _watchdog: SessionWatchdog
     on_session_expire: Callable[[str], None] | None
     on_stuck_turn: Callable[[str, float], None] | None
+    on_idle_expired: Callable[[str], None] | None
     on_rss_hold: Callable[[str, RssHold], None] | None
 
     async def _cleanup_loop(self) -> None: ...
@@ -811,6 +814,7 @@ class SessionCleanup:
         # Cached within the tick only: the next tick re-measures, as the tree grows.
         rss_by_pid: dict[int, int] = {}
         if candidates and measure is not None:
+            released = last_release_by_pid((pid, s.last_used) for _k, pid, s in candidates)
             for key, pid, session in candidates:
                 rss = rss_by_pid.get(pid)
                 if rss is None:
@@ -818,6 +822,9 @@ class SessionCleanup:
                     rss = await loop.run_in_executor(executor, measure, pid)
                     rss_by_pid[pid] = rss
                     _spare.note_rss_measured(pid, rss)
+                ceiling, quiet = _spare.rss_limit_for(self, pid), now - released[pid]
+                if reading_settling(key, quiet, rss, ceiling, self._deps.logger):
+                    continue
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.
@@ -1971,5 +1978,12 @@ class SessionCleanup:
                 )
                 # Tell the chat, which otherwise resets with no explanation.
                 # After ``reset``, so nothing here reopens a pre-reset window.
+                if not is_orphan and self._owner.on_idle_expired:
+                    try:
+                        self._owner.on_idle_expired(key)
+                    except Exception:
+                        self._deps.logger.warning(
+                            "on_idle_expired callback failed for %s", key, exc_info=True
+                        )
                 if hold_reason is not None:
                     await self._owner._fire_recycle_callback(key, reason=hold_reason)

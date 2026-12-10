@@ -27,6 +27,9 @@ from test_app_frame import MINT, PID, _client, _mint  # noqa: F401  (shared fixt
 from kiro_crew.apps import app_frame as lp
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_app_frame_srcdoc")
+
 APP = "cards-app"
 
 
@@ -105,9 +108,7 @@ async def test_the_mint_still_refuses_what_it_refused(monkeypatch: pytest.Monkey
         assert "document" not in await resp.json()
 
 
-# ---------------------------------------------------------------------------
 # The bootstrap, run for real under node
-# ---------------------------------------------------------------------------
 
 #: A frame window: what it posts is recorded; an appended inline module is run as a
 #: data: module (what a browser does with a nonce'd inline module script).

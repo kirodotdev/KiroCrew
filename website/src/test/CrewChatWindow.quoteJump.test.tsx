@@ -4,7 +4,8 @@
  * (never a row index an earlier message's markdown forged) and rings it for
  * the main chat's 3 s, and a quote whose row the window has not loaded says it
  * is not among the rows loaded here; that notice dismisses, and clears itself
- * after the main chat's 8 s.
+ * after the main chat's 8 s. A sent `>` quote's Jump lands the reply holding
+ * its words the same way and marks those words while the ring lasts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, act, within } from '@testing-library/react'
@@ -14,6 +15,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import type { RootState } from '../store'
 import { i18nT } from '../i18n/t'
+import { installHighlightApiStub, registeredRanges } from './highlightApiStub'
 
 const mocks = vi.hoisted(() => ({
   crewPeerGet: vi.fn(), crewPeerPost: vi.fn(), listInstances: vi.fn(), instancesCapabilities: vi.fn(), instancesApprovalState: vi.fn(),
@@ -119,6 +121,42 @@ describe('CrewChatWindow quote card jump', () => {
     expect(screen.queryByTestId('crew-window-quote-unavailable')).toBeNull()
   })
 
+  it("lands a sent `>` quote's Jump on the reply holding its words, ringing it and marking them for 3 s", async () => {
+    installHighlightApiStub()
+    detail = {
+      running: false,
+      messages: [
+        { role: 'user', content: 'When does the key rotate?', ts: 't1', meta: { mid: 'm1' } },
+        { role: 'assistant', content: QUOTED, ts: 't2', meta: { mid: 'm2' } },
+        { role: 'user', content: '> every ninety days\n\nRemind the team', ts: 't3', meta: { mid: 'm3' } },
+        { role: 'user', content: '> words no reply holds\n\nAnd this?', ts: 't4', meta: { mid: 'm4' } },
+      ],
+    }
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    onTestFinished(() => { Element.prototype.scrollIntoView = original })
+    renderWindow()
+    const jump = await screen.findByTestId('blockquote-jump', {}, PEER_ROW_WAIT)
+    // Only the quote a loaded reply holds offers the jump.
+    expect(screen.getAllByTestId('blockquote-jump')).toHaveLength(1)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+
+    fireEvent.click(jump)
+
+    const window = screen.getByTestId('crew-chat-window')
+    const reply = () => within(window).getByTestId('crew-window-assistant')
+    expect(scrolled).toEqual([reply().closest('[data-display-index]')])
+    expect(reply().closest('.animate-msg-highlight')).not.toBeNull()
+    const marked = registeredRanges('mc-quote-mark')
+    expect(marked.map(r => r.toString())).toEqual(['every ninety days'])
+    expect(reply()).toContainElement(marked[0].startContainer.parentElement)
+    act(() => { vi.advanceTimersByTime(3000) })
+    expect(reply().closest('.animate-msg-highlight')).toBeNull()
+    expect(registeredRanges('mc-quote-mark')).toEqual([])
+  })
+
   it('opens the closed step fold over a quoted working step, then scrolls to that row', async () => {
     // Display rows: 0 the question, 1 a finished turn (the quoted step, a tool
     // call, the answer) whose steps the default Show Thinking Inline folds,
@@ -217,7 +255,7 @@ describe('CrewChatWindow quote card jump', () => {
     renderWindow()
     const cards = await screen.findAllByTestId('quote-card-sent-jump', {}, PEER_ROW_WAIT)
     const dock = screen.getByTestId('crew-window-dock')
-    scroller = dock.parentElement!.querySelector<HTMLElement>('[aria-live="polite"]')
+    scroller = dock.previousElementSibling as HTMLElement | null
     expect(scroller).not.toBeNull()
     let top = 0
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 2000 })
@@ -264,7 +302,7 @@ describe('CrewChatWindow quote card jump', () => {
     onTestFinished(() => { Element.prototype.scrollIntoView = original })
     renderWindow()
     const card = await sentCard()
-    const scroller = screen.getByTestId('crew-window-dock').parentElement!.querySelector<HTMLElement>('[aria-live="polite"]')!
+    const scroller = screen.getByTestId('crew-window-dock').previousElementSibling as HTMLElement
     // The reader is at the bottom of 2000px of rows in a 400px viewport.
     let height = 2000
     let top = 1600
@@ -305,7 +343,7 @@ describe('CrewChatWindow quote card jump', () => {
     renderWindow()
     const card = await sentCard()
     const dock = screen.getByTestId('crew-window-dock')
-    const scroller = dock.parentElement!.querySelector<HTMLElement>('[aria-live="polite"]')!
+    const scroller = dock.previousElementSibling as HTMLElement
     let height = 2000
     let top = 0
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })

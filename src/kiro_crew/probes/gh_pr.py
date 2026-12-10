@@ -57,7 +57,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from kiro_crew.github_runner import resolve_gh, run_gh
+from kiro_crew.github_runner import run_gh
 from kiro_crew.irq import Probe, Tick, sanitize_label
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_CHECK_IDENTITIES_PER_BUCKET,
@@ -65,6 +65,7 @@ from kiro_crew.monitoring.models import (
     PULL_REQUEST_SUPERSEDED_CHECK_FIELD,
     PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
 )
+from kiro_crew.monitoring.provider_cli import resolve_monitor_gh
 from kiro_crew.monitoring.pull_request import (
     ProviderErrorKind,
     classify_provider_error_text,
@@ -631,9 +632,10 @@ class _Transport:
 
         ``retry-after`` wins when present: a secondary rate limit says in seconds
         how long to hold off, and it is the only signal for a limit that carries
-        no reset epoch. Otherwise the reset epoch is turned into a delay. An absent
-        or unusable value falls back to the ordinary backoff, because guessing a
-        long wait from no information is how a tick spends its whole budget asleep.
+        no reset epoch. Otherwise the reset epoch :meth:`_note_headers` recorded is
+        turned into a delay. An absent or unusable value falls back to the ordinary
+        backoff, because guessing a long wait from no information is how a tick
+        spends its whole budget asleep.
         """
         raw_after = headers.get(_H_RETRY_AFTER) or ""
         try:
@@ -643,11 +645,6 @@ class _Transport:
         if after >= 0:
             return min(after, _MAX_RATE_LIMIT_WAIT_SECS)
         reset = self.rate_limit_reset
-        if headers.get(_H_RESET):
-            try:
-                reset = float(headers[_H_RESET])
-            except ValueError:
-                reset = self.rate_limit_reset
         if reset is None:
             return -1.0
         return min(max(0.0, reset - time.time()), _MAX_RATE_LIMIT_WAIT_SECS)
@@ -706,7 +703,7 @@ class _Transport:
                 break
             try:
                 proc = run_gh(
-                    [resolve_gh(), *args],
+                    [resolve_monitor_gh(), *args],
                     timeout=min(_GH_TIMEOUT_SECS, remaining),
                     audit_caller=_AUDIT_CALLER,
                     pin_host=self.host,
@@ -835,6 +832,16 @@ def _ambiguous_runs(rows: list[dict]) -> set[str]:
     return {run for runs in by_name.values() if len(runs) > 1 for run in runs}
 
 
+#: Workflow labels already resolved, by ``(host, repo, run id)``; an empty host is the
+#: process's ambient one. A run belongs to one workflow for its whole life, so a later
+#: tick of any watch reuses the answer instead of asking the forge again. Only an
+#: answer is kept, so an unreadable run is asked about again on the next tick.
+#: shortcut: emptied whole at the cap; keep the newest entries instead if one gateway
+#: ever watches enough runs for the cap to churn.
+_RUN_WORKFLOWS: dict[tuple[str, str, str], str] = {}
+_RUN_WORKFLOWS_MAX = 2048
+
+
 def _resolve_workflows(
     transport: _Transport, repo: str, rows: list[dict]
 ) -> tuple[dict[str, str], bool]:
@@ -851,6 +858,11 @@ def _resolve_workflows(
     resolved: dict[str, str] = {}
     whole = True
     for run_id in sorted(_ambiguous_runs(rows)):
+        key = (transport.host, repo, run_id)
+        known = _RUN_WORKFLOWS.get(key)
+        if known is not None:
+            resolved[run_id] = known
+            continue
         response = transport.api(f"repos/{repo}/actions/runs/{run_id}")
         if not response.ok:
             whole = False
@@ -871,6 +883,10 @@ def _resolve_workflows(
             resolved[run_id] = f"workflow {workflow_id}"
         else:
             whole = False
+            continue
+        if len(_RUN_WORKFLOWS) >= _RUN_WORKFLOWS_MAX:
+            _RUN_WORKFLOWS.clear()
+        _RUN_WORKFLOWS[key] = resolved[run_id]
     return resolved, whole
 
 

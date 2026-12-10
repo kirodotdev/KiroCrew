@@ -26,6 +26,7 @@ import functools
 import inspect
 import json
 import logging
+import shlex
 import sys
 import threading
 import time
@@ -60,7 +61,13 @@ from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform.defaults import RecipientMoved
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 from kiro_crew.platform.provisioner_listing import offered_provisioners
-from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
+from kiro_crew.sandbox import (
+    REMEDY_APPARMOR_USERNS,
+    REMEDY_USERNS_CAP_ZERO,
+    SandboxCeilingUnsealable,
+    SandboxUnavailableError,
+    _bundled_cli_invocation,
+)
 from kiro_crew.sel import sel
 from kiro_crew.validation import ValidationError
 
@@ -192,17 +199,54 @@ async def _astore(state: "DashboardState") -> lj.LaunchJobStore:
 
     The reap globs the job dir and rewrites what it finds, so it must not run on
     the event loop — the first cloud request after a restart would otherwise
-    stall every other request and the heartbeat behind it. The flag is set before
-    awaiting so a burst of concurrent requests triggers exactly one reap.
+    stall every other request and the heartbeat behind it. Every request that
+    arrives before it ends waits on ``_reap_lock``, so exactly one reap runs and
+    none reads a job it is about to rewrite.
+
+    A launch the restart stopped mid-setup is resumed first when its engine can
+    (:func:`_resume_launch`); the worker owns it, so the reap leaves it alone.
     """
     store = _store(state)
-    if not getattr(state, "cloud_launch_reaped", False):
-        state.cloud_launch_reaped = True
-        try:
-            await _in_executor(store.reap_orphans)
-        except OSError as e:  # a read-only or missing store must not break the route
-            logger.warning("Could not reap orphaned launch jobs: %s", e)
+    if getattr(state, "cloud_launch_reaped", False):
+        return store
+    async with _reap_lock(state):
+        if not getattr(state, "cloud_launch_reaped", False):
+            try:
+                for job in await _in_executor(store.interrupted_launches):
+                    await _resume_launch(state, job)
+                await _in_executor(store.reap_orphans)
+            except OSError as e:  # a read-only or missing store must not break the route
+                logger.warning("Could not reap orphaned launch jobs: %s", e)
+            finally:
+                state.cloud_launch_reaped = True
     return store
+
+
+def _reap_lock(state: "DashboardState") -> LoopBoundLock:
+    """Held across the first request's resume and reap; see :func:`_astore`.
+
+    Not ``_launch_lock``: create and sign-in restart call ``_astore`` holding that
+    one, and it is not re-entrant.
+    """
+    lock = getattr(state, "cloud_launch_reap_lock", None)
+    if lock is None:
+        lock = LoopBoundLock()
+        state.cloud_launch_reap_lock = lock
+    return lock
+
+
+async def _resume_launch(state: "DashboardState", job: lj.LaunchJob) -> None:
+    """Drive *job* again when its lane's engine has ``resume_provision``.
+
+    A lane without one, or any fault resolving it, leaves the job to the reap,
+    which fails it as before.
+    """
+    try:
+        engine = await _in_executor(functools.partial(_engine, state, job.provider_id))
+        if getattr(engine, "resume_provision", None) is not None:
+            _start_worker(state, job, engine)
+    except Exception:  # noqa: BLE001 - one lane's fault must not stop the reap
+        logger.warning("Could not resume launch job %s; reaping it", job.id, exc_info=True)
 
 
 def _provisioners() -> list:
@@ -390,6 +434,24 @@ async def _in_executor(func, *args):
     return await asyncio.get_event_loop().run_in_executor(None, func, *args)
 
 
+def _apparmor_fix_command() -> str:
+    """The install guide's fix for an AppArmor userns denial, for this launch.
+
+    ``service install`` attaches its profile to the kirocrew launcher, which an
+    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
+    user's PATH. So an AppImage gets its bundled CLI by absolute path and
+    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
+    sandbox's own refusal text names them.
+    """
+    from kiro_crew.service.apparmor import default_exec_path
+
+    appimage = default_exec_path()
+    if appimage is None:
+        return "kirocrew service install"
+    cli = _bundled_cli_invocation() or "kirocrew"
+    return f"{cli} sandbox install-profile --path {shlex.quote(appimage)}"
+
+
 def _sandbox_unavailable_response(
     op: str, exc: SandboxUnavailableError, what: str, *, request_id: str = ""
 ) -> web.Response:
@@ -407,7 +469,11 @@ def _sandbox_unavailable_response(
 
     The sentence follows ``exc.kind``: only ``no_backend`` means this host has no
     sandbox. ``transient`` clears on a retry, and ``foreign_sandbox`` means an
-    outer sandbox confines the gateway while the host's own sandbox is fine.
+    outer sandbox confines the gateway while the host's own sandbox is fine. A
+    ``REMEDY_USERNS_CAP_ZERO`` remedy is named first, for any kind: the probe read
+    ``user.max_user_namespaces`` as 0, so no retry clears it. A
+    ``REMEDY_APPARMOR_USERNS`` remedy carries its fix as ``fix_command``, for the
+    setup alert to offer as a command to copy.
     """
     logger.warning(
         "cloud %s: aws call refused by the sandbox (kind=%s, detail=%s); returning 503",
@@ -417,7 +483,14 @@ def _sandbox_unavailable_response(
     )
     _audit(op, "failure", request_id=request_id, error=f"sandbox_unavailable: {exc.detail}")
     not_sent = "nothing was sent to AWS and your credentials were not checked."
-    if exc.kind == "transient":
+    fix_command = None
+    if exc.remedy == REMEDY_USERNS_CAP_ZERO:
+        reason = (
+            "user namespaces are disabled on this host (user.max_user_namespaces=0), so "
+            f"the sandbox for the aws command cannot start and {not_sent} Run "
+            "`kirocrew doctor` in a terminal for the fix."
+        )
+    elif exc.kind == "transient":
         reason = (
             "the sandbox for the aws command hit a temporary limit, so "
             f"{not_sent} Try again in a moment."
@@ -427,6 +500,13 @@ def _sandbox_unavailable_response(
             "another sandbox already confines this gateway, so it cannot start its "
             f"own sandbox for the aws command and {not_sent} Start the gateway "
             "outside that sandbox."
+        )
+    elif exc.remedy == REMEDY_APPARMOR_USERNS:
+        fix_command = _apparmor_fix_command()
+        reason = (
+            "an AppArmor setting on this computer stops the sandbox for the aws "
+            f"command, so {not_sent} Run `{fix_command}` in a terminal (it asks "
+            "for your sudo password), then restart the gateway."
         )
     else:
         reason = (
@@ -440,6 +520,7 @@ def _sandbox_unavailable_response(
             "kind": exc.kind,
             "detail": exc.detail,
             "remedy": exc.remedy,
+            "fix_command": fix_command,
         },
         status=503,
     )
@@ -831,11 +912,6 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     except ValidationError as e:
         _audit("launch_create", "denied", error=f"invalid subnet: {e}")
         return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
-    from kiro_crew.dashboard.handlers_cloud_instance_types import check_requested_instance_type
-
-    instance_type, refused = await check_requested_instance_type(body, provider_id)
-    if refused is not None:
-        return refused
     provisioner = next((p for p in await _in_executor(_provisioners) if p.id == provider_id), None)
     if (refused := _lane_owner_refusal(request, provider_id, "launch_create")) is not None:
         return refused
@@ -880,6 +956,13 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    # After the POSIX refusal: checking a custom type reads AWS, and a host that
+    # cannot launch must answer posix_host_required without touching AWS.
+    from kiro_crew.dashboard.handlers_cloud_instance_types import check_requested_instance_type
+
+    instance_type, refused = await check_requested_instance_type(body, provider_id)
+    if refused is not None:
+        return refused
     tier = sizes.TIERS_BY_KEY.get(size_key)
     if subnet_id and (instance_type or tier is not None):
         # The same check ec2.deploy runs, here so a subnet the launch would refuse is
@@ -1019,6 +1102,9 @@ async def api_cloud_launch_cancel(request: web.Request) -> web.Response:
     async with _launch_lock(state):
         ev = _cancels(state).get(job_id)
         if ev is not None:
+            # On the file before the 200: a restart before the worker acts on the
+            # event would otherwise resume the launch with the cancel gone.
+            await _in_executor(store.keep_request, job_id, "cancel_requested")
             ev.set()
         else:
             # No worker in this process owns a job the file still calls active, so
@@ -1572,8 +1658,8 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    f"Nothing was deleted: {tag} is a managed environment, deleted with "
-                    "POST /api/managed-environments/<id>/delete."
+                    f"Nothing was deleted: {tag} is a managed environment. Delete it with "
+                    "Delete environment on its Remote Crew row."
                 ),
                 "code": "lane_delete_elsewhere",
                 "provisioner_id": lane,

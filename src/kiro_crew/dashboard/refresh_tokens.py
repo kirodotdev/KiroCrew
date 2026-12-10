@@ -31,7 +31,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import TYPE_CHECKING, Iterable, Mapping
 
 from kiro_crew.atomic_write import (
     atomic_write,
@@ -39,6 +39,7 @@ from kiro_crew.atomic_write import (
     replace_with_retry,
     retry_read_sharing_window,
 )
+from kiro_crew.config import write_provenance
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
@@ -46,6 +47,10 @@ from kiro_crew.dashboard.revocation_gen import (
     current_revocation_gen_or_none,
 )
 from kiro_crew.dashboard.token_secret import _get_secret, auth_store_staging_dir
+from kiro_crew.dashboard.urls import dashboard_path_prefix
+
+if TYPE_CHECKING:
+    from aiohttp import web
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +73,9 @@ MAX_REFRESH_TTL_SECS = 30 * 86400  # 30 days
 # future "/api/auth/*" handler that should NOT see the refresh cookie
 # must add its own scrubbing — but that's a deliberate choice we'd
 # rather make than have logout silently no-op.
+#
+# Behind a prefix-stripping proxy the browser-facing path is
+# ``<prefix>/api/auth``: writers take it from ``refresh_cookie_path``.
 REFRESH_COOKIE_PATH = "/api/auth"
 
 # Per-port cookie name prefixes. Browser cookies are NOT isolated by port
@@ -103,6 +111,10 @@ REFRESH_GRACE_SECS = 60
 # own jti. Past it the duplicate is answered as retryable instead of being judged on a state
 # that has not settled.
 REFRESH_PENDING_WAIT_SECS = 15.0
+
+#: Why :func:`validate_refresh_token` refuses a chain with no ``family`` claim: one
+#: minted before credential families, which cannot be told from an app's chain.
+PRE_FAMILY_CHAIN_REASON = "chain predates credential families"
 
 # Grace acceptance is CHAIN-HEAD-ONLY. We retain exactly ONE recently-consumed
 # jti per chain — the single most-recently-rotated one (the chain head) — as
@@ -863,12 +875,19 @@ class RefreshStateManager:
             # the strength of this return: without it the consumed JTI is only in
             # the page cache, and a power-off leaves a store where the refresh
             # token this request burned validates AGAIN on the next start.
+            # The Linux launcher masks this file and pins the inode its pre-spawn pass
+            # saw, so a save landing between the pass and the pin refused the spawn. The
+            # staged inode is the one the rename below publishes, so it is recorded as
+            # the gateway's own write before either rename (``config.write_provenance``).
             atomic_write(
                 staged,
                 payload,
                 fsync=True,
                 restrict_to_owner=True,
                 restrict_on_error="warn",
+                on_staged=(
+                    write_provenance.staging_hook(self._state_path) if os.name == "posix" else None
+                ),
             )
             try:
                 replace_with_retry(staged, self._state_path)
@@ -972,6 +991,8 @@ def generate_refresh_token(
     require_peer: bool = False,
     peer_key: str = "",
     owner_mint: bool = False,
+    family: str = "",
+    ancestors: str = "",
     embed_parent_port: str = "",
     embed_forward_port: str = "",
 ) -> tuple[str, str, str, float]:
@@ -1033,6 +1054,14 @@ def generate_refresh_token(
         # Carried across rotation like ``boot`` so the access token a refresh
         # mints keeps the owner-mint claim (see token_auth_tokens.OWNER_MINT_CLAIM).
         payload_dict["owner_mint"] = "1"
+    if family:
+        # The link this chain descends from (``token_auth_tokens.FAMILY_CLAIM``), carried
+        # across rotation so ``revoke_token_family`` ends the chain with its link.
+        payload_dict["family"] = family
+    if ancestors:
+        # The families that link descends from (``token_auth_tokens.ANCESTORS_CLAIM``),
+        # carried with ``family`` so revoking any of them ends the chain too.
+        payload_dict["ancestors"] = ancestors
     if embed_parent_port:
         # The embedding parent dashboard's port (``token_embed_parent_port``).
         # Carried across rotation so the access token a refresh mints keeps the
@@ -1056,7 +1085,9 @@ def validate_refresh_token(token: str) -> tuple[bool, str, str, str, str, float]
     Validates HMAC, ``kind=refresh``, ``session_exp``, that the chain has not
     been revoked, and that the token's revocation generation is current (a
     ``revoke_all_sessions()`` bump rejects it with reason ``"session
-    revoked"``). Does NOT consult the consumed-jti map — callers decide whether
+    revoked"``), and that the chain carries a ``family`` that is not revoked (a chain
+    without one predates families and is refused, :data:`PRE_FAMILY_CHAIN_REASON`).
+    Does NOT consult the consumed-jti map — callers decide whether
     to apply consumption semantics (the refresh endpoint does, the ``/auth/me``
     peek does not).
     """
@@ -1122,7 +1153,53 @@ def validate_refresh_token(token: str) -> tuple[bool, str, str, str, str, float]
     token_boot = str(payload.get("boot", ""))
     if token_boot and token_boot != current_boot_id():
         return False, user_id, "session ended at gateway restart", chain_id, jti, session_exp
+    family = payload.get("family", "")
+    ancestors = payload.get("ancestors", "")
+    family = family if isinstance(family, str) else ""
+    ancestors = ancestors if isinstance(ancestors, str) else ""
+    if not family:
+        # Every chain the exchange mints carries ``family`` (the link's nonce, which
+        # every signed token has) and every rotation carries it on, so a chain without
+        # one predates families. It may be one an app token opened when app exchanges
+        # were given a chain: its rotations drop the ``app`` claim and nothing on it
+        # names the app, so a disable or uninstall cannot end it, and it cannot be
+        # told from an owner's chain. Every one is refused: a browser that signed in
+        # before the upgrade signs in again once.
+        return False, user_id, PRE_FAMILY_CHAIN_REASON, chain_id, jti, session_exp
+    # Deferred: the access-token module owns the family denylist and is the heavier
+    # import, and this module must stay importable without it.
+    from kiro_crew.dashboard.token_auth_tokens import credential_family_refusal
+
+    family_refusal = credential_family_refusal(family, ancestors)
+    if family_refusal:
+        return False, user_id, family_refusal, chain_id, jti, session_exp
     return True, user_id, "", chain_id, jti, session_exp
+
+
+def _refresh_token_str_claim(token: str, claim: str) -> str:
+    """A refresh token's string *claim*, or ``""`` when it is absent or not a string."""
+    try:
+        payload = json.loads(_b64url_decode(token.split(".")[0]))
+    except Exception:
+        return ""
+    value = payload.get(claim, "") if isinstance(payload, dict) else ""
+    return value if isinstance(value, str) else ""
+
+
+def refresh_token_family(token: str) -> str:
+    """A refresh chain's ``family`` claim, or ``""`` when it has none.
+
+    Same read-only, validate-first contract as :func:`refresh_token_boot`.
+    """
+    return _refresh_token_str_claim(token, "family")
+
+
+def refresh_token_ancestors(token: str) -> str:
+    """A refresh chain's ``ancestors`` claim, or ``""`` when it has none.
+
+    Same read-only, validate-first contract as :func:`refresh_token_boot`.
+    """
+    return _refresh_token_str_claim(token, "ancestors")
 
 
 def refresh_token_boot(token: str) -> str:
@@ -1239,6 +1316,17 @@ def refresh_cookie_name(port: str | int) -> str:
     return f"{REFRESH_COOKIE_PREFIX}{port}"
 
 
+def refresh_cookie_path(request: web.Request) -> str:
+    """The refresh cookie's path: ``/api/auth`` under the sub-path of ``dashboard.url``.
+
+    ``/api/auth`` itself when that sub-path is at or under ``/api/auth``.
+    """
+    # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- a cookie Path value, never a response body
+    path = dashboard_path_prefix(request.app.get("dashboard_url", "")) + REFRESH_COOKIE_PATH
+    # At or under /api/auth the browser already sends /api/auth: one path, one copy.
+    return REFRESH_COOKIE_PATH if path.startswith(REFRESH_COOKIE_PATH + "/") else path
+
+
 def bears_session_cookie_for_host(host_header: str, cookies: Mapping[str, str]) -> bool:
     """True if *cookies* hold an access or refresh cookie for the Host's port.
 
@@ -1254,16 +1342,18 @@ def bears_session_cookie_for_host(host_header: str, cookies: Mapping[str, str]) 
 
 
 def foreign_port_cookies(
-    cookie_names: Iterable[str], current_port: str | int
+    cookie_names: Iterable[str], current_port: str | int, refresh_path: str = REFRESH_COOKIE_PATH
 ) -> list[tuple[str, str]]:
     """Return ``(name, path)`` pairs for per-port auth cookies of OTHER ports.
 
     ``cookie_names`` is what the browser sent (e.g. ``request.cookies``);
     ``current_port`` is the port THIS gateway resolved for the request
     (``_cookie_port_from_host``), whose own pair is always preserved.
+    ``refresh_path`` is where this request's refresh cookie lives
+    (``refresh_cookie_path``).
 
     The returned ``path`` matches how each cookie was originally set
-    (access = ``/``, refresh = ``/api/auth``) because cookie deletion is
+    (access = ``/``, refresh = ``<prefix>/api/auth``) because cookie deletion is
     path-sensitive: a ``Set-Cookie`` with ``max_age=0`` only removes a
     cookie when its ``path`` matches the one used to set it. Suffixes must
     be digit-only, so non-port names — including the legacy ``mc_token``
@@ -1277,7 +1367,7 @@ def foreign_port_cookies(
     for name in cookie_names:
         for prefix, path in (
             (ACCESS_COOKIE_PREFIX, ACCESS_COOKIE_PATH),
-            (REFRESH_COOKIE_PREFIX, REFRESH_COOKIE_PATH),
+            (REFRESH_COOKIE_PREFIX, refresh_path),
         ):
             if not name.startswith(prefix):
                 continue
@@ -1296,5 +1386,55 @@ def cookie_jar_needs_pruning(cookies: Mapping[str, str]) -> bool:
     accumulation approaches the limit — see ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``
     for why small jars are deliberately left alone.
     """
-    total = sum(len(name) + len(value) + 2 for name, value in cookies.items())
-    return total > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+    return _cookie_jar_bytes(cookies) > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+
+
+def _cookie_jar_bytes(cookies: Mapping[str, str]) -> int:
+    return sum(len(name) + len(value) + 2 for name, value in cookies.items())
+
+
+def _cookie_token_issued_at(value: str) -> float:
+    """The ``iat`` a cookie's token payload carries, or 0 when it has none.
+
+    Read without the key: another port's token is signed with that gateway's
+    key, and this answer only orders cookies for pruning, never trusts one.
+    """
+    try:
+        return float(json.loads(_b64url_decode(value.split(".", 1)[0]))["iat"])
+    except Exception:
+        return 0.0
+
+
+def prunable_foreign_port_cookies(
+    cookies: Mapping[str, str], current_port: str | int, refresh_path: str = REFRESH_COOKIE_PATH
+) -> list[tuple[str, str]]:
+    """The :func:`foreign_port_cookies` a successful auth should expire now.
+
+    None while the jar is under ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``. Above it,
+    whole ports are dropped until the jar is back under it, the port whose
+    newest token was issued longest ago first. "Another port" is not "a dead
+    port": a hub page with embedded panes holds its live siblings' cookies in
+    this same jar, and a live gateway keeps re-issuing its tokens while a dead
+    one's only age, so dead ports usually go before live ones (best effort: a
+    sibling idle for hours can sort before a port that died minutes ago). A
+    payload with no readable ``iat`` sorts first. Foreign ports keep going
+    until the jar is under the threshold or none remain, as before.
+    """
+    if not cookie_jar_needs_pruning(cookies):
+        return []
+    by_port: dict[str, list[tuple[str, str]]] = {}
+    for name, path in foreign_port_cookies(cookies, current_port, refresh_path):
+        by_port.setdefault(name.rsplit("_", 1)[1], []).append((name, path))
+    newest = {
+        port: max(_cookie_token_issued_at(cookies[name]) for name, _path in pairs)
+        for port, pairs in by_port.items()
+    }
+    size = _cookie_jar_bytes(cookies)
+    stale: list[tuple[str, str]] = []
+    for port in sorted(by_port, key=lambda p: (newest[p], p)):
+        if size <= COOKIE_JAR_PRUNE_THRESHOLD_BYTES:
+            break
+        for name, path in by_port[port]:
+            stale.append((name, path))
+            size -= len(name) + len(cookies[name]) + 2
+    return stale

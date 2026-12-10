@@ -528,11 +528,14 @@ class TestHandleConfig:
 
 class TestHandleAllowlistCmd:
     @pytest.mark.asyncio
-    async def test_multi_user_is_refused(self):
+    async def test_users_names_the_sharing_page_and_adds_nobody(self):
         respond = AsyncMock()
         orch = _make_orch()
         await ev._handle_allowlist_cmd(orch, "U_OWNER", "add U2", respond)
-        assert "Multi-user access is disabled" in respond.call_args[0][0]
+        assert respond.call_args[0][0] == (
+            "Add or remove people in the dashboard: Settings → Messaging Channels → Slack → "
+            "Share Slack access."
+        )
         assert orch._allowed_users == {"U_OWNER"}
 
 
@@ -722,6 +725,50 @@ class TestInitSocketMode:
         sp.setters["set_dashboard_state"].assert_called_once_with(orch.dashboard_state)
         sp.setters["set_yolo_mode"].assert_not_called()
         assert len(orch._socket_client.socket_mode_request_listeners) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("proxy", ["socks5://proxy.example:1080", "ftp://proxy.example:21"])
+    async def test_gateway_boot_does_not_resolve_the_web_api_proxy_on_main(
+        self, monkeypatch, proxy
+    ):
+        # PR A changes the shared resolver, but current main's init_socket_mode
+        # does not call it. Explicit Web API wiring and its refusal handling
+        # belong to the later Slack/Telegram split.
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        orch = _socket_orch()
+        with _SocketPatches():
+            await ev.init_socket_mode(orch, ev.SeenCache())
+        assert orch._slack_enabled is True
+        assert orch._socket_client is not None
+
+    @pytest.mark.asyncio
+    async def test_boot_retires_stale_shared_agent_marks_once(self, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig, config_path
+        from kiro_crew.slack import handler, shared_channel_agent
+
+        path = config_path()
+        path.write_text(
+            '{"slack":{"channels":{"C1":{"agent":"A","shared_agent":"A"}}}}', encoding="utf-8"
+        )
+        KiroCrewConfig.load()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["slack"]["channels"]["C1"]["agent"] = "B"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        real_write = handler.run_config_write
+        calls = []
+
+        async def write(fn, *args, **kwargs):
+            calls.append(fn)
+            return await real_write(fn, *args, **kwargs)
+
+        monkeypatch.setattr(handler, "run_config_write", write)
+        with _SocketPatches():
+            await ev.init_socket_mode(_socket_orch(), ev.SeenCache())
+
+        assert json.loads(path.read_text(encoding="utf-8"))["slack"]["channels"]["C1"] == {
+            "agent": "B"
+        }
+        assert calls == [shared_channel_agent.retire_stale_marks]
 
     @pytest.mark.asyncio
     async def test_code_channel_store_load_re_pushes_the_slot_list(self):
@@ -1332,10 +1379,12 @@ class TestHandleSlash:
         ]
 
     @pytest.mark.asyncio
-    async def test_a_shared_user_is_refused_the_slash_command(self, _mock_sel, _real_sel):
-        """A shared user (slack.shared_access) drives work by message, never by slash."""
+    @pytest.mark.parametrize("text", ["status", "yolo on", "approval trust"])
+    async def test_a_shared_user_is_refused_the_slash_command(self, _mock_sel, _real_sel, text):
+        """A shared user (slack.shared_access) drives work by message, never by slash:
+        YOLO and approval-mode changes stay the owner's."""
         orch = _make_orch()
-        payload = {"command": "/kirocrew", "user_id": "U_SHARED", "text": "status"}
+        payload = {"command": "/kirocrew", "user_id": "U_SHARED", "text": text}
         with (
             patch("kiro_crew.slack.events.is_shared_user", return_value=True),
             patch("kiro_crew.slack.events.is_shared_listed", return_value=True),
@@ -1343,7 +1392,7 @@ class TestHandleSlash:
             await ev._handle_slash(orch, payload)
             await _drain(orch)
         assert _audit_rows(_real_sel, "slack.slash_command") == [
-            ("U_SHARED", "denied", "status", "unauthorized sender")
+            ("U_SHARED", "denied", text, "unauthorized sender")
         ]
 
     @pytest.mark.asyncio
@@ -1420,7 +1469,7 @@ class TestHandleSlash:
         assert sorted(opened) == ["TRIG-A", "TRIG-B"]
 
     @pytest.mark.asyncio
-    async def test_user_mention_fallback_refuses_multi_user(self):
+    async def test_a_user_mention_is_no_command_and_gets_the_help_list(self):
         orch = _make_orch()
         posted: list[dict] = []
         payload = {"command": "/kirocrew", "user_id": "U_OWNER", "text": "<@U123|bob>"}
@@ -1428,7 +1477,7 @@ class TestHandleSlash:
             with _capture_respond(posted):
                 await ev._handle_slash(orch, payload)
                 await _drain(orch)
-        assert posted and "Multi-user access is disabled" in posted[0]["text"]
+        assert posted and "`/kirocrew users` — where to add people" in posted[0]["text"]
 
     @pytest.mark.asyncio
     async def test_channel_mention_fallback_sends_track_request(self):

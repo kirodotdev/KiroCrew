@@ -43,6 +43,11 @@ precedence (highest wins for a same-named server; different names are additive):
 | 2 | workspace `.kiro/settings/mcp.json` | you |
 | 3 (lowest) | global `~/.kiro/settings/mcp.json` | you |
 
+A server in the workspace `.kiro/settings/mcp.json` starts only after you allow
+it in that folder: the chat holds it back and shows an **Allow** card first
+(see [../architecture/mcp.md](../architecture/mcp.md), "A folder's own MCP
+servers wait for the person").
+
 At render time the gateway **merges the Kiro global into the agent file**, so
 the agent file is the superset kiro-cli actually loads — see
 [../architecture/mcp.md](../architecture/mcp.md) ("Config file hierarchy" and
@@ -217,6 +222,18 @@ notice that stays at the top of the chat. A server at the url of a vendor that h
 not admitted Kiro yet (Figma, Canva, Dropbox and Square, which the Connections page
 hides) reads **Sign-in unavailable** on Kiro Agent too, with a line naming the
 vendor, unless its `oauth` block names a `clientId` of your own.
+
+On Kiro Agent, an `oauth` block may also set `mode` (`"browser"`, `"enterprise"`,
+`"auto"` or `"client-credentials"`) and `issuer`, and the engine uses them when
+its version takes them: `enterprise` and `auto` from engine 0.66.109,
+`client-credentials` and `issuer` from 0.66.149. An older engine gets the block
+without them and signs in as before. A `client-credentials` server needs
+`clientId` and `issuer`, and its client secret in `clientSecret`, which reaches an
+engine that takes client secrets. When the engine reports that the server has no
+secret, a chat says so. An `enterprise` or
+`auto` server waits for your organization's sign-in, which a Kiro Crew chat
+cannot start yet; the chat says so, and removing `mode` signs in to the server
+directly.
 
 ## Complete the browser flow and select a team/tenant
 

@@ -1,0 +1,321 @@
+{{- if and .Values.relay.enabled (eq .Values.relay.credential.source "workloadIdentity") (not .Values.workloadIdentity.enabled) }}
+{{- fail "relay.credential.source=workloadIdentity needs workloadIdentity.enabled=true" }}
+{{- end }}
+{{- if and .Values.relay.enabled (eq .Values.relay.credential.source "secret") (not .Values.relay.credential.secretName) }}
+{{- fail "relay.credential.source=secret needs relay.credential.secretName" }}
+{{- end }}
+{{- if and .Values.workloadIdentity.enabled (not .Values.workloadIdentity.profileArn) }}
+{{- fail "workloadIdentity.enabled needs workloadIdentity.profileArn" }}
+{{- end }}
+{{- if and .Values.relay.enabled (eq .Values.relay.credential.source "workloadIdentity") .Values.relay.credential.tokenType }}
+{{- fail "relay.credential.tokenType must be empty with relay.credential.source=workloadIdentity: Kiro recognizes a JWT-SVID by the absence of a TokenType header" }}
+{{- end }}
+{{- include "kiro-crew.validate" . }}
+{{- $kiro := include "kiro-crew.kiro" . | fromJson }}
+{{- $skipKey := include "kiro-crew.skipContainersAnnotation" . }}
+{{- if and (not .Values.networkPolicy.podIdentityAgentCredentials) (hasKey (.Values.podAnnotations | default dict) $skipKey) }}
+{{- fail (printf "podAnnotations must not set %s: the chart sets it so that only the svid-fetcher sidecar gets the Workload API socket" $skipKey) }}
+{{- end }}
+{{- $home := include "kiro-crew.home" . }}
+{{- $credDir := include "kiro-crew.credentialDir" . }}
+{{- $svidDir := include "kiro-crew.svidDir" . }}
+{{- $svidFile := include "kiro-crew.svidFile" . }}
+{{- $leaseDir := include "kiro-crew.leaseDir" . }}
+{{- $sidecarSvidDir := include "kiro-crew.sidecarSvidDir" . }}
+{{- $sidecarSvidFile := include "kiro-crew.sidecarSvidFile" . }}
+{{- $leaseSecret := and .Values.relay.enabled (eq .Values.relay.credential.source "secret") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kiro-crew.name" . }}
+  labels:
+    {{- include "kiro-crew.labels" . | nindent 4 }}
+spec:
+  # One Crew Hub per Crew: its lease and its state are single-writer.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "kiro-crew.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kiro-crew.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/seed: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        # The runtime loads the seccomp profile when it creates the container:
+        # a changed profile needs a new pod.
+        checksum/seccomp-profile: {{ .Files.Get "files/kiro-crew-sandbox.json" | sha256sum }}
+        {{- if not .Values.networkPolicy.podIdentityAgentCredentials }}
+        # The EKS Pod Identity webhook adds the Workload API socket, the Pod
+        # Identity token and AWS_CONTAINER_* to every container it is not told
+        # to skip. Only svid-fetcher needs them: from crew-hub, an agent
+        # command could ask the socket for the Crew's JWT-SVID.
+        {{ $skipKey }}: "seed,crew-hub"
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      {{- if .Values.userNamespace.enabled }}
+      # Its own user namespace: the pod's uids map to unprivileged host uids.
+      hostUsers: false
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        {{- if .Values.workloadIdentity.enabled }}
+        # Native sidecar (restartPolicy: Always): starts before seed and runs
+        # for the pod's life. It calls only the Workload API's FetchJWTSVID
+        # for the audience on the socket the platform mounts (never
+        # FetchJWTBundles), writes the token to the memory-backed svid volume
+        # by temp file and rename, and refreshes it before it expires.
+        - name: svid-fetcher
+          image: {{ include "kiro-crew.sidecarImage" . }}
+          imagePullPolicy: {{ .Values.workloadIdentity.sidecar.image.pullPolicy }}
+          restartPolicy: Always
+          command: ["/bin/sh", "/etc/kiro-crew/svid-fetcher/svid-fetcher.sh"]
+          env:
+            - name: SVID_FILE
+              value: {{ $sidecarSvidFile | quote }}
+            - name: SVID_REQUEST
+              value: {{ include "kiro-crew.svidRequest" . | quote }}
+            - name: AGENT_ADDRESS
+              value: {{ .Values.workloadIdentity.sidecar.agentAddress | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.workloadIdentity.sidecar.logLevel | quote }}
+            - name: PROTO_DIR
+              value: /etc/kiro-crew/svid-fetcher
+          securityContext:
+            {{- include "kiro-crew.sidecarSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.workloadIdentity.sidecar.resources | nindent 12 }}
+          volumeMounts:
+            - name: svid
+              mountPath: {{ $sidecarSvidDir }}
+            - name: svid-fetcher
+              mountPath: /etc/kiro-crew/svid-fetcher
+              readOnly: true
+        {{- end }}
+        # Seeds config.json and kiro-cli's settings into the data home, only
+        # where none exist, so a persistent home keeps its own edits. It creates,
+        # as the Crew's user, the credential mount points inside the data home's
+        # kas folder; a mount point the container runtime had to create would be
+        # owned by root, with its parents. With the
+        # workload identity it also marks setup complete (a workload host has
+        # no kiro-cli login, so nothing else does) and waits for the sidecar's
+        # first JWT-SVID, so the Crew starts with its credential in place.
+        - name: seed
+          image: {{ include "kiro-crew.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              {{- if or .Values.workloadIdentity.enabled $leaseSecret }}
+              # The credential mount points, created as the Crew's user inside the
+              # kas folder the inner sandbox masks. A link or a file at any of these
+              # names would carry a mount elsewhere, so the pod refuses to start.
+              for d in {{ $home }}/.kiro {{ $home }}/.kiro/crew {{ $credDir }}{{ if .Values.workloadIdentity.enabled }} {{ $svidDir }}{{ end }}{{ if $leaseSecret }} {{ $leaseDir }}{{ end }}; do
+                if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+                  echo "seed: $d is not a directory; refusing to mount a credential there" >&2
+                  exit 1
+                fi
+                mkdir -p "$d"
+              done
+              chmod 700 {{ $credDir }}
+              {{- end }}
+              mkdir -p {{ $home }}/.kiro/crew {{ $home }}/.kiro/settings
+              [ -f {{ $home }}/.kiro/crew/config.json ] || cp /seed/config.json {{ $home }}/.kiro/crew/config.json
+              [ -f {{ $home }}/.kiro/settings/cli.json ] || cp /seed/cli.json {{ $home }}/.kiro/settings/cli.json
+              chmod 700 {{ $home }}/.kiro/crew
+              chmod 600 {{ $home }}/.kiro/crew/config.json
+              {{- if .Values.workloadIdentity.enabled }}
+              marker={{ $home }}/.kiro/crew/.kiro_cli_setup_complete
+              [ -f "$marker" ] || { printf 'complete\n' > "$marker"; chmod 600 "$marker"; }
+              i=0
+              until [ -s {{ $sidecarSvidFile }} ]; do
+                i=$((i + 1))
+                if [ "$i" -gt {{ .Values.workloadIdentity.sidecar.waitSeconds | int }} ]; then
+                  echo "seed: no JWT-SVID from the svid-fetcher sidecar after {{ .Values.workloadIdentity.sidecar.waitSeconds | int }}s; check its log and the pod identity association" >&2
+                  exit 1
+                fi
+                sleep 1
+              done
+              echo "seed: JWT-SVID file present"
+              {{- end }}
+              echo "seed: data home ready"
+          securityContext:
+            {{- include "kiro-crew.containerSecurity" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+              ephemeral-storage: 8Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 64Mi
+          volumeMounts:
+            - name: home
+              mountPath: {{ $home }}
+            - name: seed
+              mountPath: /seed
+              readOnly: true
+            {{- if .Values.workloadIdentity.enabled }}
+            - name: svid
+              mountPath: {{ $sidecarSvidDir }}
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: crew-hub
+          image: {{ include "kiro-crew.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["gateway"]
+          env:
+            - name: HOME
+              value: {{ $home }}
+            - name: KIROCREW_HOME
+              value: {{ $home }}/.kiro/crew
+            # Loopback only: the chart renders no Service and no Ingress.
+            - name: KIROCREW_BIND
+              value: "127.0.0.1"
+            - name: KIROCREW_PORT
+              value: {{ .Values.port | quote }}
+            - name: TMPDIR
+              value: /tmp
+            {{- with .Values.kiroCliBin }}
+            - name: KIROCREW_KIRO_BIN
+              value: {{ . | quote }}
+            {{- end }}
+            # Pod logs are readable by anyone with log access: print no login link.
+            - name: KIROCREW_STARTUP_LOGIN_LINK
+              value: "off"
+            {{- if .Values.workloadIdentity.enabled }}
+            - name: KIROCREW_WORKLOAD_IDENTITY
+              value: spiffe
+            - name: KIROCREW_WORKLOAD_IDENTITY_AUDIENCE
+              value: {{ $kiro.audience | quote }}
+            - name: KIROCREW_WORKLOAD_IDENTITY_PROFILE_ARN
+              value: {{ .Values.workloadIdentity.profileArn | quote }}
+            - name: KIROCREW_WORKLOAD_IDENTITY_SVID_FILE
+              value: {{ $svidFile | quote }}
+            {{- end }}
+          ports:
+            - name: dashboard
+              containerPort: {{ .Values.port }}
+              protocol: TCP
+          # Exec probes: the listener is on the pod's loopback, which the
+          # kubelet's HTTP probes cannot reach.
+          startupProbe:
+            exec:
+              command: ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:{{ .Values.port }}/api/live"]
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:{{ .Values.port }}/api/live"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:{{ .Values.port }}/api/ready"]
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # The sandbox seccomp profile (seccompProfile in values.yaml): the
+          # runtime default plus what the inner sandbox needs to start.
+          securityContext:
+            {{- include "kiro-crew.crewHubSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: home
+              mountPath: {{ $home }}
+            - name: tmp
+              mountPath: /tmp
+            # Both credentials sit inside the data home's kas folder, which the
+            # inner sandbox masks from every agent command (kiro-crew.credentialDir).
+            # The gateway reads them; seed created the mount points.
+            {{- if .Values.workloadIdentity.enabled }}
+            - name: svid
+              mountPath: {{ $svidDir }}
+              readOnly: true
+            {{- end }}
+            {{- if $leaseSecret }}
+            - name: lease-credential
+              mountPath: {{ $leaseDir }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: home
+          {{- if .Values.persistence.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.persistence.emptyDirSizeLimit }}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: seed
+          configMap:
+            name: {{ include "kiro-crew.name" . }}-seed
+        {{- if .Values.workloadIdentity.enabled }}
+        # The JWT-SVID lives only in memory. crew-hub mounts it inside the
+        # masked kas folder, the sidecar and seed at /var/run/kiro-crew/svid.
+        - name: svid
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        # The sidecar's script and the one Workload API method it calls.
+        - name: svid-fetcher
+          configMap:
+            name: {{ include "kiro-crew.name" . }}-seed
+            defaultMode: 0444
+            items:
+              - key: svid-fetcher.sh
+                path: svid-fetcher.sh
+              - key: workload.proto
+                path: workload.proto
+        {{- end }}
+        {{- if and .Values.relay.enabled (eq .Values.relay.credential.source "secret") }}
+        - name: lease-credential
+          secret:
+            secretName: {{ .Values.relay.credential.secretName }}
+            # root-owned, group fsGroup: the gateway reads it through the group bit.
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.relay.credential.secretKey }}
+                path: {{ .Values.relay.credential.secretKey }}
+        {{- end }}

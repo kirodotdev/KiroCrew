@@ -9,6 +9,7 @@
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useIsMobile } from '../../hooks/useIsMobile'
 
 import { LIGHT_SWATCHES, STRONG_SWATCHES, SWATCH_STYLE, type Swatch } from './canvasModel'
@@ -83,11 +84,16 @@ export default function SwatchPicker({ label, value, fallback, onPick, onReset, 
   useEffect(() => {
     if (!open) return
     const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
     document.addEventListener('pointerdown', away, true)
-    document.addEventListener('keydown', esc)
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc) }
+    return () => document.removeEventListener('pointerdown', away, true)
   }, [open])
+  // Escape closes the panel through the page-wide Escape stack (#25202), above
+  // the canvas: one press closes the panel and keeps the selection.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    setOpen(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
 
   const shown = custom?.hex ?? (value ? SWATCH_STYLE[value][show] : (fallback ?? 'transparent'))
   const pick = (c: Swatch) => { onPick(c); setOpen(false) }

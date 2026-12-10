@@ -15,8 +15,9 @@ SCAFFOLD NOTES / TODO:
     ``weixin/media.py`` (CDN + AES-128-ECB) and ``weixin/attachments.py``
     (shared ingest adapter). Inbound VIDEO is rejected with a visible note
     BEFORE any download (``messaging/attachments.py`` classifies and refuses it
-    ahead of the fetch), so it costs no CDN round trip; outbound media is still
-    unimplemented (``getuploadurl`` + encrypted CDN PUT).
+    ahead of the fetch), so it costs no CDN round trip. Outbound, an inline image
+    reference in a reply is sent as a picture, and a ``file_send`` file through
+    :meth:`WeixinTransport.send_document` (both upload in ``weixin/media_upload.py``).
   * Outbound chunking goes through ``renderer.render_chunks``, the Markdown-
     and fence-aware splitter.
   * Group delivery is intentionally unsupported for now (iLink bot identities
@@ -27,6 +28,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
+import os
 import time
 import uuid
 from collections import OrderedDict
@@ -34,6 +37,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from kiro_crew.config.sections import _coerce_opaque_str_ids
+from kiro_crew.messaging.outbound_files import OutboundFile
+from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.tables import TABLE_POLICY_NATIVE
 from kiro_crew.messaging.transport import (
     ConfiguredChannelTarget,
@@ -41,6 +46,8 @@ from kiro_crew.messaging.transport import (
     MessagingTransport,
     TransportCapabilities,
 )
+from kiro_crew.platform import redact_via_context
+from kiro_crew.security import refuses
 from kiro_crew.sel import sel
 from kiro_crew.weixin.client import (
     BACKOFF_DELAY_SECONDS,
@@ -55,6 +62,7 @@ from kiro_crew.weixin.client import (
     WeixinClient,
     protocol_error_code,
 )
+from kiro_crew.weixin.media_upload import MAX_IMAGE_BYTES, upload_file, upload_image
 from kiro_crew.weixin.renderer import WEIXIN_CHUNK_LIMIT, render_chunks
 
 logger = logging.getLogger(__name__)
@@ -84,16 +92,16 @@ MAX_RETAINED_USER_ID_LEN = 256
 # iLink renders Markdown natively; DM-only; no threads. ``files_inbound=True``
 # because inbound image/voice/file items are downloaded from the WeChat CDN and
 # AES-128-ECB decrypted (weixin/media.py) then handed to the shared attachment
-# pipeline (weixin/attachments.py). ``files_outbound`` stays False: send_message
-# carries text only — the upload half (getuploadurl + encrypted CDN PUT) is not
-# implemented, and declaring a capability the transport cannot perform makes the
-# contract lie to every future capability-aware caller.
+# pipeline (weixin/attachments.py). ``files_outbound=True`` because the renderer
+# uploads a local image reference in a reply as a picture (getuploadurl +
+# encrypted CDN upload, weixin/media_upload.py); ``send_document`` uploads a
+# ``file_send`` file the same way. send_message stays text only.
 WEIXIN_CAPABILITIES = TransportCapabilities(
     streaming=False,
     edit=False,
     reactions=False,
     files_inbound=True,
-    files_outbound=False,
+    files_outbound=True,
     rich_blocks=False,
     threads=False,
     # iLink clients render Markdown natively, tables included -- which is why
@@ -150,6 +158,9 @@ class WeixinTransport(MessagingTransport):
         self._dispatch = dispatch
         self.capabilities = WEIXIN_CAPABILITIES
         self._poll_task: asyncio.Task[None] | None = None
+        # The turns the poll started: each runs on its own task so the next
+        # getupdates (a /stop, another sender) goes out while a turn is live.
+        self._dispatch_tasks: set[asyncio.Task[None]] = set()
         self._sync_buf = ""
         self._seen: dict[str, float] = {}
         self._running = False
@@ -235,6 +246,74 @@ class WeixinTransport(MessagingTransport):
             )
             last = client_id
         return last
+
+    async def send_document(
+        self,
+        conversation_id: str,
+        document: OutboundFile,
+        *,
+        caption: str = "",
+        thread_id: str | None = None,
+    ) -> str:
+        """Deliver ONE ``file_send`` file into a Weixin DM; return the message's client id.
+
+        Resolved by ``upload_destination.resolve_channel`` and called by
+        ``api_channel_upload_file``; iLink has no threads, so *thread_id* is unused.
+        *document* carries the bytes the file_send gates validated; its path
+        supplies only the file name, screened as ``file_send`` screens a name before
+        anything is uploaded, and is never re-opened. A file named as an
+        image whose bytes are a raster image within :data:`MAX_IMAGE_BYTES` goes
+        as a picture, as an inline image in a reply does; anything else as a file
+        message under its name.
+
+        Re-decided against the live ``dm_policy`` at the send (:meth:`may_send_to`):
+        a peer off the roster raises before anything is uploaded, and again after
+        the upload, since a reload can revoke it during that await. Every failed
+        step raises. A non-empty *caption* follows as a text message once the file
+        landed; it is best-effort, so a failed caption is logged and the file still
+        counts as delivered.
+        """
+        if not self.may_send_to(conversation_id):
+            raise RuntimeError("Weixin delivers files only to a peer the DM policy allows")
+        data = document.data
+        if not data:
+            raise RuntimeError("Weixin does not send an empty file")
+        file_name = os.path.basename(document.path) or "file"
+        if await asyncio.to_thread(refuses, file_name, redact_via_context):
+            raise RuntimeError("Weixin does not send a file whose name contains sensitive content")
+        as_picture = (
+            (mimetypes.guess_type(file_name)[0] or "").startswith("image/")
+            and sniff_raster_mime(data[:SNIFF_BYTES]) is not None
+            and len(data) <= MAX_IMAGE_BYTES
+        )
+        if as_picture:
+            item = await upload_image(self._client, to_user_id=conversation_id, data=data)
+        else:
+            item = await upload_file(
+                self._client, to_user_id=conversation_id, data=data, file_name=file_name
+            )
+        if not self.may_send_to(conversation_id):
+            raise RuntimeError("the Weixin peer left the DM policy during the upload")
+        ctx_token = self._ctx.get(self._account_id, conversation_id)
+        client_id = uuid.uuid4().hex
+        if as_picture:
+            await self._client.send_image(
+                to=conversation_id, image_item=item, context_token=ctx_token, client_id=client_id
+            )
+        else:
+            await self._client.send_file(
+                to=conversation_id, file_item=item, context_token=ctx_token, client_id=client_id
+            )
+        if caption:
+            await asyncio.sleep(0.3)  # avoid iLink rate-limit drops
+            try:
+                if self.may_send_to(conversation_id):
+                    await self.send_message(conversation_id, caption)
+                else:
+                    logger.warning("weixin send_document: peer left the DM policy before caption")
+            except Exception:
+                logger.warning("weixin send_document: caption was not delivered", exc_info=True)
+        return client_id
 
     async def resolve_conversation(self, user_id: str) -> str:
         # iLink DM: the conversation id IS the peer's user id.
@@ -356,6 +435,10 @@ class WeixinTransport(MessagingTransport):
             if not cancelled and self._running:
                 logger.warning("weixin: inbound poll loop ended unexpectedly — inbound is dead")
                 self._report_state(False, "poll loop ended unexpectedly")
+            # Cancelling the poll (close(), a channel restart, gateway teardown)
+            # cancels the turns it started and waits for their cleanup, which is
+            # what hands each session back; a loop that just stops lets them finish.
+            await self._stop_dispatches(cancel=cancelled)
 
     def _report_state(self, connected: bool, error: str) -> None:
         """Tell the dashboard badge observer, if any; an observer error never escapes."""
@@ -364,6 +447,13 @@ class WeixinTransport(MessagingTransport):
                 self.on_state_change(connected, error)
             except Exception:
                 logger.debug("weixin on_state_change observer raised", exc_info=True)
+
+    def _spawn_dispatch(self, msg: InboundMessage) -> None:
+        task = asyncio.create_task(self._run_dispatch(msg))
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+        self._client._handler_tasks.add(task)
+        task.add_done_callback(self._client._handler_tasks.discard)
 
     async def _poll_forever(self) -> None:
         failures = 0
@@ -447,7 +537,9 @@ class WeixinTransport(MessagingTransport):
                     if task is not None:
                         self._client._handler_tasks.add(task)
                     try:
-                        await self.receive(msg)
+                        # The turn gets a task of its own, registered before the
+                        # poll task leaves the set, so the census sees no gap.
+                        await self.receive(msg, background=True)
                     except asyncio.CancelledError:
                         # Shutdown: let it propagate so teardown is not mistaken
                         # for loop death (see the outer handler).
@@ -456,7 +548,7 @@ class WeixinTransport(MessagingTransport):
                         # Guard EACH message on its own. ``_sync_buf`` already
                         # advanced to this batch's cursor ABOVE, and the next
                         # poll confirms it to the server -- so a raising
-                        # ``receive`` that escaped to the outer ``except`` would
+                        # message that escaped to the outer ``except`` would
                         # drop every LATER message in this batch with no
                         # redelivery. One bad message must cost only itself.
                         logger.warning(
@@ -513,6 +605,17 @@ class WeixinTransport(MessagingTransport):
             )
         return allowed
 
+    def is_guest(self, user_id: str) -> bool:
+        """Whether *user_id* lacks the operator posture: not on ``allowed_user_ids``.
+
+        ``open`` lets a stranger CHAT; it does not make them the operator. Read
+        from list membership alone, never from ``dm_policy``: a policy reload
+        that lands while an admitted stranger's message is still being ingested
+        must not hand that message the operator posture. Under ``allowlist``
+        every admitted sender is listed, so nothing changes there.
+        """
+        return user_id not in self._allowed
+
     def _dedup(self, msg_id: str) -> bool:
         """True if already seen within the TTL window (drop duplicates)."""
         now = time.time()
@@ -525,13 +628,50 @@ class WeixinTransport(MessagingTransport):
         self._seen[msg_id] = now
         return False
 
-    async def receive(self, raw_envelope: Any) -> None:
-        """Normalize one iLink message dict -> authorize -> dispatch."""
-        if not isinstance(raw_envelope, dict):
+    async def receive(self, raw_envelope: Any, *, background: bool = False) -> None:
+        """Normalize one iLink message dict -> authorize -> dispatch.
+
+        ``background`` (the poll loop) runs the dispatch on a task of its own
+        and returns once the message is admitted; a direct caller awaits it.
+        """
+        msg = await self._admit(raw_envelope)
+        if msg is None or self._dispatch is None:
             return
+        # Received from a person: its start is FOREGROUND (kiro_crew.start_priority).
+        msg.person_origin = True
+        if background:
+            self._spawn_dispatch(msg)
+        else:
+            await self._dispatch(msg)
+
+    async def _run_dispatch(self, msg: InboundMessage) -> None:
+        """One message's turn, on its own task so the poll keeps fetching."""
+        try:
+            if self._dispatch is not None:
+                await self._dispatch(msg)
+        except Exception:
+            logger.warning("weixin: dropping one message that failed to process", exc_info=True)
+
+    async def _stop_dispatches(self, *, cancel: bool) -> None:
+        """Wait out the poll's dispatch tasks, cancelling them first on shutdown."""
+        tasks = list(self._dispatch_tasks)
+        if cancel:
+            for task in tasks:
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _admit(self, raw_envelope: Any) -> InboundMessage | None:
+        """Normalize, dedup and authorize one envelope, and store its context.
+
+        These steps stay on the poll task, in arrival order; only the dispatch
+        that follows may run beside the next poll.
+        """
+        if not isinstance(raw_envelope, dict):
+            return None
         from_user = str(raw_envelope.get("from_user_id") or "").strip()
         if not from_user:
-            return
+            return None
         # iLink names the server's id ``message_id`` (a number); ``msg_id`` and
         # ``client_id`` are kept for envelopes that carry those instead.
         msg_id = str(
@@ -541,7 +681,7 @@ class WeixinTransport(MessagingTransport):
             or ""
         )
         if msg_id and self._dedup(msg_id):
-            return
+            return None
 
         # Text rides in an ITEM_TEXT item; every other item type is a CDN media
         # reference handed to the attachment pipeline. A media-only message has
@@ -559,7 +699,7 @@ class WeixinTransport(MessagingTransport):
             if item.get("type") in INBOUND_MEDIA_ITEM_TYPES:
                 media_items.append(item)
         if not text and not media_items:
-            return
+            return None
 
         msg = InboundMessage(
             channel_type="weixin",
@@ -573,7 +713,7 @@ class WeixinTransport(MessagingTransport):
         # the sender is accepted. Otherwise anyone who can message the bot could
         # grow that file at will.
         if not self.authorize(msg):
-            return
+            return None
         # Remember the peer as recently-seen, newest-last, and evict the oldest
         # over the cap -- bounded so an open-policy transport cannot accumulate
         # one entry per distinct sender for the gateway's life. A pathologically
@@ -595,8 +735,4 @@ class WeixinTransport(MessagingTransport):
         ctx_token = raw_envelope.get("context_token")
         if isinstance(ctx_token, str) and ctx_token:
             await asyncio.to_thread(self._ctx.set, self._account_id, from_user, ctx_token)
-
-        if self._dispatch is not None:
-            # Received from a person: its start is FOREGROUND (kiro_crew.start_priority).
-            msg.person_origin = True
-            await self._dispatch(msg)
+        return msg

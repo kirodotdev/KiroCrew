@@ -67,6 +67,7 @@ def _path(*dirs: Path) -> str:
         (">=22.19.0", (22, 19, 0)),
         ("^22.19 || >=24", (22, 19, 0)),
         ("22.x", (22, 0, 0)),
+        ("22.*", (22, 0, 0)),
         (">=20 <24", (20, 0, 0)),
         ("20.1 - 24", (20, 1, 0)),
         (">22", None),
@@ -80,6 +81,30 @@ def _path(*dirs: Path) -> str:
 )
 def test_the_engine_floor_is_the_lowest_version_the_range_admits(spec, floor) -> None:
     assert node_engine_floor(spec) == floor
+
+
+def test_a_part_of_nine_digits_still_reads_as_a_floor() -> None:
+    assert node_engine_floor(">=999999999.999999999.999999999") == (999999999,) * 3
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param(">=" + "9" * 5000, id="major-5000-digits"),
+        pytest.param(">=22." + "9" * 5000, id="minor-5000-digits"),
+        pytest.param(">=22.19." + "9" * 5000, id="patch-5000-digits"),
+        pytest.param(">=22.1234567890", id="minor-10-digits"),
+        pytest.param(">=1234567890.1.2", id="major-10-digits"),
+        pytest.param(">=22.19.0 || >=24." + "9" * 5000, id="second-alternative-overlong"),
+    ],
+)
+def test_an_overlong_part_reads_as_an_unreadable_range(spec) -> None:
+    assert node_engine_floor(spec) is None
+
+
+def test_an_overlong_engine_range_is_no_floor(tmp_path) -> None:
+    pi_bin = _fake_pi(tmp_path / "prefix", engines={"node": ">=" + "9" * 5000})
+    assert pi_mod._pi_node_floor(pi_bin) is None
 
 
 def test_a_node_below_the_floor_with_none_newer_refuses_naming_both(tmp_path) -> None:
@@ -135,8 +160,8 @@ def test_a_node_in_pis_npm_prefix_is_found_when_pi_is_linked_from_elsewhere(tmp_
     assert choice.argv == (in_prefix, script)
 
 
-def test_an_absolute_node_shebang_is_checked_too(tmp_path) -> None:
-    old = _fake_node(tmp_path / "opt", "16.0.0")
+def test_an_absolute_node_shebang_is_checked_too(tmp_path, interpreter_root) -> None:
+    old = _fake_node(interpreter_root / "opt", "16.0.0")
     pi_bin = _fake_pi(tmp_path / "prefix", shebang=f"#!{old}")
     choice = choose_pi_node(pi_bin, _FLOOR, _path(tmp_path / "empty"))
     assert old in choice.issue and "v16.0.0" in choice.issue

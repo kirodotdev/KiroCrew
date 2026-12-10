@@ -10,7 +10,7 @@ Capability negotiation.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
@@ -63,7 +63,7 @@ Instance information.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
@@ -113,12 +113,12 @@ Read the app's own grant.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner and apps |
 | Tier | Public |
-| Stability | stable |
+| Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
 
-Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants.
+Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused, and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the decision and has not taken back (proposed amendment, 2026-12-07).
 
 Request headers:
 
@@ -150,6 +150,7 @@ Response body fields (`application/json`), [GrantSelf](schemas.md#grantself):
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |
+| `chat_titles` | boolean or null | no | Whether this grant's chat rows carry titles; null without chats:list (amendment, 2026-12-06, proposed). |
 | `status` | `active`, `throttled`, `paused` | yes | After a revocation the token stops working and this object cannot be read (401 token_revoked). |
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |
@@ -162,7 +163,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 |---|---|---|
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |

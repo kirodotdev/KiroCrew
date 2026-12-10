@@ -80,8 +80,8 @@ answer on a repository this size is "mostly, with a recorded backlog":
   for a name it cites so a reader avoids it. The declaration covers that doc and
   this check only, and fails the run once the code defines the name or the doc
   stops citing it.
-* ``anchor-exists`` -- a link written under ``docs/`` whose ``#fragment`` names no
-  heading slug and no explicit ``id`` in its markdown target. The file resolves,
+* ``anchor-exists`` -- a link in any scanned doc or entry point whose ``#fragment``
+  names no heading slug and no explicit ``id`` in its markdown target. The file resolves,
   so check 1 stays green while the reader lands at the top of the page.
 
 Every fact-check finding is a ``(check-id, path, token)`` triple, and the triples
@@ -257,6 +257,7 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
+    "src/kiro_crew/docs/security-model.md": ("website/src/pages/settings/SecurityPanel.tsx",),
     "src/kiro_crew/docs/slack-integration.md": ("website/src/pages/settings/SlackPanel.tsx",),
     "src/kiro_crew/docs/teams-integration.md": ("website/src/pages/settings/TeamsPanel.tsx",),
     "src/kiro_crew/docs/telegram-integration.md": ("website/src/pages/settings/TelegramPanel.tsx",),
@@ -311,8 +312,8 @@ _MAX_LINE_DIGITS = 9
 # join the citation onto: a doc cites a source file relative to whatever root its
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
-# ``website/src/``), an app's own root (``providers/pagerduty.py``, really under
-# ``apps/builtins/ops_mission_control/backend/``) or a skill's
+# ``website/src/``), an app's own root (``backend/routes.py``, really under
+# ``apps/builtins/auto_improvement/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.
@@ -363,12 +364,12 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # -- This crew's own RUNTIME data, under ~/.kiro/crew. Written by the code
         #    that resolves each path; never present in a checkout.
         #
-        # ops-mission-control's app data dir. `store.py`'s `incidents_dir()` /
-        # `index_path()` join `app_data_dir(APP_NAME)` from `apps/manager.py`.
+        # An app's data dir, `app_data_dir(name)` from `apps/manager.py`: the generic
+        # config file every app has, and Ops Mission Control's incident index.
         "data/config.json",
         "incidents/index.json",
-        # The same two files spelled from the home root, in security.py's
-        # write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
+        # That app's two write-protected files spelled from the home root, in
+        # security.py's write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
         "apps/ops-mission-control/data/rotation.yaml",
         "apps/ops-mission-control/data/incidents/index.json",
         # spec-builder's decision record, in the `trust/` directory its manifest
@@ -407,10 +408,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         "dist/acp-agent.js",
         # playwright-core's own browser registry, inside the npm dependency.
         "playwright-core/browsers.json",
-        # Relative to ENGINE_ROOT -- `engine_root()` is
-        # ~/.kiro/crew/apps/pptx-maker/data/vendor/sdpm, a checkout `provision.py`
-        # installs at runtime. Two backend comments cite it the same way.
-        "skill/sdpm/api.py",
         #
         # -- ANOTHER REPOSITORY.
         #
@@ -434,8 +431,6 @@ _CODE_REF_IGNORE_SUBSTRINGS: tuple[str, ...] = (
     "docs/api/accelerator.md",
 )
 _CODE_REF_IGNORE_PATH_PARTS: tuple[str, ...] = (
-    # Review-bot fixtures embed arbitrary diff paths as test DATA.
-    "code_review_sage/tests/",
     # This linter documents the paths it couples to and plants deliberately
     # missing ones in its self-test; scanning itself would report both as real.
     "scripts/docs_lint.py",
@@ -1336,7 +1331,7 @@ if _HERE not in sys.path:
 sys.modules.pop("docs_lint_fact_checks", None)
 sys.modules.pop("docs_lint_selftest", None)
 from docs_lint_fact_checks import (  # noqa: E402,F401
-    _ANCHOR_SCOPE_PREFIX,
+    _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,
     _COORDINATE_SUFFIX,
@@ -1349,6 +1344,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _EXTERNAL_TARGET_COORDINATE_DOCS,
     _FENCED_TASK_SPEC_RE,
     _FORWARD_LOOKING_DOC_PREFIXES,
+    _HISTORY_RECORD_DOC_PREFIXES,
     _HTML_TAG_RE,
     _IDENT_CAMEL_RE,
     _IDENT_CODE_FILES,
@@ -1357,6 +1353,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _IDENT_MIN_LEN,
     _IDENT_PLACEHOLDER_PREFIXES,
     _IDENT_SNAKE_RE,
+    _IDENT_SPEC_RENDERED_DOCS,
     _IDENT_STOPWORDS,
     _IDENT_TOKEN_RE,
     _INLINE_CODE_SPAN_RE,
@@ -1395,6 +1392,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _read_baseline,
     _render_prose,
     _Slugger,
+    _spec_identifiers,
     _write_baseline,
     apply_baseline,
     check_anchors,

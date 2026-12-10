@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.feishu.renderer import FeishuRenderer
 from kiro_crew.feishu.transport import FEISHU_CAPABILITIES
@@ -311,7 +312,7 @@ class TestOutboundImages:
         chart.write_bytes(_PNG)
         c = FakeClient()
         r = self._image_renderer(c, tmp_path)
-        await r.on_text_chunk(f"Here is the chart.\n\n![chart]({chart})")
+        await r.on_text_chunk(f"Here is the chart.\n\n![chart]({md_image_dest(chart)})")
         await r.on_done()
         assert c.replies == [("msg1", "Here is the chart.")]
         assert c.images == [("msg1", _PNG)]
@@ -326,11 +327,11 @@ class TestOutboundImages:
         outside.write_bytes(_PNG)
         c = FakeClient()
         r = self._image_renderer(c, root)
-        await r.on_text_chunk(f"![chart]({outside})")
+        await r.on_text_chunk(f"![chart]({md_image_dest(outside)})")
         await r.on_done()
         assert c.images == []
         ((_, text),) = c.replies
-        assert f"![chart]({outside})" in text
+        assert f"![chart]({md_image_dest(outside)})" in text
         assert "⚠️" in text and "not sent" in text
 
     @pytest.mark.asyncio
@@ -350,7 +351,7 @@ class TestOutboundImages:
         c = FakeClient()
         c.image_ok = False
         r = self._image_renderer(c, tmp_path)
-        await r.on_text_chunk(f"Done.\n\n![chart]({chart})")
+        await r.on_text_chunk(f"Done.\n\n![chart]({md_image_dest(chart)})")
         await r.on_done()  # the answer landed, so a failed picture is not a failed turn
         answer, follow_up = (text for _, text in c.replies)
         assert answer == "Done."
@@ -366,7 +367,7 @@ class TestOutboundImages:
         c.image_ok = False
         c.send_ok = False
         r = self._image_renderer(c, tmp_path)
-        await r.on_text_chunk(f"![chart]({chart})")
+        await r.on_text_chunk(f"![chart]({md_image_dest(chart)})")
         with pytest.raises(RuntimeError, match="not delivered"):
             await r.on_done()
 
@@ -378,7 +379,7 @@ class TestOutboundImages:
         chart.write_bytes(_PNG)
         c = FakeClient()
         r = self._image_renderer(c, tmp_path)
-        await r.on_text_chunk(f"![chart]({chart})")
+        await r.on_text_chunk(f"![chart]({md_image_dest(chart)})")
         await r.on_done()
         assert c.replies == []
         assert c.images == [("msg1", _PNG)]
@@ -394,10 +395,10 @@ class TestOutboundImages:
         r = FeishuRenderer(c, "msg1", FEISHU_CAPABILITIES, uploads_allowed=allowed)
         if root:
             r.authorize_upload_root(str(tmp_path))
-        await r.on_text_chunk(f"![chart]({chart})")
+        await r.on_text_chunk(f"![chart]({md_image_dest(chart)})")
         await r.on_done()
         assert c.images == []
-        assert c.replies == [("msg1", f"![chart]({chart})")]
+        assert c.replies == [("msg1", f"![chart]({md_image_dest(chart)})")]
 
 
 # ---------------------------------------------------------------------------
