@@ -559,7 +559,11 @@ async def _prompt_loop(
                     verdict, evidence = await self._consult_liveness_model_wait()
                     if _idle_secs > stale_turn_timeout:
                         active_window = stale_turn_timeout
-                        if evidence.startswith(EVIDENCE_PLATFORM_LIMITED):
+                        if (
+                            provider_line is None
+                            and not self._tool_dispatched
+                            and evidence.startswith(EVIDENCE_PLATFORM_LIMITED)
+                        ):
                             if model_silent_probe_secs is None:
                                 model_silent_probe_secs = await _model_silent_probe_secs_async()
                             active_window = model_silent_probe_secs
