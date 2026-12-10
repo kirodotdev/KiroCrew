@@ -506,7 +506,9 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   needs such state sets it up in its own `beforeEach` or body, never in `beforeAll`.
   `src/lib/moduleStateReset.test.ts` fails when a seam in `src/` is not registered; a
   seam that undoes what the module sets up at load is listed there instead, and only
-  the tests that need it call it.
+  the tests that need it call it. A request whose answer writes module state is wrapped
+  in `settleInThisTest` before anything is chained on it, so an answer that arrives
+  after the next test's reset settles nothing.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.
