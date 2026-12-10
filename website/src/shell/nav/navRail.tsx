@@ -27,6 +27,7 @@ import { hiddenChromeProps } from '../focus/focusChrome'
 import { coversPaneProps } from '../../hooks/paneVisibility'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
+import { RAIL_SCROLLER_TOUCH_CLS, keepRailScrollLeftAtZero } from './railScroller'
 import { useState } from 'react'
 import { AccountAvatar, ACCOUNT_AVATAR_RAIL_PX, ACCOUNT_AVATAR_TOUCH_PX } from '../../components/AccountAvatar'
 
@@ -167,8 +168,9 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         <div
           ref={attachRailScroller}
           data-testid="nav-rail-scroller"
-          className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-none scrollbar-none${railEdges.bottom && !dragActiveInRail ? ` ${MORE_BELOW_MASK}` : ''}`}
+          className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-none scrollbar-none ${RAIL_SCROLLER_TOUCH_CLS}${railEdges.bottom && !dragActiveInRail ? ` ${MORE_BELOW_MASK}` : ''}`}
           style={{ scrollbarWidth: 'none' }}
+          onScroll={keepRailScrollLeftAtZero}
         >
         <div ref={attachRailContent} className="flex flex-col">
         {/* Menu row + primary destinations. The sidebar toggle lives HERE
