@@ -112,7 +112,10 @@ BASE_MEMBERS = {
     "on_text_chunk": ("coroutine", "(self, text: 'str') -> 'None'"),
     "_render_tables_for_delivery": ("function", "(self, raw: 'str', *, final: 'bool') -> 'str'"),
     "_convert_tables": ("coroutine", "(self, *, final: 'bool') -> 'None'"),
-    "_take_canonical_options": ("function", "(self) -> 'list[str]'"),
+    "_take_canonical_options": (
+        "function",
+        "(self, *, hide_partial: 'bool' = True) -> 'list[str]'",
+    ),
     "_materialize_chip": ("function", "(self) -> 'None'"),
     "on_steer_consumed": ("coroutine", "(self, summary: 'str' = '') -> 'None'"),
     "_rotate_at_markers": ("coroutine", "(self) -> 'None'"),

@@ -1242,8 +1242,10 @@ class TelegramRenderer(Renderer):
         self._materialize_chip()  # chip lands only if real post-steer text exists
         # Extract the trailing [OPTIONS:] BEFORE length rotation: if the body
         # overflows, rotation would otherwise seal the options text into an
-        # earlier message and the keyboard would never attach.
-        body_raw, opts = _extract_options(strip_control_comments("".join(self._buf)))
+        # earlier message and the keyboard would never attach. The seal is sent
+        # once and no frame follows it, so this reads the buffered default: an
+        # unclosed [OPTIONS: tail is the assistant's own text and is kept.
+        body_raw, opts = split_options_trailer(strip_control_comments("".join(self._buf)))
         # Trailing control-tag lines are protocol on either side of the trailer;
         # complete tags only -- a partial tail at the seal is prose.
         body_raw = strip_control_comments(body_raw)
