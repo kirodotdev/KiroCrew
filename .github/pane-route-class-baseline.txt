@@ -200,6 +200,9 @@ GET /api/members/{slug}/panel
 GET /api/members/{slug}/rules
 GET /api/members/{slug}/usage
 GET /api/memory/graph
+GET /api/memory/kiro
+GET /api/memory/kiro/items/{id}
+GET /api/memory/kiro/sync
 GET /api/memory/observability
 GET /api/memory/provider
 GET /api/memory/provider/bench/compare

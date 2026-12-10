@@ -351,6 +351,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through the shared credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Memory read responses",
+        "dashboard/handlers/memory_kiro.py",
+        "The Kiro agent engine's own memories (list, one memory, sync status) "
+        "served to the machine owner's dashboard. Every string and every key of "
+        "a data-keyed map passes through the memory redactor before egress.",
+    ),
+    (
         "Memory record editor responses",
         "dashboard/handlers/memory_edit.py",
         "Record detail, correction previews, and bulk operation results served to "

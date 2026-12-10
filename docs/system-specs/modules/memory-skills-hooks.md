@@ -231,8 +231,36 @@ See [Memory across surfaces and channels](#memory-across-surfaces-and-channels).
 ### The engine's own memory store (`agent.orchestrator_memory`)
 
 Everything above is Kiro Crew's memory. The KAS engine keeps a SEPARATE local
-store of the host's own memories, which Kiro Crew neither writes nor reads: it
-is reached only by the engine, inside the session. Crew's bundle launch supplies
+store of the host's own memories, which Kiro Crew never writes. Two readers reach
+it, both through the engine: a recalling chat, inside its session, and the Memory
+page's Kiro Memory source.
+
+**The Memory page's Kiro Memory source** (`dashboard/handlers/memory_kiro.py`,
+`dashboard/kiro_memory_engine.py`; design in
+[the RFC in #50392](https://github.com/kirodotdev/KiroCrew/pull/50392)).
+Three owner-only GET routes, `/api/memory/kiro`, `/api/memory/kiro/items/{id}` and
+`/api/memory/kiro/sync`, send the engine's session-less `_kiro/memory/list`, `get`
+and `getSyncStatus`, and no other method. The caller gates run first, so a caller
+who is not the owner at this machine is refused before anything about the source
+is read: the host owner's own dashboard session (`is_host_owner_dashboard_request`,
+never a Shared Crew teammate, an app or an internal caller), and not a caller the
+Kiro relay handed over (`request_principal`, an unreadable principal counting as
+relayed). Then the source gates, each answering `{"available": false, "reason"}`
+with no engine call: this switch on (an unreadable config counts as off),
+`crew_reachable_by_others()` false, `kas_route.crew_sign_in_lapsed()` false, and a
+borrowable runtime. `kiro_memory_engine.borrow` takes a live KAS runtime of the
+owner's own personal chat (a session whose provider stated `read_only`, on an
+owner-minted, non-member key; an idle one first, then the most recent), then the
+gateway's background runtime (`SessionManager.peek_background_runtime`), and only
+one `spawned_under` the account signed in now. It never starts a process. A read
+holds a tenancy claim on the runtime for the call. Answers pass the memory
+redactor, and a data key the redactor would change (`counts.byScope`) is dropped.
+The engine's own refusal text is not passed on; the route answers a fixed reason.
+
+The source rests on the engine answering a session-less request whatever
+`memory.mode` the process's `initialize` stated: by reading the engine, only
+`userMemoryOptIn: {"enabled": false}` refuses one. So the routes hold every gate
+themselves. Crew's bundle launch supplies
 a validated stage BFF endpoint, as specified in [ACP client](acp-client.md), so
 KAS can resolve the signed-in user's store and cloud synchronization settings.
 This does not grant session writes or reflection, and account and organization

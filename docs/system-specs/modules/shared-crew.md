@@ -693,6 +693,10 @@ registered outside those prefixes.
 /api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
 at another checkout and restarts it there, choosing the code every person on the
 Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
+`/api/memory/kiro` and everything under it (`KIRO_MEMORY_PATH_PREFIXES`) are
+owner-only for teammates too: they read the machine owner's own Kiro account
+memories, and the handler (`dashboard/handlers/memory_kiro.py`) refuses a teammate on
+its own as well.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts

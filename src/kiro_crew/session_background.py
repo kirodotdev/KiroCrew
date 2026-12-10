@@ -401,6 +401,13 @@ class BackgroundSessionRuntime:
     def _draining_bg_runtimes(self, runtimes: list[_BackgroundRuntime]) -> None:
         self.state.draining = runtimes
 
+    def peek_runtime(self) -> _BackgroundRuntime | None:
+        """The multiplexed background runtime when it is up, else ``None``. Never starts one."""
+        runtime = self.state.runtime
+        if runtime is None or not runtime.is_alive():
+            return None
+        return runtime
+
     async def _ensure_background(
         self, *, start_priority: StartPriority = StartPriority.BACKGROUND
     ) -> None:

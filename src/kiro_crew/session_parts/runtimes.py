@@ -100,6 +100,11 @@ async def _retire_stale_backend_bg_runtime(self: SessionManager) -> None:
     await self._background_runtime._retire_stale_backend_bg_runtime()
 
 
+def peek_background_runtime(self: SessionManager) -> Any:
+    """The live multiplexed background runtime, or ``None``; never starts one."""
+    return self._background_runtime.peek_runtime()
+
+
 async def _reap_idle_stale_bg_runtime(self: SessionManager) -> bool:
     """Delegate the periodic idle-and-stale retirement of the shared runtime."""
     return await self._background_runtime.reap_idle_stale_bg_runtime()

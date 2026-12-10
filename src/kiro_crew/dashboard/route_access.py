@@ -119,6 +119,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # record list of GET /api/memory/records, its parameters in a JSON body, for a
     # graph box select whose disc boxes outgrow a URL. Reads, writes nothing.
     ("POST", "/api/memory/records"): RouteAccess("memory.records.list", UNSTABLE),
+    # The Kiro Memory source: the person's Kiro memories, owner only (handlers/memory_kiro.py).
+    ("GET", "/api/memory/kiro"): RouteAccess("memory.kiro.list", UNSTABLE),
+    ("GET", "/api/memory/kiro/sync"): RouteAccess("memory.kiro.sync.read", UNSTABLE),
+    ("GET", "/api/memory/kiro/items/{id}"): RouteAccess("memory.kiro.item.read", UNSTABLE),
     # Owner dashboard only (handlers/memory_copy_jobs.py): a bot memory's copy jobs and
     # the copies one memory sent, read; start one, and undo its unchanged copies.
     # The gateway's scheduler copies and undoes to the end; no route does.
