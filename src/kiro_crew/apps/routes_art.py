@@ -50,8 +50,14 @@ from kiro_crew.apps.registry import (
     minimal_env,
 )
 from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
+from kiro_crew.apps.registry_pipeline.gh_credential import (
+    _gh_access,
+    _github_https_repo,
+    _private_github_shaped,
+)
 from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
+    _GIT_CLONE_LOCALE,
     _git_network_step_env,
     _proxy_env_has_credentials,
 )
@@ -424,6 +430,7 @@ async def _fetch_git_blob(
     git_url: str,
     owner_designated: bool = False,
     credential_target: str | None = None,
+    gh_path: str = "",
 ) -> bool:
     """Fetch a single file from a registry app's git repo via a shallow clone.
 
@@ -458,6 +465,13 @@ async def _fetch_git_blob(
     The public identity and optional transport target must sanitize to the same
     URL, so the granted credentials and the repository they reach cannot
     disagree. The grant is SEL-audited against the public ``git_url``.
+
+    ``gh_path``: a private ``https://github.com/<owner>/<repo>`` source. An
+    ``owner_designated``, credential-free fetch that fails the way a private
+    repository fails asks :func:`_gh_access` and, when the host's ``gh`` can read
+    the repository, runs once more with ``gh_path`` through the split fetch, whose
+    network step alone signs in -- the same retry the manifest fetch makes. A
+    fetch that is not owner-designated never reaches ``gh``.
     """
     # ``git_url`` is the caller's once-resolved public clone identity. The caller
     # already rejects an unresolvable URL (the
@@ -483,9 +497,39 @@ async def _fetch_git_blob(
         logger.warning("blob clone credential target did not match repository identity")
         return False
     credentialed_transport = credential_target != git_url
+    if gh_path and (credentialed_transport or not owner_designated):
+        raise ValueError("a gh sign-in is only for an owner-designated, credential-free URL")
     # A proxy URL holding a password is a credential too: it takes the split path,
     # so no checkout-time filter inherits it (see `_proxy_env_has_credentials`).
-    isolate_transport = credentialed_transport or _proxy_env_has_credentials(git_url)
+    # A gh sign-in takes it as well: only the network step may run the helper.
+    isolate_transport = (
+        credentialed_transport or bool(gh_path) or _proxy_env_has_credentials(git_url)
+    )
+
+    async def _retry_with_gh(output: str) -> bool:
+        """The blob fetched through gh; False when gh does not apply or fails.
+
+        Calls :func:`_fetch_git_blob`, which never takes ``_BLOB_FETCH_SEMAPHORE``
+        (only :func:`handle_blob_proxy` does), so the retry keeps the caller's slot.
+        """
+        if not owner_designated or gh_path or credentialed_transport:
+            return False
+        gh_repo = _github_https_repo(git_url)
+        if not gh_repo or not _private_github_shaped(output):
+            return False
+        found, cause = await _gh_access(gh_repo)
+        if cause:
+            logger.debug("blob fetch through gh refused (%s)", cause)
+            return False
+        return await _fetch_git_blob(
+            repo,
+            ref,
+            file_path,
+            cache_path,
+            git_url=git_url,
+            owner_designated=True,
+            gh_path=found,
+        )
 
     # SSRF gate: a configured external registry's (untrusted) index can list an
     # app ``repo`` pointing at an internal address (e.g. ``https://127.0.0.1/x``)
@@ -534,7 +578,9 @@ async def _fetch_git_blob(
             # would freeze every concurrent chat turn and the liveness heartbeat —
             # offload it, exactly like the adjacent reads.
             clone_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
-            clone_env = minimal_env()
+            # English git output, so a private repository's refusal reads as one
+            # to the gh retry (see `_GIT_CLONE_LOCALE`; `anonymous_git_env` pins it).
+            clone_env = minimal_env(LC_ALL=_GIT_CLONE_LOCALE)
             # Escalating this clone from anonymous+strict to owner credentials is
             # a security-relevant permission decision — leave an SEL audit record,
             # mirroring the merged carve-out's grants at the manifest/install sites.
@@ -560,6 +606,7 @@ async def _fetch_git_blob(
                 credential_target=credential_target,
                 clone_env=clone_env,
                 sandbox_mode=clone_mode,
+                gh_path=gh_path,
             )
             if fetch_error is not None:
                 logger.debug(
@@ -568,7 +615,7 @@ async def _fetch_git_blob(
                     file_path,
                     _loggable_git_transport_output("\n".join(fetch_log), credentialed=True),
                 )
-                return False
+                return await _retry_with_gh("\n".join(fetch_log))
         else:
             clone_cmd = [
                 "git",
@@ -616,20 +663,14 @@ async def _fetch_git_blob(
                 return False
 
             if proc.returncode != 0:
+                clone_output = stderr.decode(errors="replace").strip() if stderr else ""
                 logger.debug(
                     "git clone failed for %s/%s: %s",
                     _strip_git_target_userinfo(repo),
                     file_path,
-                    (
-                        _loggable_git_transport_output(
-                            stderr.decode(errors="replace").strip(),
-                            credentialed=False,
-                        )
-                        if stderr
-                        else ""
-                    ),
+                    _loggable_git_transport_output(clone_output, credentialed=False),
                 )
-                return False
+                return await _retry_with_gh(clone_output)
 
         # Read the requested file from the checkout, guarding against escapes
         # out of the clone via symlinks or traversal.

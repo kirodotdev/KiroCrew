@@ -8,6 +8,7 @@ the network step alone. ``gh`` and git are faked here; no process starts.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -705,6 +706,149 @@ async def test_a_private_source_behind_a_credentialed_proxy_retries_through_gh(
     for call in fake_git.calls:
         if call not in (first, second):
             assert not _helper_of(call["env"]), call["argv"]
+
+
+# Store art: the blob proxy and the owner-tier prewarm
+
+_ICON = "apps/private-app/assets/icon.png"
+
+
+@pytest.fixture
+def blob_git(fake_git: _FakeGit, monkeypatch: pytest.MonkeyPatch) -> _FakeGit:
+    """``fake_git`` reaching the blob proxy's own clone spawn as well."""
+    from kiro_crew.apps import routes
+
+    monkeypatch.setattr(routes, "wrap_argv_async", fake_git.wrap)
+    monkeypatch.setattr(routes, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(routes, "create_subprocess_limited", fake_git.spawn)
+    monkeypatch.setattr(routes, "_sel_credential_grant", lambda *a, **k: None)
+    monkeypatch.setattr(routes, "_context_clone_sandbox_mode", lambda url: "strict")
+    fake_git.files[_ICON] = "png-bytes"
+    return fake_git
+
+
+@pytest.mark.asyncio
+async def test_a_same_repo_private_blob_is_fetched_through_gh(
+    blob_git: _FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import routes
+
+    # A host locale must not hide the private-repository output from the check.
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    # Every proxy slot is taken, as when the caller holds the last one: the retry
+    # must finish without asking for another.
+    slots = asyncio.Semaphore(1)
+    monkeypatch.setattr(routes, "_BLOB_FETCH_SEMAPHORE", slots)
+    cache_path = tmp_path / "cache" / "icon.png"
+    await slots.acquire()
+    try:
+        with patch.object(routes, "_gh_access", new=AsyncMock(return_value=(_GH, ""))) as access:
+            ok = await asyncio.wait_for(
+                routes._fetch_git_blob(
+                    _URL, "main", _ICON, cache_path, git_url=_URL, owner_designated=True
+                ),
+                timeout=30,
+            )
+    finally:
+        slots.release()
+    assert ok
+    assert cache_path.read_text(encoding="utf-8") == "png-bytes"
+    access.assert_awaited_once_with("acme/private-apps")
+    first, second = blob_git.network_calls()
+    assert "clone" in first["argv"] and not _helper_of(first["env"])
+    assert first["env"]["LC_ALL"] == registry._GIT_CLONE_LOCALE
+    assert "fetch" in second["argv"] and _GH_HELPER in _helper_of(second["env"])
+    for call in blob_git.calls:
+        if call is not second:
+            assert not _helper_of(call["env"]), call["argv"]
+
+
+@pytest.mark.asyncio
+async def test_a_blob_the_owner_did_not_designate_never_asks_gh(
+    blob_git: _FakeGit, tmp_path: Path
+) -> None:
+    from kiro_crew.apps import routes
+
+    cache_path = tmp_path / "cache" / "icon.png"
+    with patch.object(routes, "_gh_access", new=AsyncMock(return_value=(_GH, ""))) as access:
+        ok = await routes._fetch_git_blob(
+            _URL, "main", _ICON, cache_path, git_url=_URL, owner_designated=False
+        )
+    assert not ok
+    assert not cache_path.exists()
+    access.assert_not_awaited()
+    assert len(blob_git.network_calls()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_blob_gh_cannot_read_fails_without_a_gh_fetch(
+    blob_git: _FakeGit, tmp_path: Path
+) -> None:
+    from kiro_crew.apps import routes
+
+    cache_path = tmp_path / "cache" / "icon.png"
+    refused = AsyncMock(return_value=("", "gh_signed_out"))
+    with patch.object(routes, "_gh_access", new=refused) as access:
+        ok = await routes._fetch_git_blob(
+            _URL, "main", _ICON, cache_path, git_url=_URL, owner_designated=True
+        )
+    assert not ok
+    assert not cache_path.exists()
+    access.assert_awaited_once_with("acme/private-apps")
+    assert len(blob_git.network_calls()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_gh_blob_fetch_is_only_for_the_owners_credential_free_url(tmp_path: Path) -> None:
+    from kiro_crew.apps import routes
+
+    with pytest.raises(ValueError):
+        await routes._fetch_git_blob(
+            _URL, "main", _ICON, tmp_path / "icon.png", git_url=_URL, gh_path=_GH
+        )
+
+
+_ROW = {
+    "name": "private-app",
+    "gitUrl": _URL,
+    "repo": _URL,
+    "branch": "main",
+    "subdirectory": "apps/private-app",
+    "_registry": "acme",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("designated", [True, False])
+async def test_the_prewarm_reads_a_same_repo_private_row_through_gh(
+    fake_git: _FakeGit, monkeypatch: pytest.MonkeyPatch, designated: bool
+) -> None:
+    fake_git.files["apps/private-app/app.json"] = json.dumps({"name": "private-app"})
+    written: list[Any] = []
+    failures: list[str] = []
+    monkeypatch.setattr(registry, "_context_clone_sandbox_mode", lambda url: "strict")
+    monkeypatch.setattr(registry, "_sel_credential_grant", lambda *a, **k: None)
+    monkeypatch.setattr(
+        registry, "_owner_designated_repo_target", lambda entry: _URL if designated else ""
+    )
+    monkeypatch.setattr(registry, "_clear_clone_failure", lambda entry: None)
+    monkeypatch.setattr(registry, "_write_clone_failure", lambda e, reason: failures.append(reason))
+    # Stops the prewarm after the manifest read: this test is about the fetch.
+    monkeypatch.setattr(registry, "_write_manifest_cache", lambda e, m: written.append(m) and False)
+    with patch.object(registry, "_gh_access", new=AsyncMock(return_value=(_GH, ""))) as access:
+        await registry._fetch_owner_tier_store_assets(dict(_ROW), "acme")
+    if designated:
+        access.assert_awaited_once_with("acme/private-apps")
+        assert written == [{"name": "private-app"}]
+        assert failures == []
+        _first, second = fake_git.network_calls()
+        assert _GH_HELPER in _helper_of(second["env"])
+    else:
+        access.assert_not_awaited()
+        assert written == []
+        assert len(failures) == 1
+        assert len(fake_git.network_calls()) == 1
 
 
 def test_the_redacted_authentication_label_still_looks_private() -> None:

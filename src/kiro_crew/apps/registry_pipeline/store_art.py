@@ -73,6 +73,11 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _git_fetch_branch,
     _rmtree_force_settled,
 )
+from kiro_crew.apps.registry_pipeline.gh_credential import (
+    _gh_access,
+    _github_https_repo,
+    _private_github_shaped,
+)
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _entry_git_url,
     _git_target_is_unsupported,
@@ -86,6 +91,7 @@ from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
     _is_supported_registry_transport,
+    _owner_designated_repo_target,
     _registry_trust_tier_of,
     _repo_key_claims,
     _sel_credential_decision,
@@ -1209,6 +1215,32 @@ async def _fetch_owner_tier_store_assets(entry: dict[str, Any], registry_name: s
             mask_local_git_config=True,
             forward_ssh_auth_sock=True,
         )
+        # A private https://github.com repository the owner designated (the row's
+        # clone URL is the configured registry repo itself, credential-free) gets
+        # one more try through the host's gh sign-in, as the manifest fetch does.
+        gh_repo = _github_https_repo(git_url)
+        if (
+            err is not None
+            and gh_repo
+            and _private_github_shaped("\n".join(fetch_log))
+            and await asyncio.to_thread(_owner_designated_repo_target, entry) == git_url
+        ):
+            gh_path, gh_cause = await _gh_access(gh_repo)
+            if gh_cause:
+                logger.debug("store art prewarm through gh refused (%s)", gh_cause)
+            else:
+                # A fresh destination: the failed fetch may have left a partial one.
+                checkout_root = Path(tmp_root) / "branch-gh"
+                err = await _git_fetch_branch(
+                    git_url,
+                    branch,
+                    checkout_root,
+                    fetch_log,
+                    clone_env=clone_env,
+                    sandbox_mode=sandbox_mode,
+                    mask_local_git_config=True,
+                    gh_path=gh_path,
+                )
         if err is not None:
             logger.info(
                 "store art prewarm: could not fetch %s from registry %r (%s)",

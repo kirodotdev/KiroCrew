@@ -414,6 +414,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.apps.point_grants import point_grant_families  # noqa: F401
     from kiro_crew.apps.registry_pipeline.checkout import _mkdtemp_settled  # noqa: F401
+    from kiro_crew.apps.registry_pipeline.gh_credential import (  # noqa: F401
+        _gh_access,
+        _github_https_repo,
+        _private_github_shaped,
+    )
+    from kiro_crew.apps.registry_pipeline.subprocess_env import _GIT_CLONE_LOCALE  # noqa: F401
     from kiro_crew.apps.routes_art import (  # noqa: F401
         _BLOB_FETCH_SEMAPHORE,
         _BLOB_FETCH_TIMEOUT,
