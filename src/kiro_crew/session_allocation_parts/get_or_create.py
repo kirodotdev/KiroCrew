@@ -1684,6 +1684,7 @@ async def _get_or_create_impl(
                 session.reasoning_effort_override = extra_factory_kwargs.get(
                     "reasoning_effort_override"
                 )
+                session.task_kind = extra_factory_kwargs.get("task_kind") or None
                 session.aws_project_profile = bound_profile
                 session.loaded_capabilities = stamp
                 self.state.capability_failures.pop(key, None)

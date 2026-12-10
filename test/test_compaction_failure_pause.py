@@ -321,6 +321,54 @@ async def test_a_reset_successor_keeps_the_callers_env_and_effort():
 
 
 @pytest.mark.asyncio
+async def test_the_restarted_session_keeps_the_task_kind():
+    """Started without the kind, the successor's factory resolves no
+    ``agent.task_kind_efforts`` pin and the session runs at the default effort."""
+    starts: list[dict] = []
+    mgr, key, runs, _order, _notices = await _setup(starts=starts, task_kind="review")
+    assert mgr._sessions[key].task_kind == "review"
+
+    assert await _restart(mgr, key, runs) == "recycled"
+
+    assert [s.get("task_kind") for s in starts] == ["review", "review"]
+    assert mgr._sessions[key].task_kind == "review"
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_reset_successor_keeps_the_task_kind():
+    """The reset's successor is rebuilt from the same identity as the restart's."""
+    starts: list[dict] = []
+    mgr, key, _runs, _order, _notices = await _setup(
+        shared=False, starts=starts, task_kind="review"
+    )
+    old = mgr._sessions[key]
+    assert mgr.enqueue(key, "ts-2", "parked for the successor", force=True)
+
+    assert await mgr.reset(key) is True
+    await async_wait_until(
+        lambda: (live := mgr._sessions.get(key)) is not None and live is not old,
+        describe=lambda: f"no successor under the key: {list(mgr._sessions)}",
+    )
+
+    assert [s.get("task_kind") for s in starts] == ["review", "review"]
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_named_no_kind_restarts_without_one():
+    """A kind-less session rebuilds with exactly the arguments it started with."""
+    starts: list[dict] = []
+    mgr, key, runs, _order, _notices = await _setup(starts=starts)
+    assert mgr._sessions[key].task_kind is None
+
+    assert await _restart(mgr, key, runs) == "recycled"
+
+    assert len(starts) == 2 and all("task_kind" not in s for s in starts)
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
 async def test_a_refused_teardown_keeps_the_carried_message():
     mgr, key, runs, _order, _notices = await _setup()
     await _restart(mgr, key, runs, "keep me")

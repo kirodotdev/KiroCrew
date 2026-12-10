@@ -6615,4 +6615,6 @@ model or level, and unpinned it changes nothing. Order and safety:
 [model-selection](../common/model-selection.md#per-task-kind-defaults-agenttask_kind_models-agenttask_kind_efforts).
 It is carried through the stagger queue (`queue_params`) and on `SubagentInfo`. Not
 persisted in the run's `state.json`, so a continuation after a restart resolves
-without it.
+without it. A dedicated session records the kind it cold-started with
+(`_Session.task_kind`) and `allocation_identity` carries it, so a reset or
+hard-stop successor and a compaction restart resolve the same kind's effort.
