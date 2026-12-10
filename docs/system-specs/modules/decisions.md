@@ -720,7 +720,9 @@ the entry's `reason` line and at most one `action` and cannot be picked. `hidden
 it is not listed, not as a row and not in `provider_permitted`. The one action is
 `{kind: "login", label}`, and `login` means the Kiro account: the dashboard draws
 it as a button that opens Settings > Kiro account and picks nothing, and draws no
-button on a build that offers no Kiro sign-in. A check that raises, cancels
+button on a build that offers no Kiro sign-in. When the settings-schema read that
+says whether the build offers it failed, the button's place shows that failure as
+an error notice instead. A check that raises, cancels
 itself, answers anything else or takes longer than
 `decision_models.CHECK_TIMEOUT_SECS` (3 s) reads as `hidden`; the log line carries
 the entry id and the exception's class. When two checks of one entry overlap, the
