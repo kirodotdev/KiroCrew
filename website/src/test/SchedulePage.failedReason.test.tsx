@@ -1,0 +1,106 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { screen, waitFor, fireEvent } from '@testing-library/react'
+import { renderWithProviders } from './helpers'
+import SchedulePage from '../pages/SchedulePage'
+import { failedRunReasonLine } from '../pages/SchedulePageFailedRunReason'
+import type { CronJob } from '../types'
+
+/**
+ * A job whose last run failed showed a bare "Error" in its row, with the reason
+ * only in the job dialog. This pins the reason line under the badge and the way
+ * to that run's log.
+ */
+
+const mkJob = (overrides: Partial<CronJob> = {}): CronJob => ({
+  id: 'job-1',
+  name: 'tmpl-job',
+  schedule: 'Every hour',
+  cron_expr: '0 * * * *',
+  message: 'say hi',
+  enabled: true,
+  next_run_ts: null,
+  ...overrides,
+} as CronJob)
+
+vi.mock('../api/client', () => ({
+  api: {
+    crons: vi.fn(),
+    cron: vi.fn(),
+    cronFolders: vi.fn().mockResolvedValue([]),
+    deleteCron: vi.fn(),
+    batchDeleteCron: vi.fn(),
+    createCron: vi.fn().mockResolvedValue({}),
+    models: vi.fn().mockResolvedValue([]),
+    updateCron: vi.fn().mockResolvedValue({}),
+    toggleCron: vi.fn().mockResolvedValue({}),
+    runCron: vi.fn().mockResolvedValue({}),
+    cronToChat: vi.fn().mockResolvedValue({}),
+    cronHistory: vi.fn().mockResolvedValue({ runs: [], total: 0 }),
+    cronHistoryAll: vi.fn().mockResolvedValue({ runs: [] }),
+    kirocrewAgents: vi.fn().mockResolvedValue({ agents: [], default_agent: '' }),
+    agentCatalog: vi.fn().mockResolvedValue({ agents: [], default_agent: '' }),
+    defaultAgent: vi.fn().mockResolvedValue({ default_agent: '' }),
+  },
+}))
+
+describe('failedRunReasonLine', () => {
+  it('reads the first line, or a traceback\'s exception line', () => {
+    expect(failedRunReasonLine('\n  Agent not found: reviewer\nmore detail')).toBe('Agent not found: reviewer')
+    expect(failedRunReasonLine('Traceback (most recent call last):\n  File "x.py", line 1\nValueError: bad input\n')).toBe('ValueError: bad input')
+    expect(failedRunReasonLine('  \n')).toBe('')
+  })
+})
+
+describe('SchedulePage — a job whose last run failed', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('says why on the row and opens that run\'s log', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ last_status: 'error', last_error: 'Agent not found: reviewer\ndetail', last_run_ts: 1 })] })
+    vi.mocked(api).cron.mockResolvedValue(mkJob({ last_status: 'error', last_error: 'Agent not found: reviewer\ndetail', last_run_ts: 1 }))
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('tmpl-job')).toBeInTheDocument())
+
+    const reason = screen.getByTestId('cron-failed-reason')
+    expect(reason).toHaveTextContent('Agent not found: reviewer')
+    expect(reason).not.toHaveTextContent('detail')
+
+    // A click on the reason stays in it: the row's own click opens Details.
+    fireEvent.click(reason)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('cron-failed-open-log'))
+    await waitFor(() => expect(vi.mocked(api).cronHistory).toHaveBeenCalledWith('job-1', 0, expect.any(Number), expect.anything()))
+  })
+
+  it('keeps the run log link when the failed run recorded no reason', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ last_status: 'error', last_error: '  ' })] })
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('tmpl-job')).toBeInTheDocument())
+
+    expect(screen.queryByTestId('cron-failed-reason')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('cron-failed-open-log'))
+    await waitFor(() => expect(vi.mocked(api).cronHistory).toHaveBeenCalledWith('job-1', 0, expect.any(Number), expect.anything()))
+  })
+
+  it('shows no reason for a job that succeeded or is running', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [
+        mkJob({ id: 'a', name: 'Good job', last_status: 'ok' }),
+        mkJob({ id: 'b', name: 'Busy job', last_status: 'error', last_error: 'boom', is_running: true }),
+      ],
+    })
+
+    renderWithProviders(<SchedulePage />)
+    await waitFor(() => expect(screen.getByText('Busy job')).toBeInTheDocument())
+
+    expect(screen.queryByTestId('cron-failed-reason')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cron-failed-open-log')).not.toBeInTheDocument()
+  })
+})
