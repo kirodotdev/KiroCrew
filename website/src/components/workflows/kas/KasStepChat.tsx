@@ -257,7 +257,7 @@ function ParentMessageCard({
   const meta = [agent, runName].filter((part): part is string => !!part)
   return (
     <div className="flex flex-col gap-1" data-testid="kas-step-parent">
-      <SessionMessageCard sender={{ key: nodeId, title: stepLabel || agent || nodeId }} recipient={{ key: '', title: parent }} body={text} />
+      <SessionMessageCard sender={{ key: nodeId, title: stepLabel || nodeId }} recipient={{ key: '', title: parent }} body={text} />
       {meta.length ? (
         <p className="m-0 text-[11px] text-muted truncate" data-testid="kas-step-parent-meta">
           {meta.join(' · ')}
@@ -414,7 +414,7 @@ export function KasStepChat({
                     key={block.entry.id}
                     entry={block.entry}
                     nodeId={nodeId ?? ''}
-                    stepLabel={stepLabel}
+                    stepLabel={stepName}
                     agent={agentName}
                     runName={runName}
                     chatTitle={chatTitle}

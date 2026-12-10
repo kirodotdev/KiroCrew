@@ -125,6 +125,31 @@ describe('the steps tree', () => {
   })
 })
 
+describe("the step chat's note to the parent chat", () => {
+  it('names the sender by the step id, not its agent, when the step has no label', async () => {
+    // Given: the list-notes step's chat, run by wf-design, with a note it sent to the parent chat and no step label passed
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(
+      kasTranscript({
+        nodeId: 'list-notes',
+        status: 'idle',
+        agent: 'wf-design',
+        entries: [
+          {
+            kind: 'tool', id: 'p', ts: null, toolCallId: 'p', name: 'send_message', title: null, toolKind: null,
+            status: 'completed', input: '{"message":"Pick a colour","severity":"warning"}', output: null,
+          },
+        ],
+      }),
+    )
+    // When: the chat draws the note
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="list-notes" stepRunning={false} chatTitle="Planner" agent="wf-design" runName="capture" />)
+    // Then: the card's sender ("This session", its tip the sender's name) is the step id, and the agent stays in the note's meta line
+    const parent = await screen.findByTestId('kas-step-parent')
+    expect(within(parent).getByTestId('session-card-title')).toHaveAccessibleDescription('list-notes')
+    expect(within(parent).getByTestId('kas-step-parent-meta')).toHaveTextContent('wf-design · capture')
+  })
+})
+
 describe("the step chat's breadcrumb", () => {
   it('ends with the step, not its agent', async () => {
     // Given: the list-notes step's chat, the step run by wf-design
