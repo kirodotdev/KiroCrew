@@ -275,7 +275,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "config.json, config.local.json, session_map.json, hooks.json, "
             "ui-prefs.json (dashboard browser settings), notification_settings.json "
             "(notification mutes and priorities), mcp.json (servers added on the MCP "
-            "Servers page), project_dir, workspace_dir"
+            "Servers page), project_dir, workspace_dir. session_map.json, project_dir and "
+            "workspace_dir ride in the bundle but a restore never installs them; chat "
+            "transcripts (sessions/) are not a component"
         ),
         files=(
             "config.json",
