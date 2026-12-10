@@ -169,7 +169,7 @@ async def send(borrowed: Borrowed, method: str, params: dict[str, Any]) -> dict[
     """
     if method not in READ_METHODS:
         raise ValueError(f"not a Kiro memory read method: {method!r}")
-    from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeDead
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout, AcpRuntimeDead
     from kiro_crew.runtime_ownership import RuntimeTeardownCommitted, claim_runtime_tenancy
 
     runtime = borrowed.runtime

@@ -23,7 +23,7 @@ Then the gates that decide whether the source exists. Each refusal answers
 3. the Kiro Memory switch (``agent.orchestrator_memory``) is on;
 4. nobody but the local operator can reach this Crew (``kas_memory.crew_reachable_by_others``,
    which counts an unreadable sharing state as shared);
-5. the stored Kiro sign-in has not lapsed (``kas_route.crew_sign_in_lapsed``). This is a
+5. the stored Kiro sign-in has not lapsed (``kas_bundle.crew_sign_in_lapsed``). This is a
    fast refusal only: that helper answers False when it cannot tell. The proof of a
    sign-in is gate 6;
 6. a live, owner-stamped KAS runtime can be borrowed (``kiro_memory_engine.borrow``),
@@ -105,7 +105,7 @@ def _unavailable(reason: str) -> web.Response:
 
 def _source_refusal() -> str:
     """The first source gate that refuses, as a reason, or ``""``. Blocking (config reads)."""
-    from kiro_crew.acp import kas_memory, kas_route
+    from kiro_crew.agent_sdk import kas_bundle, kas_memory
     from kiro_crew.config.loader import KiroCrewConfig
 
     try:
@@ -119,7 +119,7 @@ def _source_refusal() -> str:
     except Exception:  # noqa: BLE001 - an unreadable sharing state counts as shared
         return "shared"
     try:
-        if kas_route.crew_sign_in_lapsed():
+        if kas_bundle.crew_sign_in_lapsed():
             return "signed_out"
     except Exception:  # noqa: BLE001 - an unreadable sign-in does not open the source
         return "signed_out"
