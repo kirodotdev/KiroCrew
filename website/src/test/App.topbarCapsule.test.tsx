@@ -221,6 +221,23 @@ describe('App top bar — readout capsule collapse', () => {
       }
     })
 
+    it('leaves the failure notice to the bar when the capsule is expanded', async () => {
+      safeSetItem('mc-topbar-metrics', '1')
+      vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
+      try {
+        renderWithProviders(<App />, { route: '/chat' })
+        const dot = await foldedDot()
+        fireEvent.click(dot)
+        const popover = screen.getByTestId('capsule-fold-popover')
+        const notices = await screen.findAllByTestId('topbar-metrics-error')
+        expect(notices).toHaveLength(1)
+        expect(popover.contains(notices[0])).toBe(false)
+      } finally {
+        vi.mocked(api.system).mockReset()
+        vi.mocked(api.system).mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as Awaited<ReturnType<typeof api.system>>)
+      }
+    })
+
     it('says in the popover when the metrics update fails behind an older frame', async () => {
       // With a frame on screen the bar tells this through the metrics hover
       // card, which the popover's copy does not have.

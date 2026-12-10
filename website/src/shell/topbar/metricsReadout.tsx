@@ -368,7 +368,8 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
   }
 }
 
-/** The read-failure hand-off that follows the desktop capsule. */
+/** The read-failure hand-off that follows the desktop capsule; `inFold` is the
+ *  fold popover's copy. */
 export function MetricsErrorNotice({ metrics, inFold = false }: { metrics: MetricsReadout; inFold?: boolean }) {
   const { capsuleCollapsed, metricsOpen, sysMetrics, sysMetricsError } = metrics
   if (!metricsOpen || !sysMetricsError) return null
