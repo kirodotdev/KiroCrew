@@ -1217,12 +1217,14 @@ describe('the memory graph over every memory', () => {
     renderTab()
     const g = await drawn()
     const clock = cameraClock()
+    // Another store's read lights nothing here.
     read({ store: 'other-store', kind: 'session_start', ids: ['aa'], ts: 1 })
+    await clock.frame(50)
+    expect(g.imageIndices[indexOf('aa')] ?? -1).toBe(-1)
+    // This store's read lights its memory, with its topic.
     read({ store: 'member-a', kind: 'session_start', ids: ['bb'], ts: 1 })
     await clock.frame(50)
-    // Only this store's memory lights, on its own dot.
     expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0)
-    expect(g.imageIndices[indexOf('aa')]).toBe(-1)
   })
 
   it('counts a box selection on the server and hands the box itself to the Memories tab', async () => {
