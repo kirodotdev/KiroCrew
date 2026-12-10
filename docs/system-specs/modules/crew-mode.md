@@ -7135,7 +7135,8 @@ old session's report, under the id the reload keeps, until the reloaded one is
 handed over; `AcpProvider.mcp_reinject_pending`);
 the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
 link where the person fixes it, when there is one: the governance guide for a
-registry, the dashboard's MCP Servers page for a switch or a url,
+registry, the dashboard's MCP Servers page for a switch or a url, the Settings
+row that opens a closed feature gate (the managed server's `spec_gate_setting`),
 `mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
 row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
