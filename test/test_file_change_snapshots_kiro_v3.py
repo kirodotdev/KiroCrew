@@ -10,8 +10,10 @@ older ``command`` shapes are covered in ``test_file_change_snapshots.py``.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
+from urllib.request import url2pathname
 
 import pytest
 from file_change_snapshots_helpers import short_tmp_dir_fixture  # noqa: F401
@@ -26,7 +28,11 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.dashboard.chat_runner import _MAX_SNAPSHOT, _snapshot_write_target
+from kiro_crew.dashboard.chat_runner import (
+    _MAX_SNAPSHOT,
+    _content_block_path,
+    _snapshot_write_target,
+)
 from kiro_crew.tool_row_prefix import tool_row_kind
 
 BEFORE = "one\ntwo\nthree\n"
@@ -219,6 +225,29 @@ class TestCommandlessWriteSnapshot:
             {"path": str(f), "text": "x"}, diff_old_text="old\n", diff_path=str(f)
         )
         assert snap is not None and snap["content"] == "old\n"
+
+    def test_an_encoded_drive_colon_reads_as_a_literal_one(self):
+        # kiro-cli on Windows writes the drive colon as %3A; it must name the same
+        # path a literal colon does, on every platform's url2pathname.
+        assert _content_block_path("file:///d%3A/proj/a.txt") == url2pathname("/d:/proj/a.txt")
+        assert _content_block_path("file:///d%3a/proj/a.txt") == url2pathname("/d:/proj/a.txt")
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows drive spelling")
+    def test_a_windows_block_with_an_encoded_lowercase_drive_is_recorded(
+        self, short_tmp_dir: Path
+    ):
+        # The block shape a live kiro-cli v3 session on Windows sends:
+        # file:///d%3A/... for a call whose path says D:\...
+        f = short_tmp_dir / "a.txt"
+        f.write_text("old\n")
+        posix = f.as_posix()
+        block = "file:///" + posix[0].lower() + "%3A" + posix[2:]
+        snap = _snapshot_write_target(
+            {"path": str(f), "oldStr": "old", "newStr": "new"},
+            diff_old_text="old\n",
+            diff_path=block,
+        )
+        assert snap is not None and snap["path"] == str(f)
 
     def test_a_space_in_the_path_survives_the_uri(self, short_tmp_dir: Path):
         f = short_tmp_dir / "my notes.txt"
