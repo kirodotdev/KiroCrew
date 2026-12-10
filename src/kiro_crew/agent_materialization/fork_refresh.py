@@ -458,6 +458,11 @@ def _refresh_forked_templates_locked(*, gated_off: "frozenset[str] | None" = Non
                 if plumb:
                     try:
                         agent_mod._refresh_dynamic_fields(config, gated_off=gated_off, fork=True)
+                    except agent_mod.CrewConfigUnreadable:
+                        # The refresh already reset the spec's hooks to the bundled
+                        # ones, so writing it would drop the user's. The fence below
+                        # records the fork failed, which keeps its sessions blocked.
+                        raise
                     except Exception:
                         # Plumbing rot is recoverable; the governance passes
                         # below still run and write, so a plumbing bug never
