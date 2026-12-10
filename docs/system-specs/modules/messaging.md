@@ -3670,7 +3670,11 @@ default install no Slack session was ever LLM-titled.
   sees its `TimeoutError` up to `_CANCEL_GRACE_SECS` (10s) later and the cut turn's
   credits still land under `bg:{source}_auto_title` (acp-client.md,
   "Turn-boundary loss diagnostics"). `get_lock()` serializes the shared background
-  session and rebinds per event loop.
+  session and rebinds per event loop. The prompt is self-contained, so the turn
+  passes `fresh_conversation=True`: where the provider swaps conversations in
+  place it neither resends `_bg`'s earlier turns nor leaves its own for the next
+  caller; elsewhere `_bg` recycles as before (history.md, the dedupe and merge
+  judges).
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the
