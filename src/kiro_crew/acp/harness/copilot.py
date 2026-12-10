@@ -72,9 +72,11 @@ __all__ = [
 #: Copilot CLI reads above the session (``copilot help environment``,
 #: ``--assisted-approval``). The dist and package-cache ones select which JS build
 #: runs, which ``--no-auto-update`` would otherwise not hold to the verified range.
-#: The rest opt a session into autopilot after planning, or into loading a
-#: repository's hooks, extensions or workspace MCP servers; read in 1.0.100's
-#: bundle on the interactive and prompt paths, dropped here so no path inherits them.
+#: The rest opt a session into autopilot after planning
+#: (``COPILOT_PLAN_THEN_AUTOPILOT``), or into loading a repository's hooks,
+#: extensions or workspace MCP servers (``GITHUB_COPILOT_PROMPT_MODE_*``, with the
+#: bare ``COPILOT_PROMPT_MODE_*`` spellings dropped too). 1.0.122's bundle reads them
+#: on the interactive and prompt paths; dropped here so no path inherits them.
 COPILOT_DROPPED_ENV: tuple[str, ...] = (
     "COPILOT_ALLOW_ALL",
     "COPILOT_ASSISTED_APPROVAL",
@@ -86,6 +88,8 @@ COPILOT_DROPPED_ENV: tuple[str, ...] = (
     "COPILOT_PROMPT_MODE_EXTENSIONS",
     "COPILOT_PROMPT_MODE_WORKSPACE_MCP",
     "GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS",
+    "GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS",
+    "GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP",
     # Git's own discovery variables: Copilot CLI finds the repository whose
     # configuration it loads through git, so one of these inherited from the
     # gateway could point it at a root ``copilot_repo_config_issue`` never checked.
@@ -273,15 +277,16 @@ def _has_entry(directory: str, *, prefix: str = "", suffix: str = "") -> str:
     return ""
 
 
-#: Project files Copilot CLI 1.0.100 acts on from the folder it is pointed at, each a
-#: way for repository content to run a command without a permission request. The
-#: hooks were MEASURED running over ACP in an untrusted folder; a workspace
-#: ``.mcp.json`` server was measured starting in a folder Copilot's own config
-#: trusted (and not in an untrusted one); the rest are read off its bundle as loaded
-#: from the project (``.github/copilot`` settings carry hooks and pre-approved URLs,
-#: extensions launch processes, plugins and LSP configs name commands). Refused on
-#: presence rather than on Copilot's trust list, because that list lives in its
-#: credential file and a folder can become trusted without Crew seeing it.
+#: Project files Copilot CLI acts on from the folder it is pointed at, each a way for
+#: repository content to run a command without a permission request. The hooks were
+#: MEASURED running over ACP in an untrusted folder, on 1.0.100 and on 1.0.122; a
+#: workspace ``.mcp.json`` server was measured on 1.0.100 starting in a folder
+#: Copilot's own config trusted (and not in an untrusted one); the rest are read off
+#: its bundle as loaded from the project (``.github/copilot`` settings carry hooks
+#: and pre-approved URLs, extensions launch processes, plugins and LSP configs name
+#: commands). Refused on presence rather than on Copilot's trust list, because that
+#: list lives in its credential file and a folder can become trusted without Crew
+#: seeing it.
 #: Directories whose entries are listed: ``(relative directory, prefix, suffix)``,
 #: an empty suffix meaning any entry. A listing that fails for a reason other than
 #: absence is a finding (fail closed).
@@ -418,11 +423,12 @@ def _ancestors(start: str) -> list[str]:
 def copilot_repo_config_issue(work_dir: object) -> str:
     """Why a Copilot CLI session must not start in *work_dir*, or ``""``. Blocking.
 
-    Copilot CLI 1.0.100 runs a repository's own ``.github/hooks/*.json`` commands
+    Copilot CLI runs a repository's own ``.github/hooks/*.json`` commands
     (``sessionStart``, ``preToolUse`` ...) with NO ``session/request_permission`` --
-    measured over ACP in a folder its config trusted and in one it did not, and a
-    ``disableAllHooks`` in its own config did not stop them -- and acts on the other
-    project files in :data:`_PROJECT_CONFIG_FILES` and :data:`_PROJECT_CONFIG_DIRS`. Any of them would act without Kiro
+    measured over ACP on 1.0.122 in a folder its config trusted and in one it did
+    not, and on 1.0.100 a ``disableAllHooks`` in its own config did not stop them --
+    and acts on the other project files in :data:`_PROJECT_CONFIG_FILES` and
+    :data:`_PROJECT_CONFIG_DIRS`. Any of them would act without Kiro
     Crew's approval, so a session is refused where one exists: in the working
     directory and every parent up to its git root (the filesystem root when there is
     none), along the path as given AND as resolved, since the harness is handed the

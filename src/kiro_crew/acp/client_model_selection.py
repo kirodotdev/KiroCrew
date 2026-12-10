@@ -53,7 +53,11 @@ from kiro_crew.acp.types import (
     effort_config_option_value,
 )
 from kiro_crew.agent import require_unchanged_derived_spec
-from kiro_crew.agent_sdk.backends import effort_config_option_levels, model_refusal_phrase
+from kiro_crew.agent_sdk.backends import (
+    effort_config_option_levels,
+    effort_refused_by_model,
+    model_refusal_phrase,
+)
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -81,7 +85,9 @@ def _is_config_value_rejection(exc: AcpError, config_id: str, backend: str = "")
     refusal text (``agent_sdk.backends.model_refusal_phrase``) is read by that
     text, for the ``model`` option of that *backend* only. ``unknown config
     option`` is NOT a value rejection (the option itself is missing) and is left
-    to the caller.
+    to the caller. Neither is *backend* saying its current model takes no effort
+    level (``agent_sdk.backends.effort_refused_by_model``), even on a ``-32602``:
+    no other value can succeed, so the caller must not try one.
 
     The bare-code half rests on "the request shape is fixed, so only the value can
     be invalid", which is a per-adapter fact and not a protocol guarantee. A
@@ -93,6 +99,8 @@ def _is_config_value_rejection(exc: AcpError, config_id: str, backend: str = "")
     classifier -- do not widen it -- when a member does not fit.
     """
     lowered = str(exc).lower()
+    if effort_refused_by_model(backend, exc):
+        return False
     phrase = model_refusal_phrase(backend) if config_id == MODEL_CONFIG_ID else ""
     return (
         f"config option {config_id}" in lowered

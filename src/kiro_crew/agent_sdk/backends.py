@@ -520,7 +520,7 @@ ACP_BACKEND_DEEPSEEK = "deepseek"
 # permission route is an ACP v1 session config option (``allow_all``), the shape
 # codex has -- see :data:`Routing.SESSION_CONFIG`.
 #
-# VERIFIED RANGE: Copilot CLI 1.0.100 is the recorded binary
+# VERIFIED RANGE: Copilot CLI 1.0.122 is the recorded binary
 # (``test/fixtures/acp_frames/copilot/``). Its ``allow_all`` option and its
 # ``session/request_permission`` per tool call are wire facts of that release.
 ACP_BACKEND_COPILOT = "copilot"

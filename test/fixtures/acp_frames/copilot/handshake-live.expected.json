@@ -19,7 +19,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.0.100",
+    "agent_version": "1.0.122",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -52,21 +52,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -84,6 +139,12 @@
       ]
     },
     "session_id": "copilot-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -113,21 +174,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -141,6 +257,12 @@
     "events": [],
     "frame": "session/update",
     "session_update": "current_mode_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -170,21 +292,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "on",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -227,21 +404,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -254,13 +486,13 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
-    "session_update": "config_option_update"
+    "session_update": "current_mode_update"
   },
   {
     "action": "update",
     "events": [],
     "frame": "session/update",
-    "session_update": "current_mode_update"
+    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -290,21 +522,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -334,18 +621,18 @@
     "stop_reason": "end_turn"
   },
   {
-    "error": {
-      "code": -32602,
-      "message": "Invalid allow_all value 'bogus'. Use \"on\" or \"off\"."
-    },
-    "frame": "response",
-    "id": 8
-  },
-  {
     "action": "update",
     "events": [],
     "frame": "session/update",
     "session_update": "config_option_update"
+  },
+  {
+    "error": {
+      "code": -32602,
+      "message": "Invalid allow_all value 'bogus'. Use \"on\", \"auto\", or \"off\"."
+    },
+    "frame": "response",
+    "id": 8
   },
   {
     "error": {

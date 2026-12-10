@@ -915,7 +915,7 @@ async def _tripwire_session_config(self: AcpClient, msg: JsonRpcMessage) -> None
 
     The routing write (``_apply_session_permission_routing``) proves the permission
     option's value when the session opens; it cannot hold the session there if the
-    harness moves itself. Copilot CLI 1.0.100 reports such a move as a
+    harness moves itself. Copilot CLI 1.0.122 reports such a move as a
     ``config_option_update`` (``allow_all`` on) or a ``current_mode_update``
     (``autopilot``) on the session's own connection, so either is treated as the
     open-time check treats the same state: the harness is stopped and the turn fails
@@ -999,9 +999,11 @@ async def _refuse_session_config_drift(self: AcpClient) -> None:
     read. Frames that arrive while a request outside a turn is waited on (an effort
     or model write, a compaction wait) are only buffered, and a config write's
     answer replaces the cached options without the reader seeing it -- and Copilot
-    CLI reports an ``allow_all`` move only on the NEXT config write. So the cached
-    options and every frame buffered since the start's drain are read here, before
-    the next prompt can run a tool. Called only for a member (the caller tests it).
+    CLI reports an ``allow_all`` move outside the command's turn (only on the NEXT
+    config write on 1.0.100, just after the command's ``end_turn`` on 1.0.122). So
+    the cached options and every frame buffered since the start's drain are read
+    here, before the next prompt can run a tool. Called only for a member (the
+    caller tests it).
     """
     pending = [
         msg.params.get("update")

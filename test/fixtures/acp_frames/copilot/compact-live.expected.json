@@ -19,7 +19,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.0.100",
+    "agent_version": "1.0.122",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -52,21 +52,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -95,10 +150,16 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "config_option_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      22058,
-      272000
+      37705,
+      200000
     ],
     "usage_cost": null
   },
@@ -107,6 +168,7 @@
     "events": [
       {
         "kind": "text_chunk",
+        "message_id": "msg-1",
         "text": "OK"
       }
     ],
@@ -121,10 +183,10 @@
     "frame": "response",
     "id": 10,
     "prompt_tokens": [
-      20790,
-      54,
-      7670,
-      13117
+      38840,
+      4,
+      19033,
+      19803
     ],
     "stop_reason": "end_turn"
   },
@@ -134,8 +196,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      30579,
-      272000
+      50756,
+      200000
     ],
     "usage_cost": null
   },
@@ -144,6 +206,7 @@
     "events": [
       {
         "kind": "text_chunk",
+        "message_id": "msg-2",
         "text": "OK"
       }
     ],
@@ -158,10 +221,10 @@
     "frame": "response",
     "id": 11,
     "prompt_tokens": [
-      50054,
-      75,
-      28457,
-      21591
+      89592,
+      8,
+      57869,
+      31715
     ],
     "stop_reason": "end_turn"
   },
@@ -171,8 +234,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      39041,
-      272000
+      62664,
+      200000
     ],
     "usage_cost": null
   },
@@ -181,6 +244,7 @@
     "events": [
       {
         "kind": "text_chunk",
+        "message_id": "msg-3",
         "text": "OK"
       }
     ],
@@ -195,36 +259,25 @@
     "frame": "response",
     "id": 12,
     "prompt_tokens": [
-      87766,
-      120,
-      57718,
-      30039
+      152256,
+      12,
+      108617,
+      43627
     ],
     "stop_reason": "end_turn"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      19913,
-      272000
-    ],
-    "usage_cost": null
   },
   {
     "action": "update",
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Compacted conversation history and removed 5 messages and 18,284 tokens."
+        "text": "Compacted conversation history and removed 5 messages and 23,070 tokens."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Compacted conversation history and removed 5 messages and 18,284 tokens.",
+      "text": "Compacted conversation history and removed 5 messages and 23,070 tokens.",
       "thinking": false
     }
   },
@@ -232,10 +285,10 @@
     "frame": "response",
     "id": 20,
     "prompt_tokens": [
-      87766,
-      120,
-      57718,
-      30039
+      152256,
+      12,
+      108617,
+      43627
     ],
     "stop_reason": "end_turn"
   },
@@ -245,8 +298,19 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      20843,
-      272000
+      37593,
+      200000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      38840,
+      200000
     ],
     "usage_cost": null
   },
@@ -255,13 +319,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Z"
+        "message_id": "msg-4",
+        "text": "ZEBRA0, "
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Z",
+      "text": "ZEBRA0, ",
       "thinking": false
     }
   },
@@ -270,13 +335,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "EB"
+        "message_id": "msg-4",
+        "text": "ZEBRA1 and"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "EB",
+      "text": "ZEBRA1 and",
       "thinking": false
     }
   },
@@ -285,118 +351,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "RA"
+        "message_id": "msg-4",
+        "text": " ZEBRA2."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "RA",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "0"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "0",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " and"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " and",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " Z"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " Z",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "EB"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "EB",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "RA"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "RA",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "2"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "2",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "."
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": ".",
+      "text": " ZEBRA2.",
       "thinking": false
     }
   },
@@ -404,10 +366,10 @@
     "frame": "response",
     "id": 21,
     "prompt_tokens": [
-      107341,
-      232,
-      70114,
-      37215
+      191921,
+      39,
+      135085,
+      56820
     ],
     "stop_reason": "end_turn"
   }

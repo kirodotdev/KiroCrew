@@ -421,10 +421,10 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # says so in a notice (``AcpSessionHandle.zero_tool_ban_notice``).
 #
 # copilot is NOT a member although it is mirrored, ``AcpClient``-served and its
-# ``Routing.SESSION_CONFIG`` is enforced: Copilot CLI 1.0.100 reads a file inside the
+# ``Routing.SESSION_CONFIG`` is enforced: Copilot CLI 1.0.122 reads a file inside the
 # session's own directory WITHOUT a permission request (measured -- its ``view``
-# ran unasked), so ``_deny_zero_tools`` never sees that call and a total ban cannot
-# be honoured.
+# ran unasked, ``test/fixtures/acp_frames/copilot/turn-live.jsonl``), so
+# ``_deny_zero_tools`` never sees that call and a total ban cannot be honoured.
 #
 # strands is a member on pi's grounds: Crew's gate module raises an interrupt for
 # EVERY tool call of every Strands ``Agent`` in the process -- built-in, the

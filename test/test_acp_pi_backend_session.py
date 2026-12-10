@@ -600,7 +600,7 @@ class TestThePushNeverNeedsARefusal:
         body = inspect.getsource(provider_module.AcpProvider._set_effort_config_option)
 
         assert "EFFORT_LEVELS[: start + 1]" in body
-        assert "_is_config_value_rejection(exc, effort_option)" in body
+        assert "_is_config_value_rejection(exc, effort_option, self._client.backend)" in body
         assert "effort_config_option_value(self._client.backend, level, advertised)" in body
 
 

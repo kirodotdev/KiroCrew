@@ -155,8 +155,8 @@ class TestTheHarnessThatWasDrivenAndProved:
 
     def test_copilot_finishes_inside_the_prompt_turn(self) -> None:
         """Its ``/compact`` turn carries the ``Compacted conversation history`` chunk
-        and ends with ``end_turn`` and nothing after it, so the turn's terminal is the
-        done signal."""
+        and ends with ``end_turn`` and no status frame after it, so the turn's
+        terminal is the done signal."""
         assert ACP_BACKEND_COPILOT in ACP_BACKENDS_INLINE_COMPACTION
         assert capabilities_for(ACP_BACKEND_COPILOT).compacts_inline is True
         provider = AcpProvider(acp_backend=ACP_BACKEND_COPILOT)

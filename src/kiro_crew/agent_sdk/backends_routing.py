@@ -563,9 +563,11 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
     # path, and URL requests", its own default -- but a user default (the
     # ``COPILOT_ALLOW_ALL`` environment variable, ``--allow-all`` in a wrapper, a
     # restored session left on) can turn it on, so Crew writes ``off`` rather than
-    # trusting the default. Measured on Copilot CLI 1.0.100. Passive reads inside
-    # the session's directory run without asking, which is the same residual Codex
-    # has and the same OS credential mask compensates for.
+    # trusting the default. Its third value, ``auto`` ("Assisted": a model review
+    # approves what it judges safe, which the harness calls "Not a security
+    # boundary"), is drift like ``on``. Measured on Copilot CLI 1.0.122. Passive
+    # reads inside the session's directory run without asking, which is the same
+    # residual Codex has and the same OS credential mask compensates for.
     ACP_BACKEND_COPILOT: ("allow_all", "off"),
     ACP_BACKEND_ANTIGRAVITY: ("mode", "default"),
 }
@@ -732,7 +734,7 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
 #: for the whole session (``AcpClient._tripwire_session_config``): a
 #: ``config_option_update`` reporting the permission option off its required value,
 #: or a ``current_mode_update`` naming one of these modes, stops the harness. Copilot
-#: CLI 1.0.100's ``autopilot`` mode is described by the harness as one that "enables
+#: CLI 1.0.122's ``autopilot`` mode is described by the harness as one that "enables
 #: allow-all and runs until task completion without user interaction", and a
 #: ``mode`` write of it was measured turning ``allow_all`` on. Crew never writes a
 #: mode to this harness, so seeing it means something other than Crew moved it.
