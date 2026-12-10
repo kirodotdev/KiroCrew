@@ -2444,6 +2444,9 @@ access ... is turned off for this account" with Check again for
 that lands on a 401 or 403 after its renewal stopped with no notice up mints
 again, as choosing its row does; a refused mint for a page still on the relay's
 error page shows the unavailable notice (`electron/relay-crew-open.js`).
+While the unavailable notice is up, the window runs Check again by itself after
+10 s, 20 s, then every 30 s (`AUTO_CHECK_STEPS_S`), so a host that was only
+restarting reconnects with no click; the other notices wait for the person.
 
 ### A relay Crew tab's top bar (desktop app)
 

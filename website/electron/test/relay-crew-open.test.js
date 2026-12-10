@@ -56,7 +56,16 @@ function setup({ answers, createRenewal = createRelayCrewRenewal, openWindow } =
   const win = fakeWindowModule();
   // Panes have the window's handle shape, so the same fake stands in for them.
   const panes = fakeWindowModule();
+  // The automatic Check again's timers, fired by hand: `{ fn, ms }` while pending.
+  const timers = {
+    pending: new Set(),
+    setTimeout(fn, ms) { const t = { fn, ms }; timers.pending.add(t); return t; },
+    clearTimeout(t) { timers.pending.delete(t); },
+    fire() { const [t] = timers.pending; timers.pending.delete(t); t.fn(); },
+    waits: () => [...timers.pending].map((t) => t.ms),
+  };
   const opener = createRelayCrewOpener({
+    timers,
     requestToken: async (id, signInMarker) => {
       requests.push(id);
       markers.push(signInMarker === undefined ? null : signInMarker);
@@ -68,7 +77,7 @@ function setup({ answers, createRenewal = createRelayCrewRenewal, openWindow } =
     createTokenHolder,
     log: (line) => logs.push(line),
   });
-  return { opener, requests, markers, logs, win, panes };
+  return { opener, requests, markers, logs, win, panes, timers };
 }
 
 function assertNoSecrets(values) {
@@ -659,7 +668,7 @@ test("a late answer for a renewal stopped by a hand close changes nothing", asyn
 const UNAVAILABLE_TEXT = {
   title: "Team Crew is currently unavailable",
   // Says why and what to do (Bug Bash row 46): the body used to be empty.
-  body: "The machine running it is offline, or Kiro Crew is not running there. Once it is back, press Check again.",
+  body: "The machine running it is offline, or Kiro Crew is not running there. This window reconnects once it is back.",
   check: "Check again",
   close: "Close",
 };
@@ -860,7 +869,7 @@ test("the menu's Reload with the notice up mints first, so the page never loads 
   assert.deepEqual(await s.opener.reload(ID), { ok: false, error: "UNAVAILABLE" });
 });
 
-test("Check again while the host is still gone shows the notice again and does not retry on its own", async () => {
+test("Check again while the host is still gone shows the notice again and only the automatic check is pending", async () => {
   const { createRenewal } = recordedRenewals();
   const s = setup({ createRenewal, answers: [okFor(TOKEN), refusal("CREW_OFFLINE")] });
   await s.opener.open(ID);
@@ -873,7 +882,8 @@ test("Check again while the host is still gone shows the notice again and does n
   await settle();
   assert.equal(reloads, 0);
   assert.deepEqual(w.notices, [UNAVAILABLE_TEXT, UNAVAILABLE_TEXT]);
-  assert.equal(s.requests.length, 2, "one attempt, then nothing");
+  assert.equal(s.requests.length, 2, "one attempt");
+  assert.equal(s.timers.pending.size, 1, "one automatic check waits, not two");
 
   // A refusal of another kind, such as a local gateway that can't be reached,
   // keeps the notice that is up.
@@ -922,6 +932,94 @@ test("clicking the Crew in the local dashboard while its notice is up runs the s
   w.cbs.unreachable.forEach((cb) => cb());
   assert.deepEqual(await s.opener.open(ID), { ok: false, error: "CREW_OFFLINE" });
   assert.deepEqual(w.notices, [UNAVAILABLE_TEXT, UNAVAILABLE_TEXT]);
+});
+
+test("the unavailable notice checks again by itself, waiting longer each time, and reconnects once the host is back", async () => {
+  const { made, createRenewal } = recordedRenewals();
+  const s = setup({
+    createRenewal,
+    answers: [okFor(TOKEN), refusal("CREW_OFFLINE"), refusal("CREW_OFFLINE"), refusal("CREW_OFFLINE"), okFor(`${TOKEN}-2`)],
+  });
+  await s.opener.open(ID);
+  const w = s.win.opened[0];
+  let reloads = 0;
+  w.reload = () => { reloads += 1; };
+  w.cbs.unreachable.forEach((cb) => cb()); // the host restarts
+  for (const wait of [10_000, 20_000, 30_000]) {
+    assert.deepEqual(s.timers.waits(), [wait]);
+    s.timers.fire();
+    await settle();
+    await settle();
+    assert.equal(reloads, 0, "the host is still restarting");
+  }
+  assert.deepEqual(s.timers.waits(), [30_000], "the last wait repeats");
+  s.timers.fire();
+  await settle();
+  await settle();
+  assert.equal(s.requests.length, 5, "one mint per check");
+  assert.equal(reloads, 1, "one reload, which removes the notice");
+  assert.equal(made[made.length - 1].isStopped(), false);
+  assert.equal(w.opts.getToken(), `${TOKEN}-2`);
+  assert.equal(w.notices.length, 4, "the first notice and three refused checks");
+  assert.deepEqual(s.timers.waits(), [], "nothing checks behind a live page");
+
+  // A later outage starts again from the shortest wait.
+  w.cbs.unreachable.forEach((cb) => cb());
+  assert.deepEqual(s.timers.waits(), [10_000]);
+  w.close();
+});
+
+test("an automatic check that fails before any notice comes back still schedules the next one", async () => {
+  let made = 0;
+  const createRenewal = (opts) => {
+    made += 1;
+    if (made === 2) throw new Error("transient");
+    return createRelayCrewRenewal(opts);
+  };
+  const s = setup({ createRenewal, answers: [okFor(TOKEN), okFor(`${TOKEN}-2`)] });
+  await s.opener.open(ID);
+  const w = s.win.opened[0];
+  let reloads = 0;
+  w.reload = () => { reloads += 1; };
+  w.cbs.unreachable.forEach((cb) => cb());
+  s.timers.fire(); // this attempt throws, so no notice is shown again
+  await settle();
+  await settle();
+  assert.deepEqual(w.notices, [UNAVAILABLE_TEXT]);
+  assert.deepEqual(s.timers.waits(), [20_000], "the chain goes on");
+  s.timers.fire();
+  await settle();
+  await settle();
+  assert.equal(reloads, 1);
+  assert.equal(w.opts.getToken(), `${TOKEN}-2`);
+  assert.deepEqual(s.timers.waits(), []);
+  w.close();
+});
+
+test("closing the window or a notice that waits for the person drops the automatic check", async () => {
+  const s = setup({ createRenewal: recordedRenewals().createRenewal, answers: [okFor(TOKEN), refusal("CREW_ACCESS_NOT_GRANTED")] });
+  await s.opener.open(ID);
+  const w = s.win.opened[0];
+  w.cbs.unreachable.forEach((cb) => cb());
+  assert.equal(s.timers.pending.size, 1);
+  s.timers.fire();
+  await settle();
+  await settle();
+  assert.deepEqual(w.notices, [UNAVAILABLE_TEXT, NO_ACCESS_TEXT]);
+  assert.equal(s.timers.pending.size, 0, "lost access does not check by itself");
+
+  const s2 = setup({ createRenewal: recordedRenewals().createRenewal });
+  await s2.opener.open(ID);
+  const w2 = s2.win.opened[0];
+  w2.cbs.unreachable.forEach((cb) => cb());
+  w2.close();
+  assert.equal(s2.timers.pending.size, 0);
+
+  const s3 = setup({ createRenewal: recordedRenewals().createRenewal });
+  await s3.opener.open(ID);
+  s3.win.opened[0].cbs.unreachable.forEach((cb) => cb());
+  s3.opener.closeAll("SIGNED_OUT");
+  assert.equal(s3.timers.pending.size, 0);
 });
 
 test("a pane target opens a pane with main's parent, dashboard and bounds, and never a window", async () => {
