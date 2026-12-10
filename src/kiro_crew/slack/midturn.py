@@ -24,8 +24,9 @@ The override and the message's ts travel to the linked route in a context
 variable (:func:`set_inbound`), as the downloaded files do
 (``linked_thread_images``): the route is reached from the native handler, the
 transport dispatcher and code channels, none of which carries them. The value is
-taken once, and the queue drain clears it, so a replayed entry never steers or
-reacts on the strength of the message whose task queued it.
+taken once, and the queue drain replaces it with the entry's own record, which
+cannot steer, so a replayed entry never steers or reacts on the strength of the
+message whose task queued it and still names its own sender.
 """
 
 from __future__ import annotations
@@ -90,6 +91,8 @@ class Inbound:
     thread_ts: str = ""
     #: Who sent it: the name on the transcript row a landed steer writes.
     sender_id: str = ""
+    #: Their Slack display name as the event route resolved it; empty when it could not.
+    sender_name: str = ""
 
 
 _INBOUND: contextvars.ContextVar[Inbound | None] = contextvars.ContextVar(
@@ -130,13 +133,15 @@ async def take_override(
     text: str,
     *,
     steerable: bool,
+    sender_name: str = "",
 ) -> str | None:
     """*text* without its ``!queue`` / ``!steer`` prefix, recorded for this message's route.
 
     ``None`` for a lone prefix, which is answered with :data:`BARE_PREFIX_HINT`
     instead of reaching the model as the literal word. *steerable* is False for a
     message that must never steer: one with files (a steer carries text only), a
-    shared user's, a trusted bot's, or one in a review channel.
+    shared user's, a trusted bot's, or one in a review channel. *sender_name* is the
+    sender's display name, which the linked route names the sender to the agent with.
     """
     if is_bare_override(text):
         slack = getattr(orch, "slack", None)
@@ -144,7 +149,7 @@ async def take_override(
             await slack.post_message(channel, BARE_PREFIX_HINT, reply_ts)
         return None
     override, rest = parse_override(text)
-    set_inbound(Inbound(msg_ts, override, steerable, reply_ts, sender_id))
+    set_inbound(Inbound(msg_ts, override, steerable, reply_ts, sender_id, sender_name))
     return rest
 
 
