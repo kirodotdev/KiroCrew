@@ -323,8 +323,12 @@ def whole_data_home(
     """The masks for one ``hide_data_home`` spawn, or the refusal (module docstring).
 
     *hidden* is the caller's checked paths with the data home's secrets; the data home
-    roots are added after them. It reads the filesystem, so it blocks.
+    roots are added after them. A context given as the value must name its app's own
+    ``data_dir`` whether or not there is a *cwd*. It reads the filesystem, so it blocks.
     """
+    if caller is not None and caller[1] is not None:
+        # A context passed as the value is checked on every spawn, a cwd or none.
+        _own_data_dir(caller)
     roots, homes, spellings = data_home_roots()
     _refuse_linked_layout(roots)
     files, readonly, readonly_ids = _ceilings(homes)

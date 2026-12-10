@@ -467,19 +467,28 @@ def test_a_cwd_the_exemption_does_not_cover_refuses_before_preparing(
     assert prepare.calls == prepare_async.calls == ran == []
 
 
-def test_another_apps_context_or_a_forged_data_dir_is_refused(chokepoint, crew) -> None:
-    prepare, _, _, _ = chokepoint
+def test_another_apps_context_or_a_forged_data_dir_is_refused(chokepoint, crew, tmp_path) -> None:
+    prepare, prepare_async, _, ran = chokepoint
     scratch = _scratch(crew)
     forged = AppContext(name=APP, data_dir=crew / "apps" / OTHER / "data")
     with pytest.raises(ValueError, match="data_dir"):
         sdk.run_sandboxed(["ls"], hide_data_home=forged, cwd=scratch)
+    # The context is checked with no working directory, or one outside the data home.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    with pytest.raises(ValueError, match="data_dir"):
+        sdk.sandboxed_argv(["ls"], hide_data_home=forged)
+    with pytest.raises(ValueError, match="data_dir"):
+        sdk.run_sandboxed(["ls"], hide_data_home=forged, cwd=outside)
+    with pytest.raises(ValueError, match="data_dir"):
+        _run(sdk.run_sandboxed_async(["ls"], hide_data_home=forged, cwd=outside))
     with pytest.raises(ValueError, match="another app"):
         _run(
             children.start_child(
                 APP, ["ls"], source="app_context", hide_data_home=_ctx(crew, OTHER), cwd=scratch
             )
         )
-    assert prepare.calls == []
+    assert prepare.calls == prepare_async.calls == ran == []
 
 
 @pytest.mark.parametrize(

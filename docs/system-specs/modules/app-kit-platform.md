@@ -12983,8 +12983,10 @@ and by `(st_dev, st_ino)` (`data_home_mask._overlaps_by_identity`: a target whos
 identity is the window's or an ancestor's up to `data_dir`, or the window's identity on
 a target's ancestor chain), so a name in another case on a case-insensitive filesystem
 refuses too; one outside the data home opens no window and is passed resolved. The app is the
-`AppContext` passed as the value, whose `data_dir` must resolve to `app_dir(name)/data`,
-or for `True` the app `start_child` names or the `KIROCREW_APP_NAME` of a spawned
+`AppContext` passed as the value, whose `data_dir` must resolve to `app_dir(name)/data`
+(checked by `data_home_mask.whole_data_home` on every spawn given a context, with or
+without a working directory, so a forged one raises `ValueError` before anything is
+prepared), or for `True` the app `start_child` names or the `KIROCREW_APP_NAME` of a spawned
 backend; with neither, no working directory in the data home is exempt. A data home the
 namespace plan would fold onto a link (`sandbox_plan.fold_crew_home_alias`), a ceiling
 that is not a plain file or directory, a pinned window the Seatbelt writer refuses
