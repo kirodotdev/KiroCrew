@@ -11,18 +11,23 @@
  * has none), so bridging that value CHANGE into the strip force-focused Files —
  * or whatever view was last requested in that chat — over the tab the strip had
  * remembered. These tests pin the request counter that separates the two, and
- * the two ways the bridge must still fire.
+ * the two ways the bridge must still fire. A chat page that mounts skips the
+ * request count it finds, so a run opened from another page (Open run) puts
+ * its tab in the chat's strip itself.
  */
+import type { ReactElement } from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, renderHook, act, waitFor } from '@testing-library/react'
+import { fireEvent, render, renderHook, act, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { kasRow } from './kasFixtures'
 import { ThemeProvider } from '../hooks/useTheme'
-import { __resetPanelTabs, usePanelTabs } from '../hooks/usePanelTabs'
+import { __resetPanelTabs, openPanelView, usePanelTabs } from '../hooks/usePanelTabs'
 import { modelsQueryKey } from '../hooks/useAvailableModels'
 import { switchSlot, openActivityToTab, openActivityPanel } from '../store/chatSlice'
+import { useOpenChat, useOpenRunInChat } from '../components/workflows/kas/KasRunView'
 
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
 vi.mock('../components/ChatInput', () => ({ default: () => null }))
@@ -104,6 +109,35 @@ async function renderChat(store: ReturnType<typeof createTestStore>) {
   return view
 }
 
+/** Render `page` on another route (`/projects`), with the chat page one
+ *  navigation away, as the Task Runner and Customize are. */
+function renderFromOtherPage(store: ReturnType<typeof createTestStore>, page: ReactElement): QueryClient {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <Provider store={store}>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/projects']}>
+            <Routes>
+              <Route path="/projects" element={page} />
+              <Route path="/chat/:slug?" element={<ChatPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ThemeProvider>
+      </Provider>
+    </QueryClientProvider>,
+  )
+  return queryClient
+}
+
+/** The chat page has mounted and settled once its model-list read answers (see `renderChat`). */
+async function chatPageSettled(queryClient: QueryClient): Promise<void> {
+  await waitFor(
+    () => expect(queryClient.getQueryState(modelsQueryKey('acp'))?.status).toBe('success'),
+    { timeout: 5000 },
+  )
+}
+
 describe('ChatPage — side panel focus survives a chat switch', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1400 })
@@ -149,6 +183,44 @@ describe('ChatPage — side panel focus survives a chat switch', () => {
 
     act(() => { store.dispatch(openActivityToTab('workflows')) })
     expect(strip.result.current.activeId).toBe('workflows')
+  })
+
+  it("opens a run from another page on its chat's Workflows tab, over the tab the chat was left on", async () => {
+    // Given: chat slot-b was left on its Git tab, and the person is on the Task Runner page
+    const store = createTestStore()
+    openPanelView('slot-b', 'git')
+    function OpenRun() {
+      const open = useOpenRunInChat()(kasRow({ workflowId: 'wf-1', slotKey: 'slot-b' }))
+      return <button type="button" onClick={() => open?.()}>Open run</button>
+    }
+    const queryClient = renderFromOtherPage(store, <OpenRun />)
+    const strip = renderHook(() => usePanelTabs('slot-b'))
+    // When: the person presses a run's Open run, which leaves for the chat page
+    fireEvent.click(screen.getByRole('button', { name: 'Open run' }))
+    await chatPageSettled(queryClient)
+    // Then: the chat page shows slot-b with its side panel open on the Workflows tab
+    expect(store.getState().chat.activeSlot).toBe('slot-b')
+    expect(store.getState().chat.activityOpen).toBe(true)
+    expect(strip.result.current.activeId).toBe('workflows')
+  })
+
+  it('returns to a chat from another page on the tab it was left on, past a view request made there', async () => {
+    // Given: chat slot-b was left on its Git tab, and a view was requested while the person was on another page
+    const store = createTestStore()
+    openPanelView('slot-b', 'git')
+    function OpenChat() {
+      const open = useOpenChat()
+      return <button type="button" onClick={() => open('slot-b')}>Open chat</button>
+    }
+    const queryClient = renderFromOtherPage(store, <OpenChat />)
+    const strip = renderHook(() => usePanelTabs('slot-b'))
+    act(() => { store.dispatch(openActivityToTab('changes')) })
+    // When: the person opens the chat by a link that asks for no tab
+    fireEvent.click(screen.getByRole('button', { name: 'Open chat' }))
+    await chatPageSettled(queryClient)
+    // Then: the chat's side panel shows the tab it was left on
+    expect(store.getState().chat.activeSlot).toBe('slot-b')
+    expect(strip.result.current.activeId).toBe('git')
   })
 
   it('re-focuses a view requested twice with a strip click in between', async () => {

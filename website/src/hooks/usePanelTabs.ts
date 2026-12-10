@@ -693,6 +693,15 @@ export function offerPanelView(slotKey: string | null, kind: ViewKind): void {
   })
 }
 
+/** Add view *kind* to the end of *slotKey*'s strip if it is missing, leaving
+ *  the tab in front where it is: for a view a session has content for, such as
+ *  the Workflows tab of a chat that has run a workflow. Not a tab choice. */
+export function addPanelView(slotKey: string | null, kind: ViewKind): void {
+  mutateSlot(bucketKey(slotKey), b => (b.tabs.some(t => t.id === kind)
+    ? b
+    : { ...b, tabs: [...b.tabs, { id: kind, kind, title: viewTitle(kind) }] }))
+}
+
 /** What *slotKey*'s strip holds now: its tab ids and the tab in front. Read
  *  before a change that may have to be undone (a failed conductor mode turn-on). */
 export function panelStripOf(slotKey: string | null): { ids: readonly string[], activeId: string | null } {

@@ -1,6 +1,7 @@
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
+import { parseKasTurnMarker } from '../components/workflows/kas/kasTurnMarkers'
 import { mdImageDestToPath } from './fileTokens'
 import { displayBasename } from './pathBasename'
 import { type PasteBlock, expandAll } from './pasteTokens'
@@ -129,10 +130,12 @@ function isPrompt(item: DisplayItem | undefined): boolean {
 /**
  * The message-level form of the rule above: whether `msg` is a prompt the
  * person typed. The one spelling of it, shared by the pinned banner and the
- * session's initial prompt (`pages/chat/initialPrompt.ts`, #25977).
+ * session's initial prompt (`pages/chat/initialPrompt.ts`, #25977). A Kiro
+ * Workflows turn row the gateway wrote (a launch, a reconnect, the turn that
+ * reads a run's end) is a user row no person typed.
  */
 export function isPromptMessage(msg: ChatMessage): boolean {
-  return msg.role === 'user' && !isSubagentCompletionMessage(msg) && msg.meta?.steerState !== 'retracted'
+  return msg.role === 'user' && !isSubagentCompletionMessage(msg) && msg.meta?.steerState !== 'retracted' && parseKasTurnMarker(msg) === null
 }
 
 /**

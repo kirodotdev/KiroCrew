@@ -45,7 +45,6 @@ import {
   stepReplies,
   stepRetryable,
   stepStatusIn,
-  windowRuns,
 } from './kasModel'
 import type { KasRunCapability, KasRunNode, KasStepEntry } from '../../../api/client'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
@@ -312,12 +311,6 @@ describe('kasModel — IDE run card / rail helpers', () => {
   it('needsAttention reads controls or blocking', () => {
     expect(needsAttention(kasRow())).toBe(false)
     expect(needsAttention(kasRow({ controls: kasControls({ needsAttention: true }) }))).toBe(true)
-  })
-
-  it('windowRuns keeps every live run, then the newest finished ones up to the limit', () => {
-    const done = (i: number) => kasRow({ workflowId: `d${i}`, status: 'completed', updatedAt: `2026-10-15T00:0${i}:00Z` })
-    const live = kasRow({ workflowId: 'live', updatedAt: '2026-10-01T00:00:00Z' })
-    expect(windowRuns([done(1), live, done(3), done(2)], 2).map(r => r.workflowId)).toEqual(['live', 'd3', 'd2'])
   })
 
   it('defaultStep: blocking, else active, else the last finished step with a session', () => {

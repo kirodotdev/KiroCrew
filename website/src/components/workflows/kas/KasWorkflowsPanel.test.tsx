@@ -5,7 +5,6 @@ import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import KasWorkflowsPanel, { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
-import KasTaskRunnerSection from './KasTaskRunnerSection'
 
 function recipe(over: Partial<KasRecipe> = {}): KasRecipe {
   return {
@@ -124,25 +123,5 @@ describe('KasWorkflowsPanel: each failure under the notice, titled', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /delete/i }))
     // Then: the notice carries the title and the refusal
     expect(await alertWith('The workflow file is read-only.')).toHaveTextContent('Workflow request failed')
-  })
-})
-
-describe('KasTaskRunnerSection: each failed read under the notice, titled', () => {
-  it("a failed read of the workflow list is titled Couldn't load saved workflows", async () => {
-    // Given: the workflow list read refused
-    vi.spyOn(api, 'kasRecipes').mockRejectedValue(new Error('workflow list unavailable'))
-    // When: the Task Runner's Workflows section draws
-    renderWithProviders(<KasTaskRunnerSection />)
-    // Then: the notice's title names the failed read
-    expect(await alertWith('workflow list unavailable')).toHaveTextContent("Couldn't load saved workflows")
-  })
-
-  it("a failed read of the runs is titled Couldn't load the workflow runs", async () => {
-    // Given: the live state read refused
-    vi.spyOn(api, 'kasState').mockRejectedValue(new Error('live state unavailable'))
-    // When: the Task Runner's Workflows section draws
-    renderWithProviders(<KasTaskRunnerSection />)
-    // Then: the notice's title names the failed read
-    expect(await alertWith('live state unavailable')).toHaveTextContent("Couldn't load the workflow runs")
   })
 })

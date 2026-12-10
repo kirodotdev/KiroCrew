@@ -275,6 +275,10 @@ export interface ChatInputProps {
   /** A label, not a control, drawn where the agent chip starts: a Crew Mode
    *  chat's mark, alone or before a kept agent picker. */
   agentBadge?: React.ReactNode
+  /** Shown where the model chip sits when the session has no model picker (a
+   *  Kiro Workflows step runs on the model its run gave it): a label, not a
+   *  control. Draws the context shelf on its own. */
+  modelBadge?: React.ReactNode
   /** `composerHadFocus` is whether the message editor held focus when the chip
    *  was pressed, read before the press moved focus onto the chip. The picker
    *  uses it to hand focus back to the editor after a pick, and only then: a
@@ -381,6 +385,9 @@ export interface ChatInputProps {
   approveForMe?: boolean
   /** Drawn directly right of the approval-mode picker (the mid-chat conductor mode chip). */
   afterApprovalMode?: React.ReactNode
+  /** Rows a host adds to the ⋯ menu, after the app rows; given, the menu
+   *  mounts. A row that opens a dialog reads `useComposerMoreMenuLayer`. */
+  moreMenuRows?: React.ReactNode
   reasoningEffort?: string
   /** True when `reasoningEffort` is the configured default rather than a
    *  per-slot pick. Only the chip's hover / accessible name says so: outside

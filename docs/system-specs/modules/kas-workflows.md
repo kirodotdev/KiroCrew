@@ -1076,7 +1076,7 @@ rewind guard that disables an edit past a live run before the gateway's 409
 which are lookup keys and never translated (`wireNames.ts`). The launch helper
 starts the run in the chat it is given and creates nothing; given no chat, which
 is the two Overview launch forms' case, it files a new chat under the Workflows
-folder, sets its project and starts the run in it, and the form then offers Open
+folder, sets its project and starts the run in it, and the form then opens that
 chat. It answers the chat, the run id and the run's row the route sent. A launch
 into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
@@ -1184,11 +1184,64 @@ Stop only.
 - Settings > Developer > Feature previews carries the switch
   (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`).
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
-  Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
-  (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). Customize also
-  holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
-  localStorage under `mc-kas-workflow-dock`, which the host settings backup
-  carries (`DURABLE_PREF_KEYS`).
+  Runner list a project's recipes with a launch form (`KasLaunchForm.tsx`) and
+  the project's runs: its whole run history from Kiro Agent, each row replaced
+  by its live copy (`useProjectRunRows`). A launch from either form creates a
+  chat in the Workflows folder, starts the run in it and opens that chat
+  (`useOpenChat`) only while the person is still where they launched: a person
+  who opened another chat meanwhile (`forkMayOpen`, the rule a create or a fork
+  follows) or left the form's page stays there, and the chat is listed in its
+  folder; a refused launch keeps the form, its inputs and the reason
+  under "Couldn't start the run". Customize draws them as cards
+  (`KasRunView.tsx`). In the Task Runner they are the fourth tab, Workflows,
+  after Compose, From Spec and From YAML (`KasTaskRunnerSection.tsx`), with no
+  Agent and Workspace row, since a workflow takes its folder from the Project
+  field; the other three tabs hold only the Task Runner's own form. The tab
+  holds the Project field and, once a project is picked, the recipe picker and
+  the "Runs in this project" list; with none picked it shows only the line that
+  asks for one. The list is grouped by status as the chat's Workflows tab groups
+  a chat's runs, with Show more and a Show less pinned at the bottom of the page
+  (`KasRunSections.tsx`), one card per run (`KasTaskRunnerRuns.tsx`): a line
+  with the status icon, the title, one detail (what the run asks, the step it is
+  on with the step count, the watch it waits on, why it paused, or, for a
+  finished run, the step count or the step it failed at, and the duration when
+  the run has an end, which Kiro Agent records for a completed run and not for
+  a failed or stopped one), when it last changed, and at most two controls: the
+  run's own, then Open run, both buttons when they are two (a completed run's Run
+  again and Open run), else the first (Pause, Resume, Retry failed steps, or Open
+  run for a run that waits on the person) beside the card's More menu with the
+  rest, Stop always among them. The buttons wrap under the line
+  where they do not fit beside it (a phone). A finished
+  run is counted by its tree's steps (`runStepTally`), and the project's list
+  reads no tree, so the tab has the trees of the rail's runs and of the
+  selected card read through the chats that launched them
+  (`useKasChatRunTrees`); a run whose tree is not read (a run no chat of the
+  dashboard launched, or an older run of a chat with more runs than the gateway
+  reads for it) shows no step count. Clicking the line selects the card: the
+  accent outline, the launching chat and the start time, and the steps tree once
+  it is read (a row opens the run's chat on that step); a second click on the
+  selected card's line folds it, as its chevron does. Open run ("Open <run> in
+  the Workflows panel", the words the inline card's Open run and the run-id chip
+  carry) opens the run in the side panel of the chat that launched it, on that chat's
+  Workflows tab, on the step the run waits on, else the running one, else the
+  last finished one (`useOpenRunInChat`, which Customize's run cards use too).
+  It puts the Workflows tab in front in that chat's tab strip before it enters
+  the chat, since a chat page skips a tab request made before it mounted; a
+  return to the chat by other means still shows the tab it was left on. A run no
+  chat of the dashboard launched has no Open run and inert steps. A failed read
+  of the runs shows its error without the "no runs" line. The Task Runner's run
+  rail lists the same project's runs among its own runs (`KasTaskRunnerRailRow`,
+  newest change first, the step count on a row once the run's tree is read):
+  every unfinished one and the five newest finished ones
+  (`sidebarRuns`), the cards the tab shows before Show more, so a click on a row
+  always lands on a card: it opens the tab, selects that card and scrolls it
+  into view; the rail's last row, All workflow runs, opens the tab with no card
+  selected and the whole list open, Completed past its Show more, and scrolls
+  the list's heading to the top of the view, from another tab and from the
+  Workflows tab itself (`listAll`). Customize
+  also holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined,
+  kept in localStorage under `mc-kas-workflow-dock`, which the host settings
+  backup carries (`DURABLE_PREF_KEYS`).
 - In a chat: a `run_workflow` call draws its run's card across the chat column,
   as the chat's other cards are drawn (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or
@@ -1198,39 +1251,151 @@ Stop only.
   either read is in flight the card reads Starting workflow with a button to the
   Workflows panel; once the history has answered without the run, as for a
   deleted run, the call draws as the plain tool line, as it does with Kiro
-  Workflows off), several live
+  Workflows off),
+  folded to its header line (the run's name, state and controls) as the chat's
+  tool cards are: a click on the line unfolds the meta line, the status lines and
+  the steps tree, Open run, the last of its controls, opens the run in the side
+  panel, and what waits on the person (a step parked for a reply, a question, an
+  approval, a loop out of passes) shows under the card folded or not, several live
   runs gather in the dock above the composer (`KasChatDock.tsx`), and so does a
   single live run whose card the transcript does not draw (one `/workflow-run`
   or a launch form started, which writes only its Started row), as one card with
   its line and controls, a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
-  the launch, reconnect and observe rows and KAS's other workflow tools draw as
-  short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a Validate
+  the reconnect row, a launch row a transcript already holds (a launch writes
+  none, since it starts its run on the chat's session at once), and KAS's
+  other workflow tools draw as short
+  lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a Validate
   Workflow result Kiro Agent judged invalid reads invalid, and its line opens
   and closes the errors Kiro Agent wrote, or the raw output when it lists none,
-  kept open or closed by the transcript as a tool row's details are), a step's note to
-  the chat draws as one line that opens the step (its status as the steps tree
-  draws it, a green check once the step completed, then the step, its agent and
-  the note's first line cut to fit, and Needs you while a waiting note's step is
-  still parked; an error note is the error notice), and an edit of an earlier
+  kept open or closed by the transcript as a tool row's details are), an observe turn's own
+  row draws nothing (the run's end or the step's note the router writes before
+  every observe turn is that turn's one line, and the pinned prompt above the
+  chat skips all three turn rows, which no person typed: `isPromptMessage`
+  reads them with `kasTurnMarkers.ts`), a run's end draws as one line
+  that opens the run in the side panel, led by its end status as the steps tree
+  draws it (a green check once it completed), a step's note to
+  the chat draws as one line (its status as the steps tree draws it, a green
+  check once the step completed, then the step, its agent and the note's first
+  line cut to fit, Needs you while a waiting note's step is still parked, and a
+  chevron) that a click unfolds to show the whole note under it, with a button
+  after it that opens the step in the side panel's run view (an error note is
+  the error notice instead), a run's id in the chat's text in backticks draws as a chip
+  that shows the run's name and opens the run in the side panel
+  (`KasRunLinks.tsx`, the chat's own runs only; Ctrl/Cmd+click copies the id);
+  while the shared state read or the chat's run listing fails, a transcript
+  that names a run id in backticks shows the notice "Couldn't load the workflow
+  runs" with the read's reason and Ask the agent above it, under the title row,
+  since its ids stay copy chips, and a transcript that names none shows nothing
+  (while that notice clears the title row the transcript leaves out its own
+  64 px header spacer, `headerClearedAbove`, so the row is cleared once);
+  and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).
-- The chat side panel's Workflows tab, which its + menu offers once the chat has a
-  run, a Kiro Workflows run in the shared state included (`useKasChatHasRuns`),
-  lists the chat's runs (`KasChatRuns.tsx`) and opens one as the run view
-  (`KasRunDetail.tsx`): the steps table
-  (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
+- The composer's + menu (`chat-input/attach.tsx`) holds the chat's Use workflows
+  row (`KasWorkflowLaunchRow.tsx`), after Sketch and the collapse, while the
+  chat's `selection-capabilities` read carries `workflow_launch` ("Use workflows,
+  per chat", above), and nothing in its place otherwise; a step's composer has no
+  + menu. The row shows the title and the chat's value under it; a click unfolds
+  the offered values in place as a radio group, each with its label and subtitle,
+  the current one checked. A pick of another value posts it for this chat
+  (`useKasWorkflowLaunch`): the row shows the pick while it is on its way, then the
+  agent's read-back, and a refused pick, a turn in flight included, leaves the
+  earlier value with an `ErrorNotice` under the row, titled "Couldn't save this
+  setting." (the Kiro Workflows switch's words for a failed save), with no hand-off, since the
+  menu sits over the composer's draft. A pick of the current value posts nothing.
+  The title, labels and subtitles are another Kiro client's copy, keyed by the
+  agent's value id as that client keys it; `KasWorkflowLaunchRow.tsx` cites the
+  source where it keys them, and the English is in `en.manual.json` under
+  `apps.workflows.kas`. A value id with no copy shows the agent's name for it,
+  else the id, with no subtitle. On the collapsible touch host, where + opens the
+  file picker directly, there is no row.
+- The chat side panel's Workflows tab, which is on the strip of a chat that has
+  a Kiro Workflows run, in the shared state or the chat's own run listing
+  (`useKasChatHasRuns`), and which its + menu offers once the chat has any run,
+  Kiro Crew's own included ([workflow-chat-cards.md](workflow-chat-cards.md)),
+  lists the chat's runs grouped by status (`KasChatRuns.tsx` and
+  `KasRunSections.tsx`, `groupRunsByStatus`: Needs you, In progress, Paused,
+  Waiting and Completed, each with its count and drawn only when it holds a
+  run; Completed shows its
+  five newest, then Show more with how many it holds besides, which lists the
+  rest and turns into a Show less pinned at the bottom of the panel while the
+  list scrolls above it) and opens one as the run view
+  (`KasRunDetail.tsx`): the steps tree
+  (`KasStepsTree.tsx`, its rows planned by `kasTreeRows.ts`), drawn in aligned
+  columns: every row's status glyph in the first, the name after its tree lines,
+  then what the row is (the agent in the accent colour with `model · effort` in
+  grey, a watch, a loop's passes, a parallel, a branch, an included workflow),
+  and the duration at the right. A plain sequence dissolves into its steps; a
+  loop and a parallel have no fold of their own; a parallel's branches leave its
+  line on forks, a branch of several steps hangs them off its own thicker spine,
+  and an included workflow is one row that opens to its steps. A running watch,
+  and a group that only watches keep busy, draw a still hourglass in place of
+  the spinner (`nodeDisplayStatus`). Then the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
-  with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
-  row of their own under it; while the step waits for a reply that row says
-  ending the step this way sends no reply. Each mark first asks for a confirm
-  (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`) that names the step and
-  says what the mark does: the step ends (or fails) with no reply sent, a run
-  whose only step it is completes (or fails) at once, and a run the person
-  paused stays paused. Its buttons are Cancel and the mark's own name; the
-  request is sent only on the second, and an open confirm is withdrawn once the
-  step can no longer be marked. The tab's chip and the session row in the
+  (`KasStepChat.tsx`). The run's header and its steps table stay at the top of
+  the panel (the table's block takes at most half the panel and scrolls itself
+  for a long run), the divider under that block resizes it (a drag, or the
+  arrow keys, Home and End, from 120 px to what leaves the step chat 220 px,
+  held in that range again whenever the run view changes size; a
+  double-click gives the default back; the drag is the shared
+  `usePointerDrag`, so a lost pointer capture ends it, and so does a release
+  anywhere when the capture could not be taken; `KasPanelDivider.tsx`,
+  `kasPanelResize.ts`), the step's chat scrolls in the space under them, and its
+  composer is the panel's bottom bar, with no line above it as the main chat's
+  composer has none: while it is shown, the right-docked panel card runs to the
+  window's bottom with no bottom gap, border or rounding (`SidePanel.tsx`) and
+  the Workflows tab drops its bottom padding (`ActivityViewer.tsx`), both keyed
+  on the composer's `data-panel-bottom-bar` attribute (`PANEL_BOTTOM_BAR`), so
+  the step's box sits level with the main chat's. Mark done and Mark failed are
+  rows of the box's ⋯ menu (`moreMenuRows`, after the app rows), so the box's
+  control row shows only the controls the main chat's has; while no composer
+  is drawn (the step's transcript not read yet, or not readable) they are rows
+  of a ⋯ menu of their own where the box will be. While the step waits
+  for a reply their tooltip says ending the step this way sends no reply, and a
+  refused mark's notice shows under the box (`useKasStepDecision`). Each row
+  first asks for a confirm (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`)
+  that names the step and says what the mark does: the step ends (or fails)
+  with no reply sent, a run whose only step it is completes (or fails) at once,
+  and a run the person paused stays paused. Its buttons are Cancel and the
+  mark's own name; the request is sent only on the second, and an open confirm
+  is withdrawn once the step can no longer be marked. When the confirm closes,
+  focus goes back to the ⋯ trigger the menu opened from (the menu's
+  `openerRef`, passed as the confirm's `returnFocusTo`). Nothing
+  else sits under the composer. Once the step's
+  turn is over (it finished, or it is parked for a reply), the chat's own meta line
+  (`TurnStatsLine` in `pages/chat/`: model · credits · elapsed) closes the step's
+  latest work, under its last reply above the timestamp or after a trailing note
+  card or work chip: the transcript's `model` (else the tree's), its `credits`, and
+  `startedAt` to `updatedAt`. Kiro Agent reports credits for the step session as
+  a whole, so a step the person replied to shows its turns' credits summed, and
+  the elapsed runs from the session's first frame to its latest, the wait for the
+  person included. The step's
+  state is its tree row's. The composer is the main chat's `ChatInput`
+  (`KasStepComposer.tsx`, under a `kas-step:` slot key no chat carries): the
+  same box and send key, dictation, the prompt optimizer and stash, ↑ recall of
+  the person's earlier replies to the step, the step's agent as a label on the
+  shelf (`agentBadge`), and the main chat's model chip and model and effort
+  picker (`kasStepModelPicker.tsx`). The picker lists the step session's own
+  models and levels (the transcript's `modelOptions` and `effortOptions`), posts a
+  pick with `useKasSetStepModel`, and shows a refusal under the box, titled
+  "Workflow request failed"; a pick
+  applies from the step's next turn. A finished step, or one whose models Kiro
+  Agent has not reported, shows its model and effort as a label (`modelBadge`),
+  the session's reading before the run tree's. The composer locks its box with
+  the reason while the step is not parked for a reply, and leaves out what acts
+  on a chat session: the agent and project pickers, the approval-mode picker (a
+  step's requests follow the parent chat's mode), attachments, screenshots and
+  `@` files (the reply route takes text, and `ChatInput` renders its hidden file
+  input only for a host with an upload handler), the `/` and `$` menus
+  and `!` commands (the chat's own send path runs them), Stop, steer and queue
+  (Kiro Agent takes a reply only from a parked step, and the run has one Stop),
+  the automation, Crew Mode, environment, app session controls and memory
+  chips, follow-ups, and the context meter (the gateway keeps no context
+  reading for a step session). It adds no control to the main chat's control
+  row: the step's two marks are rows of its ⋯ menu, each asking its confirm
+  first. The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`); the row names
   the run, or how many of the chat's runs need the person when more than one does.
 - While the switch is on, the composer handles `/workflow-run`,
@@ -1279,8 +1444,13 @@ the stacked dock's front card, whose "+2 more" pill is one of its two, gives
 none, so its run's controls, Stop run included, sit under the run's "..." menu
 ("More actions for {{name}}") and the card holds that menu and the pill. A run
 has one Stop, at the top right of its inline card and of its run view, and the
-dock draws one per run row; no row of the steps tree has a Stop, whatever a
-step's `actions` list. Stop
+dock draws one per run row; the inline card's header holds the first of the run's controls as its one
+button and More actions with the rest and Open run (`buttons` and `onOpenRun`
+of `useKasRunControls`), so a running run's Stop is a More item there; a Task
+Runner card keeps its Stop under its More menu, with the same
+confirm, and Open run after the run's controls, in the same two places
+(`menuOnly` and `onOpenRun` of `useKasRunControls`); no row of the steps tree has
+a Stop, whatever a step's `actions` list. Stop
 reads "Stop run" (`apps.workflows.kas.stop_run`, the words its confirm's own
 button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
@@ -1303,12 +1473,16 @@ failures are notices too: a run paused on a temporary error or on a step out of
 retries (the pause line is the title and Kiro Agent's detail the message), a
 rejected plan change ("Plan update rejected", `partial`: the run goes on with
 its plan), a failed step's reason ("Failed") and a retry wait's reason
-("Retrying after an error.") in the steps tree (`minor`), and a step's error
+("Retrying after an error.") in the steps tree (`minor`, the title kept whole
+on one line and the reason cut in a narrow tree, its full text as the tooltip;
+a refused Retry of one step takes a line of its own across the tree under that
+step's row, so it never squeezes the row's cells), and a step's error
 note in the parent chat ("A step in workflow {{name}} failed"). With no reason
 from Kiro Agent the line itself is the message, untitled. Other pause reasons,
 an applied or dropped plan change and other step reasons stay status lines. The
 hand-off to the agent is offered only where the surface holds no unsent draft
-(a launch form's inputs, a question's picked answers, a step's reply).
+(a launch form's inputs, a question's picked answers, a step's reply), so a
+Task Runner run card, which shares its page with the launch form, offers none.
 
 A step that waits on the person has one name, Needs you, the word the run's own
 badge uses (`apps.workflows.kas.state_needs_you`). It waits when Kiro Agent lists
@@ -1316,10 +1490,11 @@ a question for it, by its node path (`waitingFor: 'input'`) or as a `question`
 with no `toolCallId` from its session (`stepNeedsYou`). The run view's badge, the
 line under its header and the dock's line (`{{step}} · Needs you`), a run card's
 line (`Needs you: {{step}}`), the pause line of a run parked on that answer
-(`{{step}} needs you.`), the step's row and its tag, and the step chat's last line
-all use it. A step that is only paused, because the person paused the run or Kiro
-Agent parked it for another reason, reads Paused on its row and on that last line;
-its reply box stays open (`stepAwaitsReply`), since a reply still drives it on.
+(`{{step}} needs you.`), and the step's row and its tag all use it; the step's
+chat names neither state, its composer under it. A step that is only paused,
+because the person paused the run or Kiro Agent parked it for another reason,
+reads Paused on its row; its reply box stays open (`stepAwaitsReply`), since a
+reply still drives it on.
 
 The dock sits on the composer and opens and closes as one element. The card
 that holds its toggle (the stacked dock's front card with its "+2 more" pill,

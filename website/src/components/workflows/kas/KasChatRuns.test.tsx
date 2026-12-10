@@ -9,6 +9,12 @@ import { KasChatRuns as RunsPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
 import { useKasChatHasRuns } from './useKasWorkflows'
 
+/** Time for a test's first wait on the runs list: the engine probe answers first, and only then do the live state and chat run reads start. */
+const CHAINED_READS_TIMEOUT_MS = 5000
+
+/** Time for the first load of the lazy `KasChatRuns` part (kasChatParts.tsx, `import('./KasChatRuns')`) on a loaded worker. */
+const LAZY_RUNS_TIMEOUT_MS = 5000
+
 beforeEach(() => {
   resetKasSelections()
   // The chat's listed runs are none unless a test says otherwise.
@@ -53,7 +59,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const toggle = await screen.findByTestId('kas-panel-row-toggle')
+    const toggle = await screen.findByTestId('kas-panel-row-toggle', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('wf-planner')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('claude-opus-5 · high')
@@ -68,7 +74,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 3 })
     const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 3 })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-panel-row')).toHaveTextContent('Done 1')
+    expect(await screen.findByTestId('kas-panel-row', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toHaveTextContent('Done 1')
     expect(listed).toHaveBeenCalledWith('chat-1')
   })
   it("shows the chat's KAS runs as compact rows above the Crew content", async () => {
@@ -79,7 +85,7 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument(), { timeout: CHAINED_READS_TIMEOUT_MS })
     const row = screen.getByTestId('kas-panel-row')
     expect(row).toHaveTextContent('Mine')
     expect(within(row).getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
@@ -88,30 +94,61 @@ describe('KasChatRuns — list', () => {
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-with-kas')
   })
 
-  it('lists every live run, then only the 10 newest finished ones; attention shows a warning, not a spinner', async () => {
+  it('groups the runs by status: Needs you first, then the five newest finished under Completed with Show more', async () => {
+    // Given: a run that needs the person, a paused run, a run waiting on a watch, and twelve finished runs
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     const blocked = kasRow({
       workflowId: 'blocked',
       slotKey: 'chat-1',
-      updatedAt: '2026-10-14T00:00:00Z',
       blocking: { nodeId: 'review', label: 'Review', kind: 'permission', sessionId: null, toolCallId: null },
       controls: kasControls({ needsAttention: true }),
     })
+    const paused = kasRow({ workflowId: 'paused', slotKey: 'chat-1', status: 'paused', controls: kasControls({ display: 'paused', primary: 'resume' }) })
+    const waiting = kasRow({ workflowId: 'waiting', slotKey: 'chat-1', waitingOnWatch: true })
     vi.spyOn(api, 'kasState').mockResolvedValue({
-      runs: [...Array.from({ length: 12 }, (_, i) => finished(i)), blocked],
+      runs: [...Array.from({ length: 12 }, (_, i) => finished(i)), waiting, paused, blocked],
       approvals: [],
       revision: 1,
     })
+    // When: the chat's Workflows tab lists them
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    await waitFor(() => expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(11))
-    const ids = screen.getAllByTestId('kas-panel-row').map(r => r.getAttribute('data-workflow-id'))
-    expect(ids[0]).toBe('blocked')
-    expect(ids.slice(1)).toEqual(['done-11', 'done-10', 'done-9', 'done-8', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'done-2'])
-    const first = screen.getAllByTestId('kas-panel-row')[0]
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(4), { timeout: CHAINED_READS_TIMEOUT_MS })
+    // Then: the sections that hold runs, in order, each with its count
+    const sections = screen.getAllByTestId('kas-run-section')
+    expect(sections.map(el => el.getAttribute('data-section'))).toEqual(['needs-you', 'paused', 'waiting', 'completed'])
+    expect(screen.getAllByTestId('kas-section-heading').map(el => el.textContent)).toEqual(['Needs you (1)', 'Paused (1)', 'Waiting (1)', 'Completed (12)'])
+    // and Completed shows its five newest, then Show more with how many it holds besides
+    const completed = sections[3]
+    expect(within(completed).getAllByTestId('kas-panel-row').map(r => r.getAttribute('data-workflow-id'))).toEqual(['done-11', 'done-10', 'done-9', 'done-8', 'done-7'])
+    expect(within(completed).getByTestId('kas-show-more')).toHaveTextContent('Show more')
+    expect(within(completed).getByTestId('kas-show-more-count')).toHaveTextContent('7')
+    // and a run that needs the person draws a warning, not a spinner; a finished one has no inline controls
+    const first = within(sections[0]).getByTestId('kas-panel-row')
     expect(first.querySelector('[data-icon="warning"]')).not.toBeNull()
     expect(first.querySelector('[data-icon="running"]')).toBeNull()
-    // A finished row offers no inline controls.
-    expect(within(screen.getAllByTestId('kas-panel-row')[1]).queryByRole('button', { name: /^stop run$/i })).toBeNull()
+    expect(within(within(completed).getAllByTestId('kas-panel-row')[0]).queryByRole('button', { name: /^stop run$/i })).toBeNull()
+  })
+
+  it('Show more lists every finished run and becomes a Show less pinned at the bottom, which folds them back', async () => {
+    // Given: eight finished runs in the chat's Workflows tab
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: Array.from({ length: 8 }, (_, i) => finished(i)), approvals: [], revision: 1 })
+    renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
+    const more = await screen.findByTestId('kas-show-more', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
+    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(5)
+    // When: the person presses Show more
+    fireEvent.click(more)
+    // Then: all eight show and the button reads Show less, pinned to the panel's bottom
+    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(8)
+    expect(more).toHaveTextContent('Show less')
+    expect(more).toHaveAttribute('aria-expanded', 'true')
+    const row = screen.getByTestId('kas-show-more-row')
+    expect(row).toHaveAttribute('data-pinned', 'true')
+    expect(row.className).toMatch(/\bsticky\b/)
+    // and Show less folds back to the five newest
+    fireEvent.click(more)
+    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(5)
+    expect(screen.getByTestId('kas-show-more-row')).not.toHaveAttribute('data-pinned')
   })
 
   it('a row opens the run detail; Back returns to the list', async () => {
@@ -119,7 +156,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    fireEvent.click(await screen.findByRole('button', { name: /open review and fix/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /open review and fix/i }, { timeout: CHAINED_READS_TIMEOUT_MS }))
     expect(await screen.findByTestId('kas-run-detail')).toHaveAttribute('data-workflow-id', 'wf-1')
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-1' })
     expect(screen.queryByTestId('crew')).toBeNull()
@@ -134,7 +171,7 @@ describe('KasChatRuns — list', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     setKasSelection('chat-1', { workflowId: 'wf-1' })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    expect(await screen.findByTestId('kas-run-detail')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-run-detail', {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
   })
 
   it("says the runs could not be read when the chat's run history read fails, instead of listing none", async () => {
@@ -145,7 +182,7 @@ describe('KasChatRuns — list', () => {
     // When: the chat's Workflows tab draws
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
     // Then: the notice names the failure above the Crew content
-    expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't load the workflow runs", {}, { timeout: CHAINED_READS_TIMEOUT_MS })).toBeInTheDocument()
     expect(screen.getByText('Kiro Agent is not running')).toBeInTheDocument()
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-alone')
   })
@@ -168,7 +205,7 @@ describe('KasChatRuns: a refused control', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const row = await screen.findByTestId('kas-panel-row')
+    const row = await screen.findByTestId('kas-panel-row', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the person presses the row's Pause
     fireEvent.click(within(row).getByRole('button', { name: /^pause$/i }))
     // Then: the notice under the row carries the title and the refusal
@@ -186,11 +223,11 @@ describe("KasChatRuns: the tab's first open", () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     const { rerender } = renderWithProviders(<HasRuns />)
-    await screen.findByTestId('has-runs')
+    await screen.findByTestId('has-runs', {}, { timeout: CHAINED_READS_TIMEOUT_MS })
     // When: the chat's Workflows tab draws for the first time
     rerender(<><HasRuns /><RunsPart slotKey="chat-1">{crew}</RunsPart></>)
     // Then: no Crew content shows while its code loads, then the runs show
     expect(screen.queryByTestId('crew')).toBeNull()
-    expect(await screen.findByTestId('kas-chat-runs')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-chat-runs', {}, { timeout: LAZY_RUNS_TIMEOUT_MS })).toBeInTheDocument()
   })
 })

@@ -1497,7 +1497,9 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
 
       {/* Workflows tab (M6): live dynamic-workflow runs */}
       {effectiveTab === 'workflows' && (
-        <div className="flex-1 overflow-y-auto py-2 px-3 flex flex-col gap-2">
+        // No bottom padding under a step chat's composer, the panel's bottom
+        // bar (`PANEL_BOTTOM_BAR` in KasStepComposer.tsx).
+        <div className="flex-1 overflow-y-auto py-2 px-3 flex flex-col gap-2 has-[[data-panel-bottom-bar]]:pb-0">
           {/* A failed list read is not "no runs": say so above whatever the
               cache still holds. Status panel, no draft → hand-off on. */}
           {wfRunsError && (

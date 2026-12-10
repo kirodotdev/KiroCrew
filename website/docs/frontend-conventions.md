@@ -143,6 +143,10 @@ Other shared modules:
 - `ResizeHandle.tsx` + `hooks/useColumnResize` (the drag grip between two PANES)
 - `ColumnResizer.tsx` + `hooks/useTableColumnWidths` (the drag grip on a TABLE
   column) — see below
+- `hooks/usePointerDrag.ts` (the pointer drag every grip spreads onto its
+  handle, a divider between two blocks of one pane included: pointer capture, a
+  movement threshold, and an end on a lost capture or, when the capture fails,
+  on a release anywhere; a new grip uses it instead of its own pointer handlers)
 
 ### User-resizable table columns
 

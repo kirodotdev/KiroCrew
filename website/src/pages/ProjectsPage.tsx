@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import { useReducedMotion } from '../hooks/useReducedMotion'
-import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap } from 'lucide-react'
+import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap, Workflow } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from '../store'
 import { setPendingInput, openCreatedSlot } from '../store/chatSlice'
@@ -28,9 +28,14 @@ import { useGuardedLeave, useMayLeaveForNavigation } from '../components/Navigat
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
-import KasTaskRunnerSection from '../components/workflows/kas/KasTaskRunnerSection'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from '../components/workflows/kas/KasTaskRunnerSection'
+import { KasAllRunsRailRow, KasTaskRunnerRailRow } from '../components/workflows/kas/KasTaskRunnerRuns'
+import { runRecency } from '../components/workflows/kas/kasModel'
+import type { KasRunRow } from '../api/client'
 import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
-type Mode = 'compose' | 'spec' | 'yaml'
+/** The compose area's tab: the Task Runner's three ways to state a task, and
+ *  Kiro Agent's workflows, which exist only while Kiro Agent owns workflows. */
+type Mode = 'compose' | 'spec' | 'yaml' | 'workflows'
 
 /** Human text for a caught failure: the `ApiError` / `Error` message, else the value itself. */
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -102,6 +107,10 @@ export default function ProjectsPage() {
   const selectedRunIdRef = useRef<string | null>(null)
   useEffect(() => { selectedRunIdRef.current = selectedRun?.task_id ?? null }, [selectedRun?.task_id])
   const [mode, setMode] = useState<Mode>(() => (safeGetSessionItem('tr-mode') as Mode) || 'compose')
+  const workflows = useKasTaskRunnerWorkflows()
+  // The tab drawn: a remembered Workflows tab reads as Compose while Kiro
+  // Agent does not own workflows, and comes back once it does, so `mode` keeps it.
+  const tab: Mode = mode === 'workflows' && !workflows.enabled ? 'compose' : mode
   const [userInput, setUserInput] = useState(() => safeGetSessionItem('tr-input') || '')
   const [specText, setSpecText] = useState(() => safeGetSessionItem('tr-spec') || '')
   const [yamlText, setYamlText] = useState(() => safeGetSessionItem('tr-yaml') || '')
@@ -496,10 +505,50 @@ export default function ProjectsPage() {
   // so sort on `started_at`; the stable sort over the reversed array keeps the
   // later row first when two stamps are equal (an unstarted plan reads 0).
   const listedRuns = [...runs].reverse().sort((a, b) => (b.started_at || 0) - (a.started_at || 0))
+  // The picked project's workflow runs join the list, so a workflow run counts
+  // as a run here: each by when it last changed, newest first among the Task
+  // Runner's own. The sort is stable, so the Task Runner's order holds among
+  // its own runs; a row with no time sits at the bottom.
+  const railItems: ({ kind: 'task'; at: number; run: ProjectRun } | { kind: 'workflow'; at: number; row: KasRunRow })[] = [
+    ...listedRuns.map(run => ({ kind: 'task' as const, at: (run.started_at || 0) * 1000, run })),
+    ...(workflows.enabled ? workflows.railRuns : []).map(row => ({ kind: 'workflow' as const, at: Date.parse(runRecency(row)) || 0, row })),
+  ].sort((a, b) => b.at - a.at)
+  // The rail's last row opens the Workflows tab on the whole list, no card
+  // selected, from any tab and from the tab itself; a workflow row opens it on
+  // that run's card, selected and scrolled into view.
+  const openWorkflowsTab = () => {
+    selectRun(null)
+    setMode('workflows')
+  }
+  const openAllWorkflowRuns = () => {
+    openWorkflowsTab()
+    workflows.listAll()
+  }
+  const openWorkflowCard = (workflowId: string) => {
+    openWorkflowsTab()
+    workflows.reveal(workflowId)
+  }
+  // New Task opens a task form: from the Workflows tab, which has none, that is Compose.
+  const newTask = () => {
+    selectRun(null)
+    if (tab === 'workflows') setMode('compose')
+  }
 
   const projectList = (
     <div className="flex flex-col gap-1.5">
-      {listedRuns.map(r => {
+      {railItems.map(item => {
+        if (item.kind === 'workflow') {
+          const { row } = item
+          return (
+            <KasTaskRunnerRailRow
+              key={`workflow:${row.workflowId}`}
+              row={row}
+              active={!selectedRun && tab === 'workflows' && workflows.selected === row.workflowId}
+              onSelect={() => openWorkflowCard(row.workflowId)}
+            />
+          )
+        }
+        const r = item.run
         const name = r.name || r.spec_name || r.task_id
         const icon: ReactNode = r.running ? <RefreshCw className="lucide-inline" /> : r.status === 'completed' ? <CheckCircle className="lucide-inline" /> : r.status === 'failed' ? <XCircle className="lucide-inline" /> : r.status === 'cancelled' ? <Square className="lucide-inline" /> : r.status === 'planned' ? <ClipboardList className="lucide-inline" /> : <Square className="lucide-inline" />
         const pct = r.tasks > 0 ? Math.round((r.completed / r.tasks) * 100) : 0
@@ -592,13 +641,20 @@ export default function ProjectsPage() {
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
       <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
-        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(mode === 'compose')} className={modeRowClass(mode === 'compose')}><ModeDot on={mode === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
-        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(mode === 'spec')} className={modeRowClass(mode === 'spec')}><ModeDot on={mode === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
-        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(mode === 'yaml')} className={modeRowClass(mode === 'yaml')}><ModeDot on={mode === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
+        {/* While a plan is generated the chips keep the person on the tab that
+            shows its banner and Cancel. A pick in the run rail can open the
+            Workflows tab meanwhile, which has neither, so the way back from it
+            stays open. */}
+        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning && tab !== 'workflows'} {...radioChip(tab === 'compose')} className={modeRowClass(tab === 'compose')}><ModeDot on={tab === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
+        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning && tab !== 'workflows'} {...radioChip(tab === 'spec')} className={modeRowClass(tab === 'spec')}><ModeDot on={tab === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
+        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning && tab !== 'workflows'} {...radioChip(tab === 'yaml')} className={modeRowClass(tab === 'yaml')}><ModeDot on={tab === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
+        {workflows.enabled && <button type="button" onClick={() => setMode('workflows')} disabled={anyPlanning} {...radioChip(tab === 'workflows')} className={modeRowClass(tab === 'workflows')} data-testid="task-runner-workflows-tab"><ModeDot on={tab === 'workflows'} /><Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.task_runner_title')}</button>}
       </RadioChipGroup>
       {/* Wraps at phone width: two labelled controls on one line push the
-          workspace field off the right edge otherwise. */}
-      <div className="flex flex-wrap gap-2 items-center mb-3">
+          workspace field off the right edge otherwise. A workflow takes its
+          folder from its Project field and its agents from its recipe, so the
+          Workflows tab has no such row. */}
+      {tab !== 'workflows' && <div className="flex flex-wrap gap-2 items-center mb-3">
         <span className="text-[13px] text-muted font-medium">{i18nT('pages.projectsPage.agent')}</span>
         <AgentSelector agents={agents} defaultAgent={defaultAgentName} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} />
         <span className="text-[13px] text-muted font-medium ml-2">{i18nT('pages.projectsPage.workspace')}</span>
@@ -618,8 +674,8 @@ export default function ProjectsPage() {
           // long path stays readable.
           className={`min-w-[200px] flex-1 px-2.5 py-1.5 text-[13px] font-mono ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`}
         />
-      </div>
-      {mode === 'compose' ? (
+      </div>}
+      {tab === 'compose' ? (
         <div className="space-y-3">
           <textarea aria-label={i18nT('pages.projectsPage.describe_your_task')} className="w-full bg-bg-elevated border border-border rounded-md px-3 py-2.5 text-text text-sm font-body outline-hidden transition-colors focus-ring resize-y min-h-[80px]" rows={3} placeholder={i18nT('pages.projectsPage.describe_your_task_2')} value={userInput} onChange={e => setUserInput(e.target.value)} disabled={isRefining || anyPlanning} />
           <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
@@ -663,15 +719,18 @@ export default function ProjectsPage() {
             </div>
           )}
         </div>
-      ) : mode === 'spec' ? (
+      ) : tab === 'spec' ? (
         <TextInputPanel text={specText} setText={setSpecText} rows={6} placeholder={i18nT('pages.projectsPage.paste_spec_content_or_upload_a_file')} accept=".md,.txt" onUpload={handleFileUpload} onRun={() => handleRun(specText, 'spec')} onPlan={() => generatePlan(specText, 'spec')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError} />
-      ) : (
+      ) : tab === 'yaml' ? (
         <TextInputPanel text={yamlText} setText={setYamlText} rows={8} placeholder={i18nT('pages.projectsPage.paste_yaml_workflow_or_upload_a_yaml_file')} accept=".yaml,.yml" onUpload={handleYamlUpload} onRun={() => handleRun(yamlText, 'yaml')} onPlan={() => generatePlan(yamlText, 'yaml')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError}
           banner={<div className="rounded-md border bg-bg-elevated px-3 py-2 text-[12px] text-text" style={{ borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)' }}><Settings className="lucide-inline" /> <Trans i18nKey="pages.projectsPage.yaml_workflows_hard_dag" components={{ field: <code>{i18nT('pages.projectsPage.depends_on')}</code> }} /></div>} />
+      ) : (
+        // Unmounted while another tab shows: the page's hook keeps the
+        // project, the picked workflow and the selected card, and the launch
+        // form's typed inputs start over, as they do when another workflow is
+        // picked.
+        <KasTaskRunnerWorkflowsTab workflows={workflows} />
       )}
-      {/* Kiro Agent's own workflows, below the three modes and independent of
-          them. Renders nothing unless KAS owns workflows and its preview is on. */}
-      <KasTaskRunnerSection />
     </div>
   )
 
@@ -693,7 +752,7 @@ export default function ProjectsPage() {
             <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{i18nT('pages.projectsPage.task_runner')}</span>
           </div>
           <div className="shrink-0 px-3 pt-3">
-            <button onClick={() => selectRun(null)} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
+            <button onClick={newTask} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3">
             {/* No hand-off: the hand-off unmounts the whole page, and the pane
@@ -703,9 +762,10 @@ export default function ProjectsPage() {
                 mirrored to sessionStorage (userInput/specText/yamlText) are
                 not the blocker. */}
             <ErrorNotice message={loadError} className="mb-2" testId="projects-runs-error" />
-            {runs.length > 0
+            {railItems.length > 0
               ? projectList
               : <div className="text-[12px] text-muted px-1">{i18nT('pages.projectsPage.no_runs_yet')}</div>}
+            {workflows.enabled && <KasAllRunsRailRow onOpen={openAllWorkflowRuns} />}
           </div>
         </aside>
       )}

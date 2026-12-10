@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import { kasControls, kasLoopExhaustedRow, kasRow } from '../../../test/kasFixtures'
-import type { KasRunNode } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import {
   dockSummary,
-  groupSummary,
   needsAttention,
   nodeWaitLabel,
   orderRuns,
@@ -13,25 +11,9 @@ import {
   planUpdateLine,
   runBadge,
   showNeedsYouPill,
-  splitRuns,
   stepDurationMs,
   watchOutcomeLabel,
-  windowRuns,
 } from './kasModel'
-
-const leaf = (over: Partial<KasRunNode> & Pick<KasRunNode, 'id'>): KasRunNode => ({
-  path: over.id,
-  type: 'step',
-  agent: null,
-  label: over.id,
-  maxIterations: null,
-  status: 'pending',
-  sessionId: null,
-  iteration: null,
-  reason: null,
-  children: [],
-  ...over,
-})
 
 describe('gap 7 — needs-you badge and pill', () => {
   it('a running run that needs a person reads "Needs you", not "Paused"', () => {
@@ -72,16 +54,6 @@ describe('gap 22 — stable order by created/ended, not updated', () => {
     expect(orderRuns([older, newer]).map(r => r.workflowId)).toEqual(['new', 'old'])
   })
 
-  it('splits live before finished and windows the finished tail', () => {
-    const live = kasRow({ workflowId: 'live', status: 'running' })
-    const done = Array.from({ length: 12 }, (_, i) =>
-      kasRow({ workflowId: `d${i}`, status: 'completed', endedAt: `2026-10-16T10:${String(10 + i).padStart(2, '0')}:00Z`, controls: kasControls({ display: 'completed', canStop: false }) }),
-    )
-    const { live: liveRows, done: doneRows } = splitRuns([...done, live])
-    expect(liveRows.map(r => r.workflowId)).toEqual(['live'])
-    expect(doneRows).toHaveLength(12)
-    expect(windowRuns([...done, live], 10)).toHaveLength(11) // 1 live + 10 finished
-  })
 })
 
 describe('gap 11 — plan-update line', () => {
@@ -114,13 +86,5 @@ describe('gap 1 / 23 — step-row lines', () => {
     const start = '2026-10-16T10:00:00Z'
     expect(stepDurationMs({ startedAt: start, endedAt: '2026-10-16T10:02:10Z', status: 'completed' }, 0)).toBe(130_000)
     expect(stepDurationMs({ startedAt: null, endedAt: null, status: 'running' }, 0)).toBeNull()
-  })
-
-  it('groupSummary flags input first, then failures, then a count', () => {
-    const grp = (kids: KasRunNode[]): Pick<KasRunNode, 'children' | 'iterations' | 'type'> => ({ type: 'sequence', children: kids, iterations: undefined })
-    expect(groupSummary(grp([leaf({ id: 'a', waitingFor: 'input' }), leaf({ id: 'b' })]))).toBe(i18nT('apps.workflows.kas.group_summary_input', { count: 1 }))
-    expect(groupSummary(grp([leaf({ id: 'a', status: 'failed' }), leaf({ id: 'b', status: 'completed' })]))).toBe(i18nT('apps.workflows.kas.group_summary_failed', { count: 1 }))
-    expect(groupSummary(grp([leaf({ id: 'a', status: 'completed' }), leaf({ id: 'b', status: 'completed' })]))).toBe(i18nT('apps.workflows.kas.group_summary_completed'))
-    expect(groupSummary(grp([leaf({ id: 'a' }), leaf({ id: 'b' })]))).toBe(i18nT('apps.workflows.kas.group_summary_steps', { count: 2 }))
   })
 })

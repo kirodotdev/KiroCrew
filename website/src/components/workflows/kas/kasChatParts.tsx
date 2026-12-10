@@ -61,26 +61,6 @@ export function isKasRunWorkflowTool(message: ChatMessage): boolean {
   return extractKasWorkflowId(message) !== null
 }
 
-const LAUNCH_RE = /^Start workflow `([^`\n]*)` in `[^`\n]*` \(launch [0-9a-f]{32}\)\s*$/
-const RECONNECT_RE = /^Reconnect workflow runs \(reconnect [0-9a-f]{32}\)\s*$/
-const OBSERVE_RE = /^\[Workflow `([^`\n]*)` ([a-z]+)\] .* \(observe [0-9a-f]{32}\)\s*$/
-
-export type KasTurnMarker =
-  | { kind: 'launch'; name: string }
-  | { kind: 'reconnect' }
-  | { kind: 'observe'; name: string; status: string }
-
-export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content'>): KasTurnMarker | null {
-  if (message.role !== 'user' || typeof message.content !== 'string') return null
-  const text = message.content
-  let m = OBSERVE_RE.exec(text)
-  if (m) return { kind: 'observe', name: m[1] || 'workflow', status: m[2] }
-  m = LAUNCH_RE.exec(text)
-  if (m) return { kind: 'launch', name: m[1] || 'workflow' }
-  if (RECONNECT_RE.test(text)) return { kind: 'reconnect' }
-  return null
-}
-
 // ── Event marker rows (gap 10): the gateway appends ONE transcript row for a
 //    run end or a step note, as role 'notice' carrying meta.kas_event, and
 //    this renders it localized from the structured fields. ──
@@ -92,6 +72,8 @@ export interface KasEventOutcome {
   name: string
   status: 'completed' | 'failed' | 'aborted' | string
   durationSecs: number | null
+  /** The run that ended, so the row can open it. */
+  workflowId: string | null
 }
 
 export interface KasEventNote {
@@ -124,6 +106,7 @@ export function parseKasEventMarker(message: Pick<ChatMessage, 'meta'>): KasEven
       name,
       status: readStr(e.status) ?? 'completed',
       durationSecs: typeof e.durationSecs === 'number' && Number.isFinite(e.durationSecs) ? e.durationSecs : null,
+      workflowId: readStr(e.workflowId),
     }
   }
   if (e.type === 'note') {

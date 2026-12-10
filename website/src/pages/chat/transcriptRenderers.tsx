@@ -32,6 +32,7 @@
  * and a narrow entry must precede the broader one it refines.
  */
 import type React from 'react'
+import { Fragment } from 'react'
 import ElicitationCard from './ElicitationCard'
 import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
@@ -53,9 +54,10 @@ import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeede
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
 import {
-  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker,
+  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, KasEventMarkerRow, parseKasEventMarker,
   KasWorkflowToolLine, kasWorkflowToolKind,
 } from '../../components/workflows/kas/kasChatParts'
+import { parseKasTurnMarker } from '../../components/workflows/kas/kasTurnMarkers'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
@@ -586,15 +588,23 @@ export function createTranscriptRenderers(
     //    disagree about whether a row is a launch. ──
     {
       // The gateway's KAS workflow turn markers (launch / reconnect / observe):
-      // machinery rows, drawn as one quiet notice instead of a user bubble.
+      // machinery rows, drawn as one quiet notice instead of a user bubble. An
+      // observe row draws nothing: the run-end or step-note row written before
+      // it (`kas_event_marker`) is that turn's line.
       // It is a `user` row, so a crewmate's chat draws its time line as the
-      // `user` entry below does.
+      // `user` entry below does. That line's look-back counts every `user` row
+      // as one that drew it, so there an observe row still draws its line,
+      // alone, and the reply after it reads in its group. Its node is an empty
+      // fragment, not null, so the unread divider, which the list draws only
+      // above a node, still shows when the unseen messages start at it.
       id: 'kas_turn_marker',
       roles: ['user'],
       match: m => parseKasTurnMarker(m) !== null,
       render: (m, ctx) => {
         const marker = parseKasTurnMarker(m)
-        return marker ? (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true)) : null
+        if (!marker) return null
+        if (marker.kind === 'observe') return crewmate ? withTimeBreak(m, ctx, <Fragment key={ctx.key} />) : null
+        return (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true))
       },
     },
     {

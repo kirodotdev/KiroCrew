@@ -199,6 +199,7 @@ function ChatInput({
   modelName,
   onAgentClick,
   agentBadge,
+  modelBadge,
   onModelClick,
   onProjectClick,
   environmentSlot,
@@ -231,7 +232,7 @@ function ChatInput({
   approvalMode,
   approvalModeRemote,
   approveForMe,
-  afterApprovalMode,
+  afterApprovalMode, moreMenuRows,
   reasoningEffort,
   effortIsDefault = false,
   effortNotOffered = '',
@@ -1282,10 +1283,10 @@ function ChatInput({
         </Glass>
       )}
 
-      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
-      {onUploadFiles && (
-        <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
-      )}
+      {/* Only for a host that takes files: with no handler a picked file would go
+          nowhere, and the hidden input would still be a keyboard tab stop. */}
+      {onUploadFiles && <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />}
+      {onUploadFiles && <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />}
       {appActions.popover}
 
       {!terminal.active && <><KasComposerApprovals slotId={slotApprovalChrome ? slotId : null} /><ComposerPickerMenus pickers={pickers} value={value} onChange={onChange} composerAnchorRef={composerAnchorRef} sendOnEnter={sendOnEnter} hiddenCommands={hiddenCommands} project={project} agentName={agentName} onFileSelect={onFileSelect} onFileOpen={onFileOpen} filePathTail={!!mention} /></>}
@@ -1651,7 +1652,7 @@ function ChatInput({
         <div data-testid="composer-bottom-row" className={inlineToolbar ? 'contents' : `flex items-center justify-between px-2.5 pb-2 pt-0.5${terminal.active ? ' flex-wrap gap-y-1' : ''}`}>
           {typingLock && <TypingLockBanner lock={typingLock} />}
           <div ref={leftClusterRef} className={`flex items-center gap-0.5 min-w-0${inlineToolbar ? ' order-first pl-1.5 shrink-0 relative z-[1]' : ''}${typingLocked ? ' hidden' : ''}`}>
-            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} directFilePicker={directFilePicker} fileInputId={fileInputId} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows}
+            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} directFilePicker={directFilePicker} fileInputId={fileInputId} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows} workflowLaunchSlot={sessionOnPeer ? null : activeSlot}
               stashMenuRows={stashTouchHost && !stashInOverflow ? (
                 /* Prompt stash actions live in this menu, not the bottom action row:
                    that row already holds its buttons (max-two-buttons-per-row). */
@@ -1665,14 +1666,14 @@ function ChatInput({
                 discard row, the only way out of a full stash, would be
                 unreachable. A touch host with a "+" menu keeps them there and
                 gains no control. Optimize joins it on the same hosts; there it
-                takes the place of the send-cluster button it replaced. */}
-            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow) && (
+                takes the place of the send-cluster button it replaced. A host's `moreMenuRows` mount it too. */}
+            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow || !!moreMenuRows) && (
               <ComposerMoreMenu
                 directFilePicker={directFilePicker && collapsible} stashInOverflow={stashInOverflow} hasUpload={!!onUploadFiles} uploading={uploading}
                 moreMenuLayer={moreMenuLayer} setSketchOpen={setSketchOpen} collapseMenuRow={collapseMenuRow}
                 optimizeOffered={optimizeInOverflow} optimizeBlocked={optimizeBlocked} optimizeUnlessLocked={optimizeUnlessLocked}
                 optimizeRowLabel={optimizeRowLabel} optimizeRowTitle={optimizeRowTitle} promptStash={promptStash} promptStashChord={promptStashChord} touch={isTouchDevice()}
-                appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />}
+                appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />} moreMenuRows={moreMenuRows}
               />
             )}
             {/* The wrapper exists for the edge cues: absolutely-positioned
@@ -1834,7 +1835,7 @@ function ChatInput({
           // An app-contributed chip is reason enough to draw the shelf. Without
           // this the chip is silently invisible whenever no other pill happens
           // to be present — the control is declared, mounted and unreachable.
-          !!sessionControls?.length || !!presence ||
+          !!sessionControls?.length || !!presence || !!agentBadge || !!modelBadge ||
           !!environmentSlot) && (
         <div ref={shelfRef} data-testid="composer-context-shelf" className="glass-shelf pt-1 flex items-center gap-2 min-w-0" style={{ ['--glass-shelf-h' as string]: `${shelfHeight}px` }}>
           {/* Where the session's files and commands live. Its own separated
@@ -1951,6 +1952,7 @@ function ChatInput({
           {contextPct != null && (
             <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
           )}
+          {!onModelClick && modelBadge}
           {onModelClick && modelName && (
             <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
           )}

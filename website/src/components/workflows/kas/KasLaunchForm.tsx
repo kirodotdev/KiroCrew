@@ -4,7 +4,7 @@
  */
 import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquare, Play } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderOpen, Loader2, Play } from 'lucide-react'
 
 import { KAS_EFFORT_LEVELS, type KasRecipe } from '../../../api/client'
 import { Btn, Input } from '../../../components/ui'
@@ -13,10 +13,12 @@ import { useAvailableModels } from '../../../hooks/useAvailableModels'
 import ErrorNotice from '../../../components/ErrorNotice'
 import ProjectPicker from '../../../components/ProjectPicker'
 import { i18nT } from '../../../i18n/t'
-import { useKasLaunch, type KasLaunchResult } from './launchKasWorkflow'
+import { useKasLaunch } from './launchKasWorkflow'
 import { effortLabel, humanizeInputName } from './kasModel'
 import { useOpenChat } from './KasRunView'
 import { useImeGuard } from '../../../hooks/useImeGuard'
+import { useAppStore } from '../../../store'
+import { captureForkOrigin, forkMayOpen } from '../../../store/chatSlice'
 import { KAS_QUERY_PREFIX } from './useKasWorkflows'
 
 /**
@@ -82,42 +84,51 @@ export function KasProjectDirInput({
 }
 
 /**
- * Collect a recipe's inputs and launch it into a new chat in the "Workflows"
- * folder. After a launch it says so and offers Open chat; the run itself shows
- * up in the run list below as soon as KAS reports it.
+ * Collect a recipe's inputs and launch it: the form creates a chat in the
+ * "Workflows" folder, starts the run there and opens that chat, where the run's
+ * card and its Started row show. The chat opens only while the person is still
+ * where they launched, by the rule a create or a fork follows (`forkMayOpen`);
+ * one who left the form or opened another chat meanwhile stays there, and the
+ * new chat is listed in its folder. A refused launch keeps the form and its inputs.
  */
 export function KasLaunchForm({
   recipe,
   project,
   idPrefix,
-  onLaunched,
 }: {
   recipe: KasRecipe
   project: string
   idPrefix: string
-  onLaunched?: (result: KasLaunchResult) => void
 }) {
   const launch = useKasLaunch()
   const openChat = useOpenChat()
+  const store = useAppStore()
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [options, setOptions] = useState<LaunchOptions>({ name: '', model: '', effort: '' })
   const queryClient = useQueryClient()
   const mutation = useMutation({
     mutationFn: () => launch({ recipe, project, inputs, ...options }),
-    onSuccess: result => {
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
-      onLaunched?.(result)
     },
   })
   const pending = mutation.isPending
-  const launched = mutation.data ?? null
   const error = mutation.error ? (mutation.error instanceof Error ? mutation.error.message : String(mutation.error)) : null
   // Every declared input is required (gap 17): a run must not start missing one,
   // and a blank would otherwise be dropped and the run fail after its chat was
   // already created. Launch stays blocked until each declared input is filled.
   const missingInputs = recipe.inputs.filter(input => !(inputs[input.name] ?? '').trim())
   const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !recipe.launchable
-  const submit = () => mutation.mutate()
+  const submit = () => {
+    const origin = captureForkOrigin(store.getState())
+    // A per-call callback: TanStack Query skips it once the form has unmounted,
+    // so a person who left the page keeps the page they went to.
+    mutation.mutate(undefined, {
+      onSuccess: result => {
+        if (forkMayOpen(store.getState(), origin)) openChat(result.slot)
+      },
+    })
+  }
 
   return (
     <form
@@ -171,14 +182,6 @@ export function KasLaunchForm({
         ) : missingInputs.length > 0 ? (
           <span className="text-[12px] text-muted" data-testid="kas-inputs-required-hint">
             {i18nT('apps.workflows.kas.inputs_required')}
-          </span>
-        ) : null}
-        {launched ? (
-          <span className="flex items-center gap-2 text-[12px] text-ok" role="status">
-            {i18nT('apps.workflows.kas.launched')}
-            <Btn type="button" onClick={() => openChat(launched.slot)}>
-              <MessageSquare className="lucide-inline" /> {i18nT('apps.workflows.kas.open_chat')}
-            </Btn>
           </span>
         ) : null}
       </div>

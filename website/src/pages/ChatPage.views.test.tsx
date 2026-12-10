@@ -49,7 +49,7 @@ vi.mock('./chat', async (orig) => ({
   PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
   ChatFooter: () => null,
 }))
-vi.mock('./chat/TranscriptScrollShell', () => ({ default: ({ children, belowRows }: { children: ReactNode; belowRows?: ReactNode }) => <div data-testid="shell">{children}{belowRows}</div> }))
+vi.mock('./chat/TranscriptScrollShell', () => ({ default: ({ children, belowRows, headerSpacer }: { children: ReactNode; belowRows?: ReactNode; headerSpacer?: boolean }) => <div data-testid="shell" data-header-spacer={String(headerSpacer)}>{children}{belowRows}</div> }))
 vi.mock('./chat/CollapsibleToolGroup', () => ({
   default: (p: { onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number; children: ReactNode }) => {
     seen.toolGroups.push(p); return <div data-testid="tool-group">{p.children}</div>
@@ -363,6 +363,17 @@ describe('ChatTranscriptView', () => {
     decideRow: vi.fn(async () => undefined), toggleAct: vi.fn(), activityOpen: false, slotRunning: false,
     ...over,
   } as never)
+
+  it('leaves out the header spacer while a notice above the transcript clears the title row', () => {
+    // Given: the title row lies over the column
+    // When: the transcript renders with and without a notice above it that clears the row
+    const { rerender } = renderView(<ChatTranscriptView {...base([], { titleInTopbar: false })} />)
+    const withoutNotice = screen.getByTestId('shell').getAttribute('data-header-spacer')
+    rerender(<ChatTranscriptView {...base([], { titleInTopbar: false, headerClearedAbove: true })} />)
+    // Then: the scroller keeps its spacer without the notice and leaves it out with it
+    expect(withoutNotice).toBe('true')
+    expect(screen.getByTestId('shell')).toHaveAttribute('data-header-spacer', 'false')
+  })
 
   it('draws nothing for a permissions-only tool group', () => {
     renderView(<ChatTranscriptView {...base([{ kind: 'group', startIdx: 0, msgs: [msg('permission', 'p1')] }])} />)

@@ -6,8 +6,8 @@
  *   - the run's latest plan change (applied, rejected, dropped);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
- *   - per step: Mark done / Mark failed on a paused step, each confirmed
- *     first, Retry on a failed one.
+ *   - per step: Mark done / Mark failed on a paused step, rows of the step
+ *     composer's ⋯ menu, each confirmed first; Retry on a failed one.
  *
  * Stop is the run's alone, once per run in its card or view header
  * (`KasRunControls.tsx`): a running step's row offers none. Retry (every
@@ -16,12 +16,15 @@
  * Every button is drawn only when the backend lists it in `run.actions` or
  * `node.actions` (see `kasModel.ts`); nothing here guesses from a status.
  */
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode, type RefObject } from 'react'
 import { AlertTriangle, Check, CirclePlay, RotateCcw, X } from 'lucide-react'
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useComposerMoreMenuLayer } from '../../../components/chat-input/ComposerMoreMenu'
+import { DROPDOWN_ROW } from '../../../components/PromptStashBadge'
+import { DropdownMenuItem } from '../../../components/ui/dropdown-menu'
 import { i18nT } from '../../../i18n/t'
 import {
   GRANT_DEFAULT,
@@ -174,74 +177,111 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
   )
 }
 
-/** Mark a paused step done or failed, once the person confirms what that does
- *  (`KasStepMarkConfirm.tsx`). Beside the reply box, inside its form, so each
- *  button is `type="button"`: a submit would also send the reply draft. */
-export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: KasRunNode }) {
-  const { step } = useKasParityActions()
-  const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
-  const canDone = nodeCan(node, 'complete')
-  const canFail = nodeCan(node, 'fail')
-  if (!canDone && !canFail) return null
-  const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
-  const mark = async (status: KasStepMark) => {
-    if (await confirmMark(status)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
-  }
-  // A step waiting for a reply: say that marking it sends none, so neither
-  // button reads as answering or as picking an option.
-  const awaitsReply = stepAwaitsReply(row, node)
+/** One mark as a row of the step composer's ⋯ menu. The menu closes on the
+ *  pick, so the confirm opens through the menu's focus helper and hands focus
+ *  back to the menu's ⋯ trigger when it closes. The row sits inside the
+ *  composer's form, so it is `type="button"`: a submit would also send the
+ *  reply draft. */
+function KasStepMarkRow({ mark, onMark, busy, hint }: { mark: KasStepMark; onMark: (returnFocusTo: RefObject<HTMLElement | null>) => void; busy: boolean; hint?: string }) {
+  const layer = useComposerMoreMenuLayer()
+  const done = mark === 'completed'
+  const Icon = done ? Check : X
   return (
-    <div className="flex flex-col gap-1" data-testid="kas-step-decision">
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        {awaitsReply ? (
-          <span className="text-[12px] text-muted" data-testid="kas-step-decision-hint">
-            {i18nT('apps.workflows.kas.end_step_no_reply')}
-          </span>
-        ) : null}
-        {canDone ? (
-          <Btn type="button" onClick={() => void mark('completed')} disabled={busy} data-testid="kas-mark-done">
-            <Check className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_done')}
-          </Btn>
-        ) : null}
-        {canFail ? (
-          <Btn type="button" danger onClick={() => void mark('failed')} disabled={busy} data-testid="kas-mark-failed">
-            <X className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_failed')}
-          </Btn>
-        ) : null}
-        {confirmDialog}
-      </div>
-      {/* No hand-off: these sit under the step's reply composer, whose draft is not sent. */}
-      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
-    </div>
+    <DropdownMenuItem asChild disabled={busy} onSelect={() => layer.openLayer(() => onMark(layer.openerRef))}>
+      <button type="button" className={DROPDOWN_ROW} title={hint} data-testid={done ? 'kas-mark-done' : 'kas-mark-failed'}>
+        <Icon size={14} className="w-4 shrink-0 text-muted lucide-inline group-data-[disabled]:opacity-40" aria-hidden="true" />
+        <span className="min-w-0 text-[12px] font-medium text-text group-data-[disabled]:opacity-40">
+          {done ? i18nT('apps.workflows.kas.mark_done') : i18nT('apps.workflows.kas.mark_failed')}
+        </span>
+      </button>
+    </DropdownMenuItem>
   )
 }
 
-/** The small per-step control in the STEPS tree: Retry on a failed step. A
- *  failed retry's message takes the row's full width under it, so the row that
- *  holds this wraps (`flex-wrap`). */
-export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node: KasRunNode; label?: string }) {
-  const name = label ?? node.label
-  const { retry } = useKasParityActions()
-  if (!stepRetryable(row, node)) return null
-  const busy = retry.isPending && retry.variables?.nodeId === node.id && retry.variables?.workflowId === row.workflowId
-  return (
+/**
+ * Mark a paused step done or failed, so the run moves on: two rows for the
+ * step composer's ⋯ menu, and what goes under its box, both from one request:
+ * a failed mark's message, and the confirm each row first asks, which says
+ * what the mark does (`KasStepMarkConfirm.tsx`) and sends only on its yes. The
+ * confirm is drawn under the box because the menu unmounts its rows when it
+ * closes. `menuRows` is null when the step can be neither marked done nor
+ * failed.
+ */
+export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { menuRows: ReactNode; failure: ReactNode } {
+  const { step } = useKasParityActions()
+  const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
+  const failure = (
     <>
-      <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
-        <IconButton
-          aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
-          title={i18nT('apps.workflows.kas.retry_step')}
-          onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
-          disabled={busy}
-          data-testid="kas-retry-step"
-        >
-          <RotateCcw size={12} aria-hidden="true" />
-        </IconButton>
-      </span>
-      {/* No hand-off: every surface that draws this tree holds a draft beside
-          it: the launch form's inputs (Customize, Task Runner), a question
-          card's picked answers (the run view, the in-chat card) or the step's
-          reply (the run view). */}
-      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(retry.error)} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
+      {/* No hand-off: this sits under the step's reply composer, whose draft is not sent. */}
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
+      {confirmDialog}
     </>
   )
+  const canDone = !!node && nodeCan(node, 'complete')
+  const canFail = !!node && nodeCan(node, 'fail')
+  if (!node || (!canDone && !canFail)) return { menuRows: null, failure }
+  const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
+  const mark = async (status: KasStepMark, returnFocusTo: RefObject<HTMLElement | null>) => {
+    if (await confirmMark(status, returnFocusTo)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  }
+  // A step waiting for a reply: the tooltip says that marking it sends none,
+  // so neither row reads as answering or as picking an option.
+  const hint = stepAwaitsReply(row, node) ? i18nT('apps.workflows.kas.end_step_no_reply') : undefined
+  const menuRows = (
+    <>
+      {canDone ? <KasStepMarkRow mark="completed" onMark={opener => void mark('completed', opener)} busy={busy} hint={hint} /> : null}
+      {canFail ? <KasStepMarkRow mark="failed" onMark={opener => void mark('failed', opener)} busy={busy} hint={hint} /> : null}
+    </>
+  )
+  return { menuRows, failure }
+}
+
+/** The parts of a STEPS tree row's Retry: the button for the row's last cell,
+ *  and a refused retry's message, which the tree draws on a line of its own
+ *  under the row. Either is null when there is none. */
+export interface KasTreeStepRetryParts {
+  control: ReactNode
+  failure: ReactNode
+}
+
+/** Retry on a failed step in the STEPS tree. `children` places the parts
+ *  (`KasTreeStepRetryParts`): both are null when the step cannot be retried
+ *  on its own, and `failure` stays null until a retry is refused. */
+export function KasTreeStepControls({
+  row,
+  node,
+  label,
+  children,
+}: {
+  row: KasRunRow
+  node: KasRunNode
+  label?: string
+  children: (parts: KasTreeStepRetryParts) => ReactNode
+}) {
+  const name = label ?? node.label
+  const { retry } = useKasParityActions()
+  if (!stepRetryable(row, node)) return <>{children({ control: null, failure: null })}</>
+  const busy = retry.isPending && retry.variables?.nodeId === node.id && retry.variables?.workflowId === row.workflowId
+  const message = errorText(retry.error)
+  const control = (
+    <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
+      <IconButton
+        aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
+        title={i18nT('apps.workflows.kas.retry_step')}
+        onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
+        disabled={busy}
+        data-testid="kas-retry-step"
+      >
+        <RotateCcw size={12} aria-hidden="true" />
+      </IconButton>
+    </span>
+  )
+  // No hand-off: every surface that draws this tree holds a draft beside it:
+  // the launch form's inputs (Customize, Task Runner), a question card's
+  // picked answers (the run view, the in-chat card) or the step's reply (the
+  // run view).
+  const failure = message ? (
+    <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={message} variant="inline" testId="kas-step-control-error" />
+  ) : null
+  return <>{children({ control, failure })}</>
 }

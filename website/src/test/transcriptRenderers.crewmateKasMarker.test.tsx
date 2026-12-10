@@ -18,12 +18,15 @@ vi.mock('../hooks/useSmoothStream', () => ({ useSmoothStream: (content: string) 
 
 afterEach(() => cleanup())
 
+/** Time for the first load of the lazy `KasTurnMarkerRow` (kasChatParts.tsx, `import('./KasTurnMarker')`) on a loaded worker. */
+const LAZY_MARKER_TIMEOUT_MS = 5000
+
 const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 11, 5, 10, min, sec)).toISOString()
 const msg = (role: string, content: string, ts: string) => ({ role, content, cls: '', ts }) as ChatMessage
 const chat = (markerAt: number) => [
   msg('user', 'Run the deploy checks.', at(0)),
   msg('assistant', 'Starting the workflow.', at(0, 20)),
-  msg('user', `[Workflow \`deploy\` completed] Kiro Agent's reply follows (observe ${'a'.repeat(32)})`, at(markerAt)),
+  msg('user', `Reconnect workflow runs (reconnect ${'a'.repeat(32)})`, at(markerAt)),
   msg('assistant', 'All checks passed.', at(markerAt, 10)),
 ]
 
@@ -34,7 +37,7 @@ async function timeLines(rows: ChatMessage[], bot: boolean): Promise<(string | n
     const ctx: MessageRenderContext = { index, messages: rows, running: false, key: `k${index}`, hideCardOwnedOAuth: false, autoDeniedIds: new Set<string>(), wrapper: (c: ReactNode) => c, row: (c: ReactNode) => c }
     return <div key={index} data-testid={`row-${index}`}>{resolveRenderer(m, renderers)?.render(m, ctx)}</div>
   })}</>)
-  expect(await within(screen.getByTestId('row-2')).findByTestId('kas-turn-marker')).toBeInTheDocument()
+  expect(await within(screen.getByTestId('row-2')).findByTestId('kas-turn-marker', {}, { timeout: LAZY_MARKER_TIMEOUT_MS })).toBeInTheDocument()
   return rows.map((_, i) => within(screen.getByTestId(`row-${i}`)).queryByTestId('crewmate-time-divider')?.textContent ?? null)
 }
 
