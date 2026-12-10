@@ -175,8 +175,9 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 
 # An agent start refused because an update removed the folder this gateway runs
 # from (``AcpInstallRemoved``). Its English is
-# ``install_removed.install_removed_message``; the interpreter it names rides in
-# ``notice_args["path"]``.
+# ``install_removed.install_removed_message``; ``notice_args["restart"]`` is 1
+# when a restart from this process can run (the card then offers its restart
+# button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline

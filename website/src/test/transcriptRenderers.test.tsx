@@ -570,6 +570,29 @@ describe('a session start that failed twice in a row swaps Resume for the restar
   })
 
 
+  it('hands the restart action to the newest install_removed row only when a restart can run', () => {
+    const onRestartGateway = () => Promise.resolve()
+    const opts = { ...recoverable, onRestartGateway }
+    const removed = (restart: number) =>
+      msg('error', { content: 'x', meta: { notice: 'install_removed', notice_args: { restart } } })
+    const can = [msg('user', { content: 'hi' }), removed(1)]
+    const card = render(can[1], opts, { index: 1, messages: can }) as ReactElement
+    expect(card.props.onRestartGateway).toBe(onRestartGateway)
+    expect(card.props.installRemovedRestart).toBe(true)
+    const cannot = [msg('user', { content: 'hi' }), removed(0)]
+    const quit = render(cannot[1], opts, { index: 1, messages: cannot }) as ReactElement
+    expect(quit.props.onRestartGateway).toBeUndefined()
+    expect(quit.props.installRemovedRestart).toBe(false)
+    // A second send after the first refusal: the newest of the two carries it.
+    const again = [msg('user', { content: 'hi' }), removed(1), msg('user', { content: 'hi' }), removed(1)]
+    const second = render(again[3], opts, { index: 3, messages: again }) as ReactElement
+    expect(second.props.installRemovedRestart).toBe(true)
+    expect(second.props.onRestartGateway).toBe(onRestartGateway)
+    const settled = [msg('user', { content: 'hi' }), removed(1), msg('assistant', { content: 'ok' })]
+    const older = render(settled[1], opts, { index: 1, messages: settled }) as ReactElement
+    expect(older.props.onRestartGateway).toBeUndefined()
+  })
+
   describe('sessionStartRepeatIsNewest — the composer stands down with the card', () => {
     it('is true exactly when the newest card withholds Resume', () => {
       expect(sessionStartRepeatIsNewest([msg('user', { content: 'hi' }), failed()])).toBe(false)

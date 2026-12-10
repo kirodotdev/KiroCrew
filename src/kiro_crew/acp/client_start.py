@@ -67,7 +67,11 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
-from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
+from kiro_crew.acp.install_removed import (
+    AcpInstallRemoved,
+    is_own_install_removed,
+    restart_available,
+)
 from kiro_crew.acp.launch import LaunchRequest, launch
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
@@ -1510,7 +1514,9 @@ async def ensure_ready(self: AcpClient) -> None:
                     _startup_outcome = "install_removed"
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
-                    raise AcpInstallRemoved(sys.executable) from exc
+                    raise AcpInstallRemoved(
+                        sys.executable, can_restart=await restart_available()
+                    ) from exc
                 else:
                     # Read the ring BEFORE the cleanup below clears it: a
                     # startup that died with a throttled registration on its

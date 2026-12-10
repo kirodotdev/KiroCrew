@@ -6611,6 +6611,30 @@ budget is torn down by the `StartCollector` rather than handed to the slot (the
 subagent path already adopts, `subagent_manager/run_start.py`); binding a late handle
 to a slot is a lifecycle change wider than this guard.
 
+**A start on a removed install (`install_removed`).** When the interpreter the
+gateway runs from is gone (`acp/install_removed.py`), both start paths ask the
+restart's own resolution before raising (`updates_apply.restart_can_run`, the
+same `_resolve_restart_target` `POST /api/restart` runs, as a probe that leaves a
+deferred restart in place), and the row carries `notice_args.restart` (1 or 0).
+The trigger cannot tell why the file is gone (an update, a removed base Python
+and a deleted venv look the same), so the row's English names only the missing
+files, then the step: "The files Kiro Crew is running from were removed. Restart
+Kiro Crew, then send your message again." or, with no target, "... Quit Kiro Crew
+and open it again, then send your message again." On the chat page the newest
+`restart: 1` row renders the same restart card with the button and the step
+naming it (`pages.chat.gatewayNotice.install_removed_press`, quoting
+`pages.settings.aboutPanel.restart_gateway`), with a cost line of its own above
+the button in the first and retry states (`install_removed_restart_cost`: the
+press stops other chats' running turns; the repeat card's line would repeat the
+red one) and no terminal line; a
+target that goes away before the press (a 409 cannot-run code) drops the button
+and the red line becomes the quit-and-open line (`install_removed_quit`), said
+once; an owner-gate 403 drops it too and the red line keeps only the cause
+(`install_removed_cause`) above the line that names who can restart, so a card
+without its button never says to press it. A `restart: 0` row,
+and any row on a surface that cannot drive the gateway, is text only. Pinned by
+`test/test_acp_install_removed.py` and `website/src/test/ErrorCard.installRemoved.test.tsx`.
+
 **A context overflow swaps Resume for a fresh session.** A turn the provider
 refused because the conversation does not fit in one request (kiro-cli's
 "context window overflowed", the claude adapter's "Input is too long", the
