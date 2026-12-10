@@ -1283,11 +1283,13 @@ rather than by judgement.
 The gateway's own readers sit outside every mask, so the dashboard file API carries the
 same rule on the descriptor it opened. `_open_checked_file`, the open prefix every
 dashboard file endpoint shares, compares the opened file's `(st_dev, st_ino)` with
-`sandbox.multilinked_credential_leaf_identities()` (the same leaves over the same homes,
+`sandbox.credential_leaf_identities()` (the same leaves over the same homes,
 a symlinked leaf such as a dotfile-managed `.env` judged by its referent)
-and refuses a match as a sensitive path. Only a regular file with `st_nlink > 1` is
-compared, so an ordinary hard-linked project file is still served and a healthy host
-pays nothing past the `fstat` the prefix already took. Pinned by
+and refuses a match as a sensitive path. The link count is not a filter on either side:
+an alias unlinked after the open leaves the descriptor readable and the leaf at one link,
+so filtering on `st_nlink > 1` would skip exactly that race. An ordinary hard-linked
+project file shares no inode with a leaf and is still served; the cost is one `stat` per
+leaf on each read. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
 
 Nothing here is silent, and that is part of the decision rather than an accident: a

@@ -31,9 +31,9 @@ if TYPE_CHECKING:
         atomic_write,
         bounded_read,
         config_dir,
+        credential_leaf_identities,
         is_sensitive_path,
         logger,
-        multilinked_credential_leaf_identities,
         open_access_control_source,
         pinned_fs,
         pinned_parent_replace_supported,
@@ -338,8 +338,7 @@ def _open_checked_file(
     # so the opened file's identity is compared with the leaves themselves.
     if (
         _stat_mod.S_ISREG(info.st_mode)
-        and info.st_nlink > 1
-        and (info.st_dev, info.st_ino) in multilinked_credential_leaf_identities()
+        and (info.st_dev, info.st_ino) in credential_leaf_identities()
     ):
         fobj.close()
         return _OpenDenied("sensitive_path", path)
