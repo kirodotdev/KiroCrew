@@ -34,6 +34,14 @@ by :func:`~kiro_crew.apps.context.build_app_context` for every app, like ``audit
 It is ``None`` on a hand-built context, because a default instance would have to
 invent an app name.
 
+**The one writer: the owner's yes on a grant card** (level 74).
+:meth:`AppLifecycleSDK.request_host_exec_grant` asks the owner on a person-only
+dashboard card for the app's missing host-exec grant and writes it only on the owner's
+own yes (``apps.host_exec_grant_card``). Like ``ctx.audit.record_or_raise`` it answers
+only under the name the gateway gave the app: an SDK an app built for a name of its
+own choosing raises ``LookupError``, so no public spelling asks for another app's
+grant.
+
 The manager facade is imported at call time, so this module stays cheap to import
 and aiohttp-free, like the context that carries it.
 """
@@ -45,6 +53,8 @@ import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Callable
+
+from kiro_crew.apps.host_exec_grant_card import DEFAULT_GRANT_WAIT_SECS
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +93,11 @@ def _bounded_timeout(timeout: float) -> float:
 class AppLifecycleSDK:
     """The app's view of its own lifecycle. Reached as ``ctx.lifecycle``."""
 
-    def __init__(self, app_name: str) -> None:
+    def __init__(self, app_name: str, *, named_by_gateway: bool = False) -> None:
         self._app_name = app_name
+        #: Whether the gateway chose *app_name* (the context it built) rather than the
+        #: app. Only then may :meth:`request_host_exec_grant` raise a card.
+        self._named_by_gateway = named_by_gateway
 
     @property
     def app_name(self) -> str:
@@ -126,6 +139,50 @@ class AppLifecycleSDK:
         except Exception:  # noqa: BLE001 - an unknown answer is not an enable
             logger.debug("app %s: host-exec marker unreadable; not granted", self._app_name)
             return False
+
+    async def request_host_exec_grant(
+        self,
+        request: Any,
+        *,
+        text: str,
+        purpose: str,
+        wait_secs: float = DEFAULT_GRANT_WAIT_SECS,
+    ) -> str:
+        """Ask the owner on a dashboard card for this app's missing host-exec grant (level 74).
+
+        For an install that turned the app on before the grant existed: the record
+        says on, :meth:`host_exec_granted` says no. *request* is the aiohttp request
+        this app's in-process route is answering; the card shows in the dashboard tab
+        of its ``X-Session-Key`` session. *text* is the card's question and *purpose*
+        its detail line, each a non-empty ``str`` of at most 2,000 characters
+        (``TypeError`` or ``ValueError`` before anything is read); the gateway writes
+        the card's title and appends the line telling the owner to reject when they
+        never turned the app on.
+
+        Returns ``"granted"`` when the grant stands now, the owner's yes included;
+        ``"asked"`` when the card is still open after *wait_secs* (at most 30; a
+        non-number, a negative or NaN waits 20), and the card stays open; ``""`` when
+        nobody is asked or the owner did not allow it. One card is open per app at a
+        time, raised only while the record says on and governance permits activating
+        the app, both read again under the record lock before the grant is written.
+        Only an answer the shared-decision record names the owner as giving writes it:
+        never a Trust or YOLO sweep, an app token, a teammate or an answer no person
+        gave. The owner's no is kept until the gateway restarts, and every decision is
+        a Security Event Log row under ``<app>.host_exec_grant``.
+
+        Must be awaited on the gateway's event loop. Raises ``LookupError`` before
+        anything is read when the app, not the gateway, named this SDK.
+        """
+        if not self._named_by_gateway:
+            raise LookupError(
+                f"app {self._app_name}: a host-exec grant is asked only under the name the "
+                "gateway gave the app (ctx.lifecycle)"
+            )
+        from kiro_crew.apps.host_exec_grant_card import request_grant
+
+        return await request_grant(
+            self._app_name, request, text=text, purpose=purpose, wait_secs=wait_secs
+        )
 
     async def admit(
         self,

@@ -482,6 +482,18 @@ unchanged. ``pod up --checkout PATH`` boots that checkout, resolved once to its 
 path, and pins it under the pod's lock; a path that does not resolve to a directory, or a
 pod already pinned to another checkout or whose pin cannot be read, refuses with nothing
 started.
+
+Level 74 adds ``ctx.lifecycle.request_host_exec_grant(request, *, text, purpose,
+wait_secs=20)``, for an install that turned an app on before its host-exec grant
+existed: the record says on and no grant stands. Under the app's own name only, the
+gateway raises one person-only card per app in the calling session's dashboard tab,
+while the record says on and governance permits activating the app, and writes the grant
+only on an answer the shared-decision record names the owner as giving, after reading
+both again under the record lock ``disable_app`` holds. The answer is ``"granted"``,
+``"asked"`` while the card waits past ``wait_secs`` (at most 30), or ``""``; the owner's
+no is kept until the gateway restarts, and every decision is a Security Event Log row
+attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
+the owner's enable of the app grants and nothing else.
 """
 
-APP_SDK_LEVEL = 73
+APP_SDK_LEVEL = 74

@@ -51,3 +51,22 @@ def _forget_hook_load_backoff():
     backoff = sys.modules.get("kiro_crew.apps.hook_load_backoff")
     if backoff is not None:
         backoff.forget_all()
+
+
+@per_test_guard
+def _forget_host_exec_grant_cards():
+    """Give every test no open host-exec grant card and no owner's no remembered.
+
+    ``host_exec_grant_card`` keeps each app's one open card task in ``_pending`` and the
+    apps whose owner said no in ``_declined`` for the gateway's life; left set, the next
+    test on the worker would find its card already open, or no card raised at all.
+    Cleared before and after, an unfinished task cancelled, so a test that never
+    imported the module pays one dict lookup.
+    """
+    card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
+    if card is not None:
+        card.reset()
+    yield
+    card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
+    if card is not None:
+        card.reset()
