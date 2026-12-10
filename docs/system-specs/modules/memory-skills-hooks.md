@@ -10791,10 +10791,11 @@ takes 1 s or more, `EventFireTiming` logs
 bookkeeping between hooks, and the status write. A fire cancelled while a hook's
 script runs logs it too, as the per-hook line does; a hook cancelled before that
 (in its matcher, or in a skills-only hook's governance check) does not count as
-one that ran. One hook that is slow alone logs both its own line and this one. An
-event in which no hook ran never logs it. The per-event line changes no hook's
-behaviour, order or verdict. `test_hook_fire_timing.py` pins both lines on both
-sides of the threshold.
+one that ran. When exactly one hook ran and it logged its own line, this line adds
+only `other` to it, so it is not logged unless `other` alone is 1 s or more; a
+slow hook among several still logs both. An event in which no hook ran never
+logs it. The per-event line changes no hook's behaviour, order or verdict.
+`test_hook_fire_timing.py` pins both lines on both sides of the threshold.
 
 ### `safe_read_file(path: str, *, canonical_gate: bool = False) -> str`
 
