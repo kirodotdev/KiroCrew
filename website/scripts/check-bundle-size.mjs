@@ -219,8 +219,9 @@ export const CHUNK_BUDGETS = {
   // Re-measured with 2% headroom once the chat page's Kiro Workflows parts load on first draw
   // (components/workflows/kas/kasChatParts.tsx): it was 2,818 B over its 1481 KB ceiling. What
   // stays eager runs on every chat page to decide whether those parts draw: the engine probe,
-  // the sidebar's and the Workflows tab's run marks (useKasWorkflows.ts and the kasModel.ts
-  // helpers they read), the transcript's row tests and the composer's /workflow commands.
+  // the sidebar's and the Workflows tab's run marks (useKasWorkflows.ts), the transcript's row
+  // tests and the composer's /workflow commands. All of kasModel.ts stays too: the eager hooks
+  // share it with the lazy parts, and the bundler puts a module whole in one chunk.
   main: 1514 * KB, // measured 1,519,362 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
