@@ -55,10 +55,11 @@ export function readGraphColors(): GraphColors {
   const v = (name: string) => cs.getPropertyValue(name).trim()
   const background = v('--bg-elevated') || '#1f2430'
   const muted = cssRgb(v('--muted'), [0.6, 0.62, 0.66])
-  const backgroundRgb = cssRgb(background, [0.12, 0.14, 0.19]), label = v('--text') || '#e5e7eb'
+  const backgroundRgb = cssRgb(background, [0.12, 0.14, 0.19])
+  const ring = v('--accent') || '#f97316', label = v('--text') || '#e5e7eb'
   return {
     dark: luminance(backgroundRgb) < 0.5,
-    unclustered: muted, cluster: muted, background, ring: v('--accent') || '#f97316', label,
+    unclustered: muted, cluster: muted, background, ring, label,
     // With no text colour read, the lit lines go toward the muted grey instead.
     backgroundRgb, labelRgb: cssRgb(label, muted),
   }
