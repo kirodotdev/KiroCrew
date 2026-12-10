@@ -161,9 +161,15 @@ def has_kas_workflows(session_key: str, provider: Any) -> bool:
     from kiro_crew.kas_workflows.router_base import session_binding
 
     binding = session_binding(provider)
-    if binding is None or not session_key:
+    return binding is not None and started_with_workflows(session_key, binding[1])
+
+
+def started_with_workflows(session_key: str, session_id: str) -> bool:
+    """Whether *session_key*'s chat was last started or loaded on KAS session *session_id*
+    with workflows on (:func:`note_workflow_chat`)."""
+    if not session_key or not session_id:
         return False
-    return _ENABLED_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
+    return _ENABLED_CHATS.get(_chat_id(session_key)) == _session_key_of(session_id)
 
 
 #: Chats whose session was started or loaded with the surface on (insertion-ordered,
@@ -366,6 +372,7 @@ __all__ = [
     "note_workflow_chat",
     "is_chat_session_key",
     "runs_since",
+    "started_with_workflows",
     "wants_workflows",
     "with_workflow_tools",
 ]

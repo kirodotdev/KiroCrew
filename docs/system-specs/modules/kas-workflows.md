@@ -144,6 +144,14 @@ nobody watches.
   `@kirocrew-core/send_message` notifies the person. KAS names an MCP tool
   `mcp_<server>_<tool>` in front of the model, so the model sees the two as
   `mcp_kirocrew_core_send_message` and `send_message`.
+- That holds for every dashboard chat agent with a listed tool set, also one whose
+  list a person made narrow: read tools only, or none (an agent with no list is sent
+  `[]`, `acp/kas_agents._project_tools`). With the switch on, such a chat's model
+  can start a run, and the run's steps run as the agents its plan names, Kiro
+  Agent's own step agents unless it names another, each with that agent's own
+  tools rather than the chat agent's list. A step's call is still judged by the
+  chat's approval mode, the deny rules, governance and the hooks ("A step's
+  request", below).
 - Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
   the value, `enabled: true` or `enabled: false`. KAS saves it on the session record
   and keeps it on a load that states none, so a load that said nothing would bring a
@@ -152,11 +160,18 @@ nobody watches.
 - KAS reads the setting only when a session starts or loads, so a live session keeps
   the surface after the switch goes off. The chat's next turn resets it before its
   claim (row 4 of "On the live session before the claim", below), and the turn runs
-  on a session started without the surface. The turn that was running when the
-  switch went off keeps the surface to its end. A run's own end turn is not reset,
-  since it reads the summary KAS posted on that session; the reset lands on the turn
-  after it. A run still working on the reset session loses the KAS process that
-  drives it and is held as interrupted, with its reads and Stop open.
+  on a session started without the surface. The reset is made only for a chat whose
+  live session is the one the gateway recorded as started or loaded with the surface
+  (`chat.has_kas_workflows`: in memory, at most 1,024 chats, the oldest start
+  dropped, empty after a gateway restart, when the chat's next load says false
+  instead, above). Like every reset of its kind it waits while a sub-agent of the
+  chat is attached or another surface holds the session (`_consume_pending_reset`),
+  and until then the chat's turns run on the old session. The turn that was running when the switch went off keeps the surface to
+  its end. A run's own end turn is not reset, since it reads the summary KAS posted
+  on that session; the reset lands on the turn after it. On a KAS process the chat
+  does not share, a run still working on the reset session loses the process that
+  drives it and is held as interrupted, with its reads and Stop open; a process
+  another chat shares (the `chat_runtime_sharing` preview) stays up.
 - On every other harness the session request is the one it would be without
   workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
 

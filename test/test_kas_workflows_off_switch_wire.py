@@ -265,6 +265,18 @@ async def test_a_switched_on_chat_with_the_dashboard_wired_is_sent_workflows_on(
 
 
 @pytest.mark.asyncio
+async def test_on_then_off_then_a_gateway_restart_then_a_load_says_off(monkeypatch):
+    for params in await _new_and_load(monkeypatch, starter=True):
+        assert _workflow_key(params) == {"enabled": True}
+    # What a gateway restart leaves: no process state, Kiro Agent's saved true.
+    monkeypatch.setattr(kas_chat, "_ENABLED_CHATS", {})
+    for _ in range(2):
+        new, load = await _new_and_load(monkeypatch, starter=False)
+        assert _workflow_key(new) == {"enabled": False}
+        assert _workflow_key(load) == {"enabled": False}, "said on every load"
+
+
+@pytest.mark.asyncio
 async def test_the_workflow_setting_rides_beside_the_memory_setting(monkeypatch):
     # Both write ``_meta.kiro.settings``; neither may replace the other's key.
     from kiro_crew.acp import kas_memory
