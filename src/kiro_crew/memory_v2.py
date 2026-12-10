@@ -42,10 +42,43 @@ _STOP_WORDS = frozenset(
     "a an and are as at be been but by can could did do does for from had has "
     "have how i if in into is it its me my of on or our please should that the "
     "their them there these they this to us was we were what when where which "
-    "who why will with would you your about tell use using used".split()
+    "who why will with would you your about tell use using used one he ok".split()
 )
 _CJK = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _cjk_pairs(run: str) -> list[str]:
+    """The overlapping two-character pairs of one CJK *run*; a one-character run whole."""
+    if len(run) == 1:
+        return [run]
+    return [run[i : i + 2] for i in range(len(run) - 1)]
+
+
+def split_cjk(words: list[str]) -> list[str]:
+    """*words* with each CJK run inside a word replaced by its pairs, as :func:`terms`
+    splits it. A word without CJK stays as it is; the rest of a word that holds CJK
+    stays together, and a rest of punctuation alone (``，`` between two runs) is dropped.
+
+    ``lesson_validation.split_cjk_word`` differs on purpose: lesson ranking leaves out
+    Hangul and lone characters. This one matches the recall word side."""
+    result: list[str] = []
+    for word in words:
+        runs = list(_CJK.finditer(word))
+        if not runs:
+            result.append(word)
+            continue
+        start = 0
+        for match in runs:
+            result.extend(_rest(word[start : match.start()]))
+            result.extend(_cjk_pairs(match.group()))
+            start = match.end()
+        result.extend(_rest(word[start:]))
+    return result
+
+
+def _rest(piece: str) -> list[str]:
+    return [piece] if any(char.isalnum() for char in piece) else []
 
 
 def terms(text: str) -> frozenset[str]:
@@ -53,9 +86,7 @@ def terms(text: str) -> frozenset[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
     result: set[str] = set()
     for run in _CJK.findall(normalized):
-        result.update(run[i : i + 2] for i in range(len(run) - 1))
-        if len(run) == 1:
-            result.add(run)
+        result.update(_cjk_pairs(run))
     without_cjk = _CJK.sub(" ", normalized)
     result.update(
         token

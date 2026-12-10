@@ -4103,12 +4103,17 @@ answers `tools/list` from):
   (filters are refused beside them),
   never a store selector. Every reply that reached the gateway says how many seconds
   the tool waited for it: the last line of a mode's text, and the `took_seconds`
-  field of the default document, where the reply budget counts it. `words` lists the
+  field of the default document, where the reply budget counts it. `words` and `latest`
+  read the query's whitespace words with each CJK run split into its two-character
+  pairs, as recall's word side splits it (`memory_v2.split_cjk`), so a Chinese question
+  written without spaces still finds rows. `words` lists the
   rows holding the most of the query's words when no row holds them all, and names
   the words no row holds; a word that redacting the query changed is not quoted, and
-  the reply says one was left out. Rows that mention an identifier the query names (other than
+  the reply says one was left out. `latest` does the same when no row holds every word:
+  most words first, newest first among rows holding as many. Rows that mention an identifier the query names (other than
   a bare four-digit number) come first in either list, newest first. A cut list says
-  whether the rows left out are older or newer where its order makes that true. The gateway resolves the caller's bound V1 or private V2 memory
+  whether the rows left out are older or newer where its order makes that true.
+  `exact` also finds an experience by its own id when the query names the whole id. The gateway resolves the caller's bound V1 or private V2 memory
   and returns bounded context with evidence; unavailable identity or memory
   refuses the call. The MCP response keeps each selected body once in a trusted
   reference context, with body-free evidence carrying stable references, scores,
@@ -4121,8 +4126,8 @@ answers `tools/list` from):
   the tool is called when earlier facts or experiences are needed. Owner-selected copying is a dashboard action, not an MCP
   capability. The full contract is in
   [memory](../system-specs/modules/memory-skills-hooks.md#member-memory-experience-and-lifecycle).
-  `mode: "open"` with an `id` (a `[memory:<id>]` from an earlier answer) takes no
-  query: it asks the same route (`/api/memory/recall?mode=open&id=`) for that one
+  `mode: "open"` with an `id` (a `[memory:<id>]` from an earlier answer, bare or as
+  printed; given as `query` when `id` is absent) asks the same route (`/api/memory/recall?mode=open&id=`) for that one
   memory and, for a Bot's own (V2) memory only, its stored quote together with the
   transcript turns it was recorded from; the MCP side renders them inside a reference-data
   frame, cuts that text to 16,000 characters

@@ -279,6 +279,15 @@ def test_function_words_do_not_admit_unrelated_rows(stores):
     )
 
 
+def test_conversational_words_are_not_evidence() -> None:
+    """ "one", "he" and "ok" carry no topic, so they never count as a match."""
+    assert memory_v2.terms("Is it OK if he can build one release?") == {"build", "release"}
+
+
+def test_go_stays_a_term_because_it_names_a_language() -> None:
+    assert memory_v2.terms("Go build cache") == {"go", "build", "cache"}
+
+
 def test_tag_filter_runs_before_top_k(stores):
     _, v2 = stores
     for index in range(10):

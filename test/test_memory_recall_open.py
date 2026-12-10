@@ -1077,6 +1077,30 @@ def test_the_tool_refuses_a_filter_on_open_as_on_other_modes(monkeypatch, name) 
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"mode": "open", "id": f"[memory:{_ID}]"},
+        {"mode": "open", "query": _ID},
+        {"mode": "open", "query": f"[memory:{_ID}]"},
+        {"mode": "open", "id": "  ", "query": _ID},
+    ],
+    ids=["id-as-printed", "query", "query-as-printed", "blank-id"],
+)
+def test_the_tool_opens_the_id_as_a_reply_prints_it(monkeypatch, args) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import learn
+
+    sent: list[str] = []
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda _r: ("s1", ""))
+    monkeypatch.setattr(mcp_core, "_get", lambda path, **_k: sent.append(path) or {})
+    learn.memory_recall("memory_recall", args)
+    (path,) = sent
+    assert parse_qs(urlsplit(path).query)["id"] == [_ID]
+
+
 def test_an_opened_memory_says_how_long_the_call_took(monkeypatch) -> None:
     from kiro_crew import mcp_core
     from kiro_crew.mcp_tools import learn
