@@ -629,10 +629,6 @@
     "src/test/App.test.tsx": [
       "api.themeBoot"
     ],
-    "src/test/App.topbarCapsule.test.tsx": [
-      "api.kasLoginStatus",
-      "api.kirocrewConfig"
-    ],
     "src/test/AppDetailPage.botChatStop.test.tsx": [
       "disableApp",
       "uninstallApp"

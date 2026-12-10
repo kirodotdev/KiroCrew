@@ -423,13 +423,15 @@ describe('TopbarMetrics widget', () => {
     localStorage.removeItem('mc-topbar-metrics')
   })
 
-  it('renders "metrics unavailable" pill when api.system rejects', async () => {
+  it('renders the muted dashes, not an error, when api.system rejects', async () => {
     const { api } = await import('../api/client')
     const sysMock = vi.mocked(api.system)
     sysMock.mockRejectedValueOnce(new Error('boom'))
     localStorage.setItem('mc-topbar-metrics', '1')
-    renderWithProviders(<App />, { route: '/chat' })
-    expect(await screen.findByText(/metrics unavailable/)).toBeInTheDocument()
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
+    expect((await screen.findByRole('button', { name: /System metrics/ })).textContent).toMatch(/CPU —/)
+    expect(screen.queryByText(/metrics unavailable/)).toBeNull()
     sysMock.mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as never)
     localStorage.removeItem('mc-topbar-metrics')
   })

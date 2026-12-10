@@ -1,7 +1,7 @@
 import { useEffect, useState, lazy, Suspense, isValidElement, type ReactNode } from 'react'
 import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
 import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
-import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
+import { metricsSegment } from './metricsReadout'
 import { CapsuleFoldPopover } from './capsuleFold'
 import { ResourcePostureChip } from './resourcePostureChip'
 import { Bell, BellOff, Fullscreen, Loader2, Menu, Plug, Unplug } from 'lucide-react'
@@ -802,7 +802,6 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 {capsuleFold.open && (
                   <CapsuleFoldPopover fold={capsuleFold}>
                     {withSeparators(readouts(true, true))}
-                    <MetricsErrorNotice metrics={metrics} inFold />
                   </CapsuleFoldPopover>
                 )}
               </motion.div>
@@ -813,9 +812,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               and the phone's strip below cannot do this job here: the header
               is its own stacking layer, so the rail and the chat panes paint
               over anything hanging below it. In flow in the actions group, so
-              the collapse ladder makes room for it (shell-chrome.css). The
-              same inline ErrorNotice as MetricsErrorNotice beside it, with
-              `announce` off: the dot's `role="status"` span already announces
+              the collapse ladder makes room for it (shell-chrome.css). An
+              inline ErrorNotice with `announce` off: the dot's `role="status"` span already announces
               `gatewayStatusAnnounce`. Quiet while the session-expired banner speaks,
               and while the first socket is still opening. */}
           {/* A relay Crew window still retrying says so quietly: a warn dot and
@@ -838,10 +836,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               testId="topbar-offline-notice"
             />
           )}
-          {!isMobile && !tabStripOnly && <MetricsErrorNotice metrics={metrics} />}
           {/* Explore (RFC "Milestones for New-User Feature Discovery" 4.6): its
-              own pill next to the readout capsule (after the capsule's own
-              metrics notice), not a capsule segment, so the capsule's row of
+              own pill next to the readout capsule, not a capsule segment, so the capsule's row of
               buttons does not grow. Renders nothing until the milestones read
               says it is on. */}
           {explore && !isMobile && !tabStripOnly && <MilestonesPill />}

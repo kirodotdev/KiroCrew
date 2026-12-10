@@ -184,14 +184,16 @@ describe('App — system metrics segment', () => {
     localStorage.setItem('mc-topbar-metrics', '1')
   })
 
-  it('shows an unavailable notice when the metrics fetch fails, and hides on click', async () => {
+  it('shows the muted dashes when the metrics fetch fails, and hides them on click', async () => {
     vi.mocked(api.system).mockRejectedValue(new Error('probe unreachable'))
-    renderWithProviders(<App />, { route: '/chat' })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
 
-    expect(await screen.findByText('metrics unavailable')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'System metrics' }))
-    await waitFor(() => expect(localStorage.getItem('mc-topbar-metrics')).toBe('0'))
+    const btn = await screen.findByRole('button', { name: /System metrics/ })
+    expect(btn.textContent).toMatch(/CPU —/)
     expect(screen.queryByText('metrics unavailable')).toBeNull()
+    fireEvent.click(btn)
+    await waitFor(() => expect(localStorage.getItem('mc-topbar-metrics')).toBe('0'))
   })
 
   it('renders placeholders for readouts the host cannot report', async () => {

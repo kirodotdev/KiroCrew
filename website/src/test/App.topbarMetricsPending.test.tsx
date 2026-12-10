@@ -163,14 +163,17 @@ describe('App top bar — metrics readout with no frame', () => {
     expect(openToggle().getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('still renders the error segment when the fetch fails', async () => {
-    // Regression guard on the branch that already worked: the pending state is
-    // added ALONGSIDE the error state, not in place of it, so a settled failure
-    // keeps saying so rather than showing indefinite em dashes.
+  it('keeps the same muted dashes and the toggle when the fetch fails', async () => {
+    // A settled failure draws what pending draws: the read fails only when the
+    // gateway is unreachable (the connection dot says so) or one collection
+    // raises (the next poll recovers), so no notice is added.
     systemMock.mockRejectedValue(new Error('nope'))
-    renderWithProviders(<App />, { route: '/chat' })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await screen.findByLabelText(/Gateway connected/i)
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
 
-    expect(await screen.findByText(/metrics unavailable/i)).toBeTruthy()
+    expect(openToggle().textContent).toMatch(/CPU —/)
+    expect(openToggle().getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByText(/metrics unavailable/i)).toBeNull()
   })
 })

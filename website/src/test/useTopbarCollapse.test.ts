@@ -476,19 +476,6 @@ describe('index.css measured ladders', () => {
     expect(s).not.toMatch(/:has\(> \.tb-crew-notice\) > \.tb-crew-grow\{[^}]*flex-grow:0/)
   })
 
-  it('folds the metrics notice to its icons at the capsule rung instead of letting it give way', async () => {
-    // The notice's text is short and fixed, so it keeps its natural width and
-    // the actions ladder makes room for it. Rung tbr-5 hides its message visually
-    // (the sr-only set keeps the alert text) and collapses its hand-off label
-    // (font-size:0 keeps the button named). Rung tbr-2 leaves it whole: a bare
-    // icon there would have no visible name on keyboard focus.
-    const s = await css()
-    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-metrics-notice button\{font-size:0;gap:0\}/)
-    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-metrics-notice-msg\{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect\(0,0,0,0\);white-space:nowrap;border-width:0\}/)
-    expect(s).not.toMatch(/\.tbr-[1-4] [^{]*\.tb-metrics-notice/)
-    expect(s).not.toMatch(/\.tb-metrics-notice\{[^}]*(width:0|overflow:hidden)/)
-  })
-
   it('folds the offline notice to its dot only at the last actions rung', async () => {
     // The cause in words outranks every other readout, so it is the last thing
     // the ladder takes, and only visually: the sr-only set keeps the text.

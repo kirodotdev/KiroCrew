@@ -16,6 +16,7 @@ import type { StatusData } from '../types'
 import { MAC_FULLSCREEN_TOP_RESERVE_PX } from '../lib/electron'
 import { api } from '../api/client'
 import { namedCeiling } from './namedCeiling'
+import { captureMockDefaults } from './mockDefaults'
 import { TOPBAR_CONTAINER_FOLDS } from '../lib/useTopbarCollapse'
 import { setActiveId } from '../store/instancesSlice'
 
@@ -86,6 +87,11 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 import App from '../App'
+
+// Each test starts from the api mocks' own answers: a cleared mock keeps the
+// answer an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 const setWindowWidth = (w: number) => {
   Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: w })
@@ -203,61 +209,30 @@ describe('App top bar — readout capsule collapse', () => {
       expect(localStorage.getItem('mc-topbar-capsule-collapsed')).toBe('1')
     })
 
-    it('shows the metrics failure notice in the popover of a collapsed capsule', async () => {
-      // Collapsed, the bar has no metrics control and so no notice of its own.
-      safeSetItem('mc-topbar-capsule-collapsed', '1')
+    it.each([
+      ['collapsed', '1'],
+      ['expanded', '0'],
+    ])('shows a failed read as the muted dashes with no notice, bar and popover, capsule %s', async (_label, collapsed) => {
+      safeSetItem('mc-topbar-capsule-collapsed', collapsed)
       safeSetItem('mc-topbar-metrics', '1')
       vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
-      try {
-        renderWithProviders(<App />, { route: '/chat' })
-        const dot = await foldedDot()
-        fireEvent.click(dot)
-        const popover = screen.getByTestId('capsule-fold-popover')
-        expect(await within(popover).findByTestId('topbar-metrics-error')).toBeTruthy()
-        expect(screen.getAllByTestId('topbar-metrics-error')).toHaveLength(1)
-      } finally {
-        vi.mocked(api.system).mockReset()
-        vi.mocked(api.system).mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as Awaited<ReturnType<typeof api.system>>)
-      }
-    })
-
-    it('leaves the failure notice to the bar when the capsule is expanded', async () => {
-      safeSetItem('mc-topbar-metrics', '1')
-      vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
-      try {
-        renderWithProviders(<App />, { route: '/chat' })
-        const dot = await foldedDot()
-        fireEvent.click(dot)
-        const popover = screen.getByTestId('capsule-fold-popover')
-        const notices = await screen.findAllByTestId('topbar-metrics-error')
-        expect(notices).toHaveLength(1)
-        expect(popover.contains(notices[0])).toBe(false)
-      } finally {
-        vi.mocked(api.system).mockReset()
-        vi.mocked(api.system).mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as Awaited<ReturnType<typeof api.system>>)
-      }
-    })
-
-    it('says in the popover when the metrics update fails behind an older frame', async () => {
-      // With a frame on screen the bar tells this through the metrics hover
-      // card, which the popover's copy does not have.
-      safeSetItem('mc-topbar-metrics', '1')
       const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+      await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
       const dot = await foldedDot()
       fireEvent.click(dot)
       const popover = screen.getByTestId('capsule-fold-popover')
-      await within(popover).findByText(/CPU 25/)
-      expect(within(popover).queryByTestId('topbar-metrics-error')).toBeNull()
-      vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
-      try {
-        await act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
-        const notice = await within(screen.getByTestId('capsule-fold-popover')).findByTestId('topbar-metrics-error')
-        expect(notice.textContent).toContain('The last metrics update failed')
-        expect(screen.getAllByTestId('topbar-metrics-error')).toHaveLength(1)
-      } finally {
-        vi.mocked(api.system).mockReset()
-        vi.mocked(api.system).mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 } as Awaited<ReturnType<typeof api.system>>)
-      }
+      expect(within(popover).getByRole('button', { name: /System metrics/ }).textContent).toMatch(/CPU —/)
+      // The bar's own copy is mounted only while the capsule is expanded.
+      const bar = document.querySelector('.tb-right') as HTMLElement
+      const inBar = within(bar).queryAllByRole('button', { name: /System metrics/ })
+      expect(inBar).toHaveLength(collapsed === '1' ? 0 : 1)
+      for (const b of inBar) expect(b.textContent).toMatch(/CPU —/)
+      expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+      // Scoped to the capsule: the bell's Do Not Disturb badge has its own
+      // hand-off when its read fails in this file's setup.
+      const capsule = bar.querySelector('.tb-capsule') as HTMLElement
+      expect(within(capsule).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+      expect(within(popover).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
     })
 
     it('closes on Escape and hands focus back to the dot', async () => {

@@ -6,7 +6,6 @@ import { api } from '../../api/client'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
-import ErrorNotice from '../../components/ErrorNotice'
 import HoverTip from '../../components/HoverTip'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { metricColor } from '../../utils/metricColor'
@@ -138,9 +137,9 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   }, [metricsOpen, metricsCardOpen])
   // Consider metrics stale if last successful fetch was > 90s ago (3x the 30s poll interval) while the widget is open.
   const sysMetricsStale = (metricsOpen || metricsCardOpen) && (sysMetricsError || (sysMetricsUpdatedAt > 0 && Date.now() - sysMetricsUpdatedAt > 90_000))
-  // A pinned card is a dialog; a hover preview is a tooltip unless the stale
-  // fetch notice makes it interactive, which promotes it to a dialog too.
-  const metricsCardRole: 'dialog' | 'tooltip' = metricsPopoverOpen || (metricsCardOpen && sysMetricsError) ? 'dialog' : 'tooltip'
+  // A pinned card is a dialog; a hover preview is a tooltip: it holds nothing
+  // to press, the failed-update line included.
+  const metricsCardRole: 'dialog' | 'tooltip' = metricsPopoverOpen ? 'dialog' : 'tooltip'
   // Only the tooltip form describes the trigger. The dialog form carries its
   // own aria-label, so describing the trigger with it would announce
   // "System metrics" twice.
@@ -232,7 +231,7 @@ type MetricsReadout = ReturnType<typeof useMetricsReadout>
 export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover?: { btnRef: RefObject<HTMLButtonElement> }): ReactNode {
   const {
     metricsOpen, setMetricsOpen, metricsPopoverOpen, metricsHover, sysMetrics,
-    sysMetricsError, sysMetricsStale, toggleMetricsPopover,
+    sysMetricsStale, toggleMetricsPopover,
   } = metrics
   // The copy in the capsule's fold popover (shell/topbar/capsuleFold.tsx) has
   // room for the readings, so it takes the inline form. It carries its own ref
@@ -280,14 +279,13 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
     // landed on the capsule's background and did nothing — the
     // reported "the metrics doesn't open". The control has to
     // outlive the data it displays.
-    if (sysMetricsError) {
-      // The failure text lives in MetricsErrorNotice, while this control keeps
-      // the same icon shape in both bands so the ladder's measurement settles.
-      return (<HoverTip key="metrics" label={hideHint}><button className={`${seg} group`} {...(popoverTrigger ?? { 'aria-pressed': true, onClick: () => { setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
-        <span className="sr-only">{i18nT('app.system_metrics')}</span>
-        <AudioWaveform size={12} className="text-accent group-aria-[expanded=false]:!text-muted" />
-      </button></HoverTip>)
-    } else {
+    {
+      // A failed read draws the same muted dashes as a pending one: the
+      // read fails only when the gateway is unreachable, which the
+      // connection dot already shows, or when one collection raises,
+      // which the next poll recovers. The metrics card carries the one
+      // muted line that says the last update failed.
+      //
       // Em dashes, not a spinner. The sibling usage segment draws the
       // same distinction for the same reason: a spinner asserts a
       // fetch is about to land, and on a host that never reports
@@ -368,30 +366,6 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
   }
 }
 
-/** The read-failure hand-off that follows the desktop capsule; `inFold` is the
- *  fold popover's copy. */
-export function MetricsErrorNotice({ metrics, inFold = false }: { metrics: MetricsReadout; inFold?: boolean }) {
-  const { capsuleCollapsed, metricsOpen, sysMetrics, sysMetricsError } = metrics
-  if (!metricsOpen || !sysMetricsError) return null
-  // The bar's copy follows the capsule and goes with it when it is collapsed;
-  // with a frame on screen the failure is told by the metrics hover card. The
-  // fold popover (capsuleFold.tsx) shows its metrics control whatever the
-  // saved toggle says and has no hover card, so its copy covers both of those
-  // cases, and the bar's copy and the popover's never show at once.
-  if (inFold ? !sysMetrics && !capsuleCollapsed : capsuleCollapsed || sysMetrics) return null
-  const message = sysMetrics ? i18nT('app.metrics_card_fetch_failed') : i18nT('app.metrics_unavailable')
-  return (
-    <ErrorNotice
-      variant="inline"
-      askAgent
-      message={message}
-      messageClassName="tb-metrics-notice-msg"
-      className="tb-metrics-notice shrink-0"
-      testId="topbar-metrics-error"
-    />
-  )
-}
-
 /** The metrics card, pinned by a click in the narrow band or previewed on hover. */
 export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
   const {
@@ -429,7 +403,9 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
         // Same derivation as both readouts, from the one helper, so the
         // popover cannot disagree with the inline form about what a partial
         // frame means.
-        if (!sysMetrics) return <div className="text-[11px] text-muted">{i18nT('app.metrics_unavailable')}</div>
+        // No frame yet: nothing to list. A failed read says so on the one
+        // muted line below.
+        if (!sysMetrics) return null
         const { cpuValid, memValid, dskValid, m } = readMetricsFrame(sysMetrics)
         const dskUsed = m.diskTotal - m.diskFree
         // An invalid reading renders a dash for its percentage; the detail
@@ -485,13 +461,11 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
           </>
         )
       })()}
-      {metricsCardOpen && sysMetricsError && (
-        <ErrorNotice
-          variant="inline"
-          askAgent
-          message={i18nT('app.metrics_card_fetch_failed')}
-        />
-      )}
+      {/* A muted line, not an error box: the read fails only when the
+          gateway is unreachable (the connection dot already shows it, and an
+          agent goes through the same gateway) or when one collection raises,
+          which the next poll recovers. */}
+      {metricsCardOpen && sysMetricsError && <div className="text-[10px] text-muted" data-testid="metrics-card-fetch-failed">{i18nT('app.metrics_card_fetch_failed')}</div>}
     </div>
   }</OverlayPortal>
 }

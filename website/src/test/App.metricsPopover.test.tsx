@@ -382,14 +382,17 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
 
     fireEvent.mouseEnter(readout)
 
-    const card = await screen.findByRole('dialog', { name: 'System metrics' })
+    // Nothing to press on the card any more, so the hover form stays a
+    // tooltip that describes the trigger, and the failure is one muted line.
+    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
     expect(card.textContent).toMatch(/4\/16\s*GB/)
-    expect(card.querySelector('[role="alert"]')?.textContent).toContain('The last metrics update failed')
-    // The dialog names itself, so the trigger must not also be described by it.
-    expect(readout.getAttribute('aria-describedby')).toBeNull()
+    expect(within(card).getByTestId('metrics-card-fetch-failed').textContent).toBe('The last metrics update failed')
+    expect(card.querySelector('[role="alert"]')).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+    expect(readout.getAttribute('aria-describedby')).toBe(card.id)
   })
 
-  it('shows a failed metrics fetch in the bare-icon hover dialog', async () => {
+  it('shows a failed metrics fetch on one muted line of the bare-icon hover card', async () => {
     vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     const btn = await screen.findByLabelText('System metrics')
@@ -397,9 +400,10 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
     fireEvent.mouseEnter(btn)
 
-    const card = await screen.findByRole('dialog', { name: 'System metrics' })
-    expect(card.querySelector('[role="alert"]')?.textContent).toContain('The last metrics update failed')
-    expect(btn.getAttribute('aria-describedby')).toBeNull()
+    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    expect(within(card).getByTestId('metrics-card-fetch-failed').textContent).toBe('The last metrics update failed')
+    expect(card.querySelector('[role="alert"]')).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
   })
 
   it('previews the card on hover in the collapsed band, and a click pins it as a dialog', async () => {
@@ -461,104 +465,70 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(collapsed.shape).toEqual(inline.shape)
   })
 
-  it('renders a failed fetch as a sibling notice after the capsule, with a plain inline toggle', async () => {
-    vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
+  it('renders a failed fetch as the muted dashes, with no notice beside the capsule and a plain inline toggle', async () => {
+    vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
     localStorage.setItem('mc-topbar-metrics', '1')
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
 
-    const notice = await screen.findByTestId('topbar-metrics-error')
-    const right = notice.closest('.tb-right')!
-    const capsule = right.querySelector('.tb-capsule')!
-    expect(notice.getAttribute('role')).toBe('alert')
-    expect(notice.textContent).toContain('metrics unavailable')
-    expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
-    expect(capsule.contains(notice)).toBe(false)
-    expect(notice.previousElementSibling?.querySelector('.tb-capsule')).toBe(capsule)
-    // Natural width: the ladder makes room for the notice, so nothing truncates
-    // its message and the message needs no tooltip.
-    expect(notice.classList.contains('shrink-0')).toBe(true)
-    expect(notice.classList.contains('min-w-0')).toBe(false)
-    const msg = notice.querySelector('.tb-metrics-notice-msg')!
-    expect(msg.textContent).toBe('metrics unavailable')
-    expect(msg.hasAttribute('title')).toBe(false)
-
-    const btn = within(capsule).getByRole('button', { name: 'System metrics' })
+    const btn = await screen.findByRole('button', { name: /System metrics/ })
+    expect(btn.textContent).toMatch(/CPU —/)
+    expect(btn.classList.contains('opacity-60')).toBe(true)
     expect(btn.classList.contains('text-danger')).toBe(false)
-    expect(btn.textContent).not.toMatch(/metrics unavailable/i)
     expect(btn.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+    // Scoped to the capsule: the bell's Do Not Disturb badge has its own
+    // hand-off when its read fails in this file's setup.
+    const capsule = btn.closest('.tb-capsule') as HTMLElement
+    expect(within(capsule).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
 
     fireEvent.click(btn)
 
     await waitFor(() => expect(localStorage.getItem('mc-topbar-metrics')).toBe('0'))
-    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
   })
 
-  it('keeps a failed-fetch notice visible in the collapsed band while the capsule control opens the card', async () => {
-    vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
+  it('says the last update failed on one muted card line in the collapsed band, with no Ask the agent', async () => {
+    vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
     localStorage.setItem('mc-topbar-metrics', '1')
     injected = collapseTheLadder()
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
     const btn = await screen.findByRole('button', { name: 'System metrics' })
     expect(btn.getAttribute('aria-haspopup')).toBe('dialog')
-    expect(btn.classList.contains('text-danger')).toBe(false)
-    expect(btn.textContent).not.toMatch(/metrics unavailable/i)
-    expect(screen.getByTestId('topbar-metrics-error')).toBeInTheDocument()
 
     fireEvent.click(btn)
 
     const card = await screen.findByRole('dialog', { name: 'System metrics' })
-    expect(card.querySelector('[role="alert"]')?.textContent).toContain('The last metrics update failed')
+    const line = within(card).getByTestId('metrics-card-fetch-failed')
+    expect(line.textContent).toBe('The last metrics update failed')
+    expect(line.classList.contains('text-muted')).toBe(true)
+    expect(card.querySelector('[role="alert"]')).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
     expect(localStorage.getItem('mc-topbar-metrics')).toBe('1')
-    expect(screen.getByTestId('topbar-metrics-error')).toBeInTheDocument()
   })
 
-  it('keeps the failed-fetch control and notice descendant shapes identical in both bands', async () => {
-    vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
+  it('keeps the failed-fetch control shape identical in both bands', async () => {
+    vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
     localStorage.setItem('mc-topbar-metrics', '1')
-    const shapeOf = async () => {
-      const notice = await screen.findByTestId('topbar-metrics-error')
-      const btn = screen.getByRole('button', { name: 'System metrics' })
+    const shapeOf = async (qc: { getQueryState: (k: string[]) => { status?: string } | undefined }) => {
+      await waitFor(() => expect(qc.getQueryState(['system-metrics'])?.status).toBe('error'))
+      const btn = await screen.findByRole('button', { name: /System metrics/ })
       const descendants = (root: Element) => [...root.querySelectorAll('*')].map(n => `${n.tagName}.${n.getAttribute('class') ?? ''}`)
-      return { control: descendants(btn), notice: descendants(notice), haspopup: btn.getAttribute('aria-haspopup') }
+      return { control: descendants(btn), haspopup: btn.getAttribute('aria-haspopup') }
     }
 
     const wide = renderWithProviders(<App />, { route: '/chat' })
-    const inline = await shapeOf()
+    const inline = await shapeOf(wide.queryClient)
     wide.unmount()
 
     localStorage.setItem('mc-topbar-metrics', '1')
     injected = collapseTheLadder()
-    renderWithProviders(<App />, { route: '/chat' })
-    const collapsed = await shapeOf()
+    const narrow = renderWithProviders(<App />, { route: '/chat' })
+    const collapsed = await shapeOf(narrow.queryClient)
 
     expect(inline.haspopup).toBeNull()
     expect(collapsed.haspopup).toBe('dialog')
     expect(collapsed.control).toEqual(inline.control)
-    expect(collapsed.notice).toEqual(inline.notice)
-  })
-
-  it('hides the failed-fetch notice while readings are off, the capsule is collapsed, or the first fetch is pending', async () => {
-    vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
-    const off = renderWithProviders(<App />, { route: '/chat' })
-    await waitFor(() => expect(off.queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
-    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
-    off.unmount()
-
-    localStorage.setItem('mc-topbar-metrics', '1')
-    localStorage.setItem('mc-topbar-capsule-collapsed', '1')
-    const collapsed = renderWithProviders(<App />, { route: '/chat' })
-    await waitFor(() => expect(collapsed.queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
-    expect(screen.queryByLabelText('System metrics')).toBeNull()
-    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
-    collapsed.unmount()
-
-    localStorage.setItem('mc-topbar-capsule-collapsed', '0')
-    vi.mocked(api.system).mockReset().mockReturnValue(new Promise(() => {}))
-    renderWithProviders(<App />, { route: '/chat' })
-    await screen.findByLabelText(/Gateway connected/i)
-    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
   })
 
   // At the rung that drops the readings the glyph is all that is visible of an
@@ -594,11 +564,10 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     injected = collapseTheLadder()
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
-    const btn = await screen.findByRole('button', { name: 'System metrics' })
-    const glyph = btn.querySelector('svg')!
+    const btn = await screen.findByRole('button', { name: /System metrics/ })
+    const glyph = btn.querySelector('.tb-narrow-only')!
     expect(btn.classList.contains('group')).toBe(true)
     expect(btn.classList.contains('text-danger')).toBe(false)
-    expect(glyph.classList.contains('tb-narrow-only')).toBe(false)
     expect(glyph.classList.contains('text-accent')).toBe(true)
     expect(glyph.classList.contains('group-aria-[expanded=false]:!text-muted')).toBe(true)
     expect(btn.getAttribute('aria-expanded')).toBe('false')
@@ -607,7 +576,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await screen.findByRole('dialog', { name: 'System metrics' })
     expect(btn.getAttribute('aria-expanded')).toBe('true')
     expect(btn.classList.contains('text-danger')).toBe(false)
-    expect(screen.getByTestId('topbar-metrics-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
   })
 
   it('leaves the inline band without aria-expanded, so the pinned tint cannot apply there', async () => {
@@ -640,7 +609,7 @@ describe('collapsed-band metrics glyph against theme accent overrides', () => {
 
     const glyphClasses = [...source.matchAll(/<AudioWaveform[^>]*className="([^"]*)"/g)].map((m) => m[1])
     const mutedTokens = glyphClasses.flatMap((c) => c.split(/\s+/)).filter((t) => t.startsWith('group-aria-[expanded=false]:'))
-    expect(mutedTokens.length, 'one muted variant per open-form glyph').toBe(3)
+    expect(mutedTokens.length, 'one muted variant per open-form glyph').toBe(2)
 
     const compiler = await compile(
       ['@import "tailwindcss/theme.css" layer(theme);', '@import "./src/tailwind-theme.css";', '@tailwind utilities source(none);'].join('\n'),
