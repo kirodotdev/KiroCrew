@@ -193,7 +193,10 @@ export const SendBtn = React.forwardRef<HTMLButtonElement, { children: React.Rea
  * `IconButton` is a single square icon button; `variant` sets the hover color.
  * With no `title`, hovering or focusing it shows its `aria-label` in an
  * `InstantTip` (`useLabelTip`). A caller that passes `title` keeps that native
- * tooltip instead, since several use it to say more than the label does. */
+ * tooltip instead, since several use it to say more than the label does.
+ * A disabled one (`disabled` or `aria-disabled`) shows no hint, and an open
+ * hint closes when it turns disabled: the name of a control that cannot be
+ * pressed gives the person nothing to act on. */
 const ICON_BUTTON_VARIANTS: Record<'default' | 'accent' | 'danger' | 'active', string> = {
   default: 'text-muted hover:text-text hover:bg-bg-hover',
   accent: 'text-muted hover:text-accent hover:bg-bg-hover',
@@ -205,7 +208,8 @@ export const IconButton = React.forwardRef<
   HTMLButtonElement,
   Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'> & { variant?: keyof typeof ICON_BUTTON_VARIANTS; 'aria-label': string }
 >(({ variant = 'default', className, children, onPointerEnter, onPointerDown, onPointerUp, onMouseEnter, onMouseLeave, onFocus, onBlur, ...rest }, ref) => {
-  const { handlers, bubble } = useLabelTip(rest.title === undefined ? rest['aria-label'] : undefined, {
+  const off = rest.disabled || rest['aria-disabled'] === true || rest['aria-disabled'] === 'true'
+  const { handlers, bubble } = useLabelTip(rest.title === undefined && !off ? rest['aria-label'] : undefined, {
     onPointerEnter, onPointerDown, onPointerUp, onMouseEnter, onMouseLeave, onFocus, onBlur,
   })
   return (

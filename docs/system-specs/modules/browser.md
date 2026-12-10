@@ -716,7 +716,12 @@ which reads the bare `https://host` origin that URL would sign in (a console's A
 host). Then that origin is signed for itself (`SignInGuard._sign_page_request`) when
 the request is the tab's main frame's, the caller's URL gate passes both the page and
 the named origin, and the origin passes the same checks as above. The provider gets
-`target.reason` `page_request` and an empty sign-in URL. Each (context, host) is asked
+`target.reason` `page_request` and an empty sign-in URL. Its `target.start_url` is the
+URL on that origin the request was redirected from (path, no query; kept from the
+tab's `Network.requestWillBeSent`, matched by the paused request's `networkId`, at
+most 64 kept per guard and 2,048 characters each) when the caller's URL gate passes
+it, else empty: an API gateway host serves under a path and answers its root with a
+403 that redirects nowhere. Each (context, host) is asked
 at most once per window, signed or not, and one at a time. The guard re-opens nothing
 for it; a sign that lands while the agent's `navigate` runs re-runs that navigate
 (below, bounded), and otherwise the page's own retry carries the new cookie. A sign
