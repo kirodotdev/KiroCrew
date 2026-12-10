@@ -36,7 +36,7 @@ def mock_sel():
         yield m.return_value
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def only_the_test_home(monkeypatch):
     # The helper also walks the default homes under ``Path.home()``, which the suite does
     # not redirect, so a real hard-linked leaf on the host would leak into the set.
@@ -44,7 +44,7 @@ def only_the_test_home(monkeypatch):
 
 
 @pytest.fixture
-def signing_key():
+def signing_key(only_the_test_home):
     home = config_dir()
     home.mkdir(parents=True, exist_ok=True)
     key = home / "token_signing.key"
@@ -90,3 +90,19 @@ def test_identities_name_only_multilinked_credential_leaves(tmp_path, signing_ke
     assert sandbox.multilinked_credential_leaf_identities() == frozenset(
         {(info.st_dev, info.st_ino)}
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs os.symlink")
+def test_a_symlinked_leaf_contributes_its_referent(tmp_path, only_the_test_home):
+    # A dotfile manager symlinks ``.env``; a hard link to the file it points at is the
+    # same credential under a third name.
+    home = config_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    referent = tmp_path / "dotfiles" / "env"
+    referent.parent.mkdir()
+    referent.write_text("PLACEHOLDER=inert\n")
+    os.symlink(referent, home / ".env")
+    os.link(referent, tmp_path / "alias")
+    info = os.stat(referent)
+
+    assert (info.st_dev, info.st_ino) in sandbox.multilinked_credential_leaf_identities()
