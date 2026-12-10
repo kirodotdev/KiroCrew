@@ -11243,7 +11243,7 @@
         "kas_workflows": "Use Kiro Workflows when Kiro Agent Server is configured",
         "kas_workflows_desc": "Turns on Kiro Workflows wherever Kiro Agent runs — the Workflows tab, the Task Runner, workflows started from a chat, and recovery of interrupted runs on boot. Saved on this gateway, not per device; each chat picks it up when its next session starts.",
         "kas_workflows_desc_summary": "Runs Kiro Agent's own workflows in dashboard chats.",
-        "kas_workflows_off_backend": "It has no effect until the agent backend is Kiro Agent.",
+        "kas_workflows_off_backend": "Runs Kiro Agent's own workflows in dashboard chats. It has no effect until the agent backend is Kiro Agent.",
         "kas_workflows_failed": "Couldn't save this setting.",
         "kas_dock_mode": "Several workflows in one chat",
         "kas_dock_mode_desc": "How a chat shows more than one workflow above the reply box: a stack of cards, or one card that lists them all. Saved on this device.",
