@@ -7234,6 +7234,7 @@
       "step_ui_show_open": "点击高亮的按钮，显示“{{target}}”。",
       "step_caution": "这是一个破坏性操作：它删除或移除的内容将永久丢失。指引只负责指出位置，除非你亲自点击，否则什么都不会发生。",
       "step_ui_show_here": "“{{label}}”已高亮。准备好后点击它，或点“完成”关闭指引。",
+      "step_ui_show_here_in": "{{container}}的“{{label}}”已高亮。准备好后点击它，或点“完成”关闭指引。",
       "refused_unknown_action": "助手提议了一个步骤，但这个版本的 {{productName}} 无法引导它。",
       "refused_invalid_params": "这个引导缺少所需信息，因此无法开始。",
       "refused_unknown_setting": "这个引导指向一个此处不存在的设置。",

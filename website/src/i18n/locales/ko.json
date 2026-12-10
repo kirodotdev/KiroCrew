@@ -7234,6 +7234,7 @@
       "step_ui_show_open": "강조된 버튼을 누르면 ‘{{target}}’이(가) 표시돼요.",
       "step_caution": "되돌릴 수 없는 작업이에요. 삭제하거나 제거한 항목은 영구히 사라져요. 가이드는 위치만 알려 주고, 직접 누르기 전에는 아무 일도 일어나지 않아요.",
       "step_ui_show_here": "‘{{label}}’이(가) 강조되어 있어요. 준비되면 누르거나, ‘완료’를 눌러 가이드를 닫으세요.",
+      "step_ui_show_here_in": "{{container}}의 ‘{{label}}’이(가) 강조되어 있어요. 준비되면 누르거나, ‘완료’를 눌러 가이드를 닫으세요.",
       "refused_unknown_action": "어시스턴트가 이 버전의 {{productName}}에서 안내할 수 없는 단계를 제안했습니다.",
       "refused_invalid_params": "이 가이드에 필요한 정보가 없어서 시작할 수 없습니다.",
       "refused_unknown_setting": "이 가이드는 여기에 없는 설정을 가리킵니다.",

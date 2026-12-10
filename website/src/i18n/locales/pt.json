@@ -7504,6 +7504,7 @@
       "step_ui_show_open": "Toque no botão destacado para mostrar “{{target}}”.",
       "step_caution": "Esta é uma ação destrutiva: o que ela exclui ou remove some para sempre. O guia só aponta para ela; nada acontece a menos que você toque nela.",
       "step_ui_show_here": "“{{label}}” está destacado. Toque nele quando estiver pronto, ou em Concluído para fechar o guia.",
+      "step_ui_show_here_in": "“{{label}}” de {{container}} está destacado. Toque nele quando estiver pronto, ou em Concluído para fechar o guia.",
       "refused_unknown_action": "Seu assistente propôs uma etapa que esta versão do {{productName}} não consegue guiar.",
       "refused_invalid_params": "Faltam informações necessárias neste guia, então ele não pode começar.",
       "refused_unknown_setting": "Este guia aponta para uma configuração que não existe aqui.",

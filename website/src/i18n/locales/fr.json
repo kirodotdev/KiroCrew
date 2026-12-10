@@ -7504,6 +7504,7 @@
       "step_ui_show_open": "Appuie sur le bouton en surbrillance pour afficher «{{target}}».",
       "step_caution": "C’est une action destructrice : ce qu’elle supprime ou retire est perdu définitivement. Le guide ne fait que la montrer ; rien ne se passe tant que tu n’appuies pas dessus.",
       "step_ui_show_here": "«{{label}}» est en surbrillance. Appuie dessus quand tu es prêt, ou sur Terminé pour fermer le guide.",
+      "step_ui_show_here_in": "«{{label}}» pour {{container}} est en surbrillance. Appuie dessus quand tu es prêt, ou sur Terminé pour fermer le guide.",
       "refused_unknown_action": "Ton assistant a proposé une étape que cette version de {{productName}} ne peut pas guider.",
       "refused_invalid_params": "Il manque à ce guide des informations nécessaires, il ne peut donc pas démarrer.",
       "refused_unknown_setting": "Ce guide pointe vers un réglage qui n’existe pas ici.",

@@ -7504,6 +7504,7 @@
       "step_ui_show_open": "Premi il pulsante evidenziato per mostrare «{{target}}».",
       "step_caution": "Questa è un’azione distruttiva: ciò che elimina o rimuove è perso per sempre. La guida si limita a indicarla; non succede nulla finché non la premi.",
       "step_ui_show_here": "«{{label}}» è evidenziato. Premilo quando sei pronto, oppure premi Fatto per chiudere la guida.",
+      "step_ui_show_here_in": "«{{label}}» per {{container}} è evidenziato. Premilo quando sei pronto, oppure premi Fatto per chiudere la guida.",
       "refused_unknown_action": "Il tuo assistente ha proposto un passaggio che questa versione di {{productName}} non può guidare.",
       "refused_invalid_params": "A questa guida mancano dei dati necessari, quindi non può partire.",
       "refused_unknown_setting": "Questa guida punta a un’impostazione che qui non esiste.",

@@ -7369,6 +7369,7 @@
       "step_ui_show_open": "Drück die hervorgehobene Schaltfläche, um „{{target}}“ anzuzeigen.",
       "step_caution": "Das ist eine destruktive Aktion: Was sie löscht oder entfernt, ist endgültig weg. Die Anleitung zeigt nur darauf; es passiert nichts, solange du nicht darauf drückst.",
       "step_ui_show_here": "„{{label}}“ ist hervorgehoben. Drück darauf, wenn du so weit bist, oder auf „Fertig“, um die Anleitung zu schließen.",
+      "step_ui_show_here_in": "„{{label}}“ für {{container}} ist hervorgehoben. Drück darauf, wenn du so weit bist, oder auf „Fertig“, um die Anleitung zu schließen.",
       "refused_unknown_action": "Dein Assistent hat einen Schritt vorgeschlagen, den diese Version von {{productName}} nicht anleiten kann.",
       "refused_invalid_params": "Dieser Anleitung fehlen nötige Angaben, deshalb kann sie nicht starten.",
       "refused_unknown_setting": "Diese Anleitung verweist auf eine Einstellung, die es hier nicht gibt.",
