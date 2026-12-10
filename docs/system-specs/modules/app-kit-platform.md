@@ -9191,10 +9191,12 @@ level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
 `attachments=True` on `ctx.host_exports.sessions`, the chat pictures' image bytes carried as
 they are (§55);
 level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
-`submit` never waits on a thread start (§40).
+`submit` never waits on a thread start (§40);
+level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn `mode` the gateway
+resolves to the install's own sandbox tier, never looser than `standard` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62 and 68 have one name each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62, 68 and 69 have one name each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12248,6 +12250,7 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
 | Sandbox tier (level 48) | `stricter_sandbox_mode(mode, floor)` | `sandbox._clamp_sandbox_mode_to_floor(mode, floor)` with *floor* first read through `sandbox._SANDBOX_MODE_ALIASES` and checked against `platform.governance._ORDINAL_SCALES["sandbox"]` (`ValueError` otherwise, `TypeError` for a non-`str`), the answer read through `_SANDBOX_MODE_ALIASES` |
+| Sandbox tier (level 69) | `INSTALL_SANDBOX_MODE`, a `mode` of the four spawn names, `start_sandboxed_child` (and `ctx.start_sandboxed_child`) and the two git hook names | `spawn._install_tier` on each spawn, after the platform context: `stricter_sandbox_mode(sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode()), "standard")`, refused with `SandboxUnavailableError` when `sandbox.enclosing_sandbox_tier()` is looser (or `unknown` above `standard`), then the named tier's own path (`spawn._hidden_dirs_for` against that tier, then the chokepoint) |
 | Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
 | Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
@@ -12617,12 +12620,40 @@ without a copy of the strictness order: the order is governance's `_ORDINAL_SCAL
 read at call time. A mode the order does not know is clamped up to the floor, never read as
 looser; an LTS build reads `off` as the shipped tier, as every spawn path does; `auto` reads
 as `standard` in the floor and in the answer. The answer is the gateway's own tier name,
-so it can be one the spawn names do not take: they take `standard` and `strict`
-(`spawn.SANDBOX_MODES`), and `cc` lies between them, so an app that spawns through them runs
-a child at `strict` for any answer stricter than `standard`. A floor the order does not know
+so it can be one the spawn names do not take by name: they take `standard` and `strict`
+(`spawn.SANDBOX_MODES`), and `cc` lies between them, so an app that names a tier runs a
+child at `strict` for any answer stricter than `standard`. A floor the order does not know
 raises `ValueError` before the clamp runs, and a non-`str` argument `TypeError`. It reads no
 config, policy or file. Pinned by
 `test/test_app_backend_sdk_stricter_tier.py`.
+`INSTALL_SANDBOX_MODE` (level 69, ungated: it can only keep or tighten what an app could
+already name) is that same resolution done by the gateway on each spawn, so a child runs at
+the install's own tier, `cc` included, without the app naming it. It is a `mode` value, not
+a tier: `spawn._checked_mode` takes it besides `SANDBOX_MODES`, and after the platform
+context, `spawn._install_tier` reads the operator's `agent.sandbox`
+(`sandbox.configured_sandbox_mode`, whose unreadable-config fallback is `auto`), clamps it
+up to the governed `sandbox.min_level` floor (`sandbox.effective_sandbox_mode`, which raises
+on a governed host whose policy cannot be composed, so nothing is prepared) and raises it to
+`standard` with `stricter_sandbox_mode`, so `off` and a value the order does not know run at
+`standard`, never unsandboxed. Every input is the gateway's own read: none comes from the
+app's arguments, and its `env` only seeds the child's environment. The resolved tier then
+takes the named tier's own path, the hidden-path checks against that tier and the same
+chokepoint with its environment scrub; nothing is a second spawn path, and no mask or seal
+is added. The four spawn names resolve it off the loop in their async forms, as does
+`start_child`, before the grant is read; the git hook names resolve it before the scan,
+for the scan alone, and the app's real git call resolves it again when it spawns.
+A child cannot leave the sandbox its caller runs in: a spawned backend runs in one
+(`apps/backend.py` wraps it at `standard`, raised by a governed floor), and the
+chokepoint's nested passthrough (`sandbox_wrap.wrap_argv`) runs the child in that sandbox
+at its tier, adding only the requested tier's environment scrub, never the `.aws` and
+`.kube` masks of `cc` and `strict`. A named tier keeps that passthrough. The install
+mode promises the install's tier, so `spawn._install_tier` also reads
+`sandbox.enclosing_sandbox_tier` (the passthrough's own reader, `None` where the spawn is
+wrapped afresh) and raises `SandboxUnavailableError` before anything is prepared when the
+enclosing tier is looser than the install's, or `unknown` while the install's is above
+`standard`; `standard` holds in any Kiro Crew sandbox. Any other string (`cc`, `off`,
+`auto`, a case variant) is still refused with `ValueError` before anything is read or
+prepared. Pinned by `test/test_app_backend_sdk_install_sandbox_mode.py`.
 `publish_denied_reason` is the publish chokepoint the gateway's own routes ask, keyed on the
 request's `X-Session-Key`. Its `lists_checked_by_caller` skip is not offered, since only the
 core deploy path checks the lists itself, and a refusal is never answered as a falsy value.
@@ -12844,8 +12875,9 @@ reach, so no permission gates it: the tools are the app's own, in the app's own 
 
 **No widening knob.** A public signature carries only the parameters the apps use, and
 never one that adds reach. `sandboxed_argv` accepts the `standard` and `strict` tiers
-and refuses any other value (`off` included) with `ValueError` before anything is
-prepared; the private chokepoint's `extra_visible_dirs`, `extra_private_dirs`,
+and `INSTALL_SANDBOX_MODE` (level 69), which the gateway resolves from the install's own
+config and governance and never below `standard`, and refuses any other value (`off` and
+`cc` included) with `ValueError` before anything is prepared; the private chokepoint's `extra_visible_dirs`, `extra_private_dirs`,
 `extra_writable_dirs`, `first_party_fixed_argv` and `is_kiro_cli` lift a mask, open a
 window or a write window in a sealed parent or reclassify the child, which is the
 gateway's decision for its own spawns, so they are not offered. The one window an app's
@@ -13177,7 +13209,7 @@ plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `l
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
 `ArtifactNotFoundError` and `ArtifactValidationError`. Level 62 adds `copy_file_nofollow`.
-Level 68 adds `blocking_pool`.
+Level 68 adds `blocking_pool`. Level 69 adds `INSTALL_SANDBOX_MODE`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13430,6 +13462,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_blocking_pool.py`,
+`test/test_app_backend_sdk_install_sandbox_mode.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,

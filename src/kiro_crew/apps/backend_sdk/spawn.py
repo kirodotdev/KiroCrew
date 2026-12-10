@@ -2,8 +2,10 @@
 
 :func:`sandboxed_argv` is ``kiro_crew.sandbox.sandboxed_spawn_argv`` limited to the
 choices that keep or tighten the sandbox: the ``standard`` tier (credential homes
-hidden, git-over-SSH and the AWS CLI usable) or the ``strict`` one (those hidden
-too). The private chokepoint's other parameters lift a mask, open a write window
+hidden, git-over-SSH and the AWS CLI usable), the ``strict`` one (those hidden
+too), or :data:`INSTALL_SANDBOX_MODE` (seam level 69), the tier the install's own
+config and governance give the agent, resolved by the gateway and never looser than
+``standard``. The private chokepoint's other parameters lift a mask, open a write window
 inside a sealed parent or reclassify the child, which is the gateway's decision
 for its own spawns and never an app's, so they are not offered. The two mask options
 offered only add: ``extra_hidden_dirs`` (seam level 18) hides more of the disk from the
@@ -40,8 +42,20 @@ from kiro_crew.apps.registry_pipeline import subprocess_env
 #: what it raises.
 SandboxUnavailableError = sandbox.SandboxUnavailableError
 
-#: The tiers an app may ask for. ``off`` and every other value are refused.
+#: The tiers an app may name. ``off`` and every other value but
+#: :data:`INSTALL_SANDBOX_MODE` are refused.
 SANDBOX_MODES = ("standard", "strict")
+
+#: The ``mode`` that asks for the install's own tier rather than naming one (seam level
+#: 69). The gateway resolves it on every spawn from what it reads itself: the operator's
+#: ``agent.sandbox`` (:func:`configured_sandbox_mode`), clamped up to the governed floor
+#: (:func:`effective_sandbox_mode`), then raised to ``standard`` when that is looser
+#: (``off``), so a child never runs outside the sandbox. Nothing the app passes picks the
+#: tier: ``cc`` reaches a child only this way, from the install. Where the child would
+#: run in an enclosing sandbox looser than that tier (a spawned backend's own, which a
+#: child cannot leave), the spawn raises :data:`SandboxUnavailableError` instead. Pass
+#: this constant, not its value, so the adoption pin tool counts the level.
+INSTALL_SANDBOX_MODE = "install"
 
 
 def configured_sandbox_mode() -> str:
@@ -91,10 +105,11 @@ def stricter_sandbox_mode(mode: str, floor: str) -> str:
     know is clamped up to *floor*, never read as looser than it, and on a build that
     cannot run ``off`` the clamp reads ``off`` as the shipped tier. ``auto`` reads as
     ``standard`` in *floor* and in the answer. The answer is a tier of the order, the
-    gateway's own: it can be one the spawn names here do not take (they take
+    gateway's own: it can be one the spawn names here do not take by name (they take
     :data:`SANDBOX_MODES`, ``standard`` and ``strict``), such as ``cc``, so a caller that
-    spawns through them runs a child at ``strict`` for any answer stricter than
-    ``standard``. *floor* is a tier of the order or ``auto``; anything else raises
+    names the tier runs a child at ``strict`` for any answer stricter than ``standard``;
+    a child runs at ``cc`` only through :data:`INSTALL_SANDBOX_MODE`, when that is the
+    install's own tier. *floor* is a tier of the order or ``auto``; anything else raises
     :class:`ValueError`, and a non-``str`` argument :class:`TypeError`. It reads no
     config, policy or file, and starts nothing.
     """
@@ -168,9 +183,66 @@ RUN_KWARGS = frozenset(
 
 
 def _checked_mode(mode: str) -> str:
-    if mode not in SANDBOX_MODES:
-        raise ValueError(f"sandbox mode must be one of {SANDBOX_MODES}, not {mode!r}")
-    return mode
+    """The accepted literal *mode* names, compared by ``str.__eq__``, or ``ValueError``.
+
+    The literal is what goes on, never *mode* itself, so a ``str`` subclass whose own
+    ``__eq__`` and ``__ne__`` disagree cannot pass the check as one value and reach the
+    chokepoint as another.
+    """
+    if isinstance(mode, str):
+        for accepted in (*SANDBOX_MODES, INSTALL_SANDBOX_MODE):
+            if str.__eq__(mode, accepted):
+                return accepted
+    raise ValueError(
+        f"sandbox mode must be one of {(*SANDBOX_MODES, INSTALL_SANDBOX_MODE)}, not {mode!r}"
+    )
+
+
+def _install_tier() -> str:
+    """The tier a spawn that asked for :data:`INSTALL_SANDBOX_MODE` runs at.
+
+    The operator's ``agent.sandbox`` (``sandbox.configured_sandbox_mode``, with its
+    fallback for an unreadable config), clamped up to the governed ``sandbox.min_level``
+    floor (``sandbox.effective_sandbox_mode``, which raises where the policy of a host
+    that must be governed cannot be composed), then raised to ``standard`` by
+    :func:`stricter_sandbox_mode`, all looked up at call time. ``off``, and a value the
+    order does not know, therefore resolve to ``standard``, and the answer is the
+    gateway's canonical tier name (``auto`` reads as ``standard``). It reads the config
+    and the policy, so it blocks; the platform context is resolved first by the caller.
+
+    A process already inside a Kiro Crew sandbox (a spawned backend runs in one) cannot
+    sandbox its child again: the chokepoint passes the child through into the enclosing
+    sandbox, at that sandbox's tier, as it does for a named tier. When that tier is
+    looser than the install's, or is not known and the install's is above ``standard``,
+    the child would run looser than the install, so this raises
+    :data:`SandboxUnavailableError` and nothing is prepared.
+    """
+    configured = sandbox.configured_sandbox_mode()
+    tier = stricter_sandbox_mode(str(sandbox.effective_sandbox_mode(configured)), "standard")
+    enclosing = sandbox.enclosing_sandbox_tier()
+    if enclosing is None or tier == "standard":
+        return tier
+    if enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing:
+        return tier
+    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
+    raise SandboxUnavailableError(
+        f"this process runs inside a sandbox at {held}, and a child started here runs in "
+        f"it rather than at the install's {tier} tier, so no child was started",
+        kind="no_backend",
+        detail=f"enclosing sandbox tier {enclosing}, install tier {tier}",
+    )
+
+
+def _resolved_mode(checked: str) -> str:
+    """*checked* as the tier the chokepoint is given, the install's own for the install mode."""
+    return _install_tier() if checked == INSTALL_SANDBOX_MODE else checked
+
+
+async def _resolved_mode_off_loop(checked: str) -> str:
+    """:func:`_resolved_mode` with the config and policy read on a worker thread."""
+    if checked != INSTALL_SANDBOX_MODE:
+        return checked
+    return await asyncio.to_thread(_install_tier)
 
 
 def _checked_run_kwargs(run_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -422,7 +494,19 @@ def sandboxed_argv(
     ``strip_python_env`` drops ``PYTHONPATH`` and ``PYTHONHOME`` so a foreign Python
     child does not inherit the gateway's interpreter paths. Raises
     :data:`SandboxUnavailableError` when the host refuses the spawn and
-    ``ValueError`` for a *mode* outside :data:`SANDBOX_MODES`.
+    ``ValueError`` for a *mode* outside :data:`SANDBOX_MODES` that is not
+    :data:`INSTALL_SANDBOX_MODE`.
+
+    ``mode=INSTALL_SANDBOX_MODE`` (seam level 69) runs the child at the install's own
+    tier, which the gateway resolves on this call from its config and governance
+    (``standard``, ``cc`` or ``strict``; ``off`` resolves to ``standard``), never from
+    an argument. The hidden paths below are checked against that tier, and the spawn
+    goes through the same chokepoint with the same environment scrub as a named tier.
+    Where the policy of a host that must be governed cannot be composed it raises,
+    and nothing is prepared. In a process already inside a Kiro Crew sandbox looser
+    than that tier (a spawned backend runs in one, at ``standard`` unless a governed
+    floor raises it), where the child would run in that sandbox, it raises
+    :data:`SandboxUnavailableError`.
 
     *extra_hidden_dirs* (seam level 18) are more paths to hide from the child, on top
     of everything the tier hides; nothing the tier hides can be lifted by them. Each
@@ -445,9 +529,10 @@ def sandboxed_argv(
     """
     checked = _checked_mode(mode)
     _platform.ensure_context()
-    hidden = _hidden_dirs_for(extra_hidden_dirs, checked, hide_data_home_secrets)
+    tier = _resolved_mode(checked)
+    hidden = _hidden_dirs_for(extra_hidden_dirs, tier, hide_data_home_secrets)
     return sandbox.sandboxed_spawn_argv(
-        argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
+        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
 
 
@@ -470,9 +555,10 @@ async def sandboxed_argv_async(
     """
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
-    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, checked, hide_data_home_secrets)
+    tier = await _resolved_mode_off_loop(checked)
+    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets)
     return await sandbox.sandboxed_spawn_argv_async(
-        argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
+        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
 
 
@@ -553,9 +639,10 @@ def run_sandboxed(
     forwarded = _checked_run_kwargs(run_kwargs)
     checked = _checked_mode(mode)
     _platform.ensure_context()
-    hidden = _hidden_dirs_for(extra_hidden_dirs, checked, hide_data_home_secrets)
+    tier = _resolved_mode(checked)
+    hidden = _hidden_dirs_for(extra_hidden_dirs, tier, hide_data_home_secrets)
     wrapped, scrubbed, cleanup = sandbox.sandboxed_spawn_argv(
-        argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
+        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
     try:
         return sandbox.run_limited(wrapped, env=scrubbed, **forwarded)
@@ -654,9 +741,10 @@ async def run_sandboxed_async(
     cap = _checked_output_cap(max_output_bytes)
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
-    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, checked, hide_data_home_secrets)
+    tier = await _resolved_mode_off_loop(checked)
+    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets)
     wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
-        argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
+        argv, tier, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
     try:
         proc = await sandbox.create_subprocess_limited(

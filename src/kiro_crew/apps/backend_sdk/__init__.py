@@ -18,8 +18,9 @@ raises (its Slack seam's included), the dashboard's UI language, the model picke
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
 asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
-AWS CLI and artifact library seams raise, and a thread pool of its own whose ``submit``
-never waits on a thread start) otherwise looks
+AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
+never waits on a thread start, and the mode that runs a sandboxed child at the
+install's own tier) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -191,6 +192,7 @@ if TYPE_CHECKING:
         read_sealed_record,
     )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
+        INSTALL_SANDBOX_MODE,
         OutputLimitExceeded,
         SandboxUnavailableError,
         configured_sandbox_mode,
@@ -324,6 +326,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
     "scrub_outbound": "redaction",
+    "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
     "SandboxUnavailableError": "spawn",
     "configured_sandbox_mode": "spawn",
@@ -459,6 +462,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "ArtifactValidationError": 61,
     "copy_file_nofollow": 62,
     "blocking_pool": 68,
+    "INSTALL_SANDBOX_MODE": 69,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
