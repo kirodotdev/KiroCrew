@@ -86,6 +86,9 @@ const LEGACY_ID_EXACT: Record<string, string> = {
     'general.keep-running-in-the-background-after-closing-the-window',
   'display.show-tray-icon': 'general.show-tray-icon',
   'display.minimize-to-tray': 'general.minimize-to-tray',
+  // The session-tab switch covers a new chat too, so its label no longer names
+  // the sidebar.
+  'chat.open-sidebar-sessions-in-a-session-tab': 'chat.open-sessions-in-their-own-tab',
   // Chat or CLI moved to Chat > Transcript.
   'display.interface': 'chat.interface',
   // Display's Sidebar colors page moved to the foot of Chat > Sessions.

@@ -1809,10 +1809,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.session_folder_root"
   },
   {
-    "id": "chat.open-sidebar-sessions-in-a-session-tab",
-    "label": "Open Sidebar Sessions in a Session Tab",
+    "id": "chat.open-sessions-in-their-own-tab",
+    "label": "Open Sessions in Their Own Tab",
     "labelKey": "pages.settings.chatPanel.sidebar_click_opens_tab",
-    "hint": "A click on a sidebar session, or a new chat, opens it in its own session tab instead of replacing the active tab's session.",
+    "hint": "A session you open from the sidebar, or a new chat, opens in its own tab instead of replacing the active tab's session.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,

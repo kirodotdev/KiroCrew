@@ -90,7 +90,7 @@ export function useSessionTabs(
   /** The store's last create that took the view (`chat.lastCreatedActivation`). */
   lastCreated: { slot: string; requestId: string } | null = null,
   /**
-   * "Open Sidebar Sessions in a Session Tab": that create's session opens in
+   * "Open Sessions in Their Own Tab": that create's session opens in
    * its own tab instead of taking over the active one. Off, a create replaces
    * like any other activation.
    */

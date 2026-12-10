@@ -298,7 +298,7 @@ function tabOrder(): string[] {
   return screen.getAllByRole('tab').map(tab => (tab.getAttribute('data-testid') ?? '').replace('session-tab-', ''))
 }
 
-describe('ChatPage – "Open Sidebar Sessions in a Session Tab"', () => {
+describe('ChatPage – "Open Sessions in Their Own Tab"', () => {
   beforeEach(() => {
     sidebarProps.length = 0
     localStorage.clear()

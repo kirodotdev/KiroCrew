@@ -1149,7 +1149,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const panelTrackpad = useChatPanelTrackpadSwipe({
     isMobile, embedded, activitySlot, activityOpen, sidePanelDock, toggleAct, dispatch, activeSlot: activeSlot ?? null,
   })
-  // "Open Sidebar Sessions in a Session Tab" (Settings > Chat > Sessions). A
+  // "Open Sessions in Their Own Tab" (Settings > Chat > Sessions). A
   // sidebar row's click, Enter/Space and source chip all call `onSelectSlot`
   // after their `switchSlot`, so one handler covers each; the flyout below is
   // the same list while the sidebar is collapsed.

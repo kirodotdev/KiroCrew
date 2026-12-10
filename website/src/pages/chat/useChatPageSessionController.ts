@@ -77,7 +77,7 @@ interface UseChatPageSessionControllerArgs {
   filteredSlots: ChatSlot[]
   filteredSlotsRef: MutableRefObject<ChatSlot[]>
   history: SessionInfo[]
-  /** "Open Sidebar Sessions in a Session Tab": a new chat opens its own tab too. */
+  /** "Open Sessions in Their Own Tab": a new chat opens its own tab too. */
   createdChatOpensTab: boolean
   /** Whether the composer holds any non-whitespace text. A boolean, not the
    *  text: the page must not re-render per keystroke to feed this hook. */
@@ -245,7 +245,7 @@ export function useChatPageSessionController({
   tabsRef.current = sessionTabs.tabs
   /**
    * Give `key` its own tab beside the active one, unless it has one. Backs
-   * "Open Sidebar Sessions in a Session Tab": a sidebar or flyout click calls it
+   * "Open Sessions in Their Own Tab": a sidebar or flyout click calls it
    * right after dispatching `switchSlot`. The hook replaces the active tab's
    * session only from an effect that runs after this update is queued, and
    * that effect's functional update then finds `key` in the set, so the tab
