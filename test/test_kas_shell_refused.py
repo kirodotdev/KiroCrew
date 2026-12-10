@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -254,3 +255,157 @@ def test_the_denied_commands_sentence_is_whole_while_a_command_gets_through(entr
     whole = _denied_commands_sentence(_with_denied(entry))
 
     assert _denied_commands_sentence(_with_denied(entry, rule)) == whole
+
+
+# ── the surfaces with no file of their own to name ───────────────────────────
+
+
+def _link_to(agents_dir: Path, tmp_path: Path, spec: dict) -> tuple[Path, Path]:
+    target = tmp_path / "elsewhere" / "spec.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(spec), encoding="utf-8")
+    link = agents_dir / f"{_AGENT}.json"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this platform does not let the test create a link")
+    return link, target.resolve()
+
+
+async def _notice(agent: str = _AGENT, **kwargs) -> str:
+    extras = await KasHarness().session_extras(agent, work_dir=None, **kwargs)
+    return extras.withheld_credentials_notice or ""
+
+
+def _refused_line(notice: str) -> str:
+    """The one notice line that says every shell command is refused, else ``""``."""
+    return next((n for n in notice.split("\n\n") if "refuses every shell" in n), "")
+
+
+@pytest.mark.asyncio
+async def test_a_linked_agent_file_is_named_with_the_file_it_points_to(agents_dir, tmp_path):
+    link, target = _link_to(
+        agents_dir, tmp_path, _spec(_deny(match=["*"]), kiroUpgrade={"revision": 2})
+    )
+
+    line = _refused_line(await _notice())
+
+    assert str(link) in line and str(target) in line
+    assert line.index(str(target)) < line.index(str(link)), "the file to edit comes first"
+    assert "Replace * there" in line and "new chat" in line
+
+
+@pytest.mark.asyncio
+async def test_a_link_whose_file_lets_a_command_through_gets_no_line(agents_dir, tmp_path):
+    _link_to(agents_dir, tmp_path, _spec(_deny(match=["git push*"])))
+
+    assert "refuses every shell command" not in await _notice()
+
+
+_APP = "mail-helper"
+
+
+def _owned_by_app(monkeypatch, agents_dir: Path, *, enabled: bool = True) -> Path:
+    """An installed app ``mail-helper`` declares the agent; its registered file's path."""
+    import kiro_crew.apps.bridges as bridges
+    import kiro_crew.apps.manager as manager
+
+    owner = SimpleNamespace(app=_APP, label="Mail Helper", enabled=enabled)
+    monkeypatch.setattr(manager, "owning_app_for_agent", lambda agent, **_k: owner)
+    monkeypatch.setattr(bridges, "_kiro_agents_dir", lambda: agents_dir)
+    return agents_dir / f"{_APP}--{_AGENT}.json"
+
+
+@pytest.mark.asyncio
+async def test_an_app_agent_names_the_app_and_its_registered_file(agents_dir, monkeypatch):
+    registered = _owned_by_app(monkeypatch, agents_dir)
+    registered.write_text(json.dumps(_spec(_deny(match=["*"]))), encoding="utf-8")
+
+    line = _refused_line(await _notice())
+
+    assert "Mail Helper" in line and str(registered) in line
+    assert "Replace * there" in line, "registration keeps a person's edit to that file"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False], ids=["enabled-app", "disabled-app"])
+async def test_a_person_s_own_file_of_an_app_agent_name_keeps_the_plain_line(
+    agents_dir, monkeypatch, enabled
+):
+    """The rule was read from the person's own ``<agent>.json``, not the app's copy."""
+    path = _write(agents_dir, _spec(_deny(match=["*"])))
+    _owned_by_app(monkeypatch, agents_dir, enabled=enabled)
+
+    line = _refused_line(await _notice())
+
+    assert str(path) in line
+    assert "Mail Helper" not in line
+
+
+@pytest.mark.asyncio
+async def test_an_app_agent_that_lets_a_command_through_gets_no_line(agents_dir, monkeypatch):
+    registered = _owned_by_app(monkeypatch, agents_dir)
+    registered.write_text(json.dumps(_spec(_deny(match=["git push*"]))), encoding="utf-8")
+
+    assert "refuses every shell command" not in await _notice()
+
+
+@pytest.mark.asyncio
+async def test_a_session_bound_to_an_app_spec_names_the_app(agents_dir, monkeypatch):
+    import kiro_crew.apps.agent_launch as agent_launch
+
+    bound = _spec(_deny(match=["*"]))
+    monkeypatch.setattr(agent_launch, "read_bound_app_spec", lambda key, agent: bound)
+    registered = _owned_by_app(monkeypatch, agents_dir)
+
+    line = _refused_line(await _notice(session_key="app-session"))
+
+    assert "Mail Helper" in line and str(registered) in line
+
+
+_WORKER = "kirocrew-mate-worker"
+
+
+@pytest.fixture
+def bot_file(agents_dir, tmp_path, monkeypatch):
+    """The Bot ``pixel``'s own file, whose worker session is ``worker-1``."""
+    import kiro_crew.mate_worker as mate_worker
+
+    mates = tmp_path / "mates" / "agents"
+    mates.mkdir(parents=True)
+    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: mates)
+    monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id, config=None: "pixel")
+    monkeypatch.setattr(
+        "kiro_crew.execution_context.read_session_execution",
+        lambda key: SimpleNamespace(member_id="pixel"),
+    )
+    base = {"name": _WORKER, "prompt": "w", "tools": ["*"], "allowedTools": [], "mcpServers": {}}
+    (agents_dir / f"{_WORKER}.json").write_text(json.dumps(base), encoding="utf-8")
+
+    def write(*rules: dict) -> Path:
+        spec: dict = {"name": "pixel", "prompt": ""}
+        if rules:
+            spec["permissions"] = {"rules": list(rules)}
+        path = mates / "pixel.json"
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        return path
+
+    return write
+
+
+@pytest.mark.asyncio
+async def test_a_bot_worker_names_the_bot_file_that_holds_the_rule(bot_file):
+    path = bot_file(_deny(match=["*", "*git*push*"]))
+
+    line = _refused_line(await _notice(_WORKER, session_key="worker-1"))
+
+    assert "pixel" in line and str(path) in line
+    assert "new chat" not in line, "a Bot has one chat"
+    assert "next task" in line
+
+
+@pytest.mark.asyncio
+async def test_a_bot_worker_whose_file_lets_a_command_through_gets_no_line(bot_file):
+    bot_file(_deny(match=["git push*"]))
+
+    assert "refuses every shell command" not in await _notice(_WORKER, session_key="worker-1")
