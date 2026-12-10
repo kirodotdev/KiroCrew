@@ -211,7 +211,7 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
 export function KasChatRuns({ slotKey, children }: { slotKey: string; children: (hasKasRuns: boolean) => ReactNode }) {
   return (
     <KasEngineGate fallback={children(false)}>
-      <Runs slotKey={slotKey} loading={children(false)}>{children}</Runs>
+      <Runs slotKey={slotKey} loading={children(false)} keepOnFailure={children(true)}>{children}</Runs>
     </KasEngineGate>
   )
 }
@@ -221,10 +221,10 @@ export function KasInlineRunCard({ workflowId, fallback }: { workflowId: string;
   const { enabled, loading } = useKasWorkflowsEnabled()
   const { kasBackend } = useKasWorkflowsSetting()
   if (loading || !(enabled || kasBackend)) return <>{fallback}</>
-  return <RunCard workflowId={workflowId} fallback={fallback} loading={fallback} />
+  return <RunCard workflowId={workflowId} fallback={fallback} loading={fallback} keepOnFailure={fallback} />
 }
 
 /** A workflow tool's line, the generic `fallback` line until it loads (`KasWorkflowToolLine.tsx`). */
 export function KasWorkflowToolLine(props: ComponentProps<typeof ToolLine>) {
-  return <ToolLine {...props} loading={props.fallback} />
+  return <ToolLine {...props} loading={props.fallback} keepOnFailure={props.fallback} />
 }
