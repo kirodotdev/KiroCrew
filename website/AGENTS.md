@@ -42,10 +42,7 @@ upstream sync must not restore — is
 [oss-fork-boundaries](../docs/system-specs/oss-fork-boundaries.md), gated by
 the `internal-content-scan` check.
 
-> **`AUTOSDE.yaml` in this directory is live and authoritative.** The frontend
-> review rules it declares are read by the `claude-review`, `codex-review`,
-> `code-review`, `fork-gpt-review`, and `fork-opus-review` workflows, and a
-> `blocking: true` rule there outranks a reviewer's own prompt. Read it before
+> **`AUTOSDE.yaml` in this directory is live and authoritative.** Read it before
 > changing frontend code; never treat it as historical.
 
 ## No built-in app pages
