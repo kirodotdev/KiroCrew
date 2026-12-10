@@ -33,6 +33,7 @@
 
 !define KIRO_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define KIRO_FILE_ATTRIBUTE_DIRECTORY 0x10
+!define KIRO_FILE_ATTRIBUTE_REPARSE_POINT 0x400
 !define KIRO_INVALID_FILE_ATTRIBUTES -1
 !define KIRO_SPI_GETCLIENTAREAANIMATION 0x1042
 !define KIRO_WM_SETTEXT 0x000C
@@ -203,6 +204,14 @@ Var KiroWalkRoot
 Var KiroWalkPrefix
 Var KiroMoveRootLength
 Var KiroUnmovable
+; KiroAdoptLeftoverDir: the default per-user install root, the folder being
+; walked, the prefix its file operations put before it, whether the walk
+; deletes, and the result (1 while the folder holds only leftovers).
+Var KiroLeftoverRoot
+Var KiroLeftoverDir
+Var KiroLeftoverPrefix
+Var KiroLeftoverClear
+Var KiroLeftoverOnly
 
 ; The fade operates on the top-level dialog, the only window type for which
 ; AW_BLEND is supported. It runs once per page boundary and leaves the native
@@ -273,7 +282,8 @@ FunctionEnd
 ; electron-builder's generated uninstaller removes $INSTDIR recursively. A
 ; fresh install must therefore own a directory that did not exist beforehand.
 ; Normalize a /D override to a product-name leaf and keep nesting past any
-; collision. Registered updates retain their existing install root.
+; collision, except a folder KiroAdoptLeftoverDir proves holds only an earlier
+; uninstall's leftovers. Registered updates retain their existing install root.
 ;
 ; AN UPDATE NEVER RELOCATES THE INSTALL, and that is checked FIRST -- before the
 ; registry-derived guards below, not through them. electron-updater re-runs this
@@ -391,14 +401,154 @@ Function KiroEnsureAppInstallDir
   ${EndIf}
 
   KiroCheckFreshInstallDir:
-  IfFileExists "$KiroInstallDir\*.*" KiroFreshInstallDirExists 0
+  IfFileExists "$KiroInstallDir\*.*" KiroFreshInstallDirFound 0
   IfFileExists "$KiroInstallDir" KiroFreshInstallDirExists KiroFreshInstallDirReady
+
+  KiroFreshInstallDirFound:
+  Call KiroAdoptLeftoverDir
+  StrCmp $KiroLeftoverOnly 1 KiroFreshInstallDirReady
 
   KiroFreshInstallDirExists:
   StrCpy $KiroInstallDir "$KiroInstallDir\${APP_FILENAME}"
   Goto KiroCheckFreshInstallDir
 
   KiroFreshInstallDirReady:
+FunctionEnd
+
+; Reuse an existing $KiroInstallDir that holds only what an earlier uninstall
+; could not delete, instead of nesting one folder deeper past it. The generated
+; uninstaller can remove only paths up to ${KIRO_MAX_MOVE_PATH} characters, so
+; an uninstall of a nested install leaves its deepest files and their folders
+; behind, and each reinstall over them would otherwise add another level.
+;
+; Only in the default per-user folder ($KiroLeftoverRoot and the
+; ${APP_FILENAME} folders nested under it), and only when every file in the
+; folder is longer than ${KIRO_MAX_MOVE_PATH} characters and nothing in it,
+; the folder included, is a link (a reparse point). A folder holding any
+; ordinary file, or any folder elsewhere, nests as before: the uninstaller
+; removes $INSTDIR recursively, and such a folder may hold someone's files. A
+; folder that cannot be listed is not reused. The leftovers are deleted, through
+; the extended-length prefix, and the folder is reused only once it is gone.
+;
+; Sets $KiroLeftoverOnly to 1 when the folder is reused, else 0.
+Function KiroAdoptLeftoverDir
+  Push $1
+  Push $2
+  StrCpy $KiroLeftoverOnly 0
+  ${If} $KiroScope == "current"
+  ${AndIf} $KiroLeftoverRoot != ""
+    StrCpy $1 $KiroInstallDir
+    ${Do}
+      ${If} $1 == $KiroLeftoverRoot
+        StrCpy $KiroLeftoverOnly 1
+        ${ExitDo}
+      ${EndIf}
+      ${GetFileName} "$1" $2
+      ${If} $2 != "${APP_FILENAME}"
+        ${ExitDo}
+      ${EndIf}
+      ${GetParent} "$1" $2
+      ${If} $2 == ""
+      ${OrIf} $2 == $1
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $1 $2
+    ${Loop}
+  ${EndIf}
+  ${If} $KiroLeftoverOnly == 1
+    StrCpy $KiroLeftoverDir $KiroInstallDir
+    StrCpy $KiroLeftoverPrefix ""
+    ${If} ${FileExists} "\\?\$KiroLeftoverDir\*.*"
+      StrCpy $KiroLeftoverPrefix "\\?\"
+    ${EndIf}
+    System::Call 'kernel32::GetFileAttributesW(w "$KiroLeftoverDir")i.r1'
+    IntOp $2 $1 & ${KIRO_FILE_ATTRIBUTE_REPARSE_POINT}
+    ${If} $1 == ${KIRO_INVALID_FILE_ATTRIBUTES}
+    ${OrIf} $2 != 0
+      StrCpy $KiroLeftoverOnly 0
+    ${EndIf}
+  ${EndIf}
+  ; Check the whole folder first, then delete: a folder found to hold an
+  ; ordinary file part way through keeps every file.
+  ${If} $KiroLeftoverOnly == 1
+    StrCpy $KiroLeftoverClear 0
+    Push ""
+    Call KiroWalkLeftovers
+  ${EndIf}
+  ${If} $KiroLeftoverOnly == 1
+    StrCpy $KiroLeftoverClear 1
+    Push ""
+    Call KiroWalkLeftovers
+    ; Reuse only a folder the walks emptied. RMDir without /r removes only an
+    ; empty folder, so a file a failed listing missed or a delete left keeps
+    ; it, and the install nests as before. The install creates it again.
+    RMDir "$KiroLeftoverPrefix$KiroLeftoverDir"
+    ${If} ${FileExists} "$KiroLeftoverDir\*.*"
+      StrCpy $KiroLeftoverOnly 0
+    ${EndIf}
+  ${EndIf}
+  ; A failed listing or delete sets the error flag; the callers read it as an
+  ; unwritable install folder.
+  ClearErrors
+  Pop $2
+  Pop $1
+FunctionEnd
+
+; Walk one folder for KiroAdoptLeftoverDir: set $KiroLeftoverOnly to 0 on any
+; link, any file of ${KIRO_MAX_MOVE_PATH} characters or fewer, or a listing
+; that fails; with $KiroLeftoverClear 1, delete each file and emptied folder.
+;
+; $R0 = the folder to walk, relative to $KiroLeftoverDir ("" or "\a\b").
+Function KiroWalkLeftovers
+  Exch $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+
+  FindFirst $R1 $R2 "$KiroLeftoverPrefix$KiroLeftoverDir$R0\*.*"
+  ${If} $R2 == ""
+    StrCpy $KiroLeftoverOnly 0
+  ${EndIf}
+  ${DoWhile} $R2 != ""
+    ${If} $R2 != "."
+    ${AndIf} $R2 != ".."
+      System::Call 'kernel32::GetFileAttributesW(w "$KiroLeftoverPrefix$KiroLeftoverDir$R0\$R2")i.R3'
+      IntOp $R4 $R3 & ${KIRO_FILE_ATTRIBUTE_REPARSE_POINT}
+      ${If} $R3 == ${KIRO_INVALID_FILE_ATTRIBUTES}
+      ${OrIf} $R4 != 0
+        StrCpy $KiroLeftoverOnly 0
+      ${Else}
+        IntOp $R4 $R3 & ${KIRO_FILE_ATTRIBUTE_DIRECTORY}
+        ${If} $R4 != 0
+          Push "$R0\$R2"
+          Call KiroWalkLeftovers
+          ${If} $KiroLeftoverClear == 1
+          ${AndIf} $KiroLeftoverOnly == 1
+            RMDir "$KiroLeftoverPrefix$KiroLeftoverDir$R0\$R2"
+          ${EndIf}
+        ${Else}
+          StrLen $R4 "$KiroLeftoverDir$R0\$R2"
+          ${If} $R4 <= ${KIRO_MAX_MOVE_PATH}
+            StrCpy $KiroLeftoverOnly 0
+          ${ElseIf} $KiroLeftoverClear == 1
+            Delete "$KiroLeftoverPrefix$KiroLeftoverDir$R0\$R2"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $KiroLeftoverOnly == 0
+      ${ExitDo}
+    ${EndIf}
+    FindNext $R1 $R2
+  ${Loop}
+  FindClose $R1
+
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
 FunctionEnd
 
 ; Make the install the previous version's uninstaller is about to remove movable,
@@ -884,6 +1034,7 @@ FunctionEnd
   ${EndIf}
   StrCpy $KiroInstallDir $INSTDIR
   StrCpy $KiroPerUserDefault "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+  StrCpy $KiroLeftoverRoot $KiroPerUserDefault
   StrCpy $KiroPerMachineDefault "$PROGRAMFILES\${APP_FILENAME}"
   StrCpy $KiroHasPerUserInstallation 0
   StrCpy $KiroHasPerMachineInstallation 0
