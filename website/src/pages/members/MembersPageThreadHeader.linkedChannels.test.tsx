@@ -2,7 +2,8 @@
 // only: its rows write, and a roster or cached key can name a session the
 // member-thread endpoint refused (#34978).
 import { createRef } from 'react'
-import { screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { MembersPageThreadHeader } from './MembersPageThreadHeader'
 import { sseSlots } from '../../store/dashboardSlice'
@@ -17,11 +18,15 @@ vi.mock('../../api/client', async importOriginal => {
 const SLOT = 'member-mate.memory-member-mate-zzq'
 const noop = () => {}
 
-function mount(confirmedSlot: string) {
+function mount(confirmedSlot: string, { linked = true, headerInBar = false, onOpenSearch }: {
+  linked?: boolean; headerInBar?: boolean; onOpenSearch?: () => void
+} = {}) {
   const store = createTestStore()
   store.dispatch(sseSlots([{
     key: SLOT, messages: 0, running: false,
-    links: [{ channel: 'slack', label: 'Slack', target: 'D1', binding: 'b-1', direction: 'out', drives_session: true, live: true }],
+    links: linked
+      ? [{ channel: 'slack', label: 'Slack', target: 'D1', binding: 'b-1', direction: 'out', drives_session: true, live: true }]
+      : [],
   } as ChatSlot]))
   const active = { name: 'mate', display_name: 'Mate', slot_key: SLOT, avatar: '' }
   const props = {
@@ -35,15 +40,22 @@ function mount(confirmedSlot: string) {
     thread: { activeSlot: SLOT, confirmedSlot, entranceFaceHidden: false },
     threadView: {
       threadHeaderRef: createRef(), setSwitcherOpenRequest: noop, switcherOpenRequest: 0, topbarSlot: null,
-      headerInBar: false, pillActivity: { kind: 'idle', label: '' },
+      headerInBar, pillActivity: { kind: 'idle', label: '' },
     },
     rosterSignals: { automationOf: () => null, isLoopOn: () => false, signalsOf: () => ({}) },
     profileFlight: { faceFlight: null },
     navigation: { openMember: noop },
     navigate: noop, location: { state: null }, setSearchParams: noop,
-    profile: null, openQuick: noop, createHeld: null, active,
+    profile: null, openQuick: noop, createHeld: null, active, onOpenSearch,
   }
-  return renderWithProviders(<MembersPageThreadHeader {...(props as never)} />, { store })
+  return renderWithProviders(<><MembersPageThreadHeader {...(props as never)} /><TargetsAnswered /></>, { store })
+}
+
+/** Renders once the shared channel-target read has answered: an observer on
+ *  the same query is notified in the same batch as the header's. */
+function TargetsAnswered() {
+  const { data } = useQuery({ queryKey: ['channel-targets'], queryFn: () => [], enabled: false })
+  return data ? <i data-testid="zzq-targets-answered" /> : null
 }
 
 describe('MembersPageThreadHeader linked-channel chip', () => {
@@ -54,6 +66,19 @@ describe('MembersPageThreadHeader linked-channel chip', () => {
   it('shows the chip for a confirmed Slack-linked Bot slot', () => {
     mount(SLOT)
     expect(screen.getByTestId('member-linked-channels')).toBeInTheDocument()
+  })
+
+  it.each([false, true])('an unlinked Bot chat with nothing to connect keeps Search in the header (phone bar: %s)', async headerInBar => {
+    const onOpenSearch = vi.fn()
+    mount(SLOT, { linked: false, headerInBar, onOpenSearch })
+    await screen.findByTestId('zzq-targets-answered')
+    const trail = screen.getByTestId('member-thread-header-trail')
+    const search = within(trail).getByTestId('member-header-search')
+    expect(within(trail).queryByTestId('member-linked-channels')).toBeNull()
+    // Search and the panel opener, and no third control.
+    expect(within(trail).getAllByRole('button')).toHaveLength(2)
+    fireEvent.click(search)
+    expect(onOpenSearch).toHaveBeenCalledTimes(1)
   })
 
   it('shows no chip while the thread holds only the roster or cached key', () => {
