@@ -285,7 +285,8 @@ A patrol held because every open item waits on a person is released by a
 posture change too, so the wake still reaches the conductor.
 The same posture again wakes nobody, and `ample` wakes nobody until a worse
 posture was seen. While it stays `tight`, one more wake comes each time free
-memory falls another 1 GB, or the worst temp root another 2 points of free space,
+memory falls another 1 GB, or the worst temp root another 2 points of free space
+(of free inodes, named "inodes free", when roots are short of inodes alone),
 below the reading at the last posture wake (under `critical`, 0.5 GB and 1 point);
 a recovery wakes nobody and leaves that reading where it is, so memory that
 recovers and falls back wakes it at most once while disk space holds, not on

@@ -525,7 +525,10 @@ test homes and caches to `$KIROCREW_SCRATCH`, but only when that directory sits 
 none of the low roots share and is not low itself, since it is usually the same directory
 as `$TMPDIR`. Inodes are the usual limit on a tmpfs `/tmp`,
 because every fake HOME a test run creates there rebuilds its own bytecode, uv and npm
-caches. `posture` stays memory-only: a full `/tmp` fails writes with `ENOSPC`, which an
+caches. So the conductor wake's step of decline on disk (`_read_disk_posture`) measures what
+is short: the worst free space while any root is low on space or none is low, else the worst
+free inode percent of the roots low on inodes, and its text then says "inodes free".
+`posture` stays memory-only: a full `/tmp` fails writes with `ENOSPC`, which an
 admission gate holding back spawns would not fix. The doctor's Runtime tmpfs row adds `/tmp`
 and the same configured temp directory to the sandbox's mount-source roots when the chooser
 did not list them.

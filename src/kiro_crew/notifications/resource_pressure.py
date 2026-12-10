@@ -143,8 +143,9 @@ DISK_CRITICAL_FREE_INODES = 200
 _POSTURE_RANK = {POSTURE_AMPLE: 0, POSTURE_TIGHT: 1, POSTURE_CRITICAL: 2}
 
 # While the posture STAYS tight or critical, one more wake each time free memory
-# (GB) or the worst temp root's free space (percentage points) falls this far
-# below the reading at the last posture wake (rfc-resource-control.md §4.2).
+# (GB) or the worst temp root's free space (percentage points; its free inode
+# percent when roots are short of inodes alone) falls this far below the reading
+# at the last posture wake (rfc-resource-control.md §4.2).
 # Tight spans 4 -> 2 GB and 10 -> 3% by default, so a step gives one or two extra
 # wakes inside it; under critical the fast layer acts, so a smaller step only
 # reports how deep it is.
@@ -299,14 +300,21 @@ def disk_posture(readings: "list[TempHeadroom]") -> tuple[str, str]:
     return level, "; ".join(named)
 
 
-def _read_disk_posture() -> tuple[str, str, float | None]:
-    """Measure every temp root: posture, reading and the worst free-space percent.
+def _read_disk_posture() -> tuple[str, str, float | None, str]:
+    """Measure every temp root: posture, reading, the step's figure and what it measures.
 
+    The figure a step of decline measures is the worst free share of what is short:
+    free space while any root is low on space or none is low at all, else the worst
+    free inode percent of the roots low on inodes (``"inodes"``). A tmpfs ``/tmp``
+    tight on inodes alone has space to spare, and its swings are no step.
     Blocking; runs in the probe's worker thread.
     """
     readings = [r for r in (temp_headroom(root) for root in temp_roots()) if r is not None]
+    short = [r.free_inode_pct for r in readings if r.low_inodes]
+    if short and not any(r.low_space for r in readings):
+        return (*disk_posture(readings), min(short), "inodes")
     worst = min((r.free_space_pct for r in readings), default=None)
-    return (*disk_posture(readings), worst)
+    return (*disk_posture(readings), worst, "space")
 
 
 def _out_of_view_memory_stall_us() -> int | None:
@@ -352,6 +360,26 @@ def combined_posture(status: ResourceStatus, disk: tuple[str, str]) -> tuple[str
     if disk_text:
         reading += f"; {disk_text}"
     return level, reading
+
+
+def _memory_free(status: ResourceStatus) -> str:
+    """The words after a memory figure in a step: "free", or the ceiling it sits under.
+
+    The same phrase :meth:`ResourceStatus.memory_reading` prints for a slice-bound
+    figure; the host's own figure goes beside it through :func:`_host_beside`.
+    """
+    ceiling = getattr(status, "agent_ceiling", None)
+    if ceiling is None:
+        return "free"
+    return f"left under the {gb_text(ceiling.ceiling_gb)} GB agent memory ceiling"
+
+
+def _host_beside(status: ResourceStatus) -> str:
+    """The host's own free memory beside a slice-bound figure, as ``memory_reading`` prints it."""
+    ceiling = getattr(status, "agent_ceiling", None)
+    if ceiling is None:
+        return ""
+    return f", ~{gb_text(ceiling.host_available_gb)} GB free on the host"
 
 
 def _pull_watching_conductors() -> None:
@@ -450,6 +478,14 @@ class ResourcePressureNotifier:
         # The disk reading taken beside the last memory probe, in the worker thread.
         self._disk: tuple[str, str] = (POSTURE_AMPLE, "")
         self._disk_free_pct: float | None = None
+        # What that percent measures: "space", or "inodes" on roots short of inodes alone.
+        self._disk_short = "space"
+        # Beside ``_worsen_ref`` (memory and free space): how its memory figure was
+        # worded, and the free inode percent an inode step is measured from. Each
+        # disk kind keeps its own reference, so a root whose space flickers across
+        # its line still adds up its inode falls.
+        self._worsen_free = "free"
+        self._worsen_inodes: float | None = None
         # The combined level last published; a change of it pulls conductors forward.
         self._posture_level: str | None = None
         self._psi_fn = psi_fn
@@ -725,6 +761,7 @@ class ResourcePressureNotifier:
                 disk = self._disk_fn()
                 self._disk = (disk[0], disk[1])
                 self._disk_free_pct = disk[2] if len(disk) > 2 else None
+                self._disk_short = disk[3] if len(disk) > 3 else "space"
             except Exception:
                 logger.debug("disk posture read failed", exc_info=True)
             status = self._probe()
@@ -873,9 +910,11 @@ class ResourcePressureNotifier:
         _current_posture = combined
         level = combined[0]
         reading = (status.available_gb, self._disk_free_pct)
+        kinds = (_memory_free(status), self._disk_short)
         previous, self._posture_level = self._posture_level, level
         if level != previous:
-            self._worsen_ref, _worsened = reading, None
+            self._set_worsen_ref(reading, kinds)
+            _worsened = None
             self._period, self._decline_count = self._period + 1, 0
             if previous is not None or level != POSTURE_AMPLE:
                 self._on_posture_change()
@@ -883,16 +922,12 @@ class ResourcePressureNotifier:
         step = WORSEN_STEPS.get(level)
         if step is None:
             return
-        ceiling = getattr(status, "agent_ceiling", None)
         moved = self._step_of_decline(
             reading,
             step,
             (status.decision_posture == level, self._disk[0] == level),
-            memory_free=(
-                "free"
-                if ceiling is None
-                else f"left under the {gb_text(ceiling.ceiling_gb)} GB agent memory ceiling"
-            ),
+            kinds,
+            host=_host_beside(status),
         )
         if moved is None:
             return
@@ -908,17 +943,29 @@ class ResourcePressureNotifier:
         )
         self._on_posture_change()
 
+    def _set_worsen_ref(self, reading: tuple[float, float | None], kinds: tuple[str, str]) -> None:
+        """Make *reading* the whole reference; the disk kind it does not measure has none."""
+        memory, figure = reading
+        self._worsen_ref = (memory, figure if kinds[1] == "space" else None)
+        self._worsen_inodes = figure if kinds[1] == "inodes" else None
+        self._worsen_free = kinds[0]
+
     def _step_of_decline(
         self,
         reading: tuple[float, float | None],
         step: tuple[float, float],
         binding: tuple[bool, bool],
-        memory_free: str = "free",
+        kinds: tuple[str, str] = ("free", "space"),
+        host: str = "",
     ) -> str | None:
         """What fell a step below the reference, or ``None``. Moves the reference.
 
-        *memory_free* words the memory figure: "free" for the host's own, the
-        ceiling's name for a slice-bound one, as :meth:`ResourceStatus.memory_reading`.
+        *kinds* words the memory figure ("free" for the host's own, the ceiling's
+        name for a slice-bound one, as :meth:`ResourceStatus.memory_reading`) and
+        names what the disk figure measures ("space" or "inodes"); a disk figure is
+        measured from the reference of its own kind only, and a "was" figure worded
+        otherwise than the current one says how it was measured. *host* is the
+        host's own figure printed beside a slice-bound current one.
         Only an axis at the current level (*binding*: memory, disk) can step: on a
         host tight on disk alone, ordinary swings of ample memory are not news. No
         reference rises between two wakes: a binding axis keeps its reference, and
@@ -926,22 +973,38 @@ class ResourcePressureNotifier:
         measured from the lowest it stood since the last wake and a recovery
         followed by a fall back is no step.
         """
-        (memory, disk), (now_memory, now_disk) = self._worsen_ref, reading
+        memory_free, disk_short = kinds
+        (memory, space), (now_memory, now_disk) = self._worsen_ref, reading
+        disk = space if disk_short == "space" else self._worsen_inodes
         moved: list[str] = []
-        new_memory = memory if binding[0] else min(memory, now_memory)
+        new_memory, new_free = memory, self._worsen_free
+        if not binding[0] and now_memory < memory:
+            new_memory, new_free = now_memory, memory_free
         if binding[0] and memory - now_memory >= step[0]:
+            was = "" if self._worsen_free == memory_free else f" {self._worsen_free}"
             moved.append(
-                f"memory {now_memory:.1f} GB {memory_free}, was {memory:.1f} GB at the last wake"
+                f"memory {now_memory:.1f} GB {memory_free}{host}, was {memory:.1f} GB{was}"
+                " at the last wake"
             )
         if disk is None or now_disk is None:
             new_disk = now_disk
         else:
             new_disk = disk if binding[1] else min(disk, now_disk)
         if binding[1] and disk is not None and now_disk is not None and disk - now_disk >= step[1]:
-            moved.append(f"worst temp root {now_disk:.0f}% free, was {disk:.0f}% at the last wake")
-        # A step is a posture wake: the whole reading becomes the next reference.
-        self._worsen_ref = reading if moved else (new_memory, new_disk)
-        return "; ".join(moved) if moved else None
+            free = "free" if disk_short == "space" else "inodes free"
+            moved.append(
+                f"worst temp root {now_disk:.0f}% {free}, was {disk:.0f}% at the last wake"
+            )
+        if moved:
+            # A step is a posture wake: the whole reading becomes the next reference.
+            self._set_worsen_ref(reading, kinds)
+            return "; ".join(moved)
+        if disk_short == "space":
+            space = new_disk
+        else:
+            self._worsen_inodes = new_disk
+        self._worsen_ref, self._worsen_free = (new_memory, space), new_free
+        return None
 
     # ── note builders ────────────────────────────────────────────────────
 
