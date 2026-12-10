@@ -22,6 +22,7 @@ import pytest
 
 import kiro_crew.apps.registry as registry
 from kiro_crew.apps.registry_pipeline import checkout, recovery
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _URL = "https://example.com/o/testapp.git"
 _STALE_URL = "https://old.example.com/o/testapp.git"
@@ -111,7 +112,7 @@ def recorder(monkeypatch):
 class _Proc:
     def __init__(self, returncode: int, output: bytes = b"") -> None:
         self.returncode = returncode
-        self.pid = 4242
+        self.pid = UNALLOCATABLE_PID
         self._output = output
 
     async def communicate(self, *_args, **_kwargs):
