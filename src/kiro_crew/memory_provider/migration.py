@@ -253,7 +253,7 @@ class MigrationJob:
             )
         except (KeyError, TypeError, ValueError):
             return None
-        if job.state not in STATES or not _JOB_ID.match(job.id):
+        if job.state not in STATES or not _JOB_ID.fullmatch(job.id):
             return None
         return job
 
@@ -347,7 +347,7 @@ def _append_ledger(job_id: str, lines: Iterable[dict[str, Any]]) -> None:
 def read_ledger(job_id: str) -> list[dict[str, Any]]:
     """The job's ledger. Only a missing file is empty: a damaged or unreadable one
     raises, so verify and undo never read "nothing written" from it."""
-    if not _JOB_ID.match(job_id):
+    if not _JOB_ID.fullmatch(job_id):
         return []
     try:
         raw = (_dir() / f"{job_id}.ledger.jsonl").read_text(encoding="utf-8")
@@ -383,7 +383,7 @@ def _load(job_id: str) -> MigrationJob | None:
 
 
 def get_job(job_id: str) -> MigrationJob | None:
-    if not _JOB_ID.match(job_id):
+    if not _JOB_ID.fullmatch(job_id):
         return None
     with _live_lock:
         live = _live.get(job_id)
@@ -399,7 +399,7 @@ def get_job(job_id: str) -> MigrationJob | None:
 def list_jobs() -> list[MigrationJob]:
     """Every kept job, newest first."""
     try:
-        names = [p.stem for p in _dir().glob("*.json") if _JOB_ID.match(p.stem)]
+        names = [p.stem for p in _dir().glob("*.json") if _JOB_ID.fullmatch(p.stem)]
     except OSError:
         return []
     jobs = [job for job in (get_job(name) for name in names) if job is not None]
@@ -537,22 +537,43 @@ def redact_model_written(item: NewItem) -> NewItem:
     )
 
 
-def screen_refuses(item: NewItem) -> bool:
+def screen_refuses(item: NewItem, *, new_lesson: bool = True) -> bool:
     """Whether Crew's content screens refuse *item*; they run before every ``put`` Crew makes.
 
     A lesson gets the lesson screens over its rule and its negative clause; any other
     item gets the injection screen Crew's own stores apply to facts and episodes.
+    *new_lesson* adds the length cap every new lesson meets
+    (``oversized_lesson_reason``); a move or an edit of a stored item passes False,
+    as Crew's own stores keep a stored lesson that is longer, and so do the
+    onboarding import (its own paragraph limit) and a writer that redacts first
+    and measures the published item (``published_lesson_reason``).
     """
     from kiro_crew.learn import lesson_contains_injection
-    from kiro_crew.lesson_validation import contains_volatile_lesson_fact
+    from kiro_crew.lesson_validation import contains_volatile_lesson_fact, oversized_lesson_reason
     from kiro_crew.vector_memory_constants import _contains_injection
 
     if item.kind not in LESSON_KINDS:
         return _contains_injection(item.text)
     negative = item.meta.get("negative")
+    if new_lesson and oversized_lesson_reason(item.text, negative) is not None:
+        return True
     return contains_volatile_lesson_fact(item.text, negative) or lesson_contains_injection(
         item.text, negative
     )
+
+
+def published_lesson_reason(item: NewItem) -> str | None:
+    """``rule_too_long`` / ``negative_too_long`` for a NEW lesson item as it is published.
+
+    ``redact_model_written`` runs after the content screens and can lengthen the
+    text (a marker longer than the secret it replaces), so every writer that
+    redacts a new lesson asks this of the redacted item, right before ``put``.
+    """
+    from kiro_crew.lesson_validation import oversized_lesson_reason
+
+    if item.kind not in LESSON_KINDS:
+        return None
+    return oversized_lesson_reason(item.text, item.meta.get("negative"))
 
 
 async def _no_pages() -> AsyncIterator[tuple[list[MemoryItem], str | None]]:
@@ -680,7 +701,7 @@ def _plan_item(job: MigrationJob, item: MemoryItem, target_caps: Any) -> _Planne
         # A source item read past its kind's cap arrives cut; a move never writes a
         # shortened copy as if it were the whole item.
         return _Planned(item, None, "refused:too_long", origin_id)
-    if screen_refuses(write):
+    if screen_refuses(write, new_lesson=False):
         return _Planned(item, None, "refused:content_screen", origin_id)
     return _Planned(item, write, "write", origin_id)
 

@@ -80,7 +80,9 @@ def _tag_vocabulary(state: DashboardState) -> dict[str, dict]:
     ``slot.tags`` holds ids; the ``status`` field that makes an id a LANE lives on
     the tag object here. Built per dispatch rather than cached: ``state._tags`` is
     mutated under ``_tags_write_lock`` by the tag CRUD, and a stale view would
-    classify a freshly promoted label as not-a-lane.
+    classify a freshly promoted label as not-a-lane. The slot create is the one
+    dispatch that awaits after the lock before it fires, so it takes the lock
+    again to build this view.
     """
     return {
         tag_id: tag
@@ -485,11 +487,12 @@ def _normalize_column(
 async def api_chat_tag_columns(request: web.Request) -> web.Response:
     """GET /api/chat/tag-columns — list sidebar column layout."""
     state: DashboardState = request.app["state"]
+    await _reread_failed_tag_boards(state)
     return web.json_response(sorted(state._tag_boards, key=_order_key))
 
 
 async def _reread_failed_tag_boards(state: DashboardState) -> None:
-    """Re-read ``tag_boards.json`` before a column write when its last load failed.
+    """Re-read ``tag_boards.json`` before a column write or list when its last load failed.
 
     A file that was only held at boot is intact, so the write works on its columns
     instead of refusing until a restart. The write lock keeps another column write

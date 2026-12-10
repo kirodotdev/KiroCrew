@@ -64,7 +64,7 @@ export function InAction() {
 
 export function HowItWorks() {
   const steps = [
-    { n: '1', title: 'Clone & Install', code: 'git clone https://github.com/kirodotdev/KiroCrew.git\ncd kirocrew && pip install .' },
+    { n: '1', title: 'Clone & Install', code: 'git clone https://github.com/kirodotdev/KiroCrew.git\ncd KiroCrew && pip install .' }, // brand-ok: the directory git clone creates
     { n: '2', title: 'Start', code: 'kirocrew gateway', note: 'Dashboard opens at localhost:7777. Run kirocrew doctor to verify.' },
     { n: '3', title: 'Connect', note: 'DM Kiro Crew in Slack, or open the dashboard. Type !dashboard in Slack for a 1-click link.' },
   ];

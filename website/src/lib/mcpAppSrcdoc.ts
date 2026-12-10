@@ -70,6 +70,9 @@ export interface McpAppRenderPayload {
   tool_input?: unknown
   /** Originating tools/call result `content` array, forwarded via tool-result. */
   result_content?: unknown
+  /** The sub-agent whose call produced the app, when a sub-agent's app renders in
+   * its parent chat; the frame's header names it. Absent for the chat's own call. */
+  sub_agent?: string
 }
 
 /** Longest chip title we emit. The chip itself truncates via CSS; this cap
@@ -134,6 +137,19 @@ function sanitizeDomains(list: string[] | undefined): string[] {
     if (s && !out.includes(s)) out.push(s)
   }
   return out
+}
+
+const MAX_STASH_SOURCES = 32
+
+/** The sanitized origins an app may connect to and base its URLs on: what
+ *  its stashed document's CSP header keeps (`connect-src`, `base-uri`). */
+export function mcpAppStashPolicy(csp: McpAppCsp | null | undefined): { connect: string[]; base_uri: string[] } {
+  // shortcut: the stash takes at most 32 sources per list (MAX_STASH_SOURCES,
+  // `_MAX_APP_SOURCES` server-side); an app declaring more keeps the first 32.
+  return {
+    connect: sanitizeDomains(csp?.connectDomains).slice(0, MAX_STASH_SOURCES),
+    base_uri: sanitizeDomains(csp?.baseUriDomains).slice(0, MAX_STASH_SOURCES),
+  }
 }
 
 /**

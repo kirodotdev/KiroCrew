@@ -57,10 +57,10 @@ from kiro_crew.platform.tool_paths import (
     split_document_bodies,
 )
 from kiro_crew.security import (
-    is_denied,
     is_denied_synthesized_target,
     redact_credentials,
     redact_exfiltration_urls,
+    would_deny,
 )
 from kiro_crew.security.mcp_body_fields import (
     body_field_keys,
@@ -167,7 +167,13 @@ def note_approval_expired() -> None:
 
 
 async def _steer_host_deny(
-    provider: Any, event: Any, reason: str, *, cause: str, title: str = ""
+    provider: Any,
+    event: Any,
+    reason: str,
+    *,
+    cause: str,
+    title: str = "",
+    reason_sent: bool = False,
 ) -> str:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
@@ -211,6 +217,9 @@ async def _steer_host_deny(
     every failure, so a backend without a steer channel behaves exactly as before
     and the caller's reject always runs. Returns the notice that reached the turn,
     or ``""`` when none did, so a caller can tell whether the model was told.
+    *reason_sent* is True when the caller's reject carries
+    :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+    :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
 
     Cancellation mid-steer (a timed background turn, a stalled pipe hitting the
     turn deadline) must still answer the wire: a stranded
@@ -237,7 +246,9 @@ async def _steer_host_deny(
     safe_reason, _ = redact_credentials(safe_reason)
     title = title or str(getattr(event, "title", "") or "") or "unnamed tool call"
     try:
-        return await steer_refusal_notice(provider, title, safe_reason, cause=cause)
+        return await steer_refusal_notice(
+            provider, title, safe_reason, cause=cause, reason_sent=reason_sent
+        )
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(provider.reject_tool(event.request_id))
         _orphan_rejects.add(reject)
@@ -351,6 +362,7 @@ async def _resolve_permission(
     """
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
+    from kiro_crew.wrapper_chain import effective_agent
 
     def _log(outcome: str, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
@@ -547,7 +559,7 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if is_denied(probe, denied_regexes=_unpinned) else "policy_deny"
+        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
 
     # Defense-in-depth: the title AND every string in event.tool_input go through
     # the same three predicates. The title usually carries the full path/command
@@ -997,6 +1009,8 @@ async def _resolve_permission(
             agent=agent,
             app=app,
             app_run=app_run,
+            # The agent that serves the session, so a bound grant's launch is checked.
+            served_agent=effective_agent(provider),
             **hook_gate_kwargs(event),
             # READ_ONLY asks for the classifier's verdict alone: the gate skips
             # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
@@ -1018,6 +1032,7 @@ async def _resolve_permission(
                 agent=also_agent,
                 app=app,
                 app_run=app_run,
+                served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
                 classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
             )

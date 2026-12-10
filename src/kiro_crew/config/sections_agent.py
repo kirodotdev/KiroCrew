@@ -30,8 +30,10 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    OPTIMIZER_INSTRUCTIONS_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
+    coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
@@ -147,6 +149,10 @@ class AgentConfig:
             "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
             "memory each) where it could otherwise share the parent chat's.",
         ),
+    )
+    optimizer_instructions: str = field(
+        default="",
+        metadata=_meta("Optimize prompt instructions", OPTIMIZER_INSTRUCTIONS_HELP),
     )
     model_context_tokens: dict[str, int] = field(
         default_factory=dict,
@@ -269,13 +275,13 @@ class AgentConfig:
             "Which ACP agent to drive. Omitted or '' means no choice: KAS is the "
             "default. 'kiro' selects kiro-cli; any other value must be a registered "
             "selectable backend id. The live list is served by GET /api/config/schema.",
-            # Deliberately NO ``enum``. A literal here was frozen at import and fed
+            # Deliberately NO ``enum``. A literal here would be frozen at import into
             # two import-time structures (``JSON_SCHEMA`` and ``SCHEMA_REGISTRY``),
             # both strictly earlier than an edition registering a backend at boot.
-            # That made the enum actively harmful rather than merely stale —
+            # That makes an enum harmful rather than merely stale:
             # ``validate_config_data`` DELETES an out-of-enum value before the
-            # loader ever sees it, so a registered backend was stripped from
-            # config.json on the way in. ``resolve_selected_backend`` is now the
+            # loader ever sees it, so a registered backend would be stripped from
+            # config.json on the way in. ``resolve_selected_backend`` is the
             # single gate (it logs the reason it degrades), and
             # ``GET /api/config/schema`` supplies the live values the dashboard
             # renders. See harness-parity H4.
@@ -434,8 +440,9 @@ class AgentConfig:
             "KAS: company SSO start URL",
             "The IAM Identity Center access portal URL the Company SSO sign-in form "
             "starts filled in with, such as https://your-company.awsapps.com/start. "
-            "The form stays editable, and the URL this browser last submitted still "
-            "comes first. Empty uses the edition's default; the public build has "
+            "The form stays editable, and the URL of this browser's last successful "
+            "company sign-in still comes first. Empty uses the edition's default; "
+            "the public build has "
             "none, so the field starts empty. A URL sign-in would refuse is ignored.",
         ),
     )
@@ -1848,8 +1855,9 @@ class AgentConfig:
         default_factory=lambda: list(DEFAULT_CWD_ALLOWED_ROOTS),
         metadata=_meta(
             "SubAgent CWD Allowed Roots",
-            "Directory roots under which spawn_run's cwd parameter is permitted. "
-            "Values support ~ expansion. Empty list disables cwd overrides.",
+            "Directory roots under which spawn_run's cwd parameter is permitted. Values "
+            "support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned "
+            "without a cwd still continues in its own run directory.",
         ),
     )
     max_channels: int = field(
@@ -1895,6 +1903,7 @@ class AgentConfig:
         # feeds coerced input.
         self.role_models = coerce_role_models(self.role_models)
         self.role_efforts = coerce_role_efforts(self.role_efforts)
+        self.optimizer_instructions = coerce_optimizer_instructions(self.optimizer_instructions)
         self.model_context_tokens = coerce_model_context_tokens(self.model_context_tokens)
         # Call-time: bound here, the coercer would be a name this section module
         # serves, and the sections facade re-exports only names its owners define.

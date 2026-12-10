@@ -31,8 +31,10 @@ import EditResendCodeView, { type EditResendCodeViewHandle } from './EditResendC
 import { draftHasCode } from './editDraftParts'
 import { isMacOSPlatform } from '../../utils/platform'
 import QuoteCard from './QuoteCard'
+import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import MessageActionMenuItems, { NO_ACTIONS, useMessageActionsFor } from '../../messageActions/MessageActionMenuItems'
 import { prependQuote, quoteBlock, readMessageQuote, stripQuoteBlock, type MessageQuote } from '../../chat-core/composer/messageQuote'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
@@ -41,6 +43,7 @@ import { useRowDisclosure } from './rowDisclosure'
 import { revealComposer } from './composerFocus'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../hooks/useSteerRetract'
 import { useChatSetting } from '../../hooks/useChatSetting'
+import { useSteerLabelKey } from '../../hooks/useSteerWaitingLabel'
 // Steer bubbles play a one-shot entrance (slide-in + ring pulse) when they land.
 // The chat transcript is virtualized, so a row can remount when scrolled away and
 // back; without this guard the entrance would replay every time. Module-level set
@@ -124,6 +127,8 @@ interface UserMessageProps {
   mode?: string
   pinned?: boolean
   onTogglePin?: () => void
+  /** Open the session's Pins tab from the row's pinned mark. Absent: the mark is a plain label. */
+  onShowPins?: () => void
   /** Open (or start) the reply thread on this message. Only a crewmate's chat offers it. */
   onReplyInThread?: () => void
   /** Whether the slot currently has a running turn. Gates the pending-steer
@@ -148,6 +153,11 @@ interface UserMessageProps {
    *  send while the member works is a steer), the badge would label every
    *  such send with the mechanics the surface exists to hide. */
   hideSteerBadge?: boolean
+  /** The slot whose turn a pending mid-turn message waits on, for a host that
+   *  has the slot but must not turn on the row's slot-keyed controls (copy link,
+   *  queued label) by passing `slotKey`. Display only: it picks the pending
+   *  row's label. Defaults to `slotKey`. */
+  steerSlot?: string
   /** Bubble colour. `default` is the single-chat page's neutral `bg-card`
    *  surface. `accent` fills the bubble with the theme accent and sets its text
    *  to `--accent-fg` — the iMessage pairing a crewmate's chat uses (#17839),
@@ -194,12 +204,13 @@ interface UserMessageProps {
   steerActionRequestFailed?: boolean
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
   const timestamp = useChatSetting('showTimestamps') ? timestampProp : undefined
   const [editing, setEditing] = useState(false)
+  const moreLayer = useMenuOpensDialog()
   const ime = useImeGuard()
   const returnInsertsNewline = useReturnInsertsNewline()
   const [draft, setDraft] = useState(content)
@@ -298,6 +309,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // confirmed badge: "Steering…" and "runs as its own message" are the same
   // steer/queue vocabulary the steer-only surface exists to hide.
   const pendingSteer = !hideSteerBadge && steerMeta && !!slotRunning && (steerState === 'written' || (steerOptimistic && !steerState))
+  const steerLabelKey = useSteerLabelKey(steerSlot ?? slotKey, pendingSteer)
   // `superseded` keeps the requeued label: the shared turn grouping skips that
   // row, and a surface that still draws it shows what main showed.
   const requeuedSteer = !hideSteerBadge && steerMeta
@@ -797,7 +809,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   const appActions = compactRow && !standIn && quotableContent.trim().length > 0 ? userRoleActions : NO_ACTIONS
   const moreHasItems = quoteInMore || canCopyLink || canPin || editInMore || appActions.length > 0
   const menuItems: MessageMenuItem[] = onQuoteMessage ? [
-    ...(quoteOffered ? [{ id: 'quote', label: i18nT('pages.chat.userMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown }] : []),
+    ...(quoteOffered ? [{ id: 'quote', label: i18nT('pages.chat.userMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown, movesFocus: true }] : []),
     // "Copy text", the words the reply's menus use, so the same action reads
     // the same on both rows (UX review).
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
@@ -918,8 +930,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           (<br>). Container pre-wrap is avoided because react-markdown emits
           literal "\n" text nodes between block elements; under pre-wrap those
           render as visible blank lines and inflate the gaps between list
-          items and paragraphs. Assistant markdown keeps standard
-          CommonMark soft-break-collapse. */}
+          items and paragraphs. Agent replies pass `softBreaks` too
+          (AssistantMessage), so both sides keep their lines. */}
       {isSteer ? (
         <>
           {/* Injected into the RUNNING turn — badge + accent bubble + one-shot
@@ -975,7 +987,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {/* Shared Crew: who sent this, when it was someone other than the viewer. */}
           <MessageByline meta={meta} slotKey={slotKey} continuesRun={continuesRun} />
           {/* Shared Crew: the host is holding this send for capacity. */}
-          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} />}
+          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} meta={meta} />}
           {pendingSend && (
             /* The plain send's counterpart to the steer line below: same slot,
                same muted weight, same pulse for a wait still open (a late echo
@@ -1004,7 +1016,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                   <span className="inline-flex items-center gap-1 animate-pulse" role={steerActionPending ? 'status' : undefined}>
                     {steerActionPending
                       ? <><SteerActionIcon action={steerActionPending} /> {i18nT(STEER_IN_FLIGHT_KEY[steerActionPending])}</>
-                      : <><Target size={12} className="shrink-0" /> {i18nT('pages.chat.userMessage.steering')}</>}
+                      : <><Target size={12} className="shrink-0" /> {i18nT(steerLabelKey)}</>}
                   </span>
                   {!steerActionPending && <InfoTip text={i18nT('pages.chat.userMessage.redirecting_the_running_turn_not_yet_confirmed')} />}
                 </span>
@@ -1079,6 +1091,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {bubbleWithMenu(other || held)}
         </>
       )}
+      {/* Directly under the bubble, above the hover-revealed strip, as the
+          reply's mark sits above its footer. */}
+      {pinned && <PinnedMark onShowPins={onShowPins} />}
       {/* Where the pointer cannot hover the footer is always visible and its
           descendant overrides grow every action to a 40px touch target (20px
           icon + 10px padding); hover-capable pointers keep the reveal-on-hover
@@ -1150,9 +1165,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 <MoreHorizontal size={14} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[210px]">
+            <DropdownMenuContent align="end" className="min-w-[210px]" onCloseAutoFocus={moreLayer.onCloseAutoFocus}>
               {quoteInMore && (
-                <DropdownMenuItem data-testid="quote-message-menu-item" onSelect={quoteShown}>
+                <DropdownMenuItem data-testid="quote-message-menu-item" onSelect={() => moreLayer.openLayer(quoteShown)}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     <Quote className="lucide-inline shrink-0" /><span>{i18nT('pages.chat.userMessage.quote_message')}</span>

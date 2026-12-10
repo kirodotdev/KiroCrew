@@ -38,7 +38,7 @@ function wrapper() {
 
 function mount(ui: React.ReactElement, viewerId = '') {
   const W = wrapper()
-  return render(<W><SharedCrewBylineContext.Provider value={{ hidden: false, viewerId }}>{ui}</SharedCrewBylineContext.Provider></W>)
+  return render(<W><SharedCrewBylineContext.Provider value={{ hidden: false, viewerIds: viewerId ? [viewerId] : [] }}>{ui}</SharedCrewBylineContext.Provider></W>)
 }
 
 beforeEach(() => {
@@ -154,7 +154,7 @@ describe('useSharedCrewListView', () => {
     modeApi.mockResolvedValue(modeBody('network', 'crew-a'))
     const first = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
     await waitFor(() => expect(first.result.current.creatorFilterShown).toBe(true))
-    expect(first.result.current.bylines).toEqual({ hidden: false, viewerId: 'p_me' })
+    expect(first.result.current.bylines).toEqual({ hidden: false, viewerIds: ['p_me'] })
     act(() => first.result.current.toggleCreator('unattributed'))
     act(() => first.result.current.toggleCreator('p_tm'))
     expect([...first.result.current.creatorKeys]).toEqual(['unattributed', 'p_tm'])
@@ -223,6 +223,18 @@ describe('SessionCreatorByline', () => {
     expect(screen.getByTitle('Created by You')).toBeInTheDocument()
   })
 
+  it('reads the owner as You under any id the mode lists for them, and names everyone else', async () => {
+    modeApi.mockResolvedValue({ ...modeBody('network'), viewer_ids: ['p_me', 'p_me_tailnet'] })
+    const { result } = renderHook(() => useSharedCrewListView(), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.bylines.viewerIds).toEqual(['p_me', 'p_me_tailnet']), { timeout: CHAIN_TIMEOUT_MS })
+    const { rerender } = render(
+      <SharedCrewBylineContext.Provider value={result.current.bylines}><SessionCreatorByline attribution={attribution('Me', 'p_me_tailnet')} /></SharedCrewBylineContext.Provider>,
+    )
+    expect(screen.getByTitle('Created by You (me@example.test)')).toBeInTheDocument()
+    rerender(<SharedCrewBylineContext.Provider value={result.current.bylines}><SessionCreatorByline attribution={attribution('Bob')} /></SharedCrewBylineContext.Provider>)
+    expect(screen.getByTitle('Created by Bob (bob@example.test)')).toBeInTheDocument()
+  })
+
   it('names the trigger of a scheduled session, never a person', () => {
     render(<SessionCreatorByline attribution={{ creator: UNKNOWN, availability: 'legacy_missing', created_at: null, trigger: { kind: 'scheduled', ref: 'abc12345', name: 'Nightly', configured_by: null } }} />)
     expect(screen.getByTitle('Started by Scheduled: Nightly')).toBeInTheDocument()
@@ -230,10 +242,10 @@ describe('SessionCreatorByline', () => {
 
   it('says You for the verified viewer and hides itself on a personal Crew', () => {
     const { rerender } = render(
-      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerId: 'p_b' }}><SessionCreatorByline attribution={attribution('Bob')} /></SharedCrewBylineContext.Provider>,
+      <SharedCrewBylineContext.Provider value={{ hidden: false, viewerIds: ['p_b'] }}><SessionCreatorByline attribution={attribution('Bob')} /></SharedCrewBylineContext.Provider>,
     )
     expect(screen.getByTestId('session-creator-byline').textContent).toContain('You')
-    rerender(<SharedCrewBylineContext.Provider value={{ hidden: true, viewerId: 'p_b' }}><SessionCreatorByline attribution={attribution('Bob')} /></SharedCrewBylineContext.Provider>)
+    rerender(<SharedCrewBylineContext.Provider value={{ hidden: true, viewerIds: ['p_b'] }}><SessionCreatorByline attribution={attribution('Bob')} /></SharedCrewBylineContext.Provider>)
     expect(screen.queryByTestId('session-creator-byline')).toBeNull()
   })
 

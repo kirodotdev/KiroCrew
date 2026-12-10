@@ -73,6 +73,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
   'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
+  'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
@@ -89,7 +90,8 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'McpManagementCwdQuestion.tsx': "McpManagement.tsx's working-folder question dialog, a per-server answer asked before sharing, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpManagementHero.tsx': "McpManagement.tsx's hero, reload banner and approval card, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpShareDiagram.tsx': "the MCP sharing hero's non-interactive Off/On picture of what sharing does, rendered on the MCP Servers page (`/mcp`); no controls",
-  'MobileLoginCard.tsx': 'mint-a-sign-in-link action card; the link it returns is a one-time credential, not a persistent setting',
+  'MobileConnectMethodsReadError.tsx': "the Security tab's notice that the phone-connect methods could not be read, with a Try again that reads them again; no setting and no control writes a config path",
+  'PhoneAccessSection.tsx': "the Remote Crew tab's phone access card: a wrapper that mounts TailnetMobileCard's guided pairing steps; no Settings* primitive and no control writes a config path",
   'OptionalSdkCard.tsx': 'read-only install-command card the Feishu, Teams and WhatsApp panels mount when their optional SDK is missing; a copy button and, for Feishu on the desktop app, a one-shot Install action, no setting and no control writes a config path',
   'PeoplePanel.tsx': 'read-only list of who has used this Crew and where access is managed; no setting and no control writes a config path',
   'PeopleCrew.tsx': 'the one People list with source chips and the name-and-picture dialog; display-only edits and one-shot actions with their own routes, no setting and no control writes a config path',
@@ -102,6 +104,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SsmInvite.tsx': 'the SSM tab of the People invite dialog and its row in the People list: a one-time link form with its own create and remove routes; no setting and no control writes a config path',
   'TailscaleInvites.tsx': 'the People invite dialog: a one-time invite form and the Tailscale credential connect field, both actions with their own Connect and Disconnect routes; no setting and no control writes a config path',
   'PostureDisclosure.tsx': "read-only disclosure rows for SecurityPanel's posture section (manual entry security.live-security-posture)",
+  'PromptInstructionsEditor.tsx': "the shared prompt-instructions composite; each page that mounts it is mapped and its row is indexed from that `<PromptInstructionsEditor>` use (chat.optimize-prompt-instructions, chat.title-instructions), so the editor has no tab of its own",
   'AboutPanelUpdateChanges.tsx': "read-only list of the changes an available update brings, under About > Updates; zero controls",
   'RemoteCrewWindowsNotice.tsx': "the Remote Crew Set-up tab's Windows-gateway notice in place of the AWS checklist; text and a guide link, zero controls",
   'ReportProblemCard.tsx': 'feedback action card, no settings',
@@ -246,6 +249,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 2 },
     reason: "LinkPatternsEditor's per-row pattern/url fields — part of a composite the extractor indexes whole (chat.text-link-patterns)",
   },
+  'PromptInstructionsEditor.tsx': {
+    counts: { textarea: 1 },
+    reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
+  },
   'DecisionsCard.tsx': {
     counts: { input: 1 },
     reason:
@@ -274,10 +281,6 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
   },
-  'MobileLoginCard.tsx': {
-    counts: { Input: 1 },
-    reason: 'read-only display of the freshly minted sign-in link (select-on-focus for manual copy) — transient, not a persistent setting',
-  },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },
     reason:
@@ -298,6 +301,25 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'PortabilityTab.tsx': {
     counts: { input: 6, SimpleSelect: 1 },
     reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
+  },
+  'MemoryTab.tsx': {
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 2, input: 2 },
+    reason:
+      'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
+      'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
+      'records, not settings; and the consolidation idle-hours and history-retention number ' +
+      'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
+      'indexed for search yet',
+  },
+  'KiroCrewCfgTab.tsx': {
+    counts: { Input: 1, SimpleSelect: 1, input: 4 },
+    reason:
+      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the max-turns and ' +
+      'max-concurrent fields and the CfgNumber and CfgSelect rows (manual: agent.max-turns-per-subagent, ' +
+      'agent.max-concurrent-subagents, agent.kept-ready, agent.uses-bot, agent.retire-after; the same ' +
+      'two row components also draw Developer > Config\'s rows, which are not indexed for search yet); the ' +
+      'auto-size ceiling field, drawn only while concurrency is 0 (auto) and not indexed for search ' +
+      'yet; and the workspace row\'s directory edit box, which edits one workspace record, not a setting',
   },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
@@ -341,9 +363,9 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'settings search because the People tab is hidden unless the Shared Crew preview is on',
   },
   'SecretsPanel.tsx': {
-    counts: { Input: 6, textarea: 1 },
+    counts: { Input: 7, textarea: 1 },
     reason:
-      'add/edit form for one vault item (name, value, login fields, a website to add, note text) ' +
+      'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
   'SecurityPanelDeniedCommands.tsx': {
@@ -500,8 +522,8 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'per provider (and one for Google), and that highlight opens the card first',
   },
   'SessionEnvironmentsCard.tsx': {
-    count: 8,
-    reason: 'Coder, Sprites, boxd and Kiro Cloud per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
+    count: 6,
+    reason: 'Coder, Sprites and boxd per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
   },
   'BotChannelPanel.tsx': {
     count: 17,

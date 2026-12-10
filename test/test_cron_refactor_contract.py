@@ -35,6 +35,7 @@ import pytest
 
 import kiro_crew.cron as cron
 from kiro_crew.cron import CronJob, CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 _REPO = Path(__file__).resolve().parents[1]
 _OWNER_DIR = _REPO / "src" / "kiro_crew" / "cron_service"
@@ -498,7 +499,8 @@ class TestAPatchOnTheFacadeReachesTheMovedCode:
     def test_config_dir_reaches_the_store_readers_and_the_folders(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        (tmp_path / "crons.json").write_text(
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(
             json.dumps({"jobs": [{"id": "a", "name": "n", "message": "run $deploy-helper"}]}),
             encoding="utf-8",
         )
@@ -634,10 +636,11 @@ class TestTheStoreBytesAreUnchanged:
     @staticmethod
     def _save_fixture(fixture: str, tmp_path: Path) -> bytes:
         source = _REPO / "src" / "kiro_crew" / "tests_fixtures" / fixture / "crons.json"
-        shutil.copy(source, tmp_path / "crons.json")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, tmp_path / _CRONS_FILE)
         svc = CronService(base_dir=tmp_path)
         svc._save()
-        return (tmp_path / "crons.json").read_bytes()
+        return (tmp_path / _CRONS_FILE).read_bytes()
 
     @pytest.mark.parametrize("fixture", sorted(_BASE_STORE_SHA256))
     def test_a_shipped_fixture_saves_to_the_same_bytes(self, fixture: str, tmp_path: Path) -> None:
@@ -672,11 +675,12 @@ class TestTheStoreBytesAreUnchanged:
 
     def test_every_field_round_trips_byte_for_byte_in_stored_order(self, tmp_path: Path) -> None:
         document = {"version": 3, "jobs": [_full_record()]}
-        (tmp_path / "crons.json").write_text(json.dumps(document), encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(document), encoding="utf-8")
         svc = CronService(base_dir=tmp_path)
         assert [j.id for j in svc._jobs] == ["abcd1234"]
         svc._save()
-        assert (tmp_path / "crons.json").read_text(encoding="utf-8") == json.dumps(
+        assert (tmp_path / _CRONS_FILE).read_text(encoding="utf-8") == json.dumps(
             document, indent=2
         )
 

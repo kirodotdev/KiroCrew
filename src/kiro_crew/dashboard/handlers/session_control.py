@@ -476,10 +476,9 @@ async def _create(request: web.Request) -> web.Response:
                 "backend is taken only for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
-        if crew_routes.has_crew(body):
-            return await crew_routes.handle_crew_call(request, "create", body)
-        if "work_item" in body and await crew_routes.placement_enabled():
-            # Wave 5: a work item with no crew is placed on one by the hub.
+        # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
+        # the hub; decided once with the replay record (`routed_to_crew`).
+        if await session_control_replay.routed_to_crew("create", body):
             return await crew_routes.handle_crew_call(request, "create", body)
         # Strictly typed, never truthiness: the string "false" is truthy, and a
         # caller asking for a real create must never get a silent preview.
@@ -500,6 +499,14 @@ async def _create(request: web.Request) -> web.Response:
         agent_kind = body.get("agent_kind", "")
         if not isinstance(agent_kind, str):
             raise sc.SessionControlError("agent_kind must be a string", code="invalid_field_type")
+        # The groups `include_memory` / `include_lessons` leave out of the new
+        # session; only a literal false leaves one out, and a non-boolean is refused.
+        from kiro_crew import session_context_scope
+
+        try:
+            context_withheld = session_context_scope.withheld_from(body)
+        except session_context_scope.ContextScopeRefused as exc:
+            raise sc.SessionControlError(str(exc), code="invalid_field_type") from None
         # Absent means "inherit the dispatching crewmate's"; present must be a
         # string, and the verb judges its value against the five levels.
         effort = body.get("reasoning_effort")
@@ -550,6 +557,7 @@ async def _create(request: web.Request) -> web.Response:
             backend=backend,
             # Typed and checked against the child's scope by `create_session`.
             trigger_skills=body.get("skills"),
+            context_withheld=context_withheld,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
@@ -634,10 +642,18 @@ async def _add_worker_capabilities(
 
 @_counted("fork")
 async def api_session_control_fork(request: web.Request) -> web.Response:
-    """POST /api/session-control/fork — open a session carrying another's transcript."""
+    """POST /api/session-control/fork — open a session carrying another's transcript.
+
+    A resend of the same ``request_id`` gets the first fork's reply rather than a
+    second fork (``session_control_replay``).
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "fork", lambda: _fork(request))
+
+
+async def _fork(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     try:
         body = await _body(request)
@@ -702,10 +718,19 @@ async def api_session_control_stop(request: web.Request) -> web.Response:
 
 @_counted("retry")
 async def api_session_control_retry(request: web.Request) -> web.Response:
-    """POST /api/session-control/retry — re-run another session's failed last turn."""
+    """POST /api/session-control/retry — re-run another session's failed last turn.
+
+    A resend of the same ``request_id`` gets the first retry's reply rather than a
+    second run of the turn (``session_control_replay``): a retried turn that fails
+    again before the resend arrives would otherwise be retried twice.
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "retry", lambda: _retry(request))
+
+
+async def _retry(request: web.Request) -> web.Response:
     # No prewarm here, for the reason `api_session_control_stop` gives.
     state: DashboardState = request.app["state"]
     try:
@@ -723,10 +748,18 @@ async def api_session_control_retry(request: web.Request) -> web.Response:
 
 @_counted("continue")
 async def api_session_control_continue(request: web.Request) -> web.Response:
-    """POST /api/session-control/continue — pick up or carry on another session's thread."""
+    """POST /api/session-control/continue — pick up or carry on another session's thread.
+
+    A resend of the same ``request_id`` gets the first continue's reply rather than a
+    second continuation (``session_control_replay``).
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "continue", lambda: _continue(request))
+
+
+async def _continue(request: web.Request) -> web.Response:
     # No prewarm here, for the reason `api_session_control_stop` gives.
     state: DashboardState = request.app["state"]
     try:
@@ -898,13 +931,19 @@ async def api_session_control_set_note(request: web.Request) -> web.Response:
     """POST /api/session-control/set-note — leave a note on a session the caller created.
 
     Written by ``POST /api/chat/slots/{slot}/note``'s own code, so its limits,
-    redaction, hold during a running turn and reply are that route's.
+    redaction, hold during a running turn and reply are that route's. A resend of the
+    same ``request_id`` gets the first note's reply rather than a second note
+    (``session_control_replay``).
     """
-    from kiro_crew.dashboard import chat_handlers  # circular: it imports this package
-
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "set_note", lambda: _set_note(request))
+
+
+async def _set_note(request: web.Request) -> web.Response:
+    from kiro_crew.dashboard import chat_handlers  # circular: it imports this package
+
     # No prewarm here, for the reason `api_session_control_stop` gives.
     state: DashboardState = request.app["state"]
     try:
@@ -1131,10 +1170,18 @@ async def _send(request: web.Request) -> web.Response:
 
 @_counted("broadcast")
 async def api_session_control_broadcast(request: web.Request) -> web.Response:
-    """POST /api/session-control/broadcast — deliver one message to several sessions."""
+    """POST /api/session-control/broadcast — deliver one message to several sessions.
+
+    A resend of the same ``request_id`` gets the first broadcast's reply rather than
+    a second delivery to every target (``session_control_replay``).
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "broadcast", lambda: _broadcast(request))
+
+
+async def _broadcast(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     try:
         body = await _body(request)
@@ -1198,14 +1245,20 @@ async def api_session_control_broadcast(request: web.Request) -> web.Response:
             all_created = False
         if not isinstance(all_created, bool):
             raise sc.SessionControlError("all must be a boolean", code="invalid_field_type")
+        caller = _read_session_key(request)
+        # The work-ledger hand-back `_send` makes around its delivery, once per target.
         result = await sc.broadcast_to_targets(
             state,
-            caller_session_key=_read_session_key(request),
+            caller_session_key=caller,
             message=message,
             mode=mode,
             targets=targets,
             all_created=all_created,
             caller_fenced=_carried_fence(request),
+            before_delivery=lambda target: work_ledger_routes.read_send_handback(caller, target),
+            after_delivery=lambda handback, sent: work_ledger_routes.stamp_send_handback(
+                state, handback, delivered_to=str(sent.get("target") or ""), message=message
+            ),
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

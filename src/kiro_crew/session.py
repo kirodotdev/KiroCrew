@@ -594,6 +594,7 @@ class SessionManager:
     _advance_session_generation = _claims._advance_session_generation
     session_keys = _claims.session_keys
     _has_allocation_reservation = _claims._has_allocation_reservation
+    restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
@@ -610,6 +611,7 @@ class SessionManager:
     _parent_runtime_kwargs = _claims._parent_runtime_kwargs
     parent_work_scratch_dir = _claims.parent_work_scratch_dir
     is_session_sharing_eligible = _claims.is_session_sharing_eligible
+    session_sharing_refusal = _claims.session_sharing_refusal
     aws_profile_split_possible = _claims.aws_profile_split_possible
     project_aws_profile = _claims.project_aws_profile
     aws_profile_differs_from_parent = _claims.aws_profile_differs_from_parent
@@ -750,6 +752,9 @@ class SessionManager:
     # -- Channel links, mirrors and origins (session_parts.links).
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
@@ -975,7 +980,10 @@ class SessionManager:
         # Fired by the host memory guard (``session_memory_guard``) for the tree it
         # stopped, or could not stop, at critical memory. Args: (key, notice,
         # ledger summary or None when nothing was stopped).
-        self.on_memory_guard_stop: Callable[[str, str, str | None], None] | None = None
+        self.on_memory_guard_stop: Callable[..., None] | None = None
+        # The work item a session key is bound to now (blocking), wired by the dashboard
+        # so a kernel kill is reported on the item bound when the guard saw the tree.
+        self.memory_guard_binding: Callable[[str], str | None] | None = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()

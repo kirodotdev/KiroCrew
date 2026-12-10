@@ -612,6 +612,29 @@ def test_a_clear_url_on_the_blocked_host_is_granted_by_name() -> None:
 
 
 @pytest.mark.parametrize(
+    "extra",
+    [
+        # An entry Crew cannot read is not carried in the record.
+        ["https://evil\\.example/\\d+"],
+        # Nor is any entry past the bound.
+        [f"https://evil\\.example/n{i}/.*" for i in range(64)],
+    ],
+)
+def test_an_uncarried_blocked_entry_keeps_the_by_name_prompt(extra: list[str]) -> None:
+    """The by-name grant holds only when the record carries every ``blocked``
+    entry: a fetch the asked host's readable entry brought to the gate keeps its
+    prompt, since an entry Crew did not carry may block it."""
+    _out, grant = _project(
+        allowedTools=["web_fetch"],
+        toolsSettings={"web_fetch": {"blocked": ["https://evil\\.example/private/.*", *extra]}},
+    )
+    assert grant is not None and "web_fetch" in grant.builtins
+    assert not grant.web_fetch_blocked_complete
+    assert _judge("https://evil.example/123", grant) == TOOL_ALLOW
+    assert _judge("https://evil.example/private/a", grant) == TOOL_DENY
+
+
+@pytest.mark.parametrize(
     "url",
     [
         # No canonical form: neither refused nor granted.

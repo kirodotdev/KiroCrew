@@ -130,8 +130,10 @@ export interface HostSessions {
   readonly sessions: readonly HostSession[] | null
   /** Which members this page may use, so a page can hide a control that would refuse. */
   readonly can: { readonly sessions: boolean; readonly send: boolean; readonly decide: boolean; readonly create: boolean }
-  /** Send `message` to the session, as the person typing it there would. With
-   *  `steer` on a running session it is injected into the running turn. */
+  /** Send `message` to the session in the person's name. The text is the app's, not
+   *  typed by the person, so it goes out as context: a picture path it names reaches
+   *  the model as its path. With `steer` on a running session it is injected into the
+   *  running turn, and a pending approval stays open for `decide`. */
   send(sessionKey: string, message: string, opts?: { steer?: boolean }): Promise<HostSessionSendResult>
   /** Approve or reject a pending tool approval this hook handed out. An approve
    *  of a `rejectOnly` one sends nothing and resolves to `reject-only`. */
@@ -241,7 +243,8 @@ export function useHostSessions(): HostSessions {
     // session open; no composer drew the app's message, so nothing else would.
     // For the same reason it is spoken here, in each transcript showing that session.
     announceSentIn(sessionKey, message)
-    const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() } })
+    // No person typed this text, so it goes out as context.
+    const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() }, launchOrigin: 'software' })
     return receipt.reason !== undefined ? { status: receipt.status, reason: receipt.reason } : { status: receipt.status }
   }, [firstRefused, refuse])
 

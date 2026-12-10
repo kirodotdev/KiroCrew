@@ -9,6 +9,8 @@ exercise the same ``shutil.which`` answer the gateway gets.
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,7 @@ from apps_routes_coverage_helpers import APP, _install, _make_app, _setup_env
 
 import kiro_crew.apps.routes as routes_mod
 from kiro_crew.apps import registry
+from kiro_crew.apps import registry_git_preflight as preflight_mod
 from kiro_crew.apps.manager import enable_app, get_app
 
 # The wire contract, spelled out rather than imported: a client keys off the code,
@@ -29,11 +32,76 @@ GIT_UNAVAILABLE_ERROR = (
 )
 
 
+def _preflight(name: str) -> Any:
+    """The preflight's *name*, read when a test runs.
+
+    A tree without the function then fails that test's assertion instead of
+    every test failing to import (``prove.py`` runs these tests on a tree
+    with the production change reverted).
+    """
+    found = getattr(preflight_mod, name, None)
+    assert found is not None, f"registry_git_preflight has no {name}"
+    return found
+
+
 def _drop_git_from_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point ``PATH`` at an empty directory, so ``git`` resolves nowhere."""
+    """Point ``PATH`` at an empty directory, so ``git`` resolves nowhere.
+
+    The Git for Windows resolver misses too, so a Windows runner's own git
+    is not found in its install folders either.
+    """
     empty = tmp_path / "empty-path"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(preflight_mod, "trusted_git_bin", lambda: None, raising=False)
+
+
+def _install_git_for_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in for Git for Windows: ``git`` and ``git.exe`` in a ``Git\\cmd``
+    folder that ``trusted_git_bin`` answers with.
+
+    Both names, so ``which`` finds it with ``PATHEXT`` on Windows and by the
+    executable bit elsewhere.
+    """
+    cmd = tmp_path / "Program Files" / "Git" / "cmd"
+    cmd.mkdir(parents=True)
+    for name in ("git", "git.exe"):
+        (cmd / name).write_text("", encoding="utf-8")
+        (cmd / name).chmod(0o755)
+    monkeypatch.setattr(
+        preflight_mod, "trusted_git_bin", lambda: str(cmd / "git.exe"), raising=False
+    )
+    return cmd
+
+
+def test_retry_finds_git_installed_after_the_gateway_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway's PATH predates the install; the lookup still finds the new
+    git and puts it on PATH, so the git spawns that follow resolve it too."""
+    _drop_git_from_path(tmp_path, monkeypatch)
+    cmd = _install_git_for_windows(tmp_path, monkeypatch)
+    assert shutil.which("git") is None
+
+    assert _preflight("git_on_path")("win32") is True
+    assert Path(shutil.which("git") or "").parent == cmd
+
+
+def test_install_folders_are_not_searched_off_windows(tmp_path, monkeypatch):
+    _drop_git_from_path(tmp_path, monkeypatch)
+    _install_git_for_windows(tmp_path, monkeypatch)
+    path_before = os.environ["PATH"]
+
+    assert _preflight("git_on_path")("linux") is False
+    assert os.environ["PATH"] == path_before
+
+
+def test_no_install_folder_with_git_still_refuses(tmp_path, monkeypatch):
+    _drop_git_from_path(tmp_path, monkeypatch)
+    path_before = os.environ["PATH"]
+
+    assert _preflight("git_on_path")("win32") is False
+    assert os.environ["PATH"] == path_before
 
 
 def test_refusal_names_the_app_and_says_what_to_do(tmp_path, monkeypatch):
@@ -46,7 +114,17 @@ def test_refusal_names_the_app_and_says_what_to_do(tmp_path, monkeypatch):
         "name": "demo",
         "code": GIT_UNAVAILABLE_CODE,
         "error": GIT_UNAVAILABLE_ERROR,
+        "downloadUrl": _preflight("git_download_url")(),
     }
+
+
+@pytest.mark.parametrize(
+    ("platform", "page"),
+    [("win32", "win"), ("darwin", "mac"), ("linux", "linux"), ("freebsd14", "linux")],
+)
+def test_download_link_is_the_gateway_hosts_os(platform: str, page: str) -> None:
+    """A Windows host links git's Windows download, the page the user needs."""
+    assert _preflight("git_download_url")(platform) == f"https://git-scm.com/downloads/{page}"
 
 
 @pytest.mark.asyncio
@@ -77,6 +155,7 @@ async def test_install_refuses_before_trust_manifest_or_clone(tmp_path, monkeypa
         "name": "demo",
         "code": GIT_UNAVAILABLE_CODE,
         "error": GIT_UNAVAILABLE_ERROR,
+        "downloadUrl": _preflight("git_download_url")(),
     }
 
 
@@ -109,6 +188,7 @@ async def test_registry_update_refuses_before_stopping_the_app(
 
     assert body["code"] == GIT_UNAVAILABLE_CODE
     assert body["error"] == GIT_UNAVAILABLE_ERROR
+    assert body.get("downloadUrl") == _preflight("git_download_url")()
     assert calls == [], calls
     assert (get_app(APP) or {}).get("enabled") is True
 

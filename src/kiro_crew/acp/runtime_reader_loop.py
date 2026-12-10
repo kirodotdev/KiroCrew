@@ -43,6 +43,7 @@ from kiro_crew.acp.runtime_frame_accounting import (
     is_unread_session_start_notice,
 )
 from kiro_crew.acp.runtime_host_requests import _UNREGISTERED_REJECT_REASON
+from kiro_crew.acp.runtime_wire import answer_read_hooks
 from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked
 from kiro_crew.acp.session_handle import AcpFrameTooLarge, AcpModeNotFound, AcpRuntimeError
 from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA
@@ -598,11 +599,19 @@ async def _reader_loop(self: AcpRuntime) -> None:
 
                 # Check awaited requests first (init, session/new, set_mode)
                 future = self._pending_requests.pop(req_id, None)
+                answered = answer_read_hooks(self).pop(req_id, None)
                 if future and not future.done():
                     if msg.error:
                         future.set_exception(_runtime_rpc_exception(msg.error))
                     else:
                         future.set_result(msg.result or {})
+                        if answered is not None:
+                            # Before the next line is read, so what it queues sits
+                            # in stdout order with the session's frames.
+                            try:
+                                answered()
+                            except Exception:
+                                logger.debug("an answer-read hook failed", exc_info=True)
                     continue
 
                 # Check routed requests (prompt response → session queue)
@@ -703,6 +712,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
 
             # Route notifications by sessionId
             session_id = (msg.params or {}).get("sessionId")
+            if session_id is not None and not isinstance(session_id, str):
+                # A list or dict id is unhashable and would crash the reader below.
+                self._note_dropped_frame(session_id, msg.method)
+                continue
             # Read before routing, so a snapshot for a session that is not
             # registered yet (or any more) still says the shared queue moved.
             # Read with getattr: a runtime built without __init__ has none.
@@ -734,12 +747,16 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # for the chat picker as a task, since the vault read must not hold
                 # this loop, under the same cap as the other answer tasks. A session
                 # view, a view without the row, or an engine that does not serve the
-                # picker is dropped here, counted.
+                # picker holds nothing Crew reads, so it is dropped here uncounted:
+                # the engine pushes several at every start, and counting them buried
+                # real routing loss in ``method_class=other``. Only a view the cap
+                # turns away is a counted drop, since its row is then lost.
                 if (
                     not kas_shared_model_picker.serves_shared_picker(self._agent_capabilities)
                     or kas_shared_model_picker.hidden_models_from_state(msg.params) is None
-                    or len(self._answer_tasks) >= self._max_answer_tasks
                 ):
+                    continue
+                if len(self._answer_tasks) >= self._max_answer_tasks:
                     self._note_dropped_frame(_DROP_NO_SESSION, msg.method)
                     continue
                 _picker_task = asyncio.ensure_future(self._follow_shared_model_picker(msg.params))

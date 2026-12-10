@@ -10,7 +10,7 @@ from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401
 from acp_client_helpers import _POSIX_ONLY
 
 from kiro_crew.acp.client import AcpClient, AcpProcessDied
-from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.ids import UNALLOCATABLE_PID, unallocatable_pids
 
 # ── Process tree cleanup tests ──
 
@@ -18,7 +18,7 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 class TestGetChildPids:
     @pytest.mark.parametrize(
         "pid",
-        [pytest.param(999999, id="nonexistent_pid"), pytest.param(None, id="none_pid")],
+        [pytest.param(UNALLOCATABLE_PID, id="nonexistent_pid"), pytest.param(None, id="none_pid")],
     )
     def test_no_children(self, pid):
         from kiro_crew.acp.client import _get_child_pids
@@ -51,7 +51,7 @@ class TestIsOurChild:
     def test_nonexistent_pid(self):
         from kiro_crew.acp.client import _is_our_child
 
-        assert _is_our_child(999999) is False
+        assert _is_our_child(UNALLOCATABLE_PID) is False
 
     @pytest.mark.parametrize(
         ("live", "recorded", "expected"),
@@ -142,9 +142,10 @@ class TestKillEscapedChildren:
         from kiro_crew.acp.client import _kill_escaped_children
 
         seen = self._record_sweep(monkeypatch, alive=False)
-        _kill_escaped_children({999998: None, 999999: None})
+        first, second = unallocatable_pids(2)
+        _kill_escaped_children({first: None, second: None})
         # Leaf-first probe of both, and a gone pid is never vetted or killed.
-        assert seen == {"probed": [999999, 999998], "owned": [], "killed": []}
+        assert seen == {"probed": [second, first], "owned": [], "killed": []}
 
     def test_reverse_order_and_allowlist(self, monkeypatch):
         import kiro_crew.acp.client as client_mod
@@ -208,7 +209,7 @@ class TestReadBasename:
 
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(client_mod.subprocess_mod, "check_output", raise_error)
-        assert _read_basename(999999) is None
+        assert _read_basename(UNALLOCATABLE_PID) is None
 
 
 class TestSendPipeErrors:

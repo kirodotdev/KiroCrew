@@ -1219,9 +1219,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("forward:operation", "forward:source"),
         ("resolve_agent_model", "unknown"),
     ],
-    # The spawn tools' roster reads each user-level spec to mark one that mounts
-    # nothing; a denial belongs to the sub-agent surface that lists the names.
-    "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
     # The spawn gate walks every spec for the PARENT agent's
     # ``toolsSettings.subagent.availableAgents`` allowlist, and keeps a file the
     # reader refuses as unreadable (refuse) rather than as "no spec"; a denial
@@ -1246,6 +1243,9 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # A manifest's `commands[].agent` is checked against the names its own source
     # specs declare; those live in the app root, which the app can rewrite.
     "kiro_crew/apps/manifest_containment.py": [("app_manifest_agent_names", "unknown")],
+    # A required run's spec check (step 3) reads the app's materialized agent; an
+    # unreadable or linked file reads as not bounded, so the run refuses.
+    "kiro_crew/required_harness.py": [("required_harness", "required_harness")],
     # The hook fingerprint a folder's project-hooks "on" is bound to.
     "kiro_crew/project_hooks_consent.py": [("project_hooks_fingerprint", "unknown")],
 }
@@ -1404,6 +1404,9 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The guide's diagnose probe lists the models agent specs pin; a refused spec
     # pins nothing usable, so the folding snapshot is the right reader.
     "kiro_crew/diagnose_probes.py": [("diagnose", "dashboard")],
+    # The spawn tools' roster marks a user-level spec that mounts nothing. Every
+    # tools/list builds it, so it reads the snapshot and a warm build parses nothing.
+    "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
     # Export/import warn about crew rows whose template this machine lacks.
     "kiro_crew/portability_templates.py": [("portability", "dashboard")],
 }

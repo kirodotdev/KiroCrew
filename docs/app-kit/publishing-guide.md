@@ -684,10 +684,17 @@ installed one.
 
 - Patch for fixes, minor for features, major for breaking changes (agent config
   schema, MCP tool interface).
+- Set `minKiroCrewVersion` to the lowest stable Kiro Crew release whose App Kit
+  level covers every seam you use, never lower. `src/kiro_crew/apps/app_sdk_level.py`
+  in the Kiro Crew repo says what each level adds, and its `APP_SDK_LEVEL` at a
+  stable release's tag (`vX.Y.Z`) is the level that release provides. The
+  official registry lists a version only once that stable release has shipped.
 - `minKiroCrewVersion` is checked on install and update, by the gateway that serves
   the request; a too-old gateway refuses with its own version and says to update
   Kiro Crew, then restart that gateway. `kirocrew app install` names the version
-  of the gateway that decided.
+  of the gateway that decided. The store does not offer an update whose listing
+  states a `minKiroCrewVersion` newer than that gateway; for an official-catalog
+  app that takes the catalog publishing the field beside `version`.
 - Users update from the store or via `POST /api/apps/{name}/update`. For a
   registry-sourced app the update runs its preflight, stops the backend and
   deregisters the app's resources, then re-clones, rebuilds, and re-runs
@@ -697,6 +704,15 @@ installed one.
   request from a terminal through a running gateway; it is not available on
   native Windows, which has no dashboard Unix socket, so use the Update button
   there.
+- A user can let installed apps update themselves (Settings → About → Installed
+  app updates, or per app on its page). The gateway checks every 6 hours. An
+  automatic update takes the same steps once your app is idle: no session it
+  owns is mid-turn, none of its cron jobs or Job SDK runs is running, and its
+  startup hook has finished. A version that declares a permission the installed
+  one does not (a new `permissions.api` or `events` entry, a grant such as
+  `network` turned on, `memory` widened) is never installed automatically, and
+  neither is one while the user's memory consent names the installed version;
+  the user gets a note asking them to update instead.
 
 ## 14. Review checklist
 

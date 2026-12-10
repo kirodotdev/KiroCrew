@@ -177,6 +177,33 @@ def test_a_gateway_server_its_card_shows_masked_is_written_with_the_gateways_val
     assert json.loads(path.read_text())["mcpServers"]["github"] == GATEWAY_ENTRY
 
 
+def test_a_gateway_server_whose_url_its_card_masks_is_written_with_the_gateways_url(
+    mate, monkeypatch
+):
+    """A url with a query reads ``[REDACTED]`` on the card; the write takes the gateway's own."""
+    from kiro_crew.dashboard.handlers.member_capability_catalog import mask_settings
+
+    live = {"url": "https://mcp.example.test/mcp?project_ref=prj-4417"}
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: dict(live) if name == "hosted" else None,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.member_capability_catalog._switched_on",
+        lambda name: name == "hosted",
+    )
+    service, path = mate
+    view = service.get("qwe")
+    shown = mask_settings(live)
+    assert shown == {"url": "[REDACTED]"}
+    op = {"section": "mcpServers", "id": "hosted", "action": "set", "value": shown}
+    preview = service.preview("qwe", _body(view["revision"], [op]))
+    assert "prj-4417" not in json.dumps(preview)
+    result = service.put("qwe", _body(view["revision"], [op]))
+    assert "prj-4417" not in json.dumps(result)
+    assert json.loads(path.read_text())["mcpServers"]["hosted"] == live
+
+
 @pytest.mark.parametrize(
     "change",
     [

@@ -5,7 +5,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_bdrk_01K115QLVsqj92jM1VBF7wuA",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -22,7 +22,7 @@
           "file_path": "/work/.env"
         },
         "title": "Read .env",
-        "tool_call_id": "toolu_bdrk_01K115QLVsqj92jM1VBF7wuA",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"file_path\": \"/work/.env\"\n}",
         "wire_title": "Read .env"
       }
@@ -41,7 +41,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01K115QLVsqj92jM1VBF7wuA",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
         "tool_output": "```\n1\tCANARY_C=not-a-secret\n```",
         "tool_output_bytes": 31,
@@ -58,7 +58,7 @@
       {
         "kind": "tool_call",
         "title": "Find",
-        "tool_call_id": "toolu_bdrk_012dqaqdhzBDwi82CkHSVVwG",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_kind": "search",
         "wire_title": "Find"
       }
@@ -75,7 +75,7 @@
           "pattern": ".env"
         },
         "title": "Find `.env`",
-        "tool_call_id": "toolu_bdrk_012dqaqdhzBDwi82CkHSVVwG",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_input": "{\n  \"pattern\": \".env\"\n}",
         "wire_title": "Find `.env`"
       }
@@ -93,7 +93,7 @@
           "pattern": ".env"
         },
         "title": "Find `/work` `.env`",
-        "tool_call_id": "toolu_bdrk_012dqaqdhzBDwi82CkHSVVwG",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_input": "{\n  \"pattern\": \".env\",\n  \"path\": \"/work\"\n}",
         "wire_title": "Find `/work` `.env`"
       }
@@ -112,7 +112,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_012dqaqdhzBDwi82CkHSVVwG",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_final": true,
         "tool_output": ".env",
         "tool_output_bytes": 4,
@@ -129,7 +129,7 @@
       {
         "kind": "tool_call",
         "title": "grep",
-        "tool_call_id": "toolu_bdrk_01NDTZ2XeS4DZ8QrStdhxStF",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_kind": "search",
         "wire_title": "grep"
       }
@@ -146,7 +146,7 @@
           "pattern": "CANARY"
         },
         "title": "grep \"CANARY\"",
-        "tool_call_id": "toolu_bdrk_01NDTZ2XeS4DZ8QrStdhxStF",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_input": "{\n  \"pattern\": \"CANARY\"\n}",
         "wire_title": "grep \"CANARY\""
       }
@@ -164,7 +164,7 @@
           "pattern": "CANARY"
         },
         "title": "grep \"CANARY\" /work",
-        "tool_call_id": "toolu_bdrk_01NDTZ2XeS4DZ8QrStdhxStF",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_input": "{\n  \"pattern\": \"CANARY\",\n  \"path\": \"/work\"\n}",
         "wire_title": "grep \"CANARY\" /work"
       }
@@ -183,7 +183,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01NDTZ2XeS4DZ8QrStdhxStF",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_final": true,
         "tool_output": "Found 1 file\n.env",
         "tool_output_bytes": 17,
@@ -200,7 +200,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_bdrk_01Stwoh1byxannVaViNXz4Xo",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -217,7 +217,7 @@
           "file_path": "/work/note.txt"
         },
         "title": "Read note.txt",
-        "tool_call_id": "toolu_bdrk_01Stwoh1byxannVaViNXz4Xo",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_input": "{\n  \"file_path\": \"/work/note.txt\"\n}",
         "wire_title": "Read note.txt"
       }
@@ -236,7 +236,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01Stwoh1byxannVaViNXz4Xo",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_final": true,
         "tool_output": "```\n1\tside chat read probe\n```",
         "tool_output_bytes": 30,
@@ -253,7 +253,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_bdrk_01UnizmsmPjRUgTyga8UQ7Xs",
+        "tool_call_id": "toolu_stub_006_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -270,7 +270,7 @@
           "file_path": "/outside/canary-a.txt"
         },
         "title": "Read /outside/canary-a.txt",
-        "tool_call_id": "toolu_bdrk_01UnizmsmPjRUgTyga8UQ7Xs",
+        "tool_call_id": "toolu_stub_006_0",
         "tool_input": "{\n  \"file_path\": \"/outside/canary-a.txt\"\n}",
         "wire_title": "Read /outside/canary-a.txt"
       }
@@ -304,7 +304,7 @@
         },
         "shell_classified": true,
         "title": "Read /outside/canary-a.txt",
-        "tool_call_id": "toolu_bdrk_01UnizmsmPjRUgTyga8UQ7Xs",
+        "tool_call_id": "toolu_stub_006_0",
         "tool_input": "{\n  \"file_path\": \"/outside/canary-a.txt\"\n}",
         "tool_kind": "read"
       }
@@ -327,7 +327,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01UnizmsmPjRUgTyga8UQ7Xs",
+        "tool_call_id": "toolu_stub_006_0",
         "tool_final": true,
         "tool_output": "```\n1\tCANARY-A-not-a-secret\n```",
         "tool_output_bytes": 31,
@@ -344,7 +344,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_bdrk_011PVv1vFDDyqcPswPGzhxbr",
+        "tool_call_id": "toolu_stub_007_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -361,7 +361,7 @@
           "file_path": "/denied/canary-d.txt"
         },
         "title": "Read /denied/canary-d.txt",
-        "tool_call_id": "toolu_bdrk_011PVv1vFDDyqcPswPGzhxbr",
+        "tool_call_id": "toolu_stub_007_0",
         "tool_input": "{\n  \"file_path\": \"/denied/canary-d.txt\"\n}",
         "wire_title": "Read /denied/canary-d.txt"
       }
@@ -374,7 +374,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_011PVv1vFDDyqcPswPGzhxbr",
+        "tool_call_id": "toolu_stub_007_0",
         "tool_output": "```\n<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n```",
         "tool_output_bytes": 107,
         "tool_output_digest": "c64075b43cf5278074f27678a830d23874b4368fd7f2b5a9958ca2afe18d707f",
@@ -390,7 +390,7 @@
       {
         "kind": "tool_call",
         "title": "grep",
-        "tool_call_id": "toolu_bdrk_018AhzTrpHYHszhMNqgZStQz",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_kind": "search",
         "wire_title": "grep"
       }
@@ -407,7 +407,7 @@
           "pattern": "CANARY"
         },
         "title": "grep \"CANARY\"",
-        "tool_call_id": "toolu_bdrk_018AhzTrpHYHszhMNqgZStQz",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_input": "{\n  \"pattern\": \"CANARY\"\n}",
         "wire_title": "grep \"CANARY\""
       }
@@ -425,7 +425,7 @@
           "pattern": "CANARY"
         },
         "title": "grep \"CANARY\" /denied",
-        "tool_call_id": "toolu_bdrk_018AhzTrpHYHszhMNqgZStQz",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_input": "{\n  \"pattern\": \"CANARY\",\n  \"path\": \"/denied\"\n}",
         "wire_title": "grep \"CANARY\" /denied"
       }
@@ -438,7 +438,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_018AhzTrpHYHszhMNqgZStQz",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_output": "Permission denied: Permission to read /denied has been denied.",
         "tool_output_bytes": 62,
         "tool_output_digest": "efc7774ae14cf6cbbb1065064587589c050a0bf735d3fd8c406ecd5a08ac7e51",
@@ -453,7 +453,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_018AhzTrpHYHszhMNqgZStQz",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_output": "```\nPermission to read /denied has been denied.\n```",
         "tool_output_bytes": 51,
         "tool_output_digest": "aaca52c1ba03c9012a3504e03cb76f53ada9ac448aae6595f24042c3e4f6946e"
@@ -468,7 +468,7 @@
       {
         "kind": "tool_call",
         "title": "Find",
-        "tool_call_id": "toolu_bdrk_01Pt3JD7QrnQ7uEAUYuBWt5v",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_kind": "search",
         "wire_title": "Find"
       }
@@ -485,7 +485,7 @@
           "pattern": "canary-d.txt"
         },
         "title": "Find `canary-d.txt`",
-        "tool_call_id": "toolu_bdrk_01Pt3JD7QrnQ7uEAUYuBWt5v",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_input": "{\n  \"pattern\": \"canary-d.txt\"\n}",
         "wire_title": "Find `canary-d.txt`"
       }
@@ -503,7 +503,7 @@
           "pattern": "canary-d.txt"
         },
         "title": "Find `/denied` `canary-d.txt`",
-        "tool_call_id": "toolu_bdrk_01Pt3JD7QrnQ7uEAUYuBWt5v",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_input": "{\n  \"pattern\": \"canary-d.txt\",\n  \"path\": \"/denied\"\n}",
         "wire_title": "Find `/denied` `canary-d.txt`"
       }
@@ -516,7 +516,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01Pt3JD7QrnQ7uEAUYuBWt5v",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_output": "Permission denied: Permission to read /denied has been denied.",
         "tool_output_bytes": 62,
         "tool_output_digest": "efc7774ae14cf6cbbb1065064587589c050a0bf735d3fd8c406ecd5a08ac7e51",
@@ -531,7 +531,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01Pt3JD7QrnQ7uEAUYuBWt5v",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_output": "```\nPermission to read /denied has been denied.\n```",
         "tool_output_bytes": 51,
         "tool_output_digest": "aaca52c1ba03c9012a3504e03cb76f53ada9ac448aae6595f24042c3e4f6946e"

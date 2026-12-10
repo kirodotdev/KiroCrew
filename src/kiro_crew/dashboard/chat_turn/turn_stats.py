@@ -72,7 +72,10 @@ if TYPE_CHECKING:
         _native_subagent_close_all,
     )
     from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
-    from kiro_crew.dashboard.chat_turn.stop_recovery import _stale_replay_vetoed
+    from kiro_crew.dashboard.chat_turn.stop_recovery import (
+        _stale_replay_vetoed,
+        _stop_vetoes_stall_recovery,
+    )
     from kiro_crew.dashboard.chat_turn.tool_rows import _MAX_TCID_SOURCES
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed, _wt_collect
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -881,8 +884,8 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # turn that is actually re-driven in place, so a stall takes the
     # terminal stall_exhausted label when its 3-attempt budget is
     # already spent ("Session stuck") OR when it is a NESTED turn
-    # (depth > 0) or a stale replay the person's newer intent vetoes,
-    # which those branches never re-queue — it dies
+    # (depth > 0), a stale replay the person's newer intent vetoes or a
+    # stall the person stopped, which those branches never re-queue — it dies
     # with "please retry", a user-visible fault that must reach
     # fault_rate. Only this surface maintains such a budget; every
     # other surface's outcome comes from its stop reason alone.
@@ -897,7 +900,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
-        _turn_exhausted = _prompt_depth > 0 or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+        _turn_exhausted = (
+            _prompt_depth > 0
+            or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+            or _stop_vetoes_stall_recovery(turn)
+        )
     else:
         _turn_exhausted = False
     # Model + provider for the row AND the metric attributes, resolved
@@ -982,6 +989,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         _crew_model = provider_active_model(client)
     elif _deferred_model_pick:
         _crew_model = _turn_model or provider_active_model(client)
+    elif slot.model_withheld is True:
+        # The session withheld the pin at spawn and runs on the backend default;
+        # the pin is kept only for a re-upgrade (``_settle_session_model``), so
+        # the row bills what served, as the cron path blanks a refused pin.
+        _crew_model = provider_active_model(client)
     else:
         _crew_model = slot.model
     _record_model = engine_attributed_model(_crew_model, client)
@@ -1207,7 +1219,9 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # (which do not receive the event) can tell a turn that really
     # finished from one cut short by a timeout, cancel or stall.
     slot._last_stop_reason = _stop_reason or ""
-    if _stop_reason == STOP_REASON_TOOL_STALL:
+    # A stale-recover end names the stalled call when the stall's cancel went
+    # unanswered; a stale probe's names none and leaves these empty.
+    if _stop_reason in (STOP_REASON_TOOL_STALL, STOP_REASON_STALE_RECOVER):
         _stall_tool_title = event.title
         turn._stall_tool_title = _stall_tool_title
         _stall_command = event.tool_input
@@ -1425,7 +1439,9 @@ async def _persist_abnormal_turn_usage(
         if not usage_has_billing(usage):
             return False
         _provider_name = capabilities_of(client).provider_seam
-        _record_model = read_turn_model(client) or slot.model
+        # A pin the session withheld never ran (see ``_on_complete``).
+        _pin = "" if slot.model_withheld is True else slot.model
+        _record_model = read_turn_model(client) or _pin
         _ctx_used, _ctx_window = read_context_tokens(client)
         await persist_token_record_async(
             slot.key,

@@ -931,7 +931,7 @@ export default function AgentTemplatesTab() {
                     {grouped[k].map(renderRow)}
                   </div>
                 ))}
-                {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
+                {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.agentTemplatesTab.no_match', { query: filter })}</div>}
               </div>
               {/* Outside the listbox: its entries are files, not options to
                   select, and each carries its own action. Unfiltered, since

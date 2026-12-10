@@ -805,7 +805,7 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred register_all subprocess_executor subprocess_executor subprocess_executor
     _register_deploy_routes
@@ -839,7 +839,7 @@ _DASHBOARD_BOOT = tuple("""
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
     _kick_display_verdicts _kick_otel_crew_log_subscriber
-    load_loop_stall_exit_after register_pre_exec_stop
+    load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
     _arm_prevent_sleep_poll register_pre_exec_stop safety_override safety_override
     safety_override
     await_crewmate_prune_settled current_context sel setup_tunnel current_context
@@ -893,7 +893,7 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown
@@ -1006,10 +1006,13 @@ async def _traced_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[web.AppRunner, Any, list[str], list[str]]:
     """Boot the real dashboard through the startup-coverage harness, traced, with the
-    second loopback family left unbound so the boot takes one path on every host."""
+    second loopback family left unbound and no frontend build, so the boot takes one
+    path on every host."""
     import test_dashboard_server_startup_coverage as harness
 
     monkeypatch.setattr(server, "_start_secondary_loopback_site", AsyncMock(return_value=None))
+    # A local frontend build adds one traced call per app window file it holds.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     # The crewmate prune is kicked onto a worker thread a few steps before the boot
     # merges channel transcripts, and the merge kicks a deferred removal when the
     # prune has not settled yet. Which branch runs depends on the worker thread's

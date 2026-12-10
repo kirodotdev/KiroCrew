@@ -1004,7 +1004,8 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
             loop.id,
         )
         return
-    self._cancel_timer(loop.id)
+    # Deferring is not cancelling the cycle: an owed wake keeps its claim and text.
+    self._cancel_timer(loop.id, drop_claims=False)
 
 
 def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = True) -> None:
@@ -1034,6 +1035,10 @@ def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = T
     self._boot_pacer.forget(loop_id)
     t = self._timers.pop(loop_id, None)
     if t is None or t.done():
+        if drop_claims:
+            # No live timer, yet the cycle ends: a claim a deferral kept goes too.
+            self._pending_monitor_wake.pop(loop_id, None)
+            self._pending_floor_tick.discard(loop_id)
         return
     # Closed-loop check FIRST: it needs no running loop of its own, so a dead timer is
     # retired even from a synchronous caller.

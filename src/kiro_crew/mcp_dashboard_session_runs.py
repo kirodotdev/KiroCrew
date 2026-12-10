@@ -32,12 +32,18 @@ from kiro_crew.mcp_dashboard_references import (
     _resolve_chat_folder_id,
     _resolve_chat_folder_ref,
 )
-from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
+from kiro_crew.mcp_session_once import (
+    CLOSE_MAY_STILL_LAND,
+    _post_once,
+    lost_reply_error,
+    possible_double,
+)
 from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation_parts.input_bounds import (
+from kiro_crew.validation_parts.input_bounds import (  # noqa: F401 - mcp_dashboard serves the caps
+    BROADCAST_DELIVERY_BUDGET_SECS,
     BROADCAST_RESPONSE_MARGIN_SECS,
     BROADCAST_TARGET_ALLOWANCE_SECS,
     MAX_BROADCAST_TARGETS,
@@ -334,6 +340,11 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
+    for switch in ("include_memory", "include_lessons"):
+        # Only a False is sent: an absent or true switch keeps its group, and a
+        # body without the key is the one this call always sent.
+        if args.get(switch) is False:
+            payload[switch] = False
 
     def _refused(refused: DashboardError, suffix: str) -> str:
         return redact(
@@ -450,6 +461,8 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         on_model += f", auto-compacting at {resp['autocompact_pct']:g}%"
     if resp.get("skills"):
         on_model += f", triggering only {', '.join(f'`{k}`' for k in resp['skills'])}"
+    if resp.get("context_withheld"):
+        on_model += f", without {' and '.join(resp['context_withheld'])}"
     opened = f"\U0001f195 Opened `{resp.get('target')}` ({resp.get('title')}){filed}{on_model}.{made_note} "
     guidance = str(resp.get("guidance") or "")
     if guidance:
@@ -568,13 +581,20 @@ def _run_session_fork(args: dict[str, Any], ctx: ToolContext) -> str:
     if fld_id:
         payload["folder_id"] = fld_id
     try:
-        resp = ctx.client.post(
-            "/api/session-control/fork",
-            payload,
-            session_key=ctx.caller_key,
-        )
+        forked = _post_once(ctx, "/api/session-control/fork", payload)
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            lost = lost_reply_error(
+                "fork",
+                "forked session may still have been opened",
+                "look for it with session_status",
+                refused,
+            )
+            return redact(lost + made_note)
         return redact(f"Error: could not fork the session: {refused.error}{made_note}")
+    resp = forked.resp
+    if forked.resent_unprotected:
+        made_note += f" Warning: {possible_double('a second fork may have been opened')}; check session_status."
     filed = f" filed in `{folder_label}`" if folder_label else ""
     return redact(
         f"\U0001f500 Forked `{resp.get('source')}` into `{resp.get('target')}` "
@@ -599,6 +619,11 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"Error: could not stop that session: {refused.error}"
     target = resp.get("target", args["target"])
     info = resp.get("info")
+    if resp.get("compacting"):
+        # The target's own compaction declined the stop and its turn goes on:
+        # "nothing to stop" would read as an idle target. Worded as
+        # ``session_run_queued`` words the same decline.
+        return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose
@@ -633,38 +658,56 @@ def _run_session_end_wait(args: dict[str, Any], ctx: ToolContext) -> str:
 
 def _run_session_retry(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
-        resp = ctx.client.post(
-            "/api/session-control/retry",
-            {"target": args["target"]},
-            session_key=ctx.caller_key,
-        )
+        retried = _post_once(ctx, "/api/session-control/retry", {"target": args["target"]})
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "retry",
+                "failed turn may still have been started again",
+                "read the target with session_read_message",
+                refused,
+            )
         return f"Error: could not retry that session's turn: {refused.error}"
+    resp = retried.resp
     target = resp.get("target", args["target"])
+    twice = (
+        f" Warning: {possible_double('the turn may have been retried twice')}."
+        if retried.resent_unprotected
+        else ""
+    )
     return redact(
         f"\U0001f501 Retry started in `{target}`. Its transcript shows the resume row; "
-        "read it with session_read_message."
+        f"read it with session_read_message.{twice}"
     )
 
 
 def _run_session_continue(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
-        resp = ctx.client.post(
-            "/api/session-control/continue",
-            {"target": args["target"]},
-            session_key=ctx.caller_key,
-        )
+        continued = _post_once(ctx, "/api/session-control/continue", {"target": args["target"]})
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "continue",
+                "continuation may still have been queued",
+                "read the target with session_read_message",
+                refused,
+            )
         return f"Error: could not continue that session: {refused.error}"
+    resp = continued.resp
     target = resp.get("target", args["target"])
     body = resp.get("body", "continued")
     if body == "resumed":
         how = "its last turn was interrupted, so it was told to pick that turn up"
     else:
         how = "its last turn had ended, so it was told to carry on"
+    twice = (
+        f" Warning: {possible_double('it may have been told to continue twice')}."
+        if continued.resent_unprotected
+        else ""
+    )
     return redact(
         f"\u25b6\ufe0f Continue sent to `{target}` ({body}): {how}. "
-        "Read the result with session_read_message."
+        f"Read the result with session_read_message.{twice}"
     )
 
 
@@ -782,13 +825,20 @@ def _run_session_set_color(args: dict[str, Any], ctx: ToolContext) -> str:
 
 def _run_session_set_note(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
-        resp = ctx.client.post(
-            "/api/session-control/set-note",
-            {"target": args["target"], "note": args["note"]},
-            session_key=ctx.caller_key,
+        noted = _post_once(
+            ctx, "/api/session-control/set-note", {"target": args["target"], "note": args["note"]}
         )
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "note",
+                "note may still have been left",
+                "read the target with session_read_message",
+                refused,
+                again="leave",
+            )
         return f"Error: could not leave that note: {refused.error}"
+    resp = noted.resp
     target = args["target"]
     if resp.get("visibleDeferred"):
         reply = (
@@ -807,6 +857,8 @@ def _run_session_set_note(args: dict[str, Any], ctx: ToolContext) -> str:
         if resp.get("deliveryConditional"):
             reply += ", unless the session is first bound to another conversation"
         reply += "."
+    if noted.resent_unprotected:
+        reply += f" Warning: {possible_double('the note may have been left twice')}."
     return redact(reply)
 
 
@@ -822,6 +874,16 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            # The teardown can outlast the client's wait and still finish, and a
+            # repeat then finds no open session, so this is no refusal.
+            return lost_reply_error(
+                "close",
+                CLOSE_MAY_STILL_LAND,
+                "look for the target in session_status or session_history_list",
+                refused,
+                tries=1,
+            )
         return f"Error: could not close that session: {refused.error}"
     target = resp.get("target", args["target"])
     return (
@@ -1003,29 +1065,33 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
     if args.get("all") is True:
         payload["all"] = True
     try:
-        resp = ctx.client.post(
+        sent = _post_once(
+            ctx,
             "/api/session-control/broadcast",
             payload,
-            # The backend delivers SEQUENTIALLY, so one request covers up to
-            # `MAX_BROADCAST_TARGETS` deliveries and the 30-second default would
-            # expire mid-fleet: the client then reports a failure for a broadcast
-            # the server went on to deliver, discarding the per-target report that
-            # is this verb's whole contract, and the caller's natural retry
-            # delivers the whole message twice.
-            #
-            # The same per-target allowance the backend ENFORCES per delivery, read
-            # from one name so the two cannot drift. Multiplied by the cap because
-            # the deliveries are sequential, then given the shared response margin:
-            # the client budget must EXCEED the backend's worst-case delivery time,
-            # never merely equal it, or the per-target report can still be lost.
-            timeout=(
-                MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS
-                + BROADCAST_RESPONSE_MARGIN_SECS
-            ),
-            session_key=ctx.caller_key,
+            # The backend delivers SEQUENTIALLY and stops starting targets once
+            # `BROADCAST_DELIVERY_BUDGET_SECS` has less than one allowance left, so
+            # its reply is due within the budget plus the shared response margin.
+            # The 30-second default would expire first and discard the per-target
+            # report, and the caller's natural retry would deliver the whole
+            # message twice.
+            timeout=BROADCAST_DELIVERY_BUDGET_SECS + BROADCAST_RESPONSE_MARGIN_SECS,
+            # That one wait fills the MCP call, so a resend could not finish inside
+            # it: a lost reply is reported at once instead. The request id still
+            # lets the route answer a repeat of this id from the first reply.
+            attempts=1,
         )
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "broadcast",
+                "message may still have reached some or all of its sessions",
+                "read each target with session_read_message",
+                refused,
+                tries=1,
+            )
         return f"Error: could not broadcast: {refused.error}"
+    resp = sent.resp
     rows = resp.get("results") or []
     requested = int(resp.get("requested", len(rows)) or 0)
     delivered = int(resp.get("delivered", 0) or 0)
@@ -1078,6 +1144,16 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
         lines.append(
             "Some targets were not reached — the rows above say which and why. "
             "Nothing retries them for you."
+        )
+    not_sent = [str(row.get("target", "")) for row in rows if row.get("not_sent")]
+    if not_sent:
+        # Named one by one so the retry goes to exactly these: resending the whole
+        # broadcast would deliver it a second time to every target above that got it.
+        lines.append(
+            "The broadcast ran out of time before "
+            + ", ".join(f"`{target}`" for target in not_sent)
+            + ". Nothing reached them: broadcast again with targets set to just these, "
+            "not to the whole audience."
         )
     return redact("\n".join(lines))
 

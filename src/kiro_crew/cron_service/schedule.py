@@ -187,6 +187,11 @@ def never_fires_fix_hint(job_id: str) -> str:
     return f"change it with: kirocrew cron update {job_id} --cron <expression>"
 
 
+#: What a create answers when a one-shot time (``at``, ``delay`` or ``at_time``)
+#: arrives beside ``cron`` or ``every``: the repeating schedule is the one stored.
+ONE_SHOT_TIME_IGNORED_WARNING = "at/delay/at_time is not used; the job repeats"
+
+
 def raised_interval_warning(requested: object, schedule: CronSchedule) -> str:
     """A one-line caveat when *schedule* runs less often than the interval asked for, else ``""``.
 
@@ -233,8 +238,12 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
-def _humanize_cron(expr: str, tz_name: str = "") -> str:
-    """Convert a 5-field cron expression to human-readable string with timezone."""
+def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
+    """Convert a 5-field cron expression to human-readable string with timezone.
+
+    The zone reads as its abbreviation (``KST``), or with *name_zone* as its IANA
+    name (``Asia/Seoul``), the name the Schedule page shows.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if get_description is None:
@@ -259,7 +268,8 @@ def _humanize_cron(expr: str, tz_name: str = "") -> str:
             # job read "4:00 AM PST" through the day before a fall-back.
             base = seams.datetime.now(tz).replace(tzinfo=None)
             next_local = croniter(expr, base).get_next(seams.datetime).replace(tzinfo=tz)
-            local_time = platform_compat.strftime(next_local, "%-I:%M %p %Z")
+            zone_label = tz_name if name_zone else next_local.strftime("%Z")
+            local_time = f"{platform_compat.strftime(next_local, '%-I:%M %p')} {zone_label}"
             # cron_descriptor produces UTC-based text; replace the time portion
             utc_base = seams.datetime.now(timezone.utc)
             next_as_utc = croniter(expr, utc_base).get_next(seams.datetime)
@@ -279,8 +289,8 @@ def _humanize_cron(expr: str, tz_name: str = "") -> str:
     return desc
 
 
-def format_schedule(schedule: CronSchedule, tz_name: str = "") -> str:
-    """Human-readable schedule description."""
+def format_schedule(schedule: CronSchedule, tz_name: str = "", *, name_zone: bool = False) -> str:
+    """Human-readable schedule description; *name_zone* names a cron job's zone by its IANA name."""
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     # An empty or "local" name resolves through the published config default and
@@ -288,7 +298,7 @@ def format_schedule(schedule: CronSchedule, tz_name: str = "") -> str:
     # or the host's zone is what lets a loop-side caller omit tz_name safely.
     tz_name = resolve_timezone_name(tz_name)
     if schedule.kind == "cron" and schedule.cron_expr:
-        return _humanize_cron(schedule.cron_expr, tz_name)
+        return _humanize_cron(schedule.cron_expr, tz_name, name_zone=name_zone)
     if schedule.kind == "every" and schedule.every_secs:
         secs = schedule.every_secs
         if secs % 3600 == 0:
@@ -931,14 +941,16 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
 def jitter_bound(job: CronJob) -> float:
     """The longest jitter wait *job* can get, in seconds: the band :func:`compute_jitter` draws from.
 
-    - strict_schedule=True or one-shot 'at' jobs: no jitter
+    - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
+      jitter. Jitter spreads agent turns; a reminder runs none, so a wait
+      would only deliver it late.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
     - Daily (every >= 86400s or cron firing daily): 0–59 min
     - Unrecognized cron patterns (fallback): 0–5 min
     """
-    if job.strict_schedule:
+    if job.strict_schedule or job.notify_only is True:
         return 0.0
     sched = job.schedule
     if sched.kind == "at":

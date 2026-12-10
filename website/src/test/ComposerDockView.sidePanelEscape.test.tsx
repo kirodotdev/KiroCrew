@@ -59,15 +59,6 @@ vi.mock('../components/sessionEnvironmentHooks', async (orig) => ({
 }))
 
 
-const closeAsk = vi.hoisted(() => ({ prompt: null as unknown, closed: [] as string[], asked: [] as string[], noAsk: [] as unknown[] }))
-vi.mock('../lib/closeConfirmPrompt', async (orig) => ({
-  ...(await orig<typeof import('../lib/closeConfirmPrompt')>()),
-  closeConfirmPrompt: (_state: unknown, slot: string) => { closeAsk.asked.push(slot); return closeAsk.prompt },
-}))
-vi.mock('../hooks/useSessionActions', async (orig) => ({
-  ...(await orig<typeof import('../hooks/useSessionActions')>()),
-  closeSessionAsking: (_d: unknown, slot: string, onNoAsk?: () => void) => { closeAsk.closed.push(slot); closeAsk.noAsk.push(onNoAsk) },
-}))
 
 const postOptionNote = vi.hoisted(() => vi.fn())
 vi.mock('../api/client', async (orig) => {

@@ -15,20 +15,16 @@ Instance fields read: ``_run_session_keys``.
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.task_models import Project
 from kiro_crew.task_planner import plan_to_yaml
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 class WorkflowInitializing(RuntimeError):
@@ -110,6 +106,7 @@ def defer_workflow_attachment(self: TaskRunner, *, failed: bool = False) -> None
     self._workflow_initialization_error = (
         "Workflow initialization failed; restart the gateway." if failed else ""
     )
+    _wake_workflow_attach_waiters(self)
 
 
 def _require_workflow_ready(self: TaskRunner) -> None:
@@ -124,6 +121,35 @@ def attach_workflow_service(self: TaskRunner, service: WorkflowRunPublisher | No
     """Release admission with a ready port, or explicit standalone fallback."""
     self._workflow_service = service
     self._workflow_initializing = False
+    _wake_workflow_attach_waiters(self)
+
+
+def _wake_workflow_attach_waiters(runner: TaskRunner) -> None:
+    waiters = getattr(runner, "_workflow_attach_waiters", [])
+    runner._workflow_attach_waiters = []
+    for waiter in waiters:
+        if not waiter.done():
+            waiter.set_result(None)
+
+
+async def await_workflow_attachment(runner: TaskRunner) -> None:
+    """Hold a caller that cannot retry until attachment settles.
+
+    The restart's adoption sweep runs once: a resume refused with the retryable
+    ``WorkflowInitializing`` would leave its run paused for the gateway's life.
+    Every attach or deferral wakes the waiters, and they park again only while
+    attachment is still pending, so a failed initialization or a deferral made
+    while the gateway stops releases them. A plain function rather than a
+    ``TaskRunner`` member: the runner's member set is frozen.
+    """
+    while (
+        runner._workflow_initializing
+        and not getattr(runner, "_workflow_initialization_error", "")
+        and not runner._stopping()
+    ):
+        waiter = asyncio.get_running_loop().create_future()
+        runner._workflow_attach_waiters = [*getattr(runner, "_workflow_attach_waiters", []), waiter]
+        await waiter
 
 
 async def _workflow_begin(

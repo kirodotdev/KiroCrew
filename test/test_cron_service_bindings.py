@@ -75,7 +75,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_audit_refused_removal": ("function", False, "a8d0fc85119c", "job_removal"),
     "_audit_requested_batch_removal": ("function", False, "cececffc99d5", "job_removal"),
     "_audit_requested_removal": ("function", False, "e0a80251bf41", "cron"),
-    "_build_job": ("staticmethod", False, "287eab7fd0bf", "cron_service.fields"),
+    "_build_job": ("staticmethod", False, "1cfc6d973d62", "cron_service.fields"),
     "_bump_grant_epochs_for": ("function", False, "0ae10d347b25", "job_removal"),
     "_chat_folder_ids_locked": ("function", False, "67a56d539800", "job_ownership"),
     "_claim_run": ("function", False, "abf4e5d80aab", "run_registry"),
@@ -118,6 +118,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reapply_held_run_records": ("function", False, "b60c5fea256e", "run_merge"),
     "_record_continued_run_locked": ("function", False, "e4b0fba48e82", "job_writes"),
     "_record_fingerprint": ("function", False, "b60c5fea256e", "store_sync"),
+    "_prepare_writable_path": ("function", False, "b60c5fea256e", "store_sync"),
+    "_refresh_read_path": ("function", False, "b60c5fea256e", "store_sync"),
     "_release_children_of_removed": ("function", False, "d374574ea295", "job_removal"),
     "_release_held_run_record": ("function", False, "2465eb865788", "run_merge"),
     "_release_jobs_owned_by_locked": ("function", False, "0eb751fdb080", "job_ownership"),
@@ -148,7 +150,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_store_version": ("data", False, "", ""),
     "_sync": ("function", False, "b60c5fea256e", "store_sync"),
     "_sync_for_write": ("function", False, "b60c5fea256e", "store_sync"),
-    "_synced_snapshot": ("function", False, "74cca144766b", "store_sync"),
+    "_synced_snapshot": ("function", False, "230c35765504", "store_sync"),
     "_tick_scan_locked": ("function", False, "20629d2361f6", "wake_timer"),
     "_unack_job_locked": ("function", False, "6bfa9f8fda21", "job_writes"),
     "_unknown_fields": ("data", False, "", ""),
@@ -158,8 +160,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "ack_job": ("function", False, "1dcd84422c4a", "job_writes"),
     "ack_job_async": ("function", True, "1dcd84422c4a", "job_writes"),
     "active_session_keys": ("function", False, "602c14087aa8", "run_registry"),
-    "add_job": ("function", False, "3c20156455a0", "job_writes"),
-    "add_job_async": ("function", True, "b9656687f891", "job_writes"),
+    "add_job": ("function", False, "d1b9c818eb61", "job_writes"),
+    "add_job_async": ("function", True, "8dc5bee62d1b", "job_writes"),
     "add_job_if_absent": ("function", False, "43f1e87b70b1", "job_writes"),
     "add_job_if_absent_async": ("function", True, "43f1e87b70b1", "job_writes"),
     "add_managed_job": ("function", False, "f55b6bbe148d", "job_writes"),
@@ -167,7 +169,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "adopt_job": ("function", False, "a32584aeae3d", "job_ownership"),
     "attach_run_task": ("function", False, "14f3442243cf", "run_registry"),
     "audit_one_shot_removal": ("function", False, "0f61bc996ebf", "cron"),
-    "cancel": ("function", True, "3da177de389d", "run_teardown"),
+    # ``job_removed``: a delete path ends the run and records nothing for the gone job.
+    "cancel": ("function", True, "32a5b763bd48", "run_teardown"),
     "chat_folder_ids_async": ("function", True, "67a56d539800", "job_ownership"),
     "clear_active_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "count_enabled_from_disk": ("function", False, "fa6cfecd5574", "store_sync"),
@@ -179,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "finish_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "get_history": ("function", False, "ad97cb884e09", "run_registry"),
     "get_job": ("function", False, "04e3cc96a38d", "store_sync"),
-    "get_job_async": ("function", True, "04e3cc96a38d", "store_sync"),
+    "get_job_async": ("function", True, "1d4cbf067060", "store_sync"),
     "is_running": ("function", False, "3da177de389d", "run_registry"),
     "list_jobs": ("function", False, "767f787d6393", "store_sync"),
     "list_jobs_async": ("function", True, "767f787d6393", "store_sync"),
@@ -420,13 +423,15 @@ def test_no_owner_imports_the_facade_but_through_its_seams(owner: str) -> None:
 
 def _test_tree_files() -> Iterator[Path]:
     """The files pytest collects tests or fixtures from: the root conftest, ``test/``, and
-    the test modules and conftests under ``src/kiro_crew/apps/builtins``."""
+    the test modules and conftests under ``src/kiro_crew/apps/builtins`` and
+    ``src/kiro_crew/crew_image``."""
     yield _REPO / "conftest.py"
     yield from sorted((_REPO / "test").rglob("*.py"))
-    for path in sorted((_REPO / "src" / "kiro_crew" / "apps" / "builtins").rglob("*.py")):
-        rel = path.relative_to(_REPO).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            yield path
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        for path in sorted(_REPO.joinpath("src", "kiro_crew", *tree).rglob("*.py")):
+            rel = path.relative_to(_REPO).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                yield path
 
 
 def _loop_names(tree: ast.Module, line: int) -> list[str] | None:

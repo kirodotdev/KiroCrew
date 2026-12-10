@@ -12,10 +12,15 @@ Instance fields read: ``_session_map``.
 
 from __future__ import annotations
 
+import time
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
-from kiro_crew.messaging.link import UNBIND_REASON_UNSPECIFIED, canonical_key
+from kiro_crew.messaging.link import (
+    UNBIND_REASON_UNSPECIFIED,
+    canonical_key,
+    split_dm_session_key,
+)
 from kiro_crew.session_map import MIRROR_OPT_OUT_FLAG
 from kiro_crew.session_parts.policy import _MAX_ORIGIN_LINKS, _opt_out_key
 
@@ -35,6 +40,21 @@ def set_slack_link(self: SessionManager, key: str, thread_ts: str, channel_id: s
 def get_slack_link(self: SessionManager, key: str) -> tuple[str | None, str | None]:
     """Return (thread_ts, channel_id) for a session."""
     return self._session_map.get_slack_link(key)
+
+
+def stage_slack_link(self: SessionManager, key: str, thread_ts: str, channel_id: str) -> str:
+    """Stage a link for the next write and no reader (``SessionMap.stage_slack_link``)."""
+    return self._session_map.stage_slack_link(key, thread_ts, channel_id)
+
+
+def commit_slack_link(self: SessionManager, key: str, nonce: str) -> bool:
+    """Make a staged link, once written, the key's link (``SessionMap.commit_slack_link``)."""
+    return self._session_map.commit_slack_link(key, nonce)
+
+
+def drop_slack_link_claim(self: SessionManager, key: str, nonce: str) -> None:
+    """Forget a staged link (``SessionMap.drop_slack_link_claim``)."""
+    self._session_map.drop_slack_link_claim(key, nonce)
 
 
 def clear_slack_link(self: SessionManager, key: str) -> bool:
@@ -345,8 +365,19 @@ def find_key_by_sid(self: SessionManager, sid: str, *, exclude: str = "") -> str
 
 
 def reserve_generation(self: SessionManager, session_key: str) -> None:
-    """Persist a generation floor before its first provider turn."""
+    """Persist a generation floor before its first provider turn.
+
+    Every live session of the bucket on an older generation is the conversation
+    this ``/new`` left, so each is stamped ``superseded_at``: the next idle sweep
+    then ends it like an idle one, unless a turn uses it first.
+    """
     self._session_map.reserve_generation(session_key)
+    new = split_dm_session_key(canonical_key(session_key))
+    now = time.monotonic()
+    for key, session in self._sessions.items():
+        old = split_dm_session_key(canonical_key(key))
+        if new and old and old[0] == new[0] and old[1] < new[1]:
+            session.superseded_at = now
 
 
 def max_generation(self: SessionManager, bucket: str) -> int:

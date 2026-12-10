@@ -5,12 +5,13 @@
  * same cache entries.
  */
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
+import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
-import { effectiveMode, showsTeamAttribution } from '../../api/sharedCrewMode'
+import { effectiveMode, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
 import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined } from '../../api/sharedCrewUi'
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
@@ -33,6 +34,15 @@ export function useSharedCrewViewer(enabled = true) {
   return useQuery({ queryKey: sharedCrewKeys.viewer, queryFn: () => api.sharedCrewViewer(), enabled, staleTime: 60_000, retry: false })
 }
 
+/** Every principal id that names the verified viewer (`viewerIdsFor`), for a
+ *  "this is you" check. The mode is read from the cache the attribution gate
+ *  fills, never fetched here. Empty while the viewer is unknown. */
+export function useViewerIds(enabled = true): readonly string[] {
+  const viewer = useSharedCrewViewer(enabled).data
+  const mode = useSharedCrewMode(false).data
+  return useMemo(() => viewerIdsFor(viewer, mode), [viewer, mode])
+}
+
 /** This Crew's People/setup mode. A missing or failing route is a query error,
  *  which every consumer renders as an error, never as a personal Crew. */
 export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
@@ -45,6 +55,15 @@ export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fet
     refetchOnMount: fetchOnMount,
     retryOnMount: fetchOnMount,
   })
+}
+
+/** The viewer's side of the edit rule (`api/editRule`). Reads the mode whatever
+ *  the preview is, because a relay teammate is judged with it off too; `null`
+ *  until it answers, which leaves every row editable for the gateway to judge. */
+export function useEditRuleViewer(): EditRuleViewer | null {
+  const data = useSharedCrewMode(true, { fetchOnMount: false }).data
+  // Stable while the mode answer is unchanged: the transcript renderers memo on it.
+  return useMemo(() => editRuleViewer(data), [data])
 }
 
 export function useSharedCrewPeople(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {

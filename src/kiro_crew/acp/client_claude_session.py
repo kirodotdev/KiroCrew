@@ -169,7 +169,7 @@ _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 9
 #: allow would pre-approve it, so each gets a READ_ONLY decision and an SEL row.
 #: Without the file-read rules, ``default`` mode runs Read, Grep and Glob inside
 #: the session's cwd with no ``session/request_permission`` at all (captured on
-#: claude-agent-acp 0.107.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
+#: claude-agent-acp 0.113.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
 _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
     "Read",
     "Grep",
@@ -270,9 +270,9 @@ CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION = (0, 84, 0)
 
 #: The claude-agent-acp release the Real Adapter Contract lane pins in
 #: ``test/real_adapters/package.json``, which the live claude captures report. Its
-#: releases are 0.x, where each minor line can break, so the tested range is 0.107.x.
-CLAUDE_ACP_TESTED_VERSION = "0.107.0"
-CLAUDE_ACP_TESTED_RANGE = ((0, 107, 0), (0, 108, 0))
+#: releases are 0.x, where each minor line can break, so the tested range is 0.113.x.
+CLAUDE_ACP_TESTED_VERSION = "0.113.0"
+CLAUDE_ACP_TESTED_RANGE = ((0, 113, 0), (0, 114, 0))
 #: The command that installs it, which the tested-version notice and the withheld
 #: tools' remedy both name, so a chat never shows two upgrade commands.
 CLAUDE_ACP_TESTED_INSTALL = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}@{CLAUDE_ACP_TESTED_VERSION}"
@@ -804,8 +804,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
-    too, for the same reason, and so do a Bot's own chat (its conductor agent with a
-    session key) and a conductor's chat, which run only Crew's servers.
+    too, for the same reason, and so does every session on a Bot's conductor agent or a
+    conductor (a Bot's own chat, a conductor's chat), which run only Crew's servers.
 
     A Side Chat session (``side_read_only``) also gets the read-only shape:
     ``tools`` limited to the read built-ins, ``strictMcpConfig``, bypass off,
@@ -943,10 +943,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["strictMcpConfig"] = True
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
-    conductor = getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
-    if conductor and getattr(self, "_session_key", None):
+    if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
         # A Bot's own chat and a conductor run only Crew's servers, their spec's and
         # the ones mounted for this session, which the wire array already carries.
+        # By agent alone: a warm-pool child of a conductor starts with no session key.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_held_mcp", False):
         # The held ``mcp__<server>`` asks name only the servers Crew sends: a

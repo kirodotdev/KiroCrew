@@ -1,7 +1,7 @@
 """Markdown → plain-text stripping for one-line UI previews.
 
 The sidebar/session-list preview (`last_message` in slot ``to_dict()`` and
-``HistoryLog.last_message_preview``) is a single truncated line rendered as
+``ConversationLog.last_message_preview``) is a single truncated line rendered as
 plain text — raw markdown markers (``**bold**``, ``` ```diff `` fences, link
 syntax) read as noise there. This helper strips markdown down to readable
 plain text, Slack/Telegram-preview style, WITHOUT rendering it.

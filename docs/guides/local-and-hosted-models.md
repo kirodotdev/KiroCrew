@@ -60,9 +60,14 @@ Then select it in **Settings → Agent Harness**, or set it in
 Use `"pi"` for Pi or `"goose"` for goose. The switch takes effect on the
 **next** session; an existing chat keeps the backend it started on. The Agent
 Harness tab reports a harness whose binary is missing, with the install
-command to run. (`kirocrew doctor` shows each selected harness's sign-in state,
-but it checks the installed binary only for kiro-cli, Claude, and Codex, so use the
-Agent Harness tab to confirm an OpenCode, Pi, or goose binary is present.) A
+command to run. (`kirocrew doctor` shows the sign-in state only of the harnesses
+on the host identity store: Kiro CLI, and KAS, whose row also reflects Kiro
+Crew's own sign-in vault. Every other harness row names its credential store,
+ends in "(not checked here)" and prints the sign-in advice instead of a state:
+Claude, Codex, OpenCode, Pi and goose keep their sign-in in a file of their own,
+and Strands and DeepSeek use a key in **Settings → Secrets**. Doctor also checks the installed binary only for kiro-cli,
+Claude, and Codex, so use the Agent Harness tab to confirm an OpenCode, Pi, or
+goose binary is present.) A
 chat started on a `pi` too old for the adapter fails with a message that names
 the update command.
 
@@ -467,7 +472,7 @@ Reach for **Pi** when you want its own model picker and sign-in flow
 Reach for **goose** when you would rather not manage an npm global and prefer
 a standalone binary, or you already use goose's own configuration and
 extension ecosystem for Ollama or another OpenAI-compatible endpoint. Kiro Crew
-tested goose on the 1.50.x line; a goose outside it still runs, with a warning
+tested goose on the 1.61.x line; a goose outside it still runs, with a warning
 row in the chat that names the installed version and the tested range.
 
 All three reach the same providers the same way underneath, so you can try one

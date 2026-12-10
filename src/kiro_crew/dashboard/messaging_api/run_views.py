@@ -65,6 +65,20 @@ def _failover_fields(info: object) -> dict[str, object]:
     return {"failover_from": moved_from, "backend": backend_to_stored(ran_on)}
 
 
+def _answer_finished(info: object) -> bool:
+    """True when the run finished its whole answer, a stop that landed then included.
+
+    The completion event's own test (``_finished_answer`` in
+    ``slack/gateway_runtime/subagent_report.py``), so ``spawn_status`` and
+    ``spawn_sub_agents`` tell a stopped run's parent the answer is whole, as it does.
+    """
+    return (
+        getattr(info, "_answer_finished", False) is True
+        and bool(getattr(info, "result", ""))
+        and not getattr(info, "partial", False)
+    )
+
+
 def _worktree_field(path: object, base: object) -> dict[str, object]:
     """``{"worktree": {"path", "base"}}`` for an isolated run (``spawn_run`` ``isolate``), else ``{}``.
 
@@ -232,6 +246,11 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 if stale_note:
                     disk_data["stale_turn_end"] = stale_note
                 disk_data["error"] = _redact(error) if error else ""
+                # The run a restart's resume carries this work on under.
+                from kiro_crew.subagent_persistence import resumed_as_of
+
+                if resumed_as := resumed_as_of(tombstone):
+                    disk_data["resumed_as"] = resumed_as
                 shown_dir = await asyncio.to_thread(agent_dir_for_display, agent_id)
                 disk_data["result_path"] = str(shown_dir / "result.txt")
                 return web.json_response(disk_data)
@@ -264,6 +283,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
     if info.done:
         data["outcome"] = info.outcome
         data["stopped"] = info.user_stopped
+        data["answer_finished"] = _answer_finished(info)
         data["elapsed"] = info.elapsed
         data["credits"] = info.credits
         # ``spawn_sub_agents`` flags a completed run that made no tool call,
@@ -281,6 +301,12 @@ async def api_spawn_status(request: web.Request) -> web.Response:
             unverified = getattr(info, "served_model_unverified", None)
             if isinstance(unverified, bool):
                 data["served_model_unverified"] = unverified
+            # ``model <served> (asked for <requested>)`` when the backend served
+            # a different model than the pin. The requested id comes from the
+            # caller, so it is redacted here, at the response.
+            downgrade = getattr(info, "served_model_downgrade", "")
+            if isinstance(downgrade, str) and downgrade:
+                data["served_model_downgrade"] = _redact(downgrade)
         stale = getattr(info, "stale_turn_end_note", "")
         if isinstance(stale, str) and stale:
             data["stale_turn_end"] = stale
@@ -479,6 +505,7 @@ async def api_spawn_list(request: web.Request) -> web.Response:
             entry["result"] = _redact(info.result)
             entry["error"] = _redact(info.error) if info.error else ""
             entry["stopped"] = info.user_stopped
+            entry["answer_finished"] = _answer_finished(info)
             entry["outcome"] = info.outcome
         else:
             entry["turns"] = info.turns
@@ -639,6 +666,10 @@ async def api_spawn_list(request: web.Request) -> web.Response:
         # show what was blocked and never what was released.
         _audit_allow(auditee, "api_spawn_list")
         error = str(record["error"])
+        # The run a restart's resume carries this work on under, as the single-card
+        # read sends it (``api_spawn_status``).
+        resumed_as = record.get("resumed_as")
+        resumed = {"resumed_as": resumed_as} if isinstance(resumed_as, str) else {}
         agents.append(
             {
                 "id": agent_id,
@@ -653,6 +684,7 @@ async def api_spawn_list(request: web.Request) -> web.Response:
                 # stays a stop here rather than being flattened into a failure.
                 "stopped": bool(record.get("stopped")),
                 "outcome": record["outcome"],
+                **resumed,
             }
         )
     payload: dict[str, object] = {"agents": agents}

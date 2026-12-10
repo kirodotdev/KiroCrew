@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import http.cookies
 import json
+import math
 import os
 import sys
 import time
@@ -74,7 +75,11 @@ HEADLESS_ONLY = (
     "budget",
     "json",
     "idle_grace",
+    "keep_open",
+    "continue_slot",
 )
+#: What a ``--continue-slot`` key may hold: it goes into request paths.
+_SLOT_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")
 
 #: Seconds between status reads. Overridable for tests.
 POLL_SECS = float(os.environ.get("KIROCREW_HEADLESS_POLL_SECS") or 5.0)
@@ -123,6 +128,10 @@ class Options:
     timeout: float = DEFAULT_TIMEOUT_SECS
     budget: float = 0.0
     json: bool = False
+    #: On a done run, stop the chat's automation but do not close it.
+    keep_open: bool = False
+    #: The open chat whose next turn this run sends, instead of opening one.
+    continue_slot: str = ""
 
 
 @dataclass
@@ -197,8 +206,20 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError("--cwd must be an absolute path to an existing directory")
     for flag in ("timeout", "budget", "idle_grace"):
         value = getattr(args, flag, None)
+        # A NaN cap never fires (`x >= nan` is always False) and an infinite one never ends.
+        if value is not None and not math.isfinite(value):
+            raise UsageError(f"--{flag.replace('_', '-')} must be a finite number")
         if value is not None and value < 0:
             raise UsageError(f"--{flag.replace('_', '-')} must not be negative")
+    continue_slot = getattr(args, "continue_slot", None) or ""
+    if continue_slot and not (len(continue_slot) <= 128 and set(continue_slot) <= _SLOT_KEY_CHARS):
+        raise UsageError("--continue-slot must be a slot key (letters, digits, _ . : -)")
+    if continue_slot and (args.agent or cwd or args.model or args.approval_mode):
+        # The chat keeps the agent, project, model and approval mode it was opened with.
+        raise UsageError(
+            "--continue-slot takes no --agent, --cwd, --model or --approval-mode: "
+            "the chat keeps its own"
+        )
     return Options(
         message=message,
         mode=mode,
@@ -211,6 +232,8 @@ def options_from_args(args: argparse.Namespace) -> Options:
         timeout=DEFAULT_TIMEOUT_SECS if args.timeout is None else float(args.timeout),
         budget=float(args.budget or 0),
         json=bool(args.json),
+        keep_open=bool(getattr(args, "keep_open", False)),
+        continue_slot=continue_slot,
     )
 
 
@@ -462,6 +485,15 @@ def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
     return "", ""
 
 
+def newest_user_text(messages: list[dict[str, Any]]) -> str:
+    """The text of the newest user row, or ``""``."""
+    for msg in reversed(messages or []):
+        if _turn_role(msg) == "user":
+            content = msg.get("content")
+            return content if isinstance(content, str) else json.dumps(content)
+    return ""
+
+
 def _turn_role(msg: dict[str, Any]) -> Any:
     """The role *msg* plays in a turn's output (see :func:`last_agent_turn`)."""
     from kiro_crew.dashboard.chat_utils_injected_rows import EMPTY_TURN_NOTICE_KIND
@@ -568,6 +600,8 @@ class Spawns:
 
     credits: dict[str, float] = field(default_factory=dict)
     done_at: dict[str, float] = field(default_factory=dict)
+    #: Already-finished agents excluded from spend, not roots of this run's ownership.
+    seen: set[str] = field(default_factory=set)
 
     def delivering(self, now: float, grace: float) -> bool:
         """Whether an agent finished so recently that its result may still be on its way.
@@ -610,7 +644,12 @@ def spawn_credits(client: GatewayClient, slots: set[str], settled: Spawns) -> fl
                     grew = True
         for agent in agents:
             agent_id = str(agent.get("id") or "")
-            if agent.get("done") and agent_id in owned and agent_id not in settled.credits:
+            if (
+                agent.get("done")
+                and agent_id in owned
+                and agent_id not in settled.credits
+                and agent_id not in settled.seen
+            ):
                 credits = (client.call("GET", f"/api/spawn/{agent_id}") or {}).get("credits")
                 if isinstance(credits, bool) or not isinstance(credits, (int, float)):
                     credits = 0.0
@@ -750,6 +789,8 @@ def run(
             "configured": "",
         }
 
+    if opts.continue_slot:
+        return _continue(opts, client, res, t0, clock, sleep, poll)
     create: dict[str, Any] = {
         "title": "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     }
@@ -773,10 +814,82 @@ def run(
     settled = Spawns()
     # From here the run owns a chat: any way out stops what it started, so a trusted
     # chat or its workers never keep running and spending after the CLI exits.
-    try:
-        res = _seed_and_poll(
+    return _own_run(
+        client,
+        res,
+        run_slots,
+        since,
+        settled,
+        lambda: _seed_and_poll(
             opts, client, res, slot, run_slots, t0, clock, sleep, poll, since, settled
+        ),
+    )
+
+
+def _continue(
+    opts: Options,
+    client: GatewayClient,
+    res: Result,
+    t0: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    poll: float,
+) -> Result:
+    """Send the seed as the next turn of the open chat ``--continue-slot`` names, then poll.
+
+    The chat keeps its agent, project, model and approval mode. Spend counts from
+    this run's own start, with no slack, and every background agent already finished
+    is excluded from spend without establishing ownership, so a turn or agent the
+    earlier run paid for is not counted again.
+    """
+    res.slot = opts.continue_slot
+    res.transcript = str(transcript_path(res.slot))
+    # Raises (HTTP 404) when the chat is gone: nothing of this run exists yet to stop.
+    detail = client.call("GET", f"/api/chat/slots/{urllib.parse.quote(res.slot)}") or {}
+    if isinstance(detail.get("agent"), str) and detail["agent"]:
+        res.agent["name"] = detail["agent"]
+    run_slots = {res.slot}
+    since = time.time()
+    settled = Spawns()
+    try:
+        agents = (client.call("GET", "/api/spawn") or {}).get("agents") or []
+    except Exception:  # noqa: BLE001 - no list: nothing earlier to set aside
+        agents = []
+    for agent in agents:
+        if agent.get("done") and agent.get("id"):
+            settled.seen.add(str(agent["id"]))
+    baseline = (
+        item_counts(ledger_items(client, res.slot))["total"] if opts.mode == "conductor" else 0
+    )
+
+    def send_and_poll() -> Result:
+        client.call(
+            "POST",
+            "/api/chat?ws=1",
+            {
+                "message": opts.message,
+                "slot": res.slot,
+                "agent": "",
+                "unattended": True,
+                "run_id": res.run_id,
+            },
         )
+        return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled, baseline)
+
+    return _own_run(client, res, run_slots, since, settled, send_and_poll)
+
+
+def _own_run(
+    client: GatewayClient,
+    res: Result,
+    run_slots: set[str],
+    since: float,
+    settled: Spawns,
+    body: Callable[[], Result],
+) -> Result:
+    """Run *body* on a chat the run owns: any way out stops what it started."""
+    try:
+        res = body()
     except KeyboardInterrupt:
         res = _stop(client, run_slots, res, "interrupted")
     except NoGateway as exc:
@@ -854,9 +967,24 @@ def _poll(
     poll: float,
     since: float,
     settled: Spawns,
+    baseline_items: int | None = None,
 ) -> Result:
+    """Poll the run until it is done, asks a person, or meets a cap.
+
+    *baseline_items* is set on a ``--continue-slot`` run: the conductor items the
+    chat already had. Its earlier answer is not this turn's (only a turn after the
+    newest user row that carries this run's marker counts), and its earlier items
+    are all finished, so the conductor is done only once this turn added an item or
+    reopened one, and none is open.
+    """
     idle_since: float | None = None
     poll_n = 0
+    saw_open = False
+    marker = f"[headless run cli:{res.run_id}]"
+
+    def done() -> Result:
+        return _stop(client, run_slots, res, "done", keep_open=opts.keep_open)
+
     while True:
         sleep(poll)
         poll_n += 1
@@ -874,10 +1002,16 @@ def _poll(
         root_owns_work = owns_work(detail or {})
         messages = (detail or {}).get("messages") or []
         role, root_text = last_agent_turn(messages)
+        if baseline_items is not None and marker not in newest_user_text(messages):
+            role, root_text = "", ""  # this run's turn is not in the transcript yet
+        saw_open = saw_open or bool(res.items.get("open"))
         root_idle = not turn_busy(rows.get(res.slot) or {})
         cards = (client.call("GET", "/api/ask-question/pending") or {}).get("pending") or []
         res.credits = run_spend(client, run_slots, since, settled)
-        res.started = res.started or agent_replied(messages)
+        # A continued chat's earlier answers are not this run's: only its own turn counts.
+        res.started = res.started or (
+            role == "assistant" if baseline_items is not None else agent_replied(messages)
+        )
         # A background agent's result may still be on its way to its parent.
         any_busy = any_busy or settled.delivering(time.time(), _DELIVERY_GRACE_SECS + poll)
         _progress(poll_n, res, any_busy or root_owns_work)
@@ -910,16 +1044,26 @@ def _poll(
             continue
         if not opts.until_done:
             res.completed = True
-            return _stop(client, run_slots, res, "done")
+            return done()
         idle_since = now if idle_since is None else idle_since
-        if opts.mode == "conductor" and res.items.get("total") and not res.items.get("open"):
+        this_round = (
+            baseline_items is None or saw_open or res.items.get("total", 0) > baseline_items
+        )
+        if (
+            opts.mode == "conductor"
+            and res.items.get("total")
+            and not res.items.get("open")
+            and this_round
+        ):
             res.completed = True
-            return _stop(client, run_slots, res, "done")
+            return done()
         if now - idle_since >= opts.idle_grace:
             # Quiet for the whole grace window: no patrol, monitor or worker woke it.
             # A conductor that went quiet with items still open did not finish.
             res.completed = opts.mode != "conductor" or not res.items.get("open")
-            return _stop(client, run_slots, res, "done" if res.completed else "incomplete")
+            if res.completed:
+                return done()
+            return _stop(client, run_slots, res, "incomplete")
 
 
 def _slot_rows(client: GatewayClient) -> dict[str, dict[str, Any]]:
@@ -957,8 +1101,13 @@ def _halt(client: GatewayClient, key: str) -> None:
 _STOP_ROUNDS = 5
 
 
-def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> Result:
+def _stop(
+    client: GatewayClient, slots: set[str], res: Result, status: str, keep_open: bool = False
+) -> Result:
     """End the run as *status*: disarm each chat's automation, stop its turn, close it.
+
+    With *keep_open* (``--keep-open``) the chats are disarmed and stopped but not
+    closed, so a ``--continue-slot`` run can send the root chat its next turn.
 
     Every exit after the chat exists comes here, a clean ``done`` included, so nothing
     the run started (an armed monitor, a running turn) outlives it. The automation
@@ -986,6 +1135,8 @@ def _stop(client: GatewayClient, slots: set[str], res: Result, status: str) -> R
             slots |= descendant_slots(_slot_rows(client), slots)
         except Exception:  # noqa: BLE001 - no fresh list: close what is known
             break
+    if keep_open:
+        return res
     # Then close the chats, root last: a turn stop leaves background subagents
     # running, and the close (`DELETE /api/chat/slots/{key}`) tears them down, takes
     # a conductor's workers with it, and saves the history the transcript path names.

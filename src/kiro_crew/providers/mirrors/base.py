@@ -213,6 +213,14 @@ class SessionProjection:
     (the harness's built-in Bash/Read/Write, not an MCP server) should be
     callable at all. See ``AcpClient._spec_zero_tools`` for the refusal.
     """
+    withheld_servers: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the spec this array leaves out.
+
+    The array's own withholds (``SessionMcpProjection.withheld``) plus the mirror's,
+    recorded on the session's MCP report after each ``begin_session``
+    (``McpSessionReport.record_withheld``), so a Bot is told why its worker lacks a
+    server. Empty when the mirror withholds nothing it can name.
+    """
     builtin_tools: tuple[str, ...] | None = None
     """The harness built-ins this session keeps, ``None`` for all of them.
 

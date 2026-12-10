@@ -42,19 +42,9 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/tests/test_clone_setup_windows_longpaths.py::_git",
         "apps/builtins/auto_improvement/tests/test_clone_setup_windows_longpaths.py"
         "::_bare_with_deep_path",
-        # Ops Mission Control ledger-sync tests: fixed `git` argv (init --bare / ls-files)
-        # against a per-test tempdir. Nothing here is agent-influenced — the repo path is
-        # `tempfile.mkdtemp()` and every argument is a literal in the test file. These are
-        # the TEST harness, not shipped code; the module under test (`ledger_sync._git`)
-        # is itself routed through `sandboxed_spawn_argv` and is asserted to be.
-        # Sandboxing them would defeat the point: the tests exist to exercise real git
-        # against a real bare remote, which is how four fatal sync bugs were found that
-        # every mocked-git test passed.
-        "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py::_git",
-        "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py::setUp",
         # auto-improvement: fixed `git`/`gh`/`ruff` argv against the OPERATOR-chosen
-        # repository. Same class as code_reviewer/git.py and issue_radar's gh/glab
-        # spawns: the repo is selected by the operator through the Connect endpoint,
+        # repository. Same class as code_reviewer/git.py: the repo is selected by
+        # the operator through the Connect endpoint,
         # and `clone`/`target_url` are deliberately EXCLUDED from the config PUT
         # allowlist precisely so the agent cannot retarget them. No shell=True, no
         # argv[0] from model output. The agent's own edits happen inside a throwaway
@@ -173,7 +163,7 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/spine/agent_runner.py::run",
         # Test harnesses: fixed `git init/add/commit` argv against pytest tmp_path
         # fixtures. Nothing agent-influenced, and these are tests rather than shipped
-        # code — same basis as the ops-mission-control ledger-sync test entries.
+        # code.
         "apps/builtins/auto_improvement/tests/test_agent_discovery_focus.py::_git",
         "apps/builtins/auto_improvement/tests/test_github_profile.py::test_push_disabled_reads_the_sentinel",
         "apps/builtins/auto_improvement/tests/test_perf_track_propose.py::_git",
@@ -341,86 +331,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # Stand-in for a run's writer: fixed command and argv, cwd=tmp_path, not agent-influenced.
         "apps/builtins/auto_improvement/tests/test_runner.py"
         "::test_a_run_another_live_process_wrote_reads_as_running_until_that_process_exits",
-        # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
-        # ``run`` on base ``asyncio``). This is a TEST helper that drives one
-        # in-process aiohttp handler coroutine to completion so the PR-action routes
-        # can be exercised without a running loop. No child process is created and
-        # nothing is agent-influenced — the payloads are literals in the test file.
-        # Same classification as the other ``asyncio.run`` sites in this list
-        # (cli_doctor.py::_doctor, cli_commands_app.py::_cleanup_app_crons_from_scheduler).
-        "apps/builtins/issue_radar/tests/test_pr_actions.py::_await",
-        # Same construct, same classification, for the assignee-route tests: an
-        # ``asyncio.run`` that drives one in-process aiohttp handler coroutine to
-        # completion. No child process, and every payload is a literal in the test
-        # file.
-        "apps/builtins/issue_radar/tests/test_assignees.py::_await",
-        # Same construct again for the comment-batch route tests: ``asyncio.run``
-        # drives one in-process aiohttp handler coroutine. No child process; every
-        # payload is a literal in the test file.
-        "apps/builtins/issue_radar/tests/test_comment_batch.py::_await",
-        # Issue Radar GitLab access — the glab counterpart of _gh_run, and benign
-        # for the same reasons, with ONE extra agent-reachable input that gh does
-        # not have: the HOST.
-        # ALL glab calls funnel through ONE chokepoint, _glab_run: a fixed
-        # `glab api` list-argv (never shell=True). glab supplies the host's OWN
-        # authenticated session, so it CANNOT be sandbox-routed (the sandbox would
-        # hide ~/.config/glab + the keychain, breaking auth). As defense-in-depth
-        # WITHIN this benign classification, _glab_run resolves glab through the
-        # shared provider policy (refusing a binary owned by another user, a
-        # world-writable one, or one inside the agent-writable project tree) and
-        # passes a MINIMAL env, so unrelated secrets never reach the child.
-        # The agent-reachable inputs:
-        #   • the HOST — the one input with no gh analogue, and the reason this
-        #     entry is not simply "same as gh". It is re-authorized against the
-        #     operator's dashboard.gitlab_hosts allowlist INSIDE _glab_run on
-        #     every call (not just at /connect), is REQUIRED rather than
-        #     defaulted so a forgotten argument fails loudly instead of silently
-        #     targeting gitlab.com, and is pinned into the child's GITLAB_HOST so
-        #     a self-managed default in glab's own config cannot redirect a bare
-        #     API path to another instance. The ambient GITLAB_TOKEN is withheld
-        #     for any non-gitlab.com host, so a gitlab.com credential cannot be
-        #     sent to a private server;
-        #   • owner/repo (the project namespace) — charset-validated per segment
-        #     by gitlab_client.parse_gitlab_repo_url at /connect, then URL-encoded
-        #     into GitLab's single :id path parameter; read routes additionally
-        #     gate on store.is_repo_connected, which matches on provider+host too;
-        #   • the issue / merge-request iid — coerced via int() before the path;
-        #   • write bodies (label names / state events) — sent as a JSON stdin
-        #     body (--input -), never argv.
-        # No binary or cwd is agent-selected.
-        "apps/builtins/issue_radar/backend/gitlab_client.py::_glab_run",
-        # Issue Radar Azure DevOps access — the az counterpart of _gh_run and
-        # _glab_run, benign for the same reasons, differing from both in WHERE a
-        # request body travels and from glab in how the host is constrained.
-        # ALL az calls funnel through ONE chokepoint, _az_run: a fixed
-        # `az devops invoke` list-argv (never shell=True). az supplies the host's
-        # OWN authenticated session, so it CANNOT be sandbox-routed (the sandbox
-        # would hide ~/.azure and break auth). As defense-in-depth WITHIN this
-        # benign classification, _az_run resolves az through the shared provider
-        # policy (refusing a binary owned by another user, a world-writable one,
-        # or one inside the agent-writable project tree) and passes a MINIMAL env.
-        # The agent-reachable inputs:
-        #   • the HOST — unlike glab's operator-configurable allowlist there is
-        #     exactly ONE legal value, the module constant dev.azure.com, because
-        #     on-premises Server is out of scope. It is re-resolved inside _az_run
-        #     on every call and anything else (including empty) is refused, so a
-        #     corrupted config entry cannot retarget the spawn;
-        #   • organization / project / repository — charset-validated per segment
-        #     by azure_client.parse_azure_repo_url at /connect, then passed as the
-        #     --org URL and as --route-parameters values; read routes additionally
-        #     gate on store.is_repo_connected, which matches on provider+host too.
-        #     `--detect false` is passed so az cannot instead infer an
-        #     organization from the cwd's git remote;
-        #   • the work item / pull request id — coerced via int() before the path;
-        #   • --area / --resource / --api-version — module constants selected by
-        #     the calling function, never caller-supplied text;
-        #   • write bodies AND every WIQL query string — sent as a request-body
-        #     FILE (--in-file), never on argv, because az devops invoke has no
-        #     stdin body option the way gh and glab do. The file is uniquely
-        #     named, created 0600, and unlinked in a finally, so a body is neither
-        #     visible in the process table nor left behind.
-        # No binary or cwd is agent-selected.
-        "apps/builtins/issue_radar/backend/azure_client_cli.py::_az_run",
         "apps/builtins/workflows/server.py::handle_run",
         # _start_run's worker spawns argv that is ALWAYS pre-wrapped by its
         # callers through sandboxed_spawn_argv (sync wraps each step with
@@ -518,33 +428,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         # lifecycle scripts). Same class as npm_preflight.py::probe, whose npm
         # spawn is listed above.
         "apps/builtins/dev_fleet/npm_preflight.py::_frontend_tree_complete",
-        # TEST-ONLY, and the spawn IS the thing under test: the crew bundle
-        # curator's contract (PACKAGING-CONTRACT T1) is a COMMAND -- `python -m
-        # packaging.build ... ` printing `SMC_BUNDLE_JSON=<path>` as its last
-        # stdout line -- and the deploy driver invokes it exactly that way. An
-        # in-process call would prove the function works and leave the contract
-        # the driver actually depends on untested. Fixed argv (`sys.executable
-        # -m packaging.build`), no shell=True, cwd is the crew root (which is the
-        # driver's own cwd, and what makes this tree's `packaging` win over the
-        # PyPA distribution for that child), and every path argument is a
-        # tmp_path. Nothing here is agent-derived.
-        "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
-        "::test_cli_build_prints_bundle_json_last_line",
-        "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
-        "::test_cli_plan_writes_template_without_bundle",
-        # TEST-ONLY, and the spawn is the same fixed `sys.executable -m
-        # packaging.build` CLI invocation as its two siblings above — this one
-        # proves the COLD-CACHE property that the child writes no __pycache__
-        # beside the module it imports (nor into the real checkout). No
-        # shell=True; cwd is the test's own tmp_path; the module is made
-        # importable through PYTHONPATH pointing at a `tmp_path` copy of the
-        # package plus CREW_ROOT (via `_child_env`), and every path argument
-        # (--out, --source, the copy root) is a tmp_path. Nothing here is
-        # agent-derived. Sandbox-routing would defeat the test: it exists to
-        # observe where a real interpreter drops bytecode on a real cold cache,
-        # which a scrubbed-env/filesystem-scoped wrapper would move or forbid.
-        "apps/builtins/aws_control/crew/packaging/tests/test_producer.py"
-        "::test_cli_subprocess_leaves_no_pycache_in_the_source_tree",
         # TEST-ONLY: auto-improvement's git-safety tests. Each builds a repository
         # under ``tmp_path`` with a fixed ``git`` argv (``init``, ``config``, ``add``,
         # ``commit``, ``--version``), plants a hook, filter or merge driver in it, then

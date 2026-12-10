@@ -11,6 +11,7 @@ import { i18nT } from '../../i18n/t'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
 import type { ComposerControl, ComposerSelection, PlaceCaret } from '../composerControl'
 import { anotherEscapeOwnerIsOpen } from './escapeOwners'
+import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHandlers'
 import { slotRowByKey } from '../../store/slotIndex'
 
 /* Dictation as the composer sees it. The Composer root's Voice atom
@@ -263,14 +264,19 @@ export function useDictationControls({ composerControl, placeCaret, value, autoF
   // would open a fresh recording — so a drain with no `onVoiceCancel` binds
   // nothing rather than the wrong action.
   //
-  // BUBBLE phase, not capture, and it yields three ways. Capture phase runs
-  // before every descendant, so an open menu/popover/selector (this composer
-  // has many) would lose its own Escape to this handler — recording would stop
-  // and the menu would stay open. Bubbling lets the innermost control consume
-  // Escape first; Radix and friends call preventDefault() when they do, which
-  // is what `defaultPrevented` detects. `anyPickerOpenRef` covers the
-  // hand-rolled pickers that close on Escape WITHOUT preventing default, so
-  // they cannot be detected that way.
+  // It answers through the Escape stack (issue #25202) as a layer that acts
+  // only after the key handlers on the press's way have run
+  // (useEscapeLayerAfterHandlers), the place its old document bubble listener
+  // had: an open menu/popover/selector (this composer has many) consumes its
+  // own Escape first, and Radix and friends call preventDefault() when they
+  // do, which leaves the dictation alone. The layer sits just above the
+  // composer's own layer, so a docked panel or session view that closes on an
+  // Escape after the composer (composer - 1) is never asked about the press
+  // that discards a dictation.
+  //
+  // It yields, so no layer under it acts, while an IME composition is open or
+  // one of the composer's hand-rolled pickers is (they close on Escape WITHOUT
+  // preventing default, so `defaultPrevented` cannot see them).
   //
   // The `anotherEscapeOwnerIsOpen()` probe is the precedence rule: Escape
   // belongs to the TOPMOST dismissible surface, and the composer is not it
@@ -278,30 +284,25 @@ export function useDictationControls({ composerControl, placeCaret, value, autoF
   // (escapeOwners.ts) so the two cannot drift: it covers role="dialog"
   // surfaces (Modal, CommandPalette, SnipOverlay — minus the read-only
   // live-desktop opt-out) AND the non-dialog document-level owners (the
-  // embedded file preview, the message-search bar). Without it this handler
-  // would steal Escape from each — those surfaces own Escape, so intercepting
-  // it here would be a regression, not a trade.
+  // embedded file preview, the message-search bar). Then the press is not
+  // ours: the layer passes it on to the layers under it.
   //
-  // stopPropagation() only once we have decided the key is OURS. document
-  // bubbles on to `window`, and those window handlers do not check
-  // defaultPrevented, so a snip started during recording would otherwise be
-  // cancelled by the same keypress that stopped the recording.
-  useEffect(() => {
-    // A drain is discarded through `onVoiceCancel` alone; a live recording may
-    // also fall back to `onVoiceToggle`, which stops-and-discards it.
-    const cancel = onVoiceCancel || (voiceRecording ? onVoiceToggle : undefined)
-    if ((!voiceRecording && !voiceDrainCancellable) || !cancel) return
-    const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
-      if (anyPickerOpenRef.current) return
-      if (anotherEscapeOwnerIsOpen()) return
-      e.preventDefault()
-      e.stopPropagation()
-      cancel()
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [voiceRecording, voiceDrainCancellable, onVoiceCancel, onVoiceToggle, anyPickerOpenRef])
+  // stopPropagation() once the key is OURS: document bubbles on to `window`,
+  // and those window handlers do not check defaultPrevented, so a snip started
+  // during recording would otherwise be cancelled by the same keypress that
+  // stopped the recording.
+  //
+  // A drain is discarded through `onVoiceCancel` alone; a live recording may
+  // also fall back to `onVoiceToggle`, which stops-and-discards it.
+  const cancelDictation = onVoiceCancel || (voiceRecording ? onVoiceToggle : undefined)
+  useEscapeLayerAfterHandlers((voiceRecording || voiceDrainCancellable) && !!cancelDictation, e => {
+    if (e.isComposing || e.keyCode === 229 || anyPickerOpenRef.current) return 'yield'
+    if (anotherEscapeOwnerIsOpen()) return 'pass'
+    return 'act'
+  }, e => {
+    e.stopPropagation()
+    cancelDictation?.()
+  })
 
   return { publishLexicalSelection, recordCaret, holdCaret, showDictation, cancelVoiceDrain, compositionRootRef: setCompositionRoot }
 }

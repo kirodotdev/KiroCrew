@@ -61,7 +61,7 @@ otherwise easy to argue backwards:
   SPEC-DECLARED server, because nothing here can resolve a marker against the
   admin's catalog. It does NOT withhold Crew's own control plane, which is
   re-derived from the managed source rather than read from the spec. That is
-  kiro-cli parity, not an exemption: ``agent._install_agent_spec`` stamps the
+  kiro-cli parity, not an exemption: ``agent._enforce_managed_mcp_ownership`` stamps the
   managed servers with ``"type": "registry"`` precisely so the client keeps them
   under registry mode, and ``agent._mcp_registry_mode`` records their
   disappearance as the defect ("the features they carry (``spawn_run``,
@@ -87,7 +87,12 @@ from kiro_crew import agent as _agent_mod
 from kiro_crew import hooks as _hooks
 from kiro_crew import mcp_provenance
 from kiro_crew.acp.claude_mcp_names import claude_mcp_tool_name
-from kiro_crew.acp.mcp_session_report import sanitize_sink_text
+from kiro_crew.acp.mcp_session_report import (
+    WITHHELD_NO_TRANSPORT,
+    WITHHELD_REGISTRY,
+    WITHHELD_SWITCHED_OFF,
+    sanitize_sink_text,
+)
 from kiro_crew.acp.session_label import SESSION_LABEL_MARKER
 from kiro_crew.acp.session_mcp_crewmate import (
     _crewmate_conductor_spec,
@@ -111,7 +116,11 @@ from kiro_crew.acp.session_mcp_settings_read import (  # noqa: F401 -- re-export
     _unreadable_reason,
 )
 from kiro_crew.acp.session_mcp_spec_check import refuse_contested_agent_spec  # noqa: F401
-from kiro_crew.acp.session_mcp_switch_offs import _project_restrictions, _with_restrictions
+from kiro_crew.acp.session_mcp_switch_offs import (  # noqa: F401 -- re-exported
+    _project_restrictions,
+    _with_restrictions,
+    session_mcp_disabled_servers,
+)
 from kiro_crew.acp.session_mcp_tools_allowlist import ToolsAllowlist, _tools_allowlist
 from kiro_crew.agent import (
     _mcp_registry_mode,
@@ -850,43 +859,6 @@ def _alias_held_elsewhere(alias: str) -> bool:
     return any(alias in load_mcp_servers(path) for path in paths)
 
 
-def session_mcp_disabled_servers(spec: Any, settings: Any) -> frozenset[str]:
-    """Every server switched off WHOLE by ``disabled: true``, from both sources.
-
-    A different question from :func:`session_mcp_restricted_servers`, and the
-    difference is what makes this its own function: a per-tool narrowing leaves a
-    server the user still wants, while ``disabled`` withdraws the server itself. The
-    array honours that through the ``tools`` allowlist -- ``agent.build_agent_config``
-    strips a disabled server's ``@alias``, so nothing mounts it -- but an allowlist
-    only governs elements the SPEC describes. A caller that appends an element of its
-    OWN (``AcpClient._append_member_dispatch_server``, which mounts a server the
-    template deliberately does not name) is outside that rule and has to ask this.
-
-    Unlike the restriction sets there is no backend condition on the answer: a
-    whole-server disable has no per-call form, so no harness can refuse a call to a
-    server it was handed. The only faithful action anywhere is not mounting it.
-
-    Same two sources as :func:`session_mcp_disabled_tools`, unioned for the same
-    reason -- a switch-off can only ever switch off -- and taken as the caller's
-    ALREADY-PARSED bytes so this cannot disagree with the array built beside it. The
-    control plane is NOT exempt: ``disabled`` on ``kirocrew-core`` is the user
-    saying so, and this function only reports it. Free of I/O.
-    """
-    names: set[str] = set()
-    for source in (spec, settings):
-        if not isinstance(source, dict):
-            continue
-        raw = source.get("mcpServers")
-        if not isinstance(raw, dict):
-            continue
-        for name, entry in raw.items():
-            # The shared launch predicate (fail-closed on a non-boolean), the same
-            # read the projections and the gateway rewriter make.
-            if mcp_entry_is_muted(entry):
-                names.add(str(name))
-    return frozenset(names)
-
-
 def session_mcp_server_is_disabled(
     name: str, agent: str | None, *, work_dir: str | Path | None = None, session_key: str = ""
 ) -> bool:
@@ -978,6 +950,9 @@ class SessionMcpProjection(NamedTuple):
     #: ``AcpClient._spec_zero_tools``.
     zero_tools: bool = False
     agent_spec: dict[str, Any] | None = None
+    #: ``(server, reason code)`` per spec server :attr:`servers` leaves out; a mute only
+    #: when it is a ``disabled`` switch, since the agent's own exclusions are not one.
+    withheld: tuple[tuple[str, str], ...] = ()
 
 
 def session_mcp_projection(
@@ -1061,14 +1036,17 @@ def session_mcp_projection(
         ),
     )
     spec_tools = spec.get("tools") if isinstance(spec, dict) else None
+    held: dict[str, str] = {}
+    servers = session_mcp_servers(
+        agent,
+        stub_server_names=stub_server_names,
+        work_dir=work_dir,
+        spec=spec,
+        muted=withheld,
+        withheld_out=held,
+    )
     return SessionMcpProjection(
-        servers=session_mcp_servers(
-            agent,
-            stub_server_names=stub_server_names,
-            work_dir=work_dir,
-            spec=spec,
-            muted=withheld,
-        ),
+        servers=servers,
         restricted=session_mcp_restricted_servers(disabled_tools),
         disabled_tools=disabled_tools,
         disabled_servers=disabled_servers,
@@ -1076,6 +1054,11 @@ def session_mcp_projection(
         derived_spec_snapshot=snapshot,
         zero_tools=isinstance(spec_tools, list) and not spec_tools,
         agent_spec=spec,
+        withheld=tuple(
+            (name, code)
+            for name, code in held.items()
+            if code != WITHHELD_SWITCHED_OFF or name in disabled_servers
+        ),
     )
 
 
@@ -1086,6 +1069,7 @@ def session_mcp_servers(
     work_dir: str | Path | None = None,
     spec: dict[str, Any] | None | _Unread = _UNREAD,
     muted: Collection[str] | _Unread = _UNREAD,
+    withheld_out: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The ACP ``mcpServers`` array for a session running as *agent*.
 
@@ -1094,6 +1078,10 @@ def session_mcp_servers(
     mute that only labelled the entry would still launch it. Not supplied, the set
     is read from this call's spec and the global settings file, plus each server the
     spec's own exclusions withhold whole (``default_crew_servers.withheld_whole``).
+
+    *withheld_out* receives ``{server: reason code}`` for each spec server this array
+    leaves out (registry mode, a mute, no transport; the first reason wins), never a
+    name the control plane, a stub or no ``tools`` selector accounts for.
 
     Called only for a backend in ``ACP_BACKENDS_SESSION_MCP_ARRAY``; every other
     harness reads the same spec itself and gets an empty array.
@@ -1155,6 +1143,7 @@ def session_mcp_servers(
     # administrator who omits ``kirocrew-core`` from the catalog has it dropped
     # there and kept here, one host-owned server wider; every third-party server
     # goes the other way, withheld here and possibly mounted there.
+    held: dict[str, str] = {}
     registry_mode = _registry_mode()
     for name, entry in list(servers.items()):
         marked = isinstance(entry, dict) and entry.get("type") == _KIRO_REGISTRY_TYPE
@@ -1169,6 +1158,8 @@ def session_mcp_servers(
                 ),
             )
             servers.pop(name)
+            # Only this branch is a registry decision; a marked entry outside it is not.
+            held.setdefault(name, WITHHELD_REGISTRY)
         elif marked:
             logger.info(
                 "session MCP: withholding server %r -- registry mode is off and the entry"
@@ -1181,6 +1172,7 @@ def session_mcp_servers(
         managed = managed_mcp_spec_entry(name)
         if managed is not None:
             servers[name] = managed
+            held.pop(name, None)  # put back: a later drop names its own code
 
     for name in stub_server_names:
         if servers.pop(str(name), None) is not None:
@@ -1221,6 +1213,7 @@ def session_mcp_servers(
     for name in sorted(set(servers) & {str(m) for m in muted}):
         logger.info("session MCP: withholding server %r -- it is switched off whole", name)
         servers.pop(name)
+        held.setdefault(name, WITHHELD_SWITCHED_OFF)
 
     out: list[dict[str, Any]] = []
     for name, entry in sorted(with_app_policy_markers(servers).items()):
@@ -1228,6 +1221,14 @@ def session_mcp_servers(
         element = acp_server_element(name, expand_entry_env(name, entry))
         if element is not None:
             out.append(element)
+        else:
+            held.setdefault(name, WITHHELD_NO_TRANSPORT)
+    if withheld_out is not None:
+        delivered = {e.get("name") for e in out} | {str(n) for n in stub_server_names}
+        selects = _tools_allowlist(spec) if spec is not None else None
+        for name, code in held.items():
+            if name not in delivered and (selects is None or selects.grants(name)):
+                withheld_out[name] = code
     return out
 
 

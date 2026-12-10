@@ -31,6 +31,7 @@ import { useAppSelector, useAppDispatch } from '../store'
 import { triggerRefresh } from '../store/dashboardSlice'
 import { SaveCreateLabel, scheduleLabel, scheduleMinutes } from '../utils/cronUtils'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
+import { isCancelledByUser } from '../utils/cronCancelled'
 import { runWaitingUntil } from '../utils/cronRunWait'
 import { isAutoPaused } from '../appRunState'
 import { useSortableTable } from '../hooks/useSortableTable'
@@ -605,9 +606,10 @@ export default function SchedulePage() {
     },
     status: (a: CronJob, b: CronJob) => {
       // A partly blocked run sorts between a failed one and a clean one, the
-      // same order its badge reads in: worse than OK, better than Error.
+      // same order its badge reads in: worse than OK, better than Error. A
+      // cancelled one ranks with it: it did not finish, but it did not fail.
       const rank = (j: CronJob) =>
-        j.is_running ? 5 : !j.enabled ? 0 : isPartlyBlocked(j) ? 2 : j.last_status === 'error' ? 1 : j.last_status === 'ok' ? 3 : 4;
+        j.is_running ? 5 : !j.enabled ? 0 : isPartlyBlocked(j) || isCancelledByUser(j) ? 2 : j.last_status === 'error' ? 1 : j.last_status === 'ok' ? 3 : 4;
       return rank(a) - rank(b);
     },
     lastRun: (a: CronJob, b: CronJob) => (a.last_run_ts || 0) - (b.last_run_ts || 0),
@@ -851,7 +853,7 @@ export default function SchedulePage() {
                       <span className="text-[15px] font-semibold text-text-strong leading-snug">{p.title}</span>
                       <span className="text-[13px] leading-[18px] text-muted">{p.description}</span>
                       <span className="flex items-center gap-2 mt-auto">
-                        <span className="text-[12px] text-muted/80 font-medium">{formatCadence(p.prefill)}</span>
+                        <span className="text-[12px] text-muted font-medium">{formatCadence(p.prefill)}</span>
                         {p.writes && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-text bg-warn-subtle rounded-full px-2 py-0.5" title={i18nT('pages.schedulePage.writes_badge_tooltip')}>
                             <GitPullRequestArrow size={11} aria-hidden="true" />
@@ -1178,7 +1180,7 @@ export default function SchedulePage() {
                     without it. */}
                 <TableCell className="truncate" title={j.schedule}>{scheduleLabel(j)}{j.timezone && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
                 <TableCell className="align-top"><CollapsibleMessage message={j.script ? j.script : j.command ? j.command : j.safeMessage} /></TableCell>
-                <TableCell title={j.last_error ? '' : j.last_result || ''}><span className="block truncate">{runWaitingUntil(j) !== null ? <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge> : j.is_running ? <Badge variant="ok"><span className="inline-block w-1.5 h-1.5 rounded-full bg-ok animate-pulse mr-1 align-middle" />{i18nT('pages.schedulePage.running')}</Badge> : j.enabled ? (j.never_runs ? <Badge variant="warn" className="whitespace-normal max-w-full rounded-lg leading-tight" title={i18nT('pages.schedulePage.never_runs_hint')} data-testid="cron-never-runs-badge">{i18nT('pages.schedulePage.never_runs')}</Badge> : j.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.schedulePage.ok')}</Badge> : isPartlyBlocked(j) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${j.last_error || ''}`}>{i18nT('pages.schedulePage.partial')}</Badge> : j.last_status === 'error' ? <Badge variant="err">{i18nT('pages.schedulePage.error')}</Badge> : <Badge variant="ok">{i18nT('pages.schedulePage.ready')}</Badge>) : isAutoPaused(j) ? <Badge variant="err" className="whitespace-normal max-w-full rounded-lg leading-tight">{i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })}</Badge> : <Badge variant="warn">{i18nT('pages.schedulePage.paused')}</Badge>}</span>{runWaitingUntil(j) !== null && <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-waiting-starts-by">{i18nT('pages.schedulePage.starts_by', { time: fmtTime(runWaitingUntil(j)) })}</span>}</TableCell>
+                <TableCell title={j.last_error ? '' : j.last_result || ''}><span className="block truncate">{runWaitingUntil(j) !== null ? <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge> : j.is_running ? <Badge variant="ok"><span className="inline-block w-1.5 h-1.5 rounded-full bg-ok animate-pulse mr-1 align-middle" />{i18nT('pages.schedulePage.running')}</Badge> : j.enabled ? (j.never_runs ? <Badge variant="warn" className="whitespace-normal max-w-full rounded-lg leading-tight" title={i18nT('pages.schedulePage.never_runs_hint')} data-testid="cron-never-runs-badge">{i18nT('pages.schedulePage.never_runs')}</Badge> : j.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.schedulePage.ok')}</Badge> : isPartlyBlocked(j) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${j.last_error || ''}`}>{i18nT('pages.schedulePage.partial')}</Badge> : isCancelledByUser(j) ? <Badge variant="warn" title={j.last_error || ''} data-testid="cron-cancelled-badge">{i18nT('components.executionsView.cancelled')}</Badge> : j.last_status === 'error' ? <Badge variant="err">{i18nT('pages.schedulePage.error')}</Badge> : <Badge variant="ok">{i18nT('pages.schedulePage.ready')}</Badge>) : isAutoPaused(j) ? <Badge variant="err" className="whitespace-normal max-w-full rounded-lg leading-tight">{i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })}</Badge> : <Badge variant="warn">{i18nT('pages.schedulePage.paused')}</Badge>}</span>{runWaitingUntil(j) !== null && <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-waiting-starts-by">{i18nT('pages.schedulePage.starts_by', { time: fmtTime(runWaitingUntil(j)) })}</span>}</TableCell>
                 <TableCell className="text-muted">
                   <span className="block truncate">{fmtAgo(j.last_run_ts)}</span>
                   {/* Retry telemetry for the LAST run only: a job that needed
@@ -1223,12 +1225,12 @@ export default function SchedulePage() {
                     >
                       <span className="block truncate">{fmtIn(j.next_run_ts)}</span>
                       {backoffNote && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn">{backoffNote}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text">{backoffNote}</span>
                       )}
                       {/* A schedule that matches no date (Feb 30) has no next run
                           to show: a short note here, the full sentence on the badge. */}
                       {j.never_runs && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
                       )}
                     </TableCell>
                   )

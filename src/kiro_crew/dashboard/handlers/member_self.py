@@ -286,7 +286,15 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
             params = await capability_params(request.app, member, raw)
         except AdditionError as exc:
             _audit(sk, OP_PROPOSE_SELF, "denied", exc.code)
-            return _deny(409 if exc.code == "no_crewmate_file" else 400, exc.code, exc.message)
+            status = 409 if exc.code == "no_crewmate_file" else 400
+            if exc.fix:
+                # ``remediation``: the key the tools' HTTP error decoder keeps
+                # (``mcp_core_parts.gateway._http_error_body``).
+                return web.json_response(
+                    {"error": exc.message, "code": exc.code, "remediation": exc.fix},
+                    status=status,
+                )
+            return _deny(status, exc.code, exc.message)
         if opt_in:
             return await _raise_opt_in(request, slot_key, sk, member, raw, body.get("reason"))
     elif name == "goal":

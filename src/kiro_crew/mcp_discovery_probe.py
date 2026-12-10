@@ -551,7 +551,7 @@ async def probe_server(
     probe_scratch: "Path | None" = None
     # The non-JSON stdout lines both handshake reads skip, for a failed probe's error.
     stdout_skipped: list[str] = []
-    # A tools/list failure returns from inside the try; its cache write waits for the
+    # A handshake failure returns from inside the try; its cache write waits for the
     # finally block, so the cached error carries the stdout and stderr tails too.
     cache_on_exit = False
     # A failed probe's whole redacted stderr, read for an npm sign-in refusal last.
@@ -588,6 +588,14 @@ async def probe_server(
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
         # resulting failure to the dashboard reader.
         env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # A server whose list its gateway relayed answers ``ping`` itself and loads its
+        # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
+        # so that server's answer to the ping ``_handlers_answer`` sends would not show
+        # they load. With no session token a server never relays, and builds its own
+        # list as it boots.
+        from kiro_crew.mcp_listing_relay import SESSION_TOKEN_ENV
+
+        env.pop(SESSION_TOKEN_ENV, None)
 
         # Resolve command to absolute path using the merged env PATH
         effective_path = env.get("PATH") or ""
@@ -952,6 +960,9 @@ async def probe_server(
             server.status = "error"
             server.error = await _stopped_or(proc, "no response")
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
+            # Cached by the finally block, as a tools/list failure is: an uncached
+            # failure leaves the earlier "ok" in force for the cache's lifetime.
+            cache_on_exit = client_info is None
             return server
 
         if isinstance(resp, dict) and resp.get("error"):
@@ -963,6 +974,7 @@ async def probe_server(
             server.error = (
                 err.get("message", "unknown error") if isinstance(err, dict) else str(err)
             )
+            cache_on_exit = client_info is None
             return server
 
         # Keep the handshake metadata the probe already paid for. Read from the

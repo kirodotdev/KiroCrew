@@ -88,8 +88,7 @@ providers. Shared helpers live in `session_environment.py` (the start-stage and
 remote-workspace records, the local-only tool fence,
 `SessionEnvironmentUnavailable`), apart from the LLM provider selector:
 placement adds no `agent.provider` value and selects no model. Gateway hosting
-and whole-Crew deployment are out of scope. Kiro Cloud Sessions (below) is the
-one provider that moves the agent itself.
+and whole-Crew deployment are out of scope.
 
 Configuration lives in Settings > Session Environments, shown by the per-device
 toggle under Settings > Developer > Feature Previews (schema in
@@ -1467,144 +1466,48 @@ flag from the bound profile when it still names the template, else from every
 profile on that template; no match reads `false`. Without systemd the
 `setsid`/`nohup` worker fallback may not survive Coder's SSH session cleanup.
 
-### Kiro Cloud Sessions
+### Kiro Cloud Sessions (removed)
 
-Kiro Cloud Sessions is Kiro Agent's feature that runs a whole session in a
-cloud sandbox. Kiro Crew reaches it only through Kiro Agent (the KAS backend),
-never by calling Kiro's cloud itself. Kiro Cloud Sessions profiles (`session_environments.kiro_cloud_profiles`: `id`, `name`,
-`repositories`, each `name` or `owner/name`, at most 10, no other key) are the
-one provider whose AGENT runs remotely, so the "engine stays on the gateway"
-rule above does not hold for them. A profile id names one provider: the config
-writer refuses an id a Coder profile also uses, and `routing.profile_provider`
-is the one resolver the launch path, `session_browse`, the picker (`_profiles()`)
-and the choice lock share. An id a hand edit saved for both providers names
-neither: the picker omits it, a launch or browse raises
-`SessionEnvironmentUnavailable`, and a started session bound to it stays fixed.
-The choice row records the provider the id resolved to when it was picked
-(`coder` or `kiro_cloud`; a subagent's row copies its parent's). A launch or
-browse derives the provider from the id and refuses with
-`SessionEnvironmentUnavailable` when it differs from the row's
-(`routing.chosen_provider`), so an id reused across providers never
-moves a started session. The choice lock also reads the row's recorded provider,
-so deleting a cloud profile or reusing its id does not unlock a started cloud
-session. `prepare_for_session` provisions nothing and returns
-`PreparedCloudSession` after the same `before_compute` KAS check once the
-governance ceiling allows it. The provider passes its execution agent through
-to active-profile resolution, including task/agent bindings. An explicit
-policy or profile denial of `capabilities.kiro_cloud_sessions` always refuses
-the start, even on an otherwise ungoverned host. When the policy or
-profile governs any other scope, only a policy opt-in can permit the
-start; a profile can withdraw that allowance. An unreadable ceiling or profile
-refuses. The check emits a SEL governance-decision event for grants, denials
-and fail-closed evaluation errors, naming the session, execution agent,
-capability and reason (see governance.md). `AcpRuntime.set_cloud_sandbox` (KAS backend
-only, before spawn) installs `KasCloudSandboxHarness`
-(`acp/harness/kas_cloud.py`) as that runtime's harness and declares the runtime
-MCP-free. Every cloud answer comes from that harness through the existing
-seams (`session_extras`, `session_mcp_servers`, `notification_aliases`) and the
-`session_request` seam, which every host the backend table serves answers by
-returning the request and agent unchanged, except that ordinary KAS adds
-`_meta.kiro.modeId` to a `session/new`, naming its first injected agent or the
-start agent it registers beside one that declares MCP servers
-([agent-host-contract](agent-host-contract.md) §1, selection row) and the cloud
-harness does not inherit that, and codex adds `_meta.mcpStartupAwaitTimeoutMs` to
-a `session/new` or `session/resume` that carries MCP servers, so codex-acp answers
-only once each is ready or failed (capped below the `session/new` floor): without
-it codex gives MCP startup about one second at the first turn, and a gateway stub
-still starting then is offered on none of that turn's tools. codex-acp ignores
-the key on `session/load`, which is why codex restores with `session/resume`
-(`ACP_BACKENDS_RESUME_WITHOUT_LOAD`); `load_session` asks the seam inside its KAS
-branch and, for every other host, once the request is built. The cloud harness
-leaves the ordinary session request shaping and the runtime's `load_session` as
-they are. Replayed approvals are held by a resume hold only the
-provider's cloud start takes around its reopen (`hold_cloud_resume`), and by two
-reader seams every served host answers as a no-op (`holds_replayed_permission`,
-`False`; `unroutable_permission`, the runtime's audited reject): the runtime asks the
-host instead of testing for the cloud harness (harness-parity H13), and only the cloud
-harness keeps those approvals until local registration succeeds. The cloud harness makes `session/new` carry the `_meta.kiro` keys kiro-cli's
-own `--cloud` flag sends (confirmed against kiro-cli 2.21.1's ACP client
-`newSession`/`loadSession`): `executionTarget: {kind: "cloud-sandbox"}`,
-`sessionSource: "remote"` when KAS lists it in `sessionSources`, and
-`repositories` or `isEmptyWorkspace: true`. `session/load` carries only
-`sessionSource: "remote"`. KAS relays such a session to Kiro's cloud and
-forwards only the mode, target and repositories, so Kiro Crew sends
-`mcpServers: []`, no `customAgents` and no `set_mode`, and waits for no MCP
-readiness reports. The session runs Kiro's default agent with that sandbox's
-tools; Kiro Crew's MCP servers, agent spec and PreToolUse gate do not apply to
-it, which is what the operator opts into by choosing the profile (the change
-card catalog classes `kiro_cloud_profiles` as code-exec). A start is refused,
-never run locally, when KAS's `initialize` does not list `cloud-sandbox` in
-`agentCapabilities._meta.kiro.executionTargets`. The provider binds the sandbox
-through the same `attach_remote_workspace` seam as a workspace, so an engine
-respawn re-binds it, and records the session with an empty workdir: the
-`[PROJECT]` rail then names the cloud sandbox instead of a gateway or guest
-path. `session_browse._resolve` raises `CloudSandboxOnly` (a
-`SessionEnvironmentUnavailable`) before any Coder call, so files, git, the
-terminal and the unsaved-work check all refuse it; the browse and file routes
-answer 409 `cloud_sandbox`. The slot environment response also names its recorded
-provider, even after its profile was removed or reused. The Files view waits for
-that placement query: a recorded `kiro_cloud` renders an informational
-`StatusNotice` without mounting any browse, read or terminal controls.
-Requests actually sent and rejected still render `ErrorNotice` with an agent
-hand-off. A failed placement read is an error, never permission to browse locally.
-Before publishing the runtime, the provider records Kiro's session id on the
-choice row, under the writer lock and only if it still names the prepared cloud
-profile. A cleared or changed choice refuses startup and the normal failed-setup
-cleanup kills the unpublished runtime without overwriting the new choice. A cloud
-session with messages and that durable record is locked even though no registry
-row exists, since its history lives in Kiro's cloud store. Archiving leaves the
-cloud session to Kiro.
+Kiro Cloud Sessions, the provider that ran a whole session in a Kiro cloud
+sandbox through Kiro Agent, was removed. `session_environments.kiro_cloud_profiles`
+is a retired key (`config.session_environments.RETIRED_SECTION_KEYS`): the loader
+ignores it, a whole-section write accepts it and drops it, and it has no leaf
+path or change-card class, so no write stores a profile. A saved
+`default_profile` naming one of those profiles, and no active one, loads as
+`""`, so new chats run on this machine and Settings shows that. The first write to the section removes
+the retired list and sets such a default to `""` (`core_config_patch._drop_retired_keys`),
+so it never comes to name an active profile that later reuses the id. Naming it
+as the default again is an explicit choice, refused like any unknown id unless
+an active profile has it.
 
-Kiro Cloud Sessions turns survive client disconnects. `turn_survives_disconnect` is False
-on `LLMProvider` and True only on the installed cloud harness's providers, so a
-graceful gateway shutdown skips their cooperative cancel and kills only the local
-relay. An explicit user Stop still cancels normally. The cloud teardown policy is
-local-only: chat teardown and post-load setup failures unregister without sending
-KAS delete, which would remove the sandbox. Incognito and temporary chats are no
-exception: the same provider shutdown runs on idle eviction, compaction, resets and
-gateway restarts, so it cannot tell a chat ending from Kiro Crew letting go, and a
-delete there would destroy the sandbox with any unpushed work in it. Only a start's
-own cleanup of a session it minted and recorded nowhere deletes; other KAS and local
-sessions are unchanged.
+A choice row an older build tagged `kiro_cloud` still reads
+(`session_launch.REMOVED_KIRO_CLOUD_PROVIDER_ID`) and is never written
+(`SessionEnvironmentChoices.set` takes `CHOICE_PROVIDERS` only). Its start, file
+browse, health and terminal refuse with `KIRO_CLOUD_REMOVED` ("Kiro Cloud
+Sessions were removed; start a new chat") before any profile lookup (browse and
+health as 502 `unavailable`; the terminal parks as `terminal_wrong_machine`), so an id
+another provider now uses never moves it. The choice lock keeps it fixed once
+it has messages, since its conversation lives in Kiro's cloud. A subagent of
+such a chat inherits the row (no cloud session id is carried) and is refused
+the same way. Kiro Crew deletes no sandbox those chats left; they stay under
+Kiro's own retention. Transcript rows such chats wrote with `meta.kind`
+`cloud_session_replayed` or `cloud_session_replaced` render as the generic
+error card with their stored text. `capabilities.kiro_cloud_sessions` stays in
+the governance catalog as inert data (see governance.md).
 
-Kiro Cloud Sessions is unavailable to incognito and temporary chats. Such a chat never reopens
-its native session (resume is for persistent chats only), so after an idle eviction
-or a restart a cloud start would mint a new sandbox and silently strand the earlier
-one's files. It is refused before any sandbox exists, at three points: the start
-(`_start_kiro_runtime_impl` raises `SessionEnvironmentUnavailable` once
-`prepare_for_session` returns a `PreparedCloudSession`), the chat's environment
-choice (`PUT /api/chat/slots/{slot}/environment` answers 400 `choice_refused` with
-`reason: private_chat`), and a configured default (`apply_default_environment`
-leaves the chat on this machine). Memory mode only tightens, so the strictest known
-mode, a committed tightening included, decides. Coder and other remotes stay
-choosable.
-
-`session/load` can replay `session/request_permission` before returning. Only the
-exact cloud session being loaded may hold those requests, off the reader loop,
-under the existing answer-task/frame-size bounds and a 60-second registration
-limit. Successful local setup queues them for the normal approval dispatcher;
-init and stale-frame drains cannot reject them as an abandoned local turn.
-Failure to register or expiry answers with the existing audited rejection path.
-History replay frames are still dropped, not inserted into a fresh turn.
-
-When cloud load fails, the existing fresh-session/history-replay fallback remains.
-A successful replacement logs the event and stores a one-shot startup notice on
-the provider. The next dashboard claim surfaces it as a persisted `error` row
-(something the user had did not reopen, so it renders through the transcript's
-`ErrorCard`, per `errors-use-error-notice`), not prompt context, with
-`meta.kind = cloud_session_replayed`; the card renders that kind's localized
-sentence in every locale. A load that replays no earlier turn is a failed load
-here too (`require_replay`), so it takes the same fallback and notice.
-
-A start that reaches `session/new` with no reopen attempted, because Edit &
-Resend, a reset or compaction dropped the session's resume id, still replaces
-the cloud session the chat's choice row recorded. `record_cloud_session` returns
-that earlier id, read under the same lock as the write; when it differs from the
-new one the start stores the same kind of notice with
-`meta.kind = cloud_session_replaced`, saying the chat now runs on a new sandbox
-and that the earlier one was not deleted and is still listed in Kiro Web. No row
-is emitted for a successful reload, a first start, or an ordinary local/KAS
-fallback.
+The `session_request` harness seam is answered by every host the backend table
+serves by returning the request and agent unchanged, except that ordinary KAS
+adds `_meta.kiro.modeId` to a `session/new`, naming its first injected agent or
+the start agent it registers beside one that declares MCP servers
+([agent-host-contract](agent-host-contract.md) §1, selection row), and codex adds
+`_meta.mcpStartupAwaitTimeoutMs` to a `session/new` or `session/resume` that
+carries MCP servers, so codex-acp answers only once each is ready or failed
+(capped below the `session/new` floor): without it codex gives MCP startup about
+one second at the first turn, and a gateway stub still starting then is offered
+on none of that turn's tools. codex-acp ignores the key on `session/load`, which
+is why codex restores with `session/resume` (`ACP_BACKENDS_RESUME_WITHOUT_LOAD`);
+`load_session` asks the seam inside its KAS branch and, for every other host,
+once the request is built.
 
 ## Essential-context delivery contract
 
@@ -1665,15 +1568,29 @@ name their `[CURRENT ASSIGNMENT]` section, the part `save_notes` rewrites. A
 span that does not occur exactly once in the envelope and in its native form is
 ignored, and the bind digests the whole envelope as before.
 
+A member's essentials scope names the model the session serves and the model's
+context window. Both are unknown before the backend answers the first turn (on
+`auto`, `""` and `None`), so each goes through `EssentialDelivery.settled`: the
+first known value after an unknown one keeps the value the scope already named,
+as does an unknown reading later, and only a change between two known values (a
+model or window switch) changes the scope and re-sends the essentials. The
+essentials text takes no window input, and a change in it re-sends through the
+text digest whatever the scope says. Invalidation forgets what was settled.
+
 A cancel voids every receipt, before the cancel is sent and again when the turn
 ends without a real `end_turn`, except on a harness whose
-`SessionCapabilities.keeps_history_on_cancel` is set (KAS): there a turn the
-engine ends `cancelled` leaves the earlier acknowledgments standing, because the
-conversation they describe is still there, and what the cancelled message
-carried itself stays unacknowledged. KAS evidence: in a 41-hour Bot conductor
-session (601 turns, 30 cancels) no cancel was followed by a history revert,
-while both `checkpoint_revert` tombstones in the same log followed `error`
-turns, which therefore keep voiding every receipt on every harness.
+`SessionCapabilities.keeps_history_on_cancel` is set (KAS and Claude Code): there
+a turn the engine ends `cancelled` leaves the earlier acknowledgments standing,
+because the conversation they describe is still there, and what the cancelled
+message carried itself stays unacknowledged. KAS evidence: in a 41-hour Bot
+conductor session (601 turns, 30 cancels) no cancel was followed by a history
+revert, while both `checkpoint_revert` tombstones in the same log followed `error`
+turns, which therefore keep voiding every receipt on every harness. Claude Code
+evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after a
+turn cancelled before the model answered, while it streamed, or while a tool ran,
+the next model request still carried every earlier turn and the cancelled prompt,
+followed by Claude Code's `[Request interrupted by user]` line, or
+`[Request interrupted by user for tool use]` when a tool ran.
 
 A delivery holds one envelope per slot, each with its own acknowledgment. A turn
 that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any
@@ -1768,8 +1685,7 @@ says, so the snapshot a fresh session starts with blanks those bodies instead of
 sending them a second time (a steering file in neither tree, such as a folder
 guide, keeps its body). A workspace guide the snapshot would replace with a
 not-loaded note, or a cwd the snapshot would refuse, records nothing and does not
-stop the session. A Kiro Cloud sandbox registers no agent and never reads this
-machine's files, so it records none of them.
+stop the session.
 
 Folder steering is deliberately NOT part of that launch contract. A chat filed
 into a folder that declares `steering_dirs` (see [config](config.md)) has those
@@ -2157,7 +2073,7 @@ in [agent-host-contract.md](agent-host-contract.md).
 - `is_alive()` → `AcpClient.is_responsive()` (600s stale threshold)
 - `is_process_alive()` → OS-level process check
 
-**Reasoning effort** (Opus/Sonnet/Fable **and GPT-5.x** — shared vocabulary in `effort.py`: levels `low|medium|high|xhigh|max`, resolution via `resolve_effort_for_model` with priority slot-override > workspace default > None). Capability authority is per harness. For kiro and claude the registry answers (`model_supports_effort`). For members of `ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION` (antigravity, pi, deepseek, goose, opencode) the session's advertised config option answers `supports_effort` (False when the advertised list contains only `off` — an off-only option signals no real thinking level; for every member `_sync_effort_levels` admits the advertised levels to the validation set through `register_reasoning_effort_values` and never replaces the global fallback order, which a slot whose provider advertises no effort option of its own, kiro-cli, is served; after a live `set_model` the option read is the one the `model` write's own `session/set_config_option` result carries, which `AcpClient.set_config_option` stores as `AcpSessionHandle.set_config_option` does, because the `config_option_update` that precedes it is only buffered by `_wait_for_response`) and the allowed levels: `_resolve_effort` passes `levels=` (the advertised list) and `normalize=` (`effort_config_option_value`, the backend's spelling of a level) to `resolve_effort_for_model`, so the fold runs before the advertised-list filter and before the write. A Crew level a member has no spelling for (deepseek's `medium` and `xhigh`) is hidden, not mapped: `AcpProvider.accepts_effort_level` answers False for it, the dashboard effort route refuses it with a 400 `effort_level_not_offered` before anything persists, `change_effort` raises on it, and `_set_effort_config_option` writes nothing for it and walks its step-down over advertised rungs only, so every value pushed to a member is one that session advertised. A STORED level a member does not offer (the slot's pick after a switch to a model with a lower ceiling) stays stored, and `AcpProvider.effort_left_unapplied` answers which level runs instead: the effort option's `currentValue`, else the resolved level, else `""` for the model's own. The dashboard reports that pair on `selection-capabilities` (`effort_unapplied`, `effort_running`, see [model-selection](../common/model-selection.md)), and `_apply_initial_effort` logs `ACP stored effort not applied` when a session start drops a stored level. `_set_effort_config_option` answers whether it wrote a level, and `_apply_initial_effort` logs `ACP initial effort applied` only when it did: a resolved level the push skipped (the session lists no effort option, does not advertise the level, or the adapter answers `Unknown config option`) is logged at WARNING as `ACP initial effort not applied`, because the session then runs at the model's default while the slot keeps the level. The registry capability is a conservative allowlist of known-capable families (`opus`/`sonnet`/`fable`/`gpt`, plus Haiku 5.5 and later through a version gate that refuses every older `haiku` id before the registry is asked, since the claude_code registry folds `claude-haiku-4.5` onto an effort-capable Sonnet; a version-less `haiku`, the alias Claude Code passes through, takes the `supports_effort` of the registry row that lists it, as `opus` and `sonnet` do, and a Haiku spelling no row owns is refused), verified against kiro-cli 2.12/2.13 over ACP and, for `claude-haiku-5.5`, kiro-cli 2.31.1 — kiro rejects `/effort` on the other third-party models (deepseek/minimax/glm/qwen/auto) with "Effort configuration is currently not available on <model>". A new model family lands as unsupported until confirmed (safe default: the slider hides). On kiro-cli (`ACP_BACKENDS_EFFORT_OVERLAY`) it is applied via a workspace `cli.json` overlay at `<work_dir>/.kiro/settings/cli.json` → `chat.modelDefaults.<model>.<key>.effort`, written before every spawn (`_write_cli_overlay`) and read back on the provider's first `start()` (`_recover_effort_overlay`, which calls `_read_cli_overlay` in a worker thread) so the provider's map names the level kiro-cli will run. The constructor opens no file: it runs on the gateway event loop, and a repository can track `cli.json` at any size. Every read and rewrite of the file is capped at `_CLI_JSON_MAX_BYTES` (1 MiB, also the cap on the bytes a rewrite publishes); a larger file is left unread and unchanged, so the recovery reads `{}`, the effort and Tool Search writers log a warning and leave it alone, and `_clear_cli_overlay_effort` answers False because the file may still name the level. The two writers start from `{}` only when the file is absent, its text does not parse as JSON, or its top level is not an object: any other read failure, an `OSError` included (`EACCES`, `EIO`, a Windows sharing violation), makes the writer raise, its caller logs a warning, and the file keeps every key it held instead of being rewritten with Kiro Crew's keys alone. The overlay's scope is the work dir, so every session in one project shares one entry per model. KAS never opens it and takes the level as the `effortLevel` config option, so the file is neither written, read back nor cleared for it: read back there, it started a new chat at whatever level another chat in the same work dir picked last. A KAS slot keeps its pick across a gateway restart through its own transcript metadata, which the dashboard hands the factory as `reasoning_effort_override`, and across a compaction restart or reset successor through the session's recorded override, which the dashboard effort route replaces with the live pick (`SessionManager.record_effort_override`). A session the dashboard does not start (cron, Slack, webhook) resolves its level from config (crew pin, role, `agent.reasoning_effort`) on every cold start: a level picked live on such a session from a dashboard slot reaches its successors, but a cold start from the channel side reads no dashboard slot, for effort as for the model. The `<key>` sub-object is **family-specific** (`effort_settings_key`): `output_config` for Claude models, `reasoning` for GPT models — kiro silently ignores the wrong key, so a mismatched shape would survive a live push but drop on respawn. `_write_cli_overlay` removes stale effort from the other family key while preserving unrelated settings; `_clear_cli_overlay_effort`/`_read_cli_overlay` sweep both keys. Every in-product writer of that file takes the shared `.kirocrew-cli-settings.lock` sidecar (see [acp-client](acp-client.md)), under one of TWO ceilings: a native launch takes the startup one (it cannot wait, and a launch that loses the lock falls back to authored agents), while an operator action takes a ceiling far above projection's own sub-second critical section. `_clear_cli_overlay_effort` is an operator action, so it runs through `asyncio.to_thread` — waiting that long on the loop would freeze every session — and losing the lock there means a stuck holder rather than routine contention. The WRITE side is the same shape and gets the same treatment: `change_effort` applies the overlay off-loop under the action ceiling and refuses to push live at all unless it persisted, rolling the per-model override back and raising, because the file is what a respawn reads — reporting a live change over a write that did not land promises a level the next reset undoes. The pre-spawn overlay writes keep the startup ceiling and run off the loop in `start()`; the provider constructor writes nothing. A launch cannot wait long, so a write that still loses the lock logs a warning and the spawn reads the file as it stood. That is what keeps its answer two-valued: a failure that happened by design would need a third state for "nothing changed", and one that means something is wrong does not. It returns whether the file stopped naming the model: an absent file, an absent entry and a malformed file are all successes (`_read_cli_overlay` reads a malformed file as `{}` too, so nothing re-seeds), while a lock failure and a read that fails on a file that EXISTS under the held lock leave the level on disk. `clear_effort` answers that case with a THIRD outcome (`None`), not a bool: both bool values make the handler commit the cleared slot value — the reset branch before its teardown, and the success path before its final 200 — so either would show "default" over an overlay that still holds the level, and `False` additionally resets into re-reading that same level. `None` means nothing changed on either side, and the handler answers it with a retryable 409 `effort_overlay_busy` that commits nothing and resets nothing. `change_effort` has no such case: it raises, because a change that did not persist is a failure rather than a no-op. Clearing to a resolvable workspace default runs under the same write-first discipline: it applies the overlay off-loop under the action ceiling and pushes `/effort` only once that landed, because a live push over a write that did not persist reports a default the next spawn replaces with the level just cleared — a failed write there restores the popped override and answers `None` as well. `clear_effort` must not report a clear on that answer — the level is still on disk and `_recover_effort_overlay` fills `_effort_per_model` on the first `start()`, so the session reset a clear asks for would re-apply it. It restores the popped entry and logs a warning naming the model, and returns True — not False: the handler resets the session on False, and that reset would re-read the same level, so the operator would pay a reset and still run the old effort. True here means "no reset needed", which is the true answer when nothing changed on either side; the warning is what asks for a retry. The `change_effort` rollback path restores the level the same way for the same reason, in both of its shapes: the one that clears an overlay its live push never applied, and the one that rewrites the overlay back to the prior level. When either write loses the lock the file keeps the attempted level and construction re-seeds from it, so the map follows the FILE and a warning names the level a respawn adopts — reporting an undo the next spawn contradicts would be worse than admitting the rollback is incomplete. Live change pushes `/effort` with the TuiCommand args form (`send_command(args={"level": …})`). kiro-cli answers a level it refuses with `success: false` and no JSON-RPC error, so `send_command` raises `AcpCommandRefused` (an `AcpError` tagged `command_refused`) on that answer. `change_effort` rolls the stored level and the overlay back, warns and re-raises. A cold start would replay a refused level, so no caller resets on one: the dashboard effort route answers the 400 `effort_refused` a relaunch refusal gets and keeps the slot's level, the live model switch and the workflow pool's warm reuse keep their session with a warning, and the `set_model` re-apply, the warm-pool claim and the knowledge worker pool warn and keep the level the session runs. A refused `clear_effort` push keeps the route's reset fallback, because the clear already dropped the stored level and wrote the default to the overlay. The factory threads `reasoning_effort_override` → `effort_per_model[current_model]`, keyed by the configured spelling; on the claude client path `start` moves that entry to the model the session records after `ensure_ready` (claude records the advertised spelling, e.g. `claude-opus-5-5[1m]` for a `claude-opus-5.5` pin), and leaves it in place when every spelling was refused and the session runs the backend default. For an advertised-option harness the factory carries the level forward and leaves judgement to `_resolve_effort` once `session/new` has advertised the option, so a cold start does not drop it on the registry's answer. When nothing is pinned (the resolved model is empty, as with an explicitly empty `agent.model` or a pin that collapses to `auto`), the factory passes a valid level, or any level on an advertised-option harness, as `unbound_effort` instead of keying it, because no model id exists until the backend answers `session/new`. Every effort read and write keys on `_effort_model`: the pinned model, else the backend-reported `served_model` once known. `_bind_unbound_effort` runs on every (re)start, after the session is ready and before `_apply_initial_effort`. It stores the level under the served model, replacing any level already stored there: a live change moves the unbound level with it, so a stored level that differs can only be one a previous run left in the workspace overlay, which construction seeds the map from on kiro-cli, and keeping it would run the session at a level the caller did not ask for. On the kiro family, whose level otherwise rides the spawn-time overlay, it pushes the level live through `change_effort` whenever the overlay does not already hold it, which also writes the overlay for the next spawn. That covers an unpinned kiro-cli, which is launched without `--model` and serves its own `chat.defaultModel` when one is set. Before that call the map holds the level the session was spawned with (the overlay's, or none), so a push kiro-cli refuses rolls back to that level rather than leaving the requested one in the map and the overlay while the session runs another. kiro-cli reports `currentModelId` `auto` for an `auto` session, and `served_model` filters that to `""`, so such a session still offers no effort, as before. A level the serving model does not take, or one with no served model at all, is logged as not applied once per provider. `clear_effort` drops the unbound level so the next restart does not bring it back, and a successful `change_effort` replaces it. Otherwise, when a valid requested effort cannot be threaded on a cold start (the resolved model is not effort-capable) the factory's gate logs one warning naming the level, the session, and the resolved model — reporting its own drop decision on surfaces that construct a fresh provider, an explicit `reasoning_effort_override` always warns (a caller's own dropped request is the event the gate exists to surface), while a drop sourced only from the config default (`agent.reasoning_effort`) is deduped once per (model, level) for the factory's lifetime so one static configuration fact does not repeat on every construction. A `reasoning_effort_override` on a warm-pool claim is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the pool, recovering pool-hit startup latency; if the claimed model does not support effort, `change_effort` returns False and a corresponding drop warning is logged. The dashboard handler routes through `change_effort`/`clear_effort` and resets the session only when there is no live provider, `clear_effort` answers False, or a live push fails other than by a `change_effort` level kiro-cli refused. Non-effort-capable models persist the slot value without a live apply or reset.
+**Reasoning effort** (Opus/Sonnet/Fable, Ergo **and GPT-5.x** — shared vocabulary in `effort.py`: levels `low|medium|high|xhigh|max`, resolution via `resolve_effort_for_model` with priority slot-override > workspace default > None). Capability authority is per harness. For kiro and claude the registry answers (`model_supports_effort`). On KAS it answers only while the session's options name `effortLevel`: KAS serves that select per model, and a session whose options name none (kiro-cli 3.8.1 serves none for `amazon-ergo`) answers False, as `change_effort` does. For members of `ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION` (antigravity, pi, deepseek, goose, opencode) the session's advertised config option answers `supports_effort` (False when the advertised list contains only `off` — an off-only option signals no real thinking level; for every member `_sync_effort_levels` admits the advertised levels to the validation set through `register_reasoning_effort_values` and never replaces the global fallback order, which a slot whose provider advertises no effort option of its own, kiro-cli, is served; after a live `set_model` the option read is the one the `model` write's own `session/set_config_option` result carries, which `AcpClient.set_config_option` stores as `AcpSessionHandle.set_config_option` does, because the `config_option_update` that precedes it is only buffered by `_wait_for_response`) and the allowed levels: `_resolve_effort` passes `levels=` (the advertised list) and `normalize=` (`effort_config_option_value`, the backend's spelling of a level) to `resolve_effort_for_model`, so the fold runs before the advertised-list filter and before the write. A Crew level a member has no spelling for (deepseek's `medium` and `xhigh`) is hidden, not mapped: `AcpProvider.accepts_effort_level` answers False for it, the dashboard effort route refuses it with a 400 `effort_level_not_offered` before anything persists, `change_effort` raises on it, and `_set_effort_config_option` writes nothing for it and walks its step-down over advertised rungs only, so every value pushed to a member is one that session advertised. A STORED level a member does not offer (the slot's pick after a switch to a model with a lower ceiling) stays stored, and `AcpProvider.effort_left_unapplied` answers which level runs instead: the effort option's `currentValue`, else the resolved level, else `""` for the model's own. The dashboard reports that pair on `selection-capabilities` (`effort_unapplied`, `effort_running`, see [model-selection](../common/model-selection.md)), and `_apply_initial_effort` logs `ACP stored effort not applied` when a session start drops a stored level. `_set_effort_config_option` answers whether it wrote a level, and `_apply_initial_effort` logs `ACP initial effort applied` only when it did: a resolved level the push skipped (the session lists no effort option, does not advertise the level, or the adapter answers `Unknown config option`) is logged at WARNING as `ACP initial effort not applied`, because the session then runs at the model's default while the slot keeps the level. The registry capability is a conservative allowlist of known-capable families (`opus`/`sonnet`/`fable`/`gpt`/`ergo`, plus Haiku 5.5 and later through a version gate that refuses every older `haiku` id before the registry is asked, since the claude_code registry folds `claude-haiku-4.5` onto an effort-capable Sonnet; a version-less `haiku`, the alias Claude Code passes through, takes the `supports_effort` of the registry row that lists it, as `opus` and `sonnet` do, and a Haiku spelling no row owns is refused), verified against kiro-cli 2.12/2.13 over ACP and, for `claude-haiku-5.5`, kiro-cli 2.31.1, and, for `amazon-ergo`, kiro-cli 3.8.1, which answers `/effort` on it with "Effort set to <level>" — kiro rejects `/effort` on the other third-party models (deepseek/minimax/glm/qwen/auto) with "Effort configuration is currently not available on <model>". A new model family lands as unsupported until confirmed (safe default: the slider hides). On kiro-cli (`ACP_BACKENDS_EFFORT_OVERLAY`) it is applied via a workspace `cli.json` overlay at `<work_dir>/.kiro/settings/cli.json` → `chat.modelDefaults.<model>.<key>.effort`, written before every spawn (`_write_cli_overlay`) and read back on the provider's first `start()` (`_recover_effort_overlay`, which calls `_read_cli_overlay` in a worker thread) so the provider's map names the level kiro-cli will run. The constructor opens no file: it runs on the gateway event loop, and a repository can track `cli.json` at any size. Every read and rewrite of the file is capped at `_CLI_JSON_MAX_BYTES` (1 MiB, also the cap on the bytes a rewrite publishes); a larger file is left unread and unchanged, so the recovery reads `{}`, the effort and Tool Search writers log a warning and leave it alone, and `_clear_cli_overlay_effort` answers False because the file may still name the level. The two writers start from `{}` only when the file is absent, its text does not parse as JSON, or its top level is not an object: any other read failure, an `OSError` included (`EACCES`, `EIO`, a Windows sharing violation), makes the writer raise, its caller logs a warning, and the file keeps every key it held instead of being rewritten with Kiro Crew's keys alone. The overlay's scope is the work dir, so every session in one project shares one entry per model. KAS never opens it and takes the level as the `effortLevel` config option, so the file is neither written, read back nor cleared for it: read back there, it started a new chat at whatever level another chat in the same work dir picked last. A KAS slot keeps its pick across a gateway restart through its own transcript metadata, which the dashboard hands the factory as `reasoning_effort_override`, and across a compaction restart or reset successor through the session's recorded override, which the dashboard effort route replaces with the live pick (`SessionManager.record_effort_override`). A session the dashboard does not start (cron, Slack, webhook) resolves its level from config (crew pin, role, `agent.reasoning_effort`) on every cold start: a level picked live on such a session from a dashboard slot reaches its successors, but a cold start from the channel side reads no dashboard slot, for effort as for the model. The `<key>` sub-object is **family-specific** (`effort_settings_key`): `output_config` for Claude models, `reasoning` for GPT and Ergo models — kiro silently ignores the wrong key, so a mismatched shape would survive a live push but drop on respawn. `_write_cli_overlay` removes stale effort from the other family key while preserving unrelated settings; `_clear_cli_overlay_effort`/`_read_cli_overlay` sweep both keys. Every in-product writer of that file takes the shared `.kirocrew-cli-settings.lock` sidecar (see [acp-client](acp-client.md)), under one of TWO ceilings: a native launch takes the startup one (it cannot wait, and a launch that loses the lock falls back to authored agents), while an operator action takes a ceiling far above projection's own sub-second critical section. `_clear_cli_overlay_effort` is an operator action, so it runs through `asyncio.to_thread` — waiting that long on the loop would freeze every session — and losing the lock there means a stuck holder rather than routine contention. The WRITE side is the same shape and gets the same treatment: `change_effort` applies the overlay off-loop under the action ceiling and refuses to push live at all unless it persisted, rolling the per-model override back and raising, because the file is what a respawn reads — reporting a live change over a write that did not land promises a level the next reset undoes. The pre-spawn overlay writes keep the startup ceiling and run off the loop in `start()`; the provider constructor writes nothing. A launch cannot wait long, so a write that still loses the lock logs a warning and the spawn reads the file as it stood. That is what keeps its answer two-valued: a failure that happened by design would need a third state for "nothing changed", and one that means something is wrong does not. It returns whether the file stopped naming the model: an absent file, an absent entry and a malformed file are all successes (`_read_cli_overlay` reads a malformed file as `{}` too, so nothing re-seeds), while a lock failure and a read that fails on a file that EXISTS under the held lock leave the level on disk. `clear_effort` answers that case with a THIRD outcome (`None`), not a bool: both bool values make the handler commit the cleared slot value — the reset branch before its teardown, and the success path before its final 200 — so either would show "default" over an overlay that still holds the level, and `False` additionally resets into re-reading that same level. `None` means nothing changed on either side, and the handler answers it with a retryable 409 `effort_overlay_busy` that commits nothing and resets nothing. `change_effort` has no such case: it raises, because a change that did not persist is a failure rather than a no-op. Clearing to a resolvable workspace default runs under the same write-first discipline: it applies the overlay off-loop under the action ceiling and pushes `/effort` only once that landed, because a live push over a write that did not persist reports a default the next spawn replaces with the level just cleared — a failed write there restores the popped override and answers `None` as well. `clear_effort` must not report a clear on that answer — the level is still on disk and `_recover_effort_overlay` fills `_effort_per_model` on the first `start()`, so the session reset a clear asks for would re-apply it. It restores the popped entry and logs a warning naming the model, and returns True — not False: the handler resets the session on False, and that reset would re-read the same level, so the operator would pay a reset and still run the old effort. True here means "no reset needed", which is the true answer when nothing changed on either side; the warning is what asks for a retry. The `change_effort` rollback path restores the level the same way for the same reason, in both of its shapes: the one that clears an overlay its live push never applied, and the one that rewrites the overlay back to the prior level. When either write loses the lock the file keeps the attempted level and construction re-seeds from it, so the map follows the FILE and a warning names the level a respawn adopts — reporting an undo the next spawn contradicts would be worse than admitting the rollback is incomplete. Live change pushes `/effort` with the TuiCommand args form (`send_command(args={"level": …})`). kiro-cli answers a level it refuses with `success: false` and no JSON-RPC error, so `send_command` raises `AcpCommandRefused` (an `AcpError` tagged `command_refused`) on that answer. `change_effort` rolls the stored level and the overlay back, warns and re-raises. A cold start would replay a refused level, so no caller resets on one: the dashboard effort route answers the 400 `effort_refused` a relaunch refusal gets and keeps the slot's level, the live model switch and the workflow pool's warm reuse keep their session with a warning, and the `set_model` re-apply, the warm-pool claim and the knowledge worker pool warn and keep the level the session runs. A refused `clear_effort` push keeps the route's reset fallback, because the clear already dropped the stored level and wrote the default to the overlay. The factory threads `reasoning_effort_override` → `effort_per_model[current_model]`, keyed by the configured spelling; on the claude client path `start` moves that entry to the model the session records after `ensure_ready` (claude records the advertised spelling, e.g. `claude-opus-5-5[1m]` for a `claude-opus-5.5` pin), and leaves it in place when every spelling was refused and the session runs the backend default. For an advertised-option harness the factory carries the level forward and leaves judgement to `_resolve_effort` once `session/new` has advertised the option, so a cold start does not drop it on the registry's answer. When nothing is pinned (the resolved model is empty, as with an explicitly empty `agent.model` or a pin that collapses to `auto`), the factory passes a valid level, or any level on an advertised-option harness, as `unbound_effort` instead of keying it, because no model id exists until the backend answers `session/new`. Every effort read and write keys on `_effort_model`: the pinned model, else the backend-reported `served_model` once known. `_bind_unbound_effort` runs on every (re)start, after the session is ready and before `_apply_initial_effort`. It stores the level under the served model, replacing any level already stored there: a live change moves the unbound level with it, so a stored level that differs can only be one a previous run left in the workspace overlay, which construction seeds the map from on kiro-cli, and keeping it would run the session at a level the caller did not ask for. On the kiro family, whose level otherwise rides the spawn-time overlay, it pushes the level live through `change_effort` whenever the overlay does not already hold it, which also writes the overlay for the next spawn. That covers an unpinned kiro-cli, which is launched without `--model` and serves its own `chat.defaultModel` when one is set. Before that call the map holds the level the session was spawned with (the overlay's, or none), so a push kiro-cli refuses rolls back to that level rather than leaving the requested one in the map and the overlay while the session runs another. kiro-cli reports `currentModelId` `auto` for an `auto` session, and `served_model` filters that to `""`, so such a session still offers no effort, as before. A level the serving model does not take, or one with no served model at all, is logged as not applied once per provider. `clear_effort` drops the unbound level so the next restart does not bring it back, and a successful `change_effort` replaces it. Otherwise, when a valid requested effort cannot be threaded on a cold start (the resolved model is not effort-capable) the factory's gate logs one warning naming the level, the session, and the resolved model — reporting its own drop decision on surfaces that construct a fresh provider, an explicit `reasoning_effort_override` always warns (a caller's own dropped request is the event the gate exists to surface), while a drop sourced only from the config default (`agent.reasoning_effort`) is deduped once per (model, level) for the factory's lifetime so one static configuration fact does not repeat on every construction. A `reasoning_effort_override` on a warm-pool claim is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the pool, recovering pool-hit startup latency; if the claimed model does not support effort, `change_effort` returns False and a corresponding drop warning is logged. The dashboard handler routes through `change_effort`/`clear_effort` and resets the session only when there is no live provider, `clear_effort` answers False, or a live push fails other than by a `change_effort` level kiro-cli refused. Non-effort-capable models persist the slot value without a live apply or reset.
 
 **MCP Tool Search** (kiro-family backends — see https://kiro.dev/docs/cli/mcp/tool-search/): loads MCP tool specs on demand ("search-and-call") instead of sending every tool definition each turn, keeping the context window clear when many MCP servers are configured. Gated by the `agent.tool_search` config toggle (default **on**; auto-surfaces as a Settings toggle since the schema is generated from the dataclass).
 - **kiro-cli (Rust engine):** applied via the **same** workspace `cli.json` overlay used for effort (`<work_dir>/.kiro/settings/cli.json`), written deterministically before every spawn and on each restart by `_write_tool_search_overlay` (called from `start()`), scoped to `ACP_BACKENDS_TOOL_SEARCH_OVERLAY`. The engine activates deferral only when the agent's `tools` also grants `tool_search`, so on this channel the loader invariant is the engine's. When enabled it writes the flat keys `toolSearch.enabled=true` plus `toolSearch.minPct`/`toolSearch.minTokens`, taken from `agent.tool_search_min_pct` / `agent.tool_search_min_tokens` (defaults `5` / `50000`, mirroring kiro-cli's own thresholds; clamped to 0-100 and >= 0, non-numeric falls back to the default); when disabled it writes `toolSearch.enabled=false` and drops both thresholds.
@@ -2454,7 +2370,10 @@ dispatch and the work ledger on a default install. Both creation and resume use
 this projection. The Codex harness sets
 `DISABLE_MCP_CONFIG_FILTERING=true`: codex-acp otherwise drops a session entry
 when global Codex configuration declares the same name, leaving an unbound
-server in place of the verified mount. Spec-selected launchers
+server in place of the verified mount. A Kiro Crew server is never left out for
+a same-named `config.toml` entry; only another server whose name that file
+defines with the other transport is (`drop_config_transport_clashes`).
+Spec-selected launchers
 never receive that identity. Disabled, ungranted and per-tool-restricted dashboard
 and work-ledger servers remain withheld, and so does a work ledger an `excludedTools`
 entry may reach, since this array cannot apply one. A granted dashboard broker stub is also

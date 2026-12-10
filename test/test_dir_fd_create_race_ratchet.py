@@ -31,7 +31,7 @@ ALLOWED = {
     ("acp/_frame_record.py", "_open_private_append"): (
         "opt-in debug frame recording; a failed open stands recording down and costs no turn"
     ),
-    ("apps/builtins/aws_control/crew/packaging/pipeline/destination.py", "_write_bytes_nofollow"): (
+    ("crew_packaging/pipeline/destination.py", "_write_bytes_nofollow"): (
         "one build process writes each staged file once"
     ),
 }

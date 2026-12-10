@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import _facade_mirror
 from kiro_crew.crew_log.store_cuts import (  # noqa: F401
     _CUTS_FILE,
+    _adopt_cuts,
     _close_cut,
     _cuts_dir_forced,
     _cuts_path,
@@ -147,18 +148,25 @@ from kiro_crew.crew_log.store_retention import (  # noqa: F401
     _TREE_EDGE_TYPES,
     _TYPE_SESSION_CLOSED,
     _TYPE_SESSION_OPENED,
+    _expired_unit,
     _expired_unit_id,
     _is_terminal_close,
     _last_entry_of_types,
     _last_lifecycle_entry,
+    _newest_close,
     _scan_whole_for_types,
     _spawned_child_slot,
     _still_expired,
     _type_needle,
+    _type_needles,
+    closed_for_good,
     find_last_tree_edge,
     find_spawned_entries,
+    first_entry_of_types,
+    holds_uncarried_entry,
     read_last_tree_edge,
     sweep_expired,
+    uncarried_entry_types,
 )
 from kiro_crew.crew_log.store_segment_reads import (  # noqa: F401
     _SEEK_SPAN,
@@ -208,20 +216,30 @@ from kiro_crew.crew_log.store_tail_repair import (  # noqa: F401
     _refuse_content_repair,
 )
 from kiro_crew.crew_log.store_units import (  # noqa: F401
+    _HELD_LISTING,
     _PROVED_ROWS,
     _RACY_WINDOW_NS,
     _SLOT_INDEX_BUILD,
     _SLOT_INDEX_TRUST,
     _any_now_provable,
+    _header_disproved,
+    _held_for,
+    _HeldListing,
     _list_slot_index,
     _monotonic_ns,
     _next_trust,
+    _opening_data,
     _proved_header,
+    _read_opening,
+    _read_unit_header,
     _refuse_unprovable_unit,
     _root_stat_key,
     _slot_root_fingerprint,
     _unit_header_object,
     _unproven_holding_content,
+    _unread_listed,
+    held_listing,
+    listing_held,
     session_units_by_slot,
     session_units_for_slot,
     unit_dir_for,
@@ -229,7 +247,9 @@ from kiro_crew.crew_log.store_units import (  # noqa: F401
     unit_header_created_at,
     unit_header_slot,
     unit_ids,
+    unit_opened_parent,
     unit_opened_previous,
+    unit_opened_session_key,
     unit_opening,
     unprovable_session_units,
 )
@@ -288,6 +308,7 @@ if TYPE_CHECKING:  # names it serves from outside the store family, from their h
         data_home,
     )
     from kiro_crew.crew_log.entry_types import (  # noqa: F401
+        SUPERSEDED_CLOSE_REASON,
         validate_data,
     )
     from kiro_crew.crew_log.errors import (  # noqa: F401

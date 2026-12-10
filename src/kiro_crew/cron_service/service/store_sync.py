@@ -13,9 +13,9 @@ it on each call (``seams``).
 
 Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``,
 ``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
-``_load_failed``.
+``_load_failed``, ``_path``, ``_path_writable``.
 
-Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_path``, ``_running``.
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_running``.
 """
 
 from __future__ import annotations
@@ -40,6 +40,11 @@ from kiro_crew.cron_service.store import (
     cron_store_lock,
     decode_store,
     encode_store,
+)
+from kiro_crew.cron_service.store_location import (
+    CronStoreMigrationError,
+    store_path,
+    writable_store_path,
 )
 from kiro_crew.cron_service.zone_default_migration import (
     DEFERRED_STORE_VERSION,
@@ -77,6 +82,7 @@ def count_enabled_from_disk(self: CronService) -> int:
     status pusher; it counts 0 there. The ``loadable`` half of
     :func:`enabled_count_from_disk` is dropped: the pusher needs a number.
     """
+    self._refresh_read_path()
     return enabled_count_from_disk(self._path)[0]
 
 
@@ -100,23 +106,41 @@ def _snapshot(jobs: list[CronJob], include_disabled: bool) -> list[CronJob]:
     return [j for j in jobs if j.enabled]
 
 
-def _synced_snapshot(self: CronService, include_disabled: bool) -> list[CronJob]:
+def _synced_snapshot(
+    self: CronService, include_disabled: bool, strict: bool = False
+) -> list[CronJob]:
     """Refresh from disk under the store lock, then snapshot. WORKER-THREAD ONLY.
 
     Runs the blocking read/hash/parse + bounded lock spin OFF the event
     loop (via :meth:`list_jobs_async` / :meth:`get_job_async` /
     :meth:`run_job` -> ``asyncio.to_thread``). Degrades to the current
     in-memory snapshot if the store is too contended to lock, so a read
-    never raises :class:`CronStoreBusy` into a caller. A worker-thread
-    ``_sync()`` may reach ``_arm_timer``, which hands the (re)arm back to
-    the bound event loop thread-safely (see :meth:`_arm_timer`), so no
-    caller-side drain is required.
+    never raises :class:`CronStoreBusy` into a caller -- unless *strict*,
+    which re-raises it for a caller that must not decide on a stale cache, and
+    raises :class:`CronStoreUnreadable` when the store file could not be read.
+    A worker-thread ``_sync()`` may reach ``_arm_timer``, which hands the
+    (re)arm back to the bound event loop thread-safely (see :meth:`_arm_timer`),
+    so no caller-side drain is required.
     """
     try:
         with self._file_lock():
             self._sync()
+            if strict and self._load_failed:
+                # The store could not be read, so _jobs is the cache: refuse.
+                raise self._unreadable_error()
+            if strict and not self._path.exists():
+                # _sync keeps _jobs when the store is gone (an unsaved reaper
+                # update); a strict reader sees the store as it is: no jobs.
+                return []
     except CronStoreBusy:
-        pass  # too contended for a guaranteed-fresh read — use the cache
+        if strict:
+            raise
+        # too contended for a guaranteed-fresh read — use the cache
+    except CronStoreMigrationError as exc:
+        if strict:
+            # The old-location store is not moved yet, so _jobs is the cache: refuse.
+            raise CronStoreUnreadable(f"cannot read the cron store: {exc}") from exc
+        # a read never fails because the store is not moved yet — use the cache
     return self._snapshot(list(self._jobs), include_disabled)
 
 
@@ -134,9 +158,16 @@ async def list_jobs_async(self: CronService, include_disabled: bool = False) -> 
     return jobs
 
 
-async def get_job_async(self: CronService, job_id: str) -> CronJob | None:
-    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`."""
-    jobs = await asyncio.to_thread(self._synced_snapshot, True)
+async def get_job_async(self: CronService, job_id: str, *, strict: bool = False) -> CronJob | None:
+    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`.
+
+    *strict* raises :class:`CronStoreBusy` instead of answering from the cache
+    when the store lock cannot be taken; an access check passes it so a stale
+    owner never reads as the current one.
+    """
+    # The plain read keeps its one-argument call, which run-path tests patch.
+    extra = (True,) if strict else ()
+    jobs = await asyncio.to_thread(self._synced_snapshot, True, *extra)
     for job in jobs:
         if job.id == job_id:
             return job
@@ -173,8 +204,45 @@ def _file_lock(
     :class:`CronLoopSafetyError` (strict) or warns if entered on a running loop.
     """
     self._guard_off_event_loop()
+    self._prepare_writable_path()
     with cron_store_lock(self._dir, timeout=timeout, poll=poll):
         yield
+
+
+def _prepare_writable_path(self: CronService) -> None:
+    """Move an old-location store into place before a write, once per service.
+
+    Construction reads through ``store_path`` and writes nothing, so a read-only caller
+    (``cron list``, a sandboxed reader) never needs the move and the async factory never
+    waits on its lock. A writer reaches this before it takes the store lock, because the
+    move takes that lock itself. Raises :class:`CronStoreBusy` when the move only waited
+    on a held store lock, and :class:`CronStoreMigrationError` when anything else stopped
+    it, so nothing is saved beside the old-location jobs.
+    """
+    if self._path_writable:
+        return
+    path = writable_store_path(self._dir)
+    if path != self._path:
+        self._path = path
+        self._reset_fingerprint()
+    self._path_writable = True
+
+
+def _refresh_read_path(self: CronService) -> None:
+    """Point a service that has not written yet at where the store is now.
+
+    Construction resolves :func:`store_path` once, and until this service writes nothing
+    re-resolves it, but another writer can move an old-location store in between: a
+    startup migration of the same gateway or another process. A read of the old path
+    after that would find no store. Every disk read of a not-yet-writable service starts
+    here, so it reads the moved store; the fingerprint is reset so the next sync reloads.
+    """
+    if self._path_writable:
+        return
+    path = store_path(self._dir)
+    if path != self._path:
+        self._path = path
+        self._reset_fingerprint()
 
 
 def _record_fingerprint(self: CronService) -> None:
@@ -246,6 +314,7 @@ def _sync(self: CronService) -> None:
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    self._refresh_read_path()
     if not self._path.exists():
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
@@ -328,6 +397,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    if _preread is None:
+        self._refresh_read_path()
     self._load_failed = False
     self._forget_store_document()
     if not self._path.exists():

@@ -9,8 +9,9 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_announced_children``, ``_announced_overflow``,
 ``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``,
-``_routed_requests``, ``_session_activity_at``, ``_session_cwds``, ``_session_harness_states``,
-``_session_inits_in_flight``, ``_session_mcp_reports``, ``_session_queues``,
+``_prompt_request_ids``, ``_routed_requests``, ``_session_activity_at``, ``_session_cwds``,
+``_session_harness_states``, ``_session_inits_in_flight``, ``_session_mcp_reports``,
+``_session_queues``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``.
 
@@ -68,7 +69,8 @@ _MCP_PROGRESS_NAME_LEN_CAP = 64
 #: ``test/fixtures/acp_frames/<harness>/session-evict-live.jsonl``):
 #:   - kiro-cli: ``data: "Session not found"``
 #:   - KAS: ``message: "Session '<sid>' not found"``
-#:   - codex-acp: ``data: {"details": "Session <sid> not found"}``
+#:   - codex-acp: ``message: "Session <sid> not found"`` (up to 2.3.0:
+#:     ``data: {"details": "Session <sid> not found"}``)
 _RPC_SESSION_ABSENT_RE = re.compile(
     r"\bsession(?:\s+(?:'[^']*'|\"[^\"]*\"|[\w.:-]+))?\s+not found\b",
     re.IGNORECASE,
@@ -84,7 +86,8 @@ def _rpc_error_is_session_absent(rpc_error: object) -> bool:
     """
     if not isinstance(rpc_error, dict):
         return False
-    # Check both `message` and `data`; codex nests the text inside a `data` dict.
+    # Check both `message` and `data`; codex-acp up to 2.3.0 nests the text inside
+    # a `data` dict.
     parts: list[str] = []
     for field in ("message", "data"):
         value = rpc_error.get(field)
@@ -240,9 +243,35 @@ def mark_turn_active(self: AcpRuntime, session_id: str, active: bool) -> None:
     set_parked(self._session_queues.get(session_id), not active)
 
 
-async def terminate_session(
-    self: AcpRuntime, session_id: str, *, delete_cloud_session: bool = False
-) -> None:
+def forget_routed_request(self: AcpRuntime, req_id: int) -> None:
+    """Stop routing *req_id*: the engine ended that request without answering it.
+
+    For a terminal the engine signals in band and never answers (kiro-cli's
+    tool-interrupted marker: it waits for the next prompt). A late answer then
+    falls to "Unmatched response id", and the session reads as owing nothing.
+    """
+    self._routed_requests.pop(req_id, None)
+    self._prompt_request_ids.discard(req_id)
+
+
+def session_prompt_unanswered(self: AcpRuntime, session_id: str) -> bool:
+    """Whether the engine still owes *session_id* the answer to a prompt it was sent.
+
+    The engine's own view of "this session's turn is still running". The reader
+    pops a prompt's routed id when the engine's answer arrives, before the answer
+    reaches the session queue, so this turns False at a real terminal whatever the
+    consumer is still doing. A synthetic terminal (the cancel-unacked recovery, a
+    tool stall, the turn ceiling, an abandoned consumer) gets no answer, so the id
+    stays routed. It is keyed by the session id, so it does not depend on any
+    handle's ``_cancelled`` / ``_turn_done`` flags and survives a handle swap.
+    Death and ``unregister_session`` drop the ids with the session.
+    """
+    return any(
+        self._routed_requests.get(req_id) == session_id for req_id in self._prompt_request_ids
+    )
+
+
+async def terminate_session(self: AcpRuntime, session_id: str) -> None:
     """Evict a session from kiro-cli (freeing its memory), then unregister locally.
 
     Sends the ``_kiro.dev/session/terminate`` request so the multiplexed
@@ -297,7 +326,7 @@ async def terminate_session(
         if not self._dead and self._process is not None:
             policy = self._harness.teardown
             unclaimed = session_id in self._unclaimed_new_sessions
-            if policy.local_only and not (delete_cloud_session or unclaimed):
+            if policy.local_only and not unclaimed:
                 return
             self._unconfirmed_teardowns.add(session_id)
             try:

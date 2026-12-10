@@ -35,7 +35,7 @@ async def test_task_continuations_keep_protected_member_after_restart(member_sto
     origin = "dashboard:task-owner"
     runtime = "task:durable-private:runtime"
     log = ConversationLog()
-    bind_private_session_store(origin, writer)
+    await asyncio.to_thread(bind_private_session_store, origin, writer)
     await asyncio.to_thread(log.update_metadata, origin, {"memory_store": writer})
     builder = SimpleNamespace(conversation_log=log, ensure_store=AsyncMock(return_value=object()))
     assert await inherit_session_memory(builder, origin, runtime) == writer
@@ -62,7 +62,7 @@ async def test_task_continuation_refuses_tampered_parent_before_child_binding(me
 
     writer, reviewer = member_stores
     parent, child = "task:tampered:runtime", "task:tampered:task1"
-    bind_private_session_store(parent, writer)
+    await asyncio.to_thread(bind_private_session_store, parent, writer)
     log = ConversationLog()
     await asyncio.to_thread(log.update_metadata, parent, {"execution_context": {"broken": True}})
     builder = SimpleNamespace(conversation_log=log, ensure_store=AsyncMock())
@@ -92,7 +92,7 @@ async def test_private_task_failure_lesson_never_uses_global_provider_or_store(m
 
     writer, _ = member_stores
     runtime = "taskrunner:failed-private:runtime"
-    bind_private_session_store(runtime, writer)
+    await asyncio.to_thread(bind_private_session_store, runtime, writer)
     log = ConversationLog()
     await asyncio.to_thread(log.update_metadata, runtime, {"memory_store": writer})
     private_vectors, global_vectors, global_lessons = MagicMock(), MagicMock(), MagicMock()
@@ -140,7 +140,7 @@ async def test_private_task_review_refuses_corruption_before_provider(member_sto
 
     writer, reviewer = member_stores
     runtime = "taskrunner:broken-review:runtime"
-    bind_private_session_store(runtime, writer)
+    await asyncio.to_thread(bind_private_session_store, runtime, writer)
     log = ConversationLog()
     await asyncio.to_thread(log.update_metadata, runtime, {"execution_context": {"broken": True}})
     sessions = MagicMock(open_task_session=AsyncMock())
@@ -170,13 +170,13 @@ async def test_registered_private_hook_prepares_its_member_on_later_delivery(mem
 
     writer, _ = member_stores
     origin, hook_key = "dashboard:hook-owner", f"hook:{writer}:private-report"
-    bind_private_session_store(origin, writer)
+    await asyncio.to_thread(bind_private_session_store, origin, writer)
     captured = replace(
         read_session_execution(origin, required=True),
         template_id="captured-template",
         app="synthetic-app",
     )
-    bind_session_execution(origin, captured, replace_existing=True)
+    await asyncio.to_thread(bind_session_execution, origin, captured, replace_existing=True)
 
     await asyncio.to_thread(ConversationLog().update_metadata, origin, {"memory_store": writer})
     caller = CallerContext(session_key=origin, from_gateway=True)
@@ -885,7 +885,7 @@ async def test_owner_member_open_pins_only_its_unambiguous_canonical_session(
             {"agent": "reviewer"},
         )
     elif prior == "private":
-        bind_private_session_store(key, writer)
+        await asyncio.to_thread(bind_private_session_store, key, writer)
     elif prior == "redirected":
         slot = state.get_or_create_slot(slot_key, agent="writer", mode=DM_SLOT_MODE)
         slot.linked_session_key = "dashboard:another-conversation"
@@ -896,7 +896,7 @@ async def test_owner_member_open_pins_only_its_unambiguous_canonical_session(
         provision_member_memory(cfg, "Writer")
         cfg.save()
     elif prior == "foreign":
-        bind_private_session_store(key, reviewer)
+        await asyncio.to_thread(bind_private_session_store, key, reviewer)
     async with TestClient(TestServer(_make_members_app(state))) as client:
         response = await client.post("/api/members/writer/thread")
         expected = 409 if prior == "redirected" else 503 if prior == "foreign" else 200
@@ -1089,7 +1089,7 @@ async def test_session_allocation_sets_member_context_and_mode_before_native_sta
     captured = resolve_member_execution(
         cfg, "writer", memory_mode=mode, validate_memory_files=False
     )
-    bind_session_execution(key, captured)
+    await asyncio.to_thread(bind_session_execution, key, captured)
     cfg.session.pool_size = 1
     manager = SessionManager(cfg, provider_factory=cfg.create_provider_factory())
     claim = AsyncMock()
@@ -1420,7 +1420,7 @@ async def test_linked_member_hydrates_provider_template_and_keeps_its_memory(
     writer, _ = member_stores
     log = ConversationLog()
     key = "dashboard:linked-writer"
-    bind_private_session_store(key, writer)
+    await asyncio.to_thread(bind_private_session_store, key, writer)
     await asyncio.to_thread(
         log.update_metadata, key, {"memory_store": writer, "agent": recorded_agent}
     )
@@ -1493,6 +1493,8 @@ async def test_failed_binding_publication_blocks_an_already_scheduled_run(member
     info = SubagentInfo(id="run1", task="task", memory_store=writer)
     with patch("kiro_crew.subagent.create_agent_folder", side_effect=OSError("disk full")):
         manager._log_spawned(info)
+    # The folder write runs off the loop; its outcome is recorded once it lands.
+    await manager._await_spawn_record(info)
     assert info.error.startswith("memory_unavailable:")
     with pytest.raises(RuntimeError, match="could not persist"):
         await await_until(asyncio.ensure_future(manager._run_inner(info, "subagent:run1")))
@@ -1625,7 +1627,7 @@ async def test_task_plan_policy_survives_fresh_gateway_context(tmp_path, monkeyp
     from kiro_crew.taskrunner import TaskRunner
 
     execution = ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew", mode)
-    bind_session_execution("dashboard:parent", execution)
+    await asyncio.to_thread(bind_session_execution, "dashboard:parent", execution)
     builder = ContextBuilder(conversation_log=ConversationLog())
     sessions = MagicMock()
     runner = TaskRunner(sessions=sessions, context_builder=builder, work_dir=tmp_path)

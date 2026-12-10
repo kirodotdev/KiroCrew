@@ -55,8 +55,10 @@ is a design of its own, and replaces this bound once it lands. The candidates
 not yet dispatched are readable through :func:`waiting_names`, so a restart or
 stop during the run records them with the running ones.
 
-Every resumed turn keeps the person's provenance (the press is the owner's)
-but starts at BACKGROUND priority (``START_BACKGROUND_META_KEY`` on its queue
+A press's resumed turns keep the person's provenance (the press is the owner's);
+a run started with ``user_origin=False`` (the boot after a planned restart)
+carries none. Every resumed turn starts at BACKGROUND priority
+(``START_BACKGROUND_META_KEY`` on its queue
 entry). The request answers 202 at once, so nobody waits on any one of those
 starts, and a FOREGROUND claim would put each of them in the person-only start
 reserve ahead of the owner's next typed message
@@ -74,7 +76,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -264,10 +266,13 @@ async def _resume_candidates(
     candidates: list[tuple[str, _ChatSlot]],
     claims: Mapping[str, Any],
     outcome: dict[str, Any],
+    *,
+    user_origin: bool = True,
 ) -> None:
     """Continue every candidate, at most ``RESUME_ALL_MAX_RUNNING`` turns at once.
 
-    Each candidate takes a permit before its dispatch, in registration order
+    Candidates dispatch one after another in their order, and each takes a permit
+    before its dispatch, in registration order
     (``asyncio.Semaphore`` wakes waiters first in, first out). A dispatch that
     started a turn hands its permit back when that turn's task is done; a refusal
     or a failure hands it back at once. This returns once every candidate is
@@ -284,7 +289,8 @@ async def _resume_candidates(
     ``failed`` carries ``{slot, error}`` with the exception's class name for
     anything else; the other slots are unaffected. *claims* is the caller's
     ``app`` claim, passed to the same replaced-while-queued probe the
-    single-slot route uses.
+    single-slot route uses. *user_origin* is whether each resumed turn counts
+    as one the person sent: a press does, being the owner's.
     """
     resumed: list[str] = outcome["resumed"]
     skipped: list[dict[str, str]] = outcome["skipped"]
@@ -311,7 +317,16 @@ async def _resume_candidates(
 
         _follow(None)
 
-    async def _one(name: str, slot: _ChatSlot) -> None:
+    # Each candidate starts its dispatch only after ``continue_slot_turn`` for the
+    # one before it has returned, which is after that one's turn has started (or
+    # it was refused): the candidates are in the order to resume them (a
+    # restart's record names its running turns by when their runs started), and
+    # a transcript read that finishes early, a slot lock held a moment, or the
+    # queue drain's own awaits must not let a later chat start first. The turns
+    # themselves still run together, up to the permit bound.
+    dispatched = [asyncio.Event() for _ in candidates]
+
+    async def _one(index: int, name: str, slot: _ChatSlot) -> None:
         await permits.acquire()
         try:
             # While the gateway's memory preparation runs, the queue drain parks
@@ -322,13 +337,15 @@ async def _resume_candidates(
             # A restored row's transcript is read on a worker thread, not by the
             # ``slot.messages`` reads inside ``continue_slot_turn``.
             await load_window_off_loop(slot)
+            if index:
+                await dispatched[index - 1].wait()
             # require_interrupted: a candidate whose turn ended cleanly between
             # the collect and its dispatch is refused as ``turn_not_failed``, so
             # a finished session never gets the carry-on body nobody asked for.
             await _ch.continue_slot_turn(
                 state,
                 slot,
-                directive_user_origin=True,
+                directive_user_origin=user_origin,
                 via=RESUME_ALL_VIA,
                 require_interrupted=True,
                 # The owner's press, as on the per-row Resume: an interrupted
@@ -362,13 +379,18 @@ async def _resume_candidates(
     waiting = {name for name, _slot in candidates}
     setattr(state, _WAITING_ATTR, waiting)
 
-    async def _one_then_done(name: str, slot: _ChatSlot) -> None:
+    async def _one_then_done(index: int, name: str, slot: _ChatSlot) -> None:
         try:
-            await _one(name, slot)
+            await _one(index, name, slot)
         finally:
+            # Also set however this one ended before its dispatch (refused,
+            # failed or cancelled), so the next candidate is never left waiting.
+            dispatched[index].set()
             waiting.discard(name)
 
-    await asyncio.gather(*(_one_then_done(name, slot) for name, slot in candidates))
+    await asyncio.gather(
+        *(_one_then_done(index, name, slot) for index, (name, slot) in enumerate(candidates))
+    )
 
     if candidates:
         logger.info(
@@ -420,6 +442,8 @@ async def _run_in_background(
     candidates: list[tuple[str, _ChatSlot]],
     claims: Mapping[str, Any],
     outcome: dict[str, Any],
+    *,
+    user_origin: bool = True,
 ) -> None:
     """The run the handler starts: every candidate, then one outcome frame.
 
@@ -436,7 +460,7 @@ async def _run_in_background(
     A tab waiting on the run is never left pending.
     """
     try:
-        await _resume_candidates(state, candidates, claims, outcome)
+        await _resume_candidates(state, candidates, claims, outcome, user_origin=user_origin)
     except asyncio.CancelledError:
         outcome["cancelled"] = True
         raise
@@ -467,14 +491,21 @@ def start_resume_all(
     *,
     crew_mode: bool = False,
     only: frozenset[str] | None = None,
+    order: Sequence[str] | None = None,
     modes: frozenset[str] = CHAT_PAGE_MODES,
+    user_origin: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Start a run, or refuse when one is in flight. ``(status, body)`` for the route.
 
     *only*, when given, is the set of session keys the press counted (and the
     owner confirmed): a candidate outside it is left alone, so a session that
-    became interrupted after the press never joins its run. *modes* is
-    :func:`collect_interrupted_idle`'s.
+    became interrupted after the press never joins its run. *order*, when given,
+    is the order the run dispatches in (names it does not list go last, in
+    registration order): the restart's resume passes the order its record
+    wrote, running turns by when their run started. *modes* is
+    :func:`collect_interrupted_idle`'s. *user_origin* is whether the resumed
+    turns count as ones the person sent: the route's press does; a caller that
+    resumes on its own passes False.
 
     Synchronous end to end: the in-flight check, the collect and the task
     registration happen with no await between them, so of two presses landing
@@ -491,11 +522,17 @@ def start_resume_all(
     candidates = collect_interrupted_idle(state, crew_mode=crew_mode, modes=modes)
     if only is not None:
         candidates = [(name, slot) for name, slot in candidates if name in only]
+    if order is not None:
+        rank = {name: index for index, name in enumerate(order)}
+        # Stable: names the order does not list keep registration order, last.
+        candidates.sort(key=lambda pair: rank.get(pair[0], len(rank)))
     if not candidates:
         return 200, {"ok": True, "total": 0, "run_id": ""}
     run_id = uuid.uuid4().hex[:12]
     outcome = _new_outcome(len(candidates), run_id)
-    task = asyncio.ensure_future(_run_in_background(state, candidates, claims, outcome))
+    task = asyncio.ensure_future(
+        _run_in_background(state, candidates, claims, outcome, user_origin=user_origin)
+    )
     _track(state, task)
     setattr(state, _RUN_ATTR, (task, run_id, len(candidates)))
     task.add_done_callback(lambda t: _clear_run(state, t))

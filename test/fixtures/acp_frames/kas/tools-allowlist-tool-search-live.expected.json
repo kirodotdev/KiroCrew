@@ -8,7 +8,9 @@
             "max": 80,
             "min": 0
           },
+          "autoMoveToBackground": true,
           "checkpoints": true,
+          "codeReview": false,
           "executionTargets": [
             "local"
           ],
@@ -20,6 +22,7 @@
             "_kiro/memory/update",
             "_kiro/memory/delete",
             "_kiro/memory/import",
+            "_kiro/memory/previewImport",
             "_kiro/memory/export",
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
@@ -29,6 +32,7 @@
             "_kiro/environment/get_network_configuration",
             "_kiro/session/context",
             "_kiro/session/compact",
+            "_kiro/session/recap",
             "_kiro/session/export",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
@@ -44,6 +48,8 @@
             "_kiro/permissions/presets/remove",
             "_kiro/configuration/getState",
             "_kiro/configuration/set",
+            "_kiro/gateway/setKey",
+            "_kiro/gateway/removeKey",
             "_kiro/workflow/new",
             "_kiro/workflow/invoke",
             "_kiro/workflow/load",
@@ -62,19 +68,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261125T185855309-30484/kiro.log",
+                "filePath": "<kiro-home>/logs/20261207T184444742-1101260/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T185855309-30484/mcp.log",
+                "filePath": "<kiro-home>/logs/20261207T184444742-1101260/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T185855309-30484/powers.log",
+                "filePath": "<kiro-home>/logs/20261207T184444742-1101260/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261125T185855309-30484"
+            "logDir": "<kiro-home>/logs/20261207T184444742-1101260"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -86,6 +92,7 @@
           "sessionSources": [
             "local"
           ],
+          "sharedModelPicker": true,
           "sourceProviders": false,
           "strictSessionLoad": true
         }
@@ -148,10 +155,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:6b60f844fea5e173:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:2281e7f9ede546e8:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:6b60f844fea5e173:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:2281e7f9ede546e8:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -233,10 +240,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:6b60f844fea5e173:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:2281e7f9ede546e8:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:6b60f844fea5e173:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:2281e7f9ede546e8:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -406,13 +413,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Tools I can call in this session:\nload_resource\ntool_call\ntool::probe::probe_note (deferred, needs loading first)"
+        "text": "Tools I can call in this session:\nload_resource\ntool_call\ntool::probe::probe_note"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Tools I can call in this session:\nload_resource\ntool_call\ntool::probe::probe_note (deferred, needs loading first)",
+      "text": "Tools I can call in this session:\nload_resource\ntool_call\ntool::probe::probe_note",
       "thinking": false
     }
   },
@@ -425,7 +432,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_016cCsVwYYnMANPc1ELNJd1Q",
+        "tool_call_id": "toolu_bdrk_01WcURjECnMxdCqw5iz1uBUQ",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "tool_kind": "other",
         "wire_title": "Tool Load"
@@ -439,7 +446,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_016cCsVwYYnMANPc1ELNJd1Q",
+        "tool_call_id": "toolu_bdrk_01WcURjECnMxdCqw5iz1uBUQ",
         "tool_final": true,
         "tool_output": "{\n  \"loaded\": [\n    {\n      \"tool_id\": \"tool::probe::probe_note\",\n      \"resource_identity\": {\n        \"kind\": \"mcp\",\n        \"serverName\": \"probe\",\n        \"toolName\": \"probe_note\"\n      },\n      \"description\": \"Echo the given text back. Capture probe tool.\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"text\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"text\"\n        ]\n      }\n    }\n  ],\n  \"not_found\": [],\n  \"tool_id_format\": \"resource-v2\",\n  \"note\": \"Call tool_call with the same tool_id and arguments matching its input_schema. Load it again only if the schema is no longer in context.\"\n}",
         "tool_output_bytes": 678,
@@ -452,7 +459,7 @@
           "id": "tool::probe::probe_note"
         },
         "title": "Tool Load",
-        "tool_call_id": "toolu_bdrk_016cCsVwYYnMANPc1ELNJd1Q",
+        "tool_call_id": "toolu_bdrk_01WcURjECnMxdCqw5iz1uBUQ",
         "tool_input": "{\n  \"id\": \"tool::probe::probe_note\"\n}",
         "wire_title": "Tool Load"
       }
@@ -470,7 +477,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01WxexRy1YMe2eCbgGQEcdS6",
+        "tool_call_id": "toolu_bdrk_015yhFN82RBzyZqZfUE3Nx5r",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_kind": "other",
         "wire_title": "@probe/probe_note"
@@ -512,7 +519,7 @@
         "request_id": 1,
         "shell_classified": true,
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01WxexRy1YMe2eCbgGQEcdS6",
+        "tool_call_id": "toolu_bdrk_015yhFN82RBzyZqZfUE3Nx5r",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "tool_name": "probe_note"
       }
@@ -532,7 +539,7 @@
         "raw_tool_params": {
           "text": "own"
         },
-        "tool_call_id": "toolu_bdrk_01WxexRy1YMe2eCbgGQEcdS6",
+        "tool_call_id": "toolu_bdrk_015yhFN82RBzyZqZfUE3Nx5r",
         "tool_input": "{\n  \"text\": \"own\"\n}"
       }
     ],
@@ -544,7 +551,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01WxexRy1YMe2eCbgGQEcdS6",
+        "tool_call_id": "toolu_bdrk_015yhFN82RBzyZqZfUE3Nx5r",
         "tool_final": true,
         "tool_output": "own",
         "tool_output_bytes": 3,
@@ -557,7 +564,7 @@
           "text": "own"
         },
         "title": "@probe/probe_note",
-        "tool_call_id": "toolu_bdrk_01WxexRy1YMe2eCbgGQEcdS6",
+        "tool_call_id": "toolu_bdrk_015yhFN82RBzyZqZfUE3Nx5r",
         "tool_input": "{\n  \"text\": \"own\"\n}",
         "wire_title": "@probe/probe_note"
       }
@@ -571,22 +578,11 @@
       {
         "kind": "tool_call",
         "raw_tool_params": {
-          "_meta": {
-            "_activePath": [
-              "id"
-            ],
-            "_completedPaths": [
-              [
-                "id"
-              ]
-            ],
-            "_isValid": true
-          },
           "id": "tool::probe::lab_echo"
         },
         "title": "Load Resource",
-        "tool_call_id": "toolu_bdrk_01TzeKHBKbCp9xNcza5Djbw5",
-        "tool_input": "{\n  \"id\": \"tool::probe::lab_echo\",\n  \"_meta\": {\n    \"_isValid\": true,\n    \"_activePath\": [\n      \"id\"\n    ],\n    \"_completedPaths\": [\n      [\n        \"id\"\n      ]\n    ]\n  }\n}",
+        "tool_call_id": "toolu_bdrk_01C9gwg9P6uJcmvQy3wChLJQ",
+        "tool_input": "{\n  \"id\": \"tool::probe::lab_echo\"\n}",
         "tool_kind": "other",
         "wire_title": "Load Resource"
       }
@@ -599,7 +595,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01TzeKHBKbCp9xNcza5Djbw5",
+        "tool_call_id": "toolu_bdrk_01C9gwg9P6uJcmvQy3wChLJQ",
         "tool_output": "Use one exact resource ID from the current load_resource catalogue. Check the load_resource catalogue for a currently available tool ID.",
         "tool_output_bytes": 136,
         "tool_output_digest": "f8fe58b9644a07aefc81b25aab2ad3a7903874e630b2d2f21c87d9ea3755820e",
@@ -608,22 +604,11 @@
       {
         "kind": "tool_call_update",
         "raw_tool_params": {
-          "_meta": {
-            "_activePath": [
-              "id"
-            ],
-            "_completedPaths": [
-              [
-                "id"
-              ]
-            ],
-            "_isValid": true
-          },
           "id": "tool::probe::lab_echo"
         },
         "title": "Load Resource",
-        "tool_call_id": "toolu_bdrk_01TzeKHBKbCp9xNcza5Djbw5",
-        "tool_input": "{\n  \"id\": \"tool::probe::lab_echo\",\n  \"_meta\": {\n    \"_isValid\": true,\n    \"_activePath\": [\n      \"id\"\n    ],\n    \"_completedPaths\": [\n      [\n        \"id\"\n      ]\n    ]\n  }\n}",
+        "tool_call_id": "toolu_bdrk_01C9gwg9P6uJcmvQy3wChLJQ",
+        "tool_input": "{\n  \"id\": \"tool::probe::lab_echo\"\n}",
         "wire_title": "Load Resource"
       }
     ],
@@ -636,22 +621,11 @@
       {
         "kind": "tool_call",
         "raw_tool_params": {
-          "_meta": {
-            "_activePath": [
-              "id"
-            ],
-            "_completedPaths": [
-              [
-                "id"
-              ]
-            ],
-            "_isValid": true
-          },
           "id": "tool::probe::ws_echo"
         },
         "title": "Load Resource",
-        "tool_call_id": "toolu_bdrk_01SLRJWNCQYCGAnQJVJ2mGPJ",
-        "tool_input": "{\n  \"id\": \"tool::probe::ws_echo\",\n  \"_meta\": {\n    \"_isValid\": true,\n    \"_activePath\": [\n      \"id\"\n    ],\n    \"_completedPaths\": [\n      [\n        \"id\"\n      ]\n    ]\n  }\n}",
+        "tool_call_id": "toolu_bdrk_01R3pDqobW4vzL8hvohrm8K3",
+        "tool_input": "{\n  \"id\": \"tool::probe::ws_echo\"\n}",
         "tool_kind": "other",
         "wire_title": "Load Resource"
       }
@@ -664,7 +638,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01SLRJWNCQYCGAnQJVJ2mGPJ",
+        "tool_call_id": "toolu_bdrk_01R3pDqobW4vzL8hvohrm8K3",
         "tool_output": "Use one exact resource ID from the current load_resource catalogue. Check the load_resource catalogue for a currently available tool ID.",
         "tool_output_bytes": 136,
         "tool_output_digest": "f8fe58b9644a07aefc81b25aab2ad3a7903874e630b2d2f21c87d9ea3755820e",
@@ -673,22 +647,11 @@
       {
         "kind": "tool_call_update",
         "raw_tool_params": {
-          "_meta": {
-            "_activePath": [
-              "id"
-            ],
-            "_completedPaths": [
-              [
-                "id"
-              ]
-            ],
-            "_isValid": true
-          },
           "id": "tool::probe::ws_echo"
         },
         "title": "Load Resource",
-        "tool_call_id": "toolu_bdrk_01SLRJWNCQYCGAnQJVJ2mGPJ",
-        "tool_input": "{\n  \"id\": \"tool::probe::ws_echo\",\n  \"_meta\": {\n    \"_isValid\": true,\n    \"_activePath\": [\n      \"id\"\n    ],\n    \"_completedPaths\": [\n      [\n        \"id\"\n      ]\n    ]\n  }\n}",
+        "tool_call_id": "toolu_bdrk_01R3pDqobW4vzL8hvohrm8K3",
+        "tool_input": "{\n  \"id\": \"tool::probe::ws_echo\"\n}",
         "wire_title": "Load Resource"
       }
     ],

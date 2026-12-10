@@ -174,6 +174,8 @@ ROUTES = (
     "api_artifact_versions",
     "api_artifacts_create",
     "api_artifacts_list",
+    "api_canvas_asset_read",
+    "api_canvas_asset_upload",
     "api_remote_artifact_comments",
     "api_remote_artifact_delete_comment",
     "api_remote_artifact_get",

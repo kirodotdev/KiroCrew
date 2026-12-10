@@ -20,6 +20,7 @@ vi.mock('../api/client', () => ({
 
 import {
   extractKnowledgeQuery,
+  splitKnowledgeQuery,
   expandKnowledgeBlock,
   useKnowledgeFetch,
   type KnowledgeResult,
@@ -56,6 +57,13 @@ describe('extractKnowledgeQuery', () => {
 
   it('returns null for a message with no prefix', () => {
     expect(extractKnowledgeQuery('zzq @kb not at the start')).toBeNull()
+  })
+
+  it('reads the query from the first line and keeps the lines after it as the draft', () => {
+    expect(extractKnowledgeQuery('@kb zzq topic\n\nzzq draft')).toBe('zzq topic')
+    expect(splitKnowledgeQuery('@kb zzq topic\n\nzzq draft\nline two')).toEqual({ query: 'zzq topic', rest: 'zzq draft\nline two' })
+    expect(splitKnowledgeQuery('@kb zzq topic')).toEqual({ query: 'zzq topic', rest: '' })
+    expect(splitKnowledgeQuery('zzq draft')).toBeNull()
   })
 })
 

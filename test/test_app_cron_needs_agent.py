@@ -6,9 +6,9 @@ entry it reaches: ``POST /api/crons`` and ``PATCH /api/crons/{id}`` from an app
 token, the ``cron_add`` and ``cron_update`` tools from an app's session, and the App
 Kit SDK (which the manifest bridge creates through). A job stored before that rule
 is refused when it fires. The owner's own jobs are unchanged, a ``command`` or
-``script`` job or a ``notify_only`` reminder runs no agent and is not judged, and the bundled
-``ops-mission-control`` app names its own agents, so an upgrade moves its existing
-jobs onto them.
+``script`` job or a ``notify_only`` reminder runs no agent and is not judged, and an app
+whose manifest names its own agents has its existing agentless jobs moved onto them by
+an upgrade (planted below in the shape Ops Mission Control's manifest has).
 
 A job released from an app's job (its maker removed, or the maker run's history
 deleted) records that app in ``released_app_origin``, so the rule still holds for
@@ -23,6 +23,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import planted_agent_cron_app as planted
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
@@ -54,7 +55,7 @@ OWN_AGENT = "shop-helper"
 #: An app's session that runs on the app's own agent, and one on the owner's floor.
 APP_SESSION = "dashboard:shop-1"
 FLOOR_SESSION = "dashboard:shop-2"
-OPS = "ops-mission-control"
+OPS = planted.NAME
 
 
 def _template(name: str) -> ExecutionContext:
@@ -367,8 +368,10 @@ async def test_a_run_of_a_job_an_app_session_made_is_held_to_the_rule(
 ) -> None:
     """The run carries no app claim and its job no ``app:`` tag; its record names the app."""
     run = "cron:a1b2c3d4"
-    bind_session_execution(
-        run, ExecutionContext(None, MemoryStoreRef("default"), "template", OWN_AGENT, app=APP)
+    await asyncio.to_thread(
+        bind_session_execution,
+        run,
+        ExecutionContext(None, MemoryStoreRef("default"), "template", OWN_AGENT, app=APP),
     )
 
     status, payload = await _tool("", run, "cron_add", {**_ADD, "agent": "kirocrew"})
@@ -696,7 +699,7 @@ async def test_the_owners_job_with_no_agent_still_fires() -> None:
         assert await callback(job) == "ran"
 
 
-# ── ops-mission-control ──
+# ── an app whose jobs run on its own agents (planted_agent_cron_app) ──
 
 
 def _ops_jobs(tmp_path, monkeypatch, seed) -> dict:
@@ -704,6 +707,7 @@ def _ops_jobs(tmp_path, monkeypatch, seed) -> dict:
     import kiro_crew.apps.bridges_crons as bridges_crons
 
     monkeypatch.setattr(bridges, "_registration_denied", lambda *a, **k: False)
+    planted.admit(monkeypatch, tmp_path / "planted-ops")
 
     async def _go() -> dict:
         svc = CronService(base_dir=tmp_path / "omc-crons")
@@ -718,60 +722,62 @@ def _ops_jobs(tmp_path, monkeypatch, seed) -> dict:
     return asyncio.run(_go())
 
 
-def _shipped_ops_defs() -> list[dict]:
+def _ops_own_tools(tmp_path, monkeypatch):
+    """The planted manifest, with its declared tool and its enabled state installed
+    where the gate's ``app-own-tools`` row reads them, and its record adopted from the
+    app's pin. The gate's own refresh then maps the app's agents: with no wheel copy,
+    from the names the pin row froze from the deleted one."""
+    import os
     from pathlib import Path
 
-    from kiro_crew.apps.bridges_crons import _cron_defs_from_manifest
-    from kiro_crew.apps.manifest import AppManifest
-
-    path = Path(__file__).resolve().parents[1] / "src/kiro_crew/apps/builtins/ops_mission_control"
-    defs, _ = _cron_defs_from_manifest(OPS, AppManifest.from_json_file(path / "app.json"))
-    return defs
-
-
-def test_ops_mission_control_names_its_own_agent_for_every_job() -> None:
-    from pathlib import Path
-
-    from kiro_crew.apps.manifest import AppManifest
-
-    path = Path(__file__).resolve().parents[1] / "src/kiro_crew/apps/builtins/ops_mission_control"
-    manifest = AppManifest.from_json_file(path / "app.json")
-    declared = {
-        json.loads((path / spec).read_text(encoding="utf-8"))["name"] for spec in manifest.agents
-    }
-    for cron in manifest.crons:
-        assert cron.agent in declared, cron.name
-        assert not app_schedule_lacks_agent(cron.agent, ""), cron.name
-
-
-def _ops_own_tools(monkeypatch):
-    """The shipped Ops manifest, with its agents, its declared tools and its enabled
-    state installed where the gate's ``app-own-tools`` row reads them."""
-    from pathlib import Path
+    from builtin_adoption_helpers import seed_agent
 
     from kiro_crew import hooks
-    from kiro_crew.apps import app_agent_tools
-    from kiro_crew.apps.manifest import AppManifest
+    from kiro_crew.apps import app_agent_tools, builtin_adoption_gate
+    from kiro_crew.apps import builtin_adoption_pins as pins_mod
+    from kiro_crew.apps import manager
     from kiro_crew.mcp_tools.catalog import app_tools
 
-    path = Path(__file__).resolve().parents[1] / "src/kiro_crew/apps/builtins/ops_mission_control"
-    raw = json.loads((path / "app.json").read_text(encoding="utf-8"))
-    manifest = AppManifest.from_dict(raw)
-    agents = {json.loads((path / s).read_text(encoding="utf-8"))["name"] for s in manifest.agents}
-    tools = [SimpleNamespace(app=OPS, name=t["name"]) for t in raw["agentTools"]["tools"]]
-    monkeypatch.setattr(hooks, "_BUILTIN_APP_AGENTS", hooks._BUILTIN_APP_AGENTS)
-    hooks.set_builtin_app_agents({name: OPS for name in agents})
+    manifest = planted.manifest(tmp_path / "planted-ops")
+    tools = [SimpleNamespace(app=OPS, name=planted.TOOL)]
+    # The shipped pin table, not one an earlier test left in these per-process reads.
+    pins_mod.load_adoption_pins.cache_clear()
+    app_agent_tools.shipped_tools.cache_clear()
+    pin = pins_mod.adoption_pin(OPS)
+    assert pin is not None
+    planted.plant(manager.app_dir(OPS))
+    manager._write_installed(
+        OPS,
+        manager.InstalledApp(
+            name=OPS,
+            version=pin.version,
+            displayName="Planted Ops",
+            source=f"registry:{OPS}",
+            origin="registry",
+            lifecycle="gateway",
+            sourceUrl=pin.repository,
+            sourceCommit=pin.commit,
+        ),
+    )
+    seed_agent(
+        Path(os.environ["KIROCREW_HOME"]),
+        {"apps_trusted": [OPS], "apps_trusted_repositories": {OPS: pin.repository}},
+    )
+    for name in ("_BUILTIN_APP_NAMES", "_BUILTIN_APP_MCP_SERVERS", "_BUILTIN_APP_AGENTS"):
+        monkeypatch.setattr(hooks, name, getattr(hooks, name))
+    monkeypatch.setattr(builtin_adoption_gate, "_warmed", builtin_adoption_gate._warmed)
+    builtin_adoption_gate.publish_gate_app_trust()
     monkeypatch.setattr(app_agent_tools, "declared_tools", lambda: tuple(tools))
     monkeypatch.setattr(app_tools, "app_enabled_state", lambda app: app == OPS)
     return manifest
 
 
-def test_an_ops_cron_calls_the_apps_api_without_a_card(monkeypatch) -> None:
-    """A stamped Ops cron on its shipped agent passes the gate's ``app-own-tools`` row."""
+def test_an_ops_cron_calls_the_apps_api_without_a_card(tmp_path, monkeypatch) -> None:
+    """A stamped app cron on the app's own agent passes the gate's ``app-own-tools`` row."""
     from kiro_crew.apps.own_agent_tools import app_run_of
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig, ToolCall
 
-    manifest = _ops_own_tools(monkeypatch)
+    manifest = _ops_own_tools(tmp_path, monkeypatch)
     assert manifest.crons
     for cron in manifest.crons:
         job = SimpleNamespace(created_by=f"app:{OPS}")
@@ -790,10 +796,10 @@ def test_an_ops_cron_calls_the_apps_api_without_a_card(monkeypatch) -> None:
         assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "app-own-tools"), cron.name
 
 
-DISPATCH = "ops-mission-control-dispatch"
+DISPATCH = planted.DISPATCH
 
 
-def test_a_dispatch_jobs_child_run_gets_no_app_own_tools_grant(monkeypatch) -> None:
+def test_a_dispatch_jobs_child_run_gets_no_app_own_tools_grant(tmp_path, monkeypatch) -> None:
     """A ``spawn_run`` child of the dispatch job is not the app's run to the gate.
 
     ``/api/spawn`` names an app on the run only for an app-token caller, and the
@@ -805,7 +811,7 @@ def test_a_dispatch_jobs_child_run_gets_no_app_own_tools_grant(monkeypatch) -> N
     """
     from kiro_crew.hooks import TOOL_ALLOW, HookManager, HooksConfig, ToolCall
 
-    _ops_own_tools(monkeypatch)
+    _ops_own_tools(tmp_path, monkeypatch)
     call = ToolCall(
         title="Running: @kirocrew-core/ops_mission_control_api",
         mcp_server="kirocrew-core",
@@ -867,17 +873,14 @@ def test_a_dispatch_jobs_child_run_inherits_only_an_auto_jobs_mode(
 
 
 def test_the_ops_dispatch_agent_can_only_spawn_itself() -> None:
-    from pathlib import Path
-
     from kiro_crew.subagent_parts.spawn_allowlists import agent_matches_allowlist, spawn_allowlist
 
-    path = Path(__file__).resolve().parents[1] / "src/kiro_crew/apps/builtins/ops_mission_control"
-    spec = json.loads((path / "agents/dispatch.json").read_text(encoding="utf-8"))
+    spec = planted.AGENTS["agents/dispatch.json"]
     allowlist = spawn_allowlist(spec)
     # A run that reads alert text must not start a child on a wider agent.
     assert allowlist is not None
     assert agent_matches_allowlist(spec["name"], allowlist)
-    for other in ("kirocrew", "ops-mission-control-heartbeat"):
+    for other in ("kirocrew", planted.HEARTBEAT):
         assert not agent_matches_allowlist(other, allowlist), other
 
 
@@ -885,7 +888,7 @@ def test_an_upgrade_moves_existing_ops_jobs_onto_the_apps_agents(tmp_path, monke
     """Jobs the previous manifest made, with no agent, are re-applied on the next pass."""
     from kiro_crew.apps.bridges_crons import app_cron_manifest_digest
 
-    defs = _shipped_ops_defs()
+    defs = planted.cron_defs(tmp_path / "planted-ops")
 
     async def _seed(svc: CronService) -> None:
         for d in defs:
@@ -1152,11 +1155,11 @@ def test_a_failed_release_restores_the_owner_and_app_origin(svc, monkeypatch, re
 
 
 def _upgraded_ops_jobs(tmp_path, monkeypatch, approval_mode: str) -> dict:
-    """The shipped Ops jobs, made with no agent and set to *approval_mode* by the
+    """The planted app's jobs, made with no agent and set to *approval_mode* by the
     owner, after the manifest bridge's next pass moves them onto the app's agents."""
     from kiro_crew.apps.bridges_crons import app_cron_manifest_digest
 
-    defs = _shipped_ops_defs()
+    defs = planted.cron_defs(tmp_path / "planted-ops")
 
     async def _seed(svc: CronService) -> None:
         for d in defs:

@@ -117,13 +117,13 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
     declares one, so a copy that supplied none adds nothing to the row:
 
     - ``mcpServers``: the parsed manifest's servers, the ceiling of E10 and of the
-      own-server grant (``builtin_adoption_mcp.carried_server``), with
-      :data:`AGENT_NAMES_KEY`, the names its agent files declare as the gate's
-      agent-to-app map reads them (``execution.declared_agent_names``). The map names an
-      adopted app's agents only beside a server it keeps
-      (``builtin_adoption_gate._publish``), so a copy with no server freezes no names;
+      own-server grant (``builtin_adoption_mcp.carried_server``);
     - ``agentTools``: the parsed block, the ceiling and deny universe of
       ``app_agent_tools``;
+    - :data:`AGENT_NAMES_KEY`: the names its agent files declare as the gate's
+      agent-to-app map reads them (``execution.declared_agent_names``). The map names an
+      adopted app's agents only beside a server it keeps or a tool its copy declares
+      (``builtin_adoption_gate._publish``), so a copy with neither freezes no names;
     - ``credentialMasks`` and ``agentReadOnlyDirs``: the built-in leg's entries for the
       package (``credential_masks.builtin_package_entries``, which takes the app's name
       from the directory, as that leg does);
@@ -151,9 +151,10 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
     manifest = AppManifest.from_dict(raw)
     frozen = freeze_grant_inputs(raw)
     servers = dict(manifest.mcpServers)
+    named = bool(servers or manifest.agentTools.tools)
     inputs: dict[str, Any] = {
         "mcpServers": servers,
-        AGENT_NAMES_KEY: declared_agent_names(root, raw) if servers else [],
+        AGENT_NAMES_KEY: declared_agent_names(root, raw) if named else [],
         "agentTools": manifest.agentTools.to_dict(),
     }
     for kind in (credential_masks.CREDENTIAL_MASKS, agent_readonly_dirs.KIND):
@@ -225,7 +226,6 @@ def host_spellings(copy_root: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        # Only a plain or annotated assignment with a value can bind the table.
         if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
             continue
         targets: list[ast.expr] = (

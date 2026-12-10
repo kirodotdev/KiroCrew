@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator, NoReturn
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, pod_host_sign_in
 from kiro_crew.pod import env_overrides as pod_env_overrides
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
@@ -368,6 +368,34 @@ def _resolve_or_die(cfg: PodConfig, name: str) -> Path:
         _die(str(exc))
 
 
+def _checkout_arg_or_die(raw: str) -> Path:
+    """The checkout ``pod up --checkout`` boots: *raw* resolved once to its real path.
+
+    Every link on the way is followed here and never again: this one path is the one
+    provisioned, compared with the pin, pinned and booted, so a link swapped in after
+    the check cannot change which checkout the pod runs. A path that does not resolve,
+    or resolves to something other than a directory, refuses before anything is written.
+    """
+    if not raw:
+        _die("--checkout names no path")
+    try:
+        real = Path(os.path.realpath(Path(raw).expanduser(), strict=True))
+        is_dir = real.is_dir()
+    except (OSError, RuntimeError, ValueError) as exc:
+        _die(f"--checkout {raw!r} does not resolve ({exc}); nothing was started")
+    if not is_dir:
+        _die(f"--checkout {raw!r} resolves to {str(real)!r}, which is not a directory")
+    return real
+
+
+def _refuse_a_repin(cfg: PodConfig, name: str, checkout: Path) -> None:
+    """Exit with a ``pod.up`` denial row when *name* must not be pinned to *checkout*."""
+    refusal = read_json.repin_refusal(cfg, name, str(checkout))
+    if refusal:
+        _audit("pod.up", "denied", f"name={name}", error=refusal)
+        _die(f"{name}: {refusal}; nothing was started")
+
+
 # verbs
 def _home_holds_state(cfg: PodConfig, name: str) -> bool:
     """Return whether the pod home already contains state or is unusable."""
@@ -478,7 +506,14 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
     _require_up_user_bus(name)
     limit_updates = _limit_updates(name, args)
     env_overrides = _env_overrides(name, args)
-    checkout = _resolve_or_die(cfg, name)
+    explicit_checkout = getattr(args, "checkout", None)
+    if explicit_checkout is None:
+        checkout = _resolve_or_die(cfg, name)
+    else:
+        checkout = _checkout_arg_or_die(explicit_checkout)
+        # Before any build, so a pod pinned elsewhere costs no provisioning; the
+        # check under the lock below is the one that decides.
+        _refuse_a_repin(cfg, name, checkout)
 
     scenario = ""
     if args.seed and rt.is_scenario_ref(args.seed):
@@ -521,6 +556,8 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
     # (`pod _run`) deliberately takes no lock, so holding this across the health
     # wait cannot deadlock against the process we are waiting for.
     with rt.pod_name_mutex(cfg, name):
+        if explicit_checkout is not None:
+            _refuse_a_repin(cfg, name, checkout)
         rt.pin_checkout(cfg, name, checkout)
         # Boot-time settings, merged into a single env-file write. ``boot`` reads
         # them once at start, so recording one against a live pod would look
@@ -626,6 +663,9 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
                 # and it degrades gracefully, since the formula still chooses the
                 # first-preference port for every pod that has never come up.
                 env_updates["PORT"] = str(port)
+                # The unit boots with a clean environment, so the boot reads this
+                # host's data home from here to decide whether to lend its sign-in.
+                env_updates[pod_host_sign_in.HOST_HOME_KEY] = pod_host_sign_in.host_home_for_pod()
                 if operator_pin:
                     # CLEAR any marker left from an earlier automatic allocation.
                     # Without this the stale value outlives the pin it described, and
@@ -1056,6 +1096,12 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
     # and then judged a REAL failure against that stale answer — swallowing it and
     # deleting the live pod's checkout pin.
     with rt.pod_name_mutex(cfg, name):
+        expected = getattr(args, "expect_checkout", None)
+        if expected is not None:
+            refusal = read_json.pin_refusal(cfg, name, expected)
+            if refusal:
+                _audit("pod.down", "denied", f"name={name}", error=refusal)
+                _die(f"{name}: {refusal}; nothing was stopped")
         was_up = rt.is_active(cfg, name)
         # Whether there is residue to reclaim is a separate question from whether
         # the pod is running: `down` is also the documented way to reclaim an
@@ -1118,11 +1164,12 @@ def _health_label(code: int) -> str:
 
 
 def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
-    names = sorted(rt.active_names(cfg))
+    live = rt.active_names(cfg)
+    names = sorted(live)
     # Teardown belongs to `pod down` on BOTH platforms, so a pod that went away
-    # without one leaves its isolated HOME. Surface those here — the docs promise
-    # `ls`/`down` make them visible — but keep the JSON array shape unchanged
-    # (three callers parse it); orphans are human-output only.
+    # without one leaves its isolated HOME. Surface those here, as the docs promise
+    # `ls`/`down` make them visible. The bare `--json` array keeps its shape (three
+    # callers parse it), so orphans reach JSON only in the `--orphans` document.
     if args.json:
         # An unpinned port shells `cksum`, so deriving it twice per row would
         # double the subprocess count for the same answer.
@@ -1135,9 +1182,13 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": p,
                     "health": rt.health(cfg, n, p),
                     **_limits_of(cfg, n).as_json(),
+                    **read_json.identity(cfg, n),
                 }
             )
-        print(json.dumps(rows))
+        if getattr(args, "orphans", False):
+            print(json.dumps({"pods": rows, "orphans": read_json.orphans(cfg, live)}))
+        else:
+            print(json.dumps(rows))
         return
     # Any fail-closed probe underneath surfaces as PodError, which the dispatch
     # layer renders as the documented one-line `pod: <msg>` refusal.
@@ -1204,42 +1255,11 @@ def _print_orphans(cfg: PodConfig, orphans: list[str]) -> None:
         # statted between the enumeration and this loop still gets its row —
         # age is a hint, never a gate, on the read path.
         try:
-            age = _relative_age(now - _orphan_last_alive(cfg, n))
+            age = _relative_age(now - read_json.last_alive(cfg, n))
         except OSError:
             age = "age unknown"
         print(f"  {n:<26} {age:<12} reclaim: kirocrew pod down {n}")
     print("  bulk reclaim: kirocrew pod prune [--all] [--dry-run] (default keeps the last 3d)")
-
-
-def _orphan_last_alive(cfg: PodConfig, name: str) -> float:
-    """Best-effort "last alive" timestamp for an orphaned HOME.
-
-    The HOME directory's own mtime freezes once the top-level layout exists —
-    a gateway writes into ``logs/``, ``sessions/``, ``workspace/`` — so it
-    measures creation, not activity, and would age a freshly-crashed pod as its
-    boot date (making the crash being debugged the first thing ``--older-than``
-    reclaims). Scan two levels down and take the newest mtime: log appends and
-    db writes land on level-1/2 files, so this tracks real activity without an
-    unbounded walk. Raises OSError only when the HOME itself cannot be statted;
-    unreadable children are skipped.
-    """
-    home = cfg.pod_root / name
-    newest = home.stat().st_mtime
-    try:
-        for child in home.iterdir():
-            try:
-                newest = max(newest, child.stat().st_mtime)
-                if child.is_dir() and not child.is_symlink():
-                    for grand in child.iterdir():
-                        try:
-                            newest = max(newest, grand.stat().st_mtime)
-                        except OSError:
-                            continue
-            except OSError:
-                continue
-    except OSError:
-        pass
-    return newest
 
 
 def _relative_age(seconds: float) -> str:
@@ -1316,7 +1336,7 @@ def _prune(cfg: PodConfig, args: argparse.Namespace) -> None:
             # A HOME that cannot be statted cannot be proven old enough —
             # skip it and keep going rather than abort the whole prune.
             try:
-                last_alive = _orphan_last_alive(cfg, name)
+                last_alive = read_json.last_alive(cfg, name)
             except OSError as exc:
                 results.append({"name": name, "status": "skipped", "detail": f"stat failed: {exc}"})
                 continue
@@ -1574,14 +1594,23 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
 def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
     # A bare `systemctl is-active` answers "down" on a host with no user
-    # manager, so gate first and let the dispatch layer print the refusal.
-    if rt.IS_LINUX:
+    # manager, so gate first and let the dispatch layer print the refusal. The
+    # JSON form gates on every platform and prints a proven absence as
+    # `backend_present: false`; any other refusal stays one. Liveness is still
+    # read, because a backend that cannot start a pod may still run one.
+    backend_present = True
+    if args.json:
+        backend_present = read_json.backend_present()
+    elif rt.IS_LINUX:
         rt.require_backend()
     port = rt.derive_port(cfg, name)
-    up = rt.is_active(cfg, name)
+    up = read_json.running(cfg, name) if args.json else rt.is_active(cfg, name)
     code = rt.health(cfg, name, port) if up else 0
     limits = _limits_of(cfg, name)
     if args.json:
+        pinned = read_json.pin(cfg, name)
+        if pinned["pin"] == read_json.PIN_UNREADABLE:
+            _audit("pod.status", "denied", f"name={name}", error="checkout pin unreadable")
         print(
             json.dumps(
                 {
@@ -1591,6 +1620,9 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "health": code,
                     **limits.as_json(),
                     **read_json.identity(cfg, name),
+                    **pinned,
+                    "build": read_json.build(cfg, name, pinned),
+                    "backend_present": backend_present,
                 }
             )
         )

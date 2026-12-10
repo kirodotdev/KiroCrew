@@ -610,6 +610,9 @@ class SessionMap:
         self._mutation_gen = 0
         # Stored keys whose app-owner claim is not on disk yet (``session_map_selection``).
         self._pending_owner_claims: set[str] = set()
+        # Slack links written with the next flush and read by no one until then:
+        # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
+        self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
 
     def mutation_generation(self) -> int:
@@ -766,6 +769,17 @@ class SessionMap:
         Alias folding is shared with :meth:`get` via ``_resolve_alias``.
         """
         return self._resolve_alias(key)[1] is not None
+
+    def has_sid(self, key: str) -> bool:
+        """Read-only, in-memory probe: does *key*'s entry hold a ``sid``?
+
+        Unlike :meth:`has_hint`, an entry alone does not count, and unlike
+        :meth:`mapped_sid`, a ``discarded_sid`` does not either: a discarded
+        conversation keeps its entry and names the dropped id. No disk and no
+        prune, so it is safe inside a lock hold on the event loop.
+        """
+        entry = self._resolve_alias(key)[1]
+        return bool(entry and entry.get("sid"))
 
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
@@ -1530,6 +1544,11 @@ class SessionMap:
     _evict_rival_claimants = _links._evict_rival_claimants
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    _slack_thread_taken = _links._slack_thread_taken
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
+    _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused

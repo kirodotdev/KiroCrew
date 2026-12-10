@@ -16,7 +16,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import os
     import time
 
     from kiro_crew.subagent import (
@@ -62,15 +61,23 @@ def _is_pid_alive(pid: int) -> bool:
 def _is_orphan_process(pid: int, spawned_at: float) -> bool:
     """Check if PID belongs to the original subagent (not a recycled PID).
 
-    Compares /proc/{pid} creation time against the recorded spawn time.
-    Returns False if the process was created after the agent was spawned
-    (indicating PID reuse).
+    Compares the process's start time, from ``/proc/<pid>/stat`` field 22,
+    against the recorded spawn time. Returns False if the process started after
+    the agent was spawned (indicating PID reuse), and when the start time cannot
+    be read: the process is gone, or there is no ``/proc`` (macOS, Windows).
+
+    The ``/proc/<pid>`` directory's own ``st_ctime`` is not a start time: procfs
+    stamps it when it first builds that inode, at the first lookup of the pid or
+    again after the dentry was reclaimed, so a long-lived process can read as
+    newer than its record.
     """
-    try:
-        proc_stat = os.stat(f"/proc/{pid}")
-        return proc_stat.st_ctime <= spawned_at + 2.0
-    except (FileNotFoundError, OSError):
+    stat = platform_compat.read_proc_stat(pid)
+    if stat is None or stat.start_ticks is None:
         return False
+    age = platform_compat.process_age_secs(stat.start_ticks)
+    if age is None:
+        return False
+    return time.time() - age <= spawned_at + 2.0
 
 
 async def _kill_orphan_pid(pid: int) -> str | None:
@@ -111,9 +118,11 @@ async def _try_inject_orphan_notification(
     msg: str,
     meta: dict | None = None,
     delivery: SubagentDelivery | None = None,
+    *,
+    visible: bool = True,
 ) -> bool | str:
     return await self._monitor._try_inject_orphan_notification_impl(
-        parent_session, msg, meta, delivery
+        parent_session, msg, meta, delivery, visible=visible
     )
 
 

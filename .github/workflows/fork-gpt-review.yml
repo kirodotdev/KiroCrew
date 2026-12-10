@@ -1151,8 +1151,11 @@ jobs:
           diff at: ${{ runner.temp }}/authentic.patch — read it (Read/Grep) as
           your review input. A whole-file deletion off the security-relevant
           paths keeps only its git header and a one-line stub naming the path
-          and its removed-line count; the deleted file itself is still in the
-          checked-out base tree. The checked-out working directory is the UNMODIFIED
+          and its removed-line count, and a hunk of a locale catalog
+          (website/src/i18n/locales/*.json) that removes lines and adds none is
+          one such stub, with the key paths those hunks remove listed once at
+          the top; the removed lines are still in the checked-out base tree.
+          The checked-out working directory is the UNMODIFIED
           trusted BASE (the diff is NOT applied to it) but you have full read
           access to it — USE IT. Pull the RELATED code needed to judge a change
           instead of assuming: open the definition AND call sites of a changed
@@ -1701,6 +1704,9 @@ jobs:
             #   - `no-test-side-effects` -- guards against out-of-tmp writes;
             #     a wrong downgrade auto-clears data destruction on the
             #     machine running the suite.
+            #   - `yolo-and-trust-stay-unbound` -- its findings include a
+            #     YOLO or Trust grant reaching a caller the decision does not
+            #     name; a wrong downgrade auto-clears that grant leak.
             #   - NOT fenced (downgrade adjudication is the intended path):
             #     no-blocking-call-on-event-loop, no-new-work-on-gateway-boot-
             #     path, top-level-imports, changelog-is-written-at-version-
@@ -1719,7 +1725,7 @@ jobs:
             # upstream grep and misread a real security finding as unfenced.
             if grep -qE -- "$CHAIN_RE" "$f" \
                && { grep -E -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
-                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects" >/dev/null; }; then
+                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound" >/dev/null; }; then
               fenced=$((fenced + 1))
               fenced_ids="$fenced_ids F$count"
               { printf -- '--- F%s (security class -- withheld from adjudication) ---\n' "$count"; cat "$f"; } \

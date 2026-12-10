@@ -392,12 +392,15 @@ def native_subagent_snapshots(
                 "task": str(info.get("task") or ""),
                 "agent": str(info.get("agent") or ""),
             }
-            # The label and model a card's frames carry, when it has them.
-            base.update({key: str(info[key]) for key in ("label", "model") if info.get(key)})
+            # The label and model a card's frames carry, when it has them. The replayed
+            # frame is built from fixed fields plus ``frame_extras``, so they go there too.
+            shown = {key: str(info[key]) for key in ("label", "model") if info.get(key)}
+            base.update(shown)
+            extras: dict[str, object] = dict(shown)
             # A KAS engine sub-agent's card (``dashboard.engine_subagent_cards``) stays
             # marked: what its replayed frame carries beyond every native card's.
             if info.get("engine"):
-                extras: dict[str, object] = {"engine": True}
+                extras["engine"] = True
                 # The turn the card belongs to, so the page groups one turn's cards.
                 if info.get("engine_turn"):
                     extras["engine_turn"] = str(info["engine_turn"])
@@ -405,6 +408,14 @@ def native_subagent_snapshots(
                 # otherwise lacks, so the batch's duration reads the same after a reload.
                 if isinstance(info.get("started"), (int, float)):
                     extras["started"] = float(info["started"])
+                # A running card's tool count and newest call id, the two fields a
+                # managed run's snapshot sends, so a reconnect keeps the card's count.
+                if not info.get("done"):
+                    if isinstance(info.get("tool_count"), int):
+                        extras["tool_count"] = info["tool_count"]
+                    if info.get("last_tool_call_id"):
+                        extras["last_tool_call_id"] = str(info["last_tool_call_id"])
+            if extras:
                 base["frame_extras"] = extras
             if info.get("done"):
                 done_at = float(info.get("done_at") or 0.0)
@@ -561,6 +572,121 @@ def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id:
     # already gives its own eviction-and-claim.
     with self.sessions.batched_save() if self.sessions else contextlib.nullcontext():
         self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
+    self.push_slots_update()
+
+
+class SlackThreadTaken(LookupError):
+    """:meth:`alink_slack` refused: another conversation holds the thread, or the slot another thread."""
+
+
+class SlackChannelAgentMismatch(PermissionError):
+    """:meth:`alink_slack` refused: the channel is pinned to an agent the slot does not run."""
+
+
+async def alink_slack(
+    self: DashboardState, slot_name: str, thread_ts: str, channel_id: str, *, app: str
+) -> None:
+    """Claim a thread no one holds for a slot that holds no other, as *app*'s link.
+
+    The narrow, awaitable form of :meth:`link_slack` for *app*'s ``ctx.slack.link_thread``
+    on a thread it started: it never hands a thread over. The whole attempt holds the
+    session's Slack link lock (``chat_slack._slack_link_lock``, the one the dashboard's
+    Connect holds), so the two never interleave on a session, and a second lock on the
+    thread, so two links of one thread never interleave either. Under them:
+    :class:`SlackThreadTaken`, changing nothing, when another slot holds *thread_ts* or the
+    slot another thread, or when the session map will not stage it
+    (``SessionMap.stage_slack_link``: another session holds or stages the thread, or this
+    session is linked), and :class:`SlackChannelAgentMismatch` when the channel is pinned to
+    an agent the slot does not run by its execution record
+    (``slack.handler.link_agent_mismatch``, the check Connect makes).
+
+    One transaction, recorded, persisted, then published. First the link is recorded as
+    *app*'s in the sandbox-hidden post store (``apps.app_slack_posts.record_link``), the
+    only record that says whose a binding is, so no binding of the app's ever stands
+    without it. Then the session map stages the binding where neither the inbound router
+    nor the outbound mirror reads it, ``aflush`` writes it, and only then, with no await
+    between, are the slot, the thread and the agent checked again and the claim committed
+    (``commit_slack_link``) and the slot routed. A failed write, or a check that fails the
+    second time, drops the claim (``drop_slack_link_claim``) and raises, so nothing was
+    ever routed by it. The record goes with it (``forget_link``) only when the session map
+    refused to stage the claim, so no write ever carried it: once a write may have, the
+    file can hold the binding until a later write lands without it, and a binding must
+    never stand without its record, so the record stays, the stricter state, governing a
+    thread that is the app's own post. An identical link that stands writes no binding and
+    only routes the slot. Raises ``app_slack_posts.LinkLimitReached`` from the record,
+    ``RuntimeError`` for a slot that is gone or was superseded, and whatever a write raised.
+    """
+    found = self.get_slot(slot_name)
+    if found is None:
+        raise RuntimeError(f"no live slot {slot_name!r} to link")
+    slot: _ChatSlot = found
+    from kiro_crew.apps import app_slack_posts
+    from kiro_crew.dashboard.chat_slack import _slack_link_lock
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.slack.code_channels.binding import check_anchor_handoff
+    from kiro_crew.slack.handler import link_agent_mismatch, read_link_record
+
+    key = effective_session_key(slot)
+    sessions = self.sessions
+    async with _slack_link_lock(self, key), _slack_link_lock(self, f"slack-thread:{thread_ts}"):
+        record = await read_link_record(key)
+        if self.get_slot(slot_name) is not slot:
+            raise RuntimeError("the slack link was superseded while it waited")
+        check_anchor_handoff(thread_ts, slot_name)
+
+        def slot_free() -> bool:
+            return self._slack_to_slot.get(thread_ts) in (
+                None,
+                slot_name,
+            ) and slot._slack_thread_ts in ("", thread_ts)
+
+        if not slot_free():
+            raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
+        if link_agent_mismatch(channel_id, slot, record) is not None:
+            raise SlackChannelAgentMismatch("the channel is pinned to another agent")
+        recorded = await asyncio.to_thread(app_slack_posts.record_link, app, channel_id, thread_ts)
+
+        held = sessions.get_slack_link(key) if sessions else (thread_ts, channel_id)
+        if held == (thread_ts, channel_id) and slot._slack_thread_ts == thread_ts:
+            return  # The identical link already stands: nothing to write or route.
+        selection = (getattr(slot, "agent", "") or "", getattr(slot, "agent_kind", "") or "")
+        nonce = ""
+        if sessions and held != (thread_ts, channel_id):
+            nonce = sessions.stage_slack_link(key, thread_ts, channel_id)
+            if not nonce:
+                # Nothing was staged, so no write carried a claim: the record this call
+                # made describes no binding and goes.
+                if recorded:
+                    try:
+                        await asyncio.to_thread(
+                            app_slack_posts.forget_link, app, channel_id, thread_ts
+                        )
+                    except Exception:
+                        logger.warning("an unused Slack link record was kept", exc_info=True)
+                raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
+            try:
+                await sessions.aflush()
+            except BaseException:
+                sessions.drop_slack_link_claim(key, nonce)
+                raise
+        # From here to the routing below there is no await: what is checked is what commits.
+        still = (
+            self.get_slot(slot_name) is slot
+            and slot_free()
+            and (getattr(slot, "agent", "") or "", getattr(slot, "agent_kind", "") or "")
+            == selection
+            and link_agent_mismatch(channel_id, slot, record) is None
+        )
+        if not still:
+            if nonce and sessions:
+                sessions.drop_slack_link_claim(key, nonce)
+            raise RuntimeError("the slack link was superseded while it was written")
+        if nonce and sessions and not sessions.commit_slack_link(key, nonce):
+            raise SlackThreadTaken("the thread or the slot is already linked elsewhere")
+        slot._slack_linked = True
+        slot._slack_channel = channel_id
+        slot._slack_thread_ts = thread_ts
+        self._slack_to_slot[thread_ts] = slot_name
     self.push_slots_update()
 
 

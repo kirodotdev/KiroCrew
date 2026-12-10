@@ -543,6 +543,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "command with no context, or hands one of its own commands to the model as "
         "text, which is a defect"
     ),
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "whether a message that is only a prompt the session advertised, such as an "
+        "agent SOP's /<name>, reaches the harness raw so the harness runs it. It "
+        "selects a dispatch path for the harness's own prompts, not a feature a reader "
+        "picks a harness by. A wrong membership either sends a prompt name to the model "
+        "as text, or hands the harness a command it has no prompt for, which is a defect"
+    ),
     "ACP_BACKENDS_NATIVE_WORKFLOWS": (
         "whether workflows run on the harness's own engine instead of Crew's. "
         "Workflows run on every harness either way, and while the native route is "
@@ -647,10 +654,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "Invisible when right, a memory leak when wrong, which is a defect"
     ),
     "ACP_BACKENDS_CLIENT_NEW_CONVERSATION": (
-        "whether a reused workflow worker or a consolidation pass starts its fresh "
-        "conversation on the live process or by kill and respawn. Both give the same "
-        "empty conversation, so a reader choosing a harness loses nothing; a wrong "
-        "membership leaves an old session resident, which is a defect"
+        "whether a reused workflow worker, a consolidation pass or a knowledge pool "
+        "worker starts its fresh conversation on the live process or by kill and "
+        "respawn. Both give the same empty conversation, so a reader choosing a harness "
+        "loses nothing; a wrong membership leaves an old session resident, which is a "
+        "defect"
     ),
     "ACP_BACKENDS_MEMBER_TOOL_LIMITS": (
         "whether a saved member spec's per-tool tool switch-off is honoured. A "
@@ -828,6 +836,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "row once this is right, so a reader choosing a harness loses nothing; a "
         "wrong membership either shows a failure as an answer or an answer as a "
         "failure, which is a defect"
+    ),
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": (
+        "whether the text a harness sends just before a credential error is shown "
+        "as a reply or kept on the error row. It decides where a failure's text is "
+        "drawn, not what a harness can do, so a reader choosing a harness loses "
+        "nothing; a wrong membership either shows a failure twice or delays a reply's "
+        "first chunk by one frame"
     ),
     "ACP_BACKENDS_REPORT_USAGE": (
         "whether a turn that reports no usage billed nothing, read by memory consolidation "

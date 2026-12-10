@@ -33,7 +33,6 @@ from kiro_crew.acp import runtime_wire as _rt_wire
 from kiro_crew.acp.client import CLIENT_NAME
 from kiro_crew.acp.frame_payload_sharing import RepeatedPayloads
 from kiro_crew.acp.harness import HarnessAdapter, harness_for
-from kiro_crew.acp.harness.kas_cloud import KasCloudSandboxHarness
 from kiro_crew.acp.kas_mcp_lazy_sign_in import LazySignInFlows
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
@@ -174,6 +173,8 @@ class AcpRuntime:
     session_activity_at = _rt_registry.session_activity_at
     unregister_session = _rt_registry.unregister_session
     mark_turn_active = _rt_registry.mark_turn_active
+    session_prompt_unanswered = _rt_registry.session_prompt_unanswered
+    forget_routed_request = _rt_registry.forget_routed_request
     terminate_session = _rt_registry.terminate_session
     evict_session = _rt_registry.evict_session
     can_release = _rt_registry.can_release
@@ -290,8 +291,6 @@ class AcpRuntime:
     _write_remote_token = _rt_remote._write_remote_token
     _remote_session_servers = _rt_remote._remote_session_servers
     _remote_workspace_agents = _rt_remote._remote_workspace_agents
-    set_cloud_sandbox = _rt_remote.set_cloud_sandbox
-    hold_cloud_resume = _rt_remote.hold_cloud_resume
 
     #: See ``__init__``. Set on the class too, so a runtime built without
     #: ``__init__`` (a test double, a restored instance) reads as having none.
@@ -622,6 +621,8 @@ class AcpRuntime:
         # Maps req_id → sessionId for responses that should be routed to a session queue
         # (e.g. session/prompt response signals turn completion and must reach the session)
         self._routed_requests: dict[int, str] = {}
+        # The routed ids that are ``session/prompt`` requests (runtime_wire.send_request).
+        self._prompt_request_ids: set[int] = set()
         self._session_queues: dict[str, asyncio.Queue[JsonRpcMessage | None]] = {}
         # Whether the host's MCP connect queue is moving, across every session
         # on this process. Fed by the reader loop; read by the managed-readiness
@@ -962,10 +963,6 @@ class AcpRuntime:
     @property
     def pid(self) -> int | None:
         return self._pid
-
-    @property
-    def is_cloud_sandbox(self) -> bool:
-        return isinstance(self._harness_resolved, KasCloudSandboxHarness)
 
     @property
     def _unclaimed_new_sessions(self) -> set[str]:

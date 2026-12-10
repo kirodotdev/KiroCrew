@@ -97,6 +97,23 @@ def _theme_contrast_hint(flagged: object) -> str:
     )
 
 
+def _write_failure_text(d: dict[str, Any], check: str) -> str:
+    """Phrase a refused artifact write; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing. A bare error reads as "not written", so the model retries: a second
+    artifact for a save, a second comment for a comment. A refused connection
+    never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return (
+            f"Error: {d['error']}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. Check {check} before retrying."
+        )
+    return f"Error: {d['error']}"
+
+
 def artifact_save(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_SAVE_SCHEMA)
     save_body: dict[str, Any] = {
@@ -205,7 +222,7 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
             pass
     d = mcp_core._post("/api/artifacts", save_body)
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_list")
     slug = d.get("slug", "?")
     version = d.get("version", 1)
     name = d.get("name", args.get("name", ""))
@@ -567,7 +584,7 @@ def artifact_post_comment(name: str, args: dict[str, Any]) -> str:
         },
     )
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_get_comments")
     cmt = d.get("comment", {})
     return f"Comment posted (id={cmt.get('id', '?')}, sync={cmt.get('sync_state', '?')})"
 
@@ -653,7 +670,7 @@ def artifact_folder_create(name: str, args: dict[str, Any]) -> str:
         create_body["parent"] = args["parent"]
     d = mcp_core._post("/api/artifact-folders", create_body)
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_folder_list")
     return f"Created folder `{d.get('path') or d.get('name', '?')}` (id={d.get('id', '?')})."
 
 
@@ -762,7 +779,11 @@ def _scan_block(d: dict) -> dict | None:
 
 def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     has_slug = bool(args.get("artifact_slug"))
-    has_dir = bool(args.get("local_dir"))
+    # local_dir is validated byte-for-byte downstream (item_no_sanitize), so trim
+    # its edge whitespace here, once: the forwarded preview value and the stored
+    # confirm value must match, or confirm never finds the folder.
+    local_dir = str(args.get("local_dir") or "").strip()
+    has_dir = bool(local_dir)
     if has_slug and has_dir:
         return "Error: provide exactly one of artifact_slug or local_dir"
     if not has_slug and not has_dir:
@@ -780,8 +801,8 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     deploy_body: dict[str, Any] = {"site_id": args["site_id"]}
     if args.get("artifact_slug"):
         deploy_body["artifact_slug"] = args["artifact_slug"]
-    if args.get("local_dir"):
-        deploy_body["local_dir"] = args["local_dir"]
+    if local_dir:
+        deploy_body["local_dir"] = local_dir
     if args.get("profile"):
         deploy_body["profile"] = args["profile"]
     if args.get("ttl_hours") is not None:
@@ -823,7 +844,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
             "created_at_epoch": created,
             "site_id": args["site_id"],
             "artifact_slug": args.get("artifact_slug", ""),
-            "local_dir": args.get("local_dir", ""),
+            "local_dir": local_dir,
             "profile": d.get("profile", args.get("profile", "")),
             "region": d.get("region", ""),
             "ttl_hours": args.get("ttl_hours", 72),
@@ -853,7 +874,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
         "created_at_epoch": created,
         "site_id": args["site_id"],
         "artifact_slug": args.get("artifact_slug", ""),
-        "local_dir": args.get("local_dir", ""),
+        "local_dir": local_dir,
         "profile": d.get("profile", args.get("profile", "")),
         "region": d.get("region", deploy_body.get("region", "")),
         "ttl_hours": args.get("ttl_hours", 72),

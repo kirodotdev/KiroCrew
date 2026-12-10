@@ -3,8 +3,8 @@
 A user-clicked restart (``updates_apply._restart_gateway``, behind the dashboard
 and desktop Restart buttons) is the only in-app path that cuts the process (the
 bind refresh, ``dashboard/bind_refresh.py``, calls it too, only once the gateway
-is idle); the scheduler has none (decision entry "updates never restart a
-running gateway").
+is idle; the overnight update, ``update_overnight``, calls it too, forced once its
+short grace ends).
 ``admit_restart`` is the sequence it takes before it saves slots and calls
 ``close_all()``:
 

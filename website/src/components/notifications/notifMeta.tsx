@@ -124,6 +124,7 @@ const SYSTEM_NOTE_TITLE_KEY = {
   folder_agent_key: 'components.notifications.systemNote.folder_agent_key_title',
   repeated_failures: 'components.notifications.systemNote.repeated_failures_title',
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_title',
+  app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_title',
   moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_title',
   moved_to_history_idle: 'components.notifications.systemNote.moved_to_history_title',
   relay_crew_added: 'components.notifications.systemNote.relay_crew_added_title',
@@ -135,6 +136,18 @@ const SYSTEM_NOTE_TITLE_KEY = {
   skill_set_aside: 'components.notifications.systemNote.skill_set_aside_title',
   kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_title',
   kiro_cli_on_kas: 'components.notifications.systemNote.kiro_cli_on_kas_title',
+  bots_follow_settings_harness: 'components.notifications.systemNote.bots_follow_settings_harness_title',
+  terminal_exited_code: 'components.notifications.systemNote.terminal_exited_title',
+  terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_title',
+  terminal_exited_signal_number: 'components.notifications.systemNote.terminal_exited_title',
+  trust_kept_after_restart: 'components.notifications.systemNote.trust_kept_after_restart_title',
+  reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_title',
+  trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
+  reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
+  auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_title',
+  auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_title',
+  auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_title',
+  auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -156,6 +169,7 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   folder_agent_key: 'components.notifications.systemNote.folder_agent_key_body',
   repeated_failures: 'components.notifications.systemNote.repeated_failures_body',
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_body',
+  app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_body',
   moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_startup_body',
   moved_to_history_idle: 'components.notifications.systemNote.moved_to_history_idle_body',
   relay_crew_added: 'components.notifications.systemNote.relay_crew_added_body',
@@ -166,6 +180,18 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   skill_set_aside: 'components.notifications.systemNote.skill_set_aside_body',
   kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_body',
   kiro_cli_on_kas: 'components.notifications.systemNote.kiro_cli_on_kas_body',
+  bots_follow_settings_harness: 'components.notifications.systemNote.bots_follow_settings_harness_body',
+  terminal_exited_code: 'components.notifications.systemNote.terminal_exited_code_body',
+  terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_signal_body',
+  terminal_exited_signal_number: 'components.notifications.systemNote.terminal_exited_signal_number_body',
+  trust_kept_after_restart: 'components.notifications.systemNote.trust_kept_after_restart_body',
+  reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_body',
+  trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_body',
+  reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_body',
+  auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_until_stop_body',
+  auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_timed_body',
+  auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_hours_body',
+  auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_minutes_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -188,6 +214,7 @@ export function noteText(n: Notification): { title: string; body: string } {
  *  whose link opens one named place. Any other note's button reads "Open". */
 const SYSTEM_NOTE_LINK_KEY: Partial<Record<SystemNoteId, string>> = {
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_link',
+  app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_link',
 }
 
 export function noteLinkLabel(n: Notification): string {

@@ -238,7 +238,8 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``safe_read_file_bytes_nolink`` and ``validate_file_path`` take the same keyword (the
 #: member start's spec read), so their callers fit too.
 #: ``safe_read_prefix`` takes a keyword-only ``refuse=None`` (a caller's fence on
-#: the opened descriptor's kernel path), so its callers fit too.
+#: the opened descriptor's kernel path) and a keyword-only ``canonical_gate=False``
+#: (the dashboard branch label's inline gate), so its callers fit too.
 #: ``permission_pre_tool_block`` takes a keyword ``acp_session_id=None`` that only
 #: its spec hooks read, so its callers fit too.
 #: ``fire_tool_hooks`` and ``permission_pre_tool_block`` take a trailing
@@ -258,7 +259,13 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``_governance_denial`` takes a keyword ``mcp_identity_trusted=False`` (whether
 #: ``mcp_ref`` came from a provenance-verified source, so a title restating it is
 #: judged deny-only), so every existing caller still fits.
-_BASE_SHAPE_DIGEST = "1071bafebdf255626fa7b33704b6a4e4b63c80f0b83b6c6232c3df4e248acf56"
+#: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
+#: ``trim=True`` (the search-target tier also judges the root untrimmed), so their
+#: callers fit too.
+#: ``stat_identity`` and ``safe_read_file_bytes_with_identity`` take a keyword-only
+#: ``canonical_gate=False`` (the dashboard chat-document save's inline gate), so their
+#: callers fit too.
+_BASE_SHAPE_DIGEST = "88e41d2df193d19e7ac93edd022935b3028f2d4ad747cc8300bef7c955c2ff9b"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in

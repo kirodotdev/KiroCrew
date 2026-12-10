@@ -441,7 +441,6 @@ def test_the_ownership_registry_is_the_documented_partition():
         "write",
         "ledger",
         "object",
-        "radar",
         "work",
         "panel",
         "dashboard",
@@ -484,7 +483,6 @@ SESSION_VOCABULARY: tuple[str, ...] = (
     "write/dropped",
     "ledger/recorded",
     "object/observed",
-    "radar/recorded",
     "work/recorded",
     "panel/published",
     "card/proposed",
@@ -514,12 +512,14 @@ def test_a_type_the_vocabulary_dropped_is_refused_with_its_domain(tmp_path):
     """A removed type whose whole domain went with it fails closed.
 
     `skill/*`, `summary/*` and `remote/*` have no site that could honestly produce
-    them, so their domains left `TYPE_OWNERSHIP` rather than sitting in it unwritten.
+    them, so their domains left `TYPE_OWNERSHIP` rather than sitting in it unwritten,
+    and so did `radar/*` once its last writer left with the wheel copy it was in.
     Re-adding one is a deliberate registry change, which is what this pins: a type
     cannot creep back in on a prefix that was never removed.
     """
     led = _session("vocab-dropped")
-    for dropped in ("skill/loaded", "skill/searched", "summary/written", "remote/placed"):
+    dropped_types = ("skill/loaded", "skill/searched", "summary/written", "remote/placed")
+    for dropped in (*dropped_types, "radar/recorded"):
         with _raises(lg.CODE_EVENT_TYPE_NOT_OWNED):
             led.append(dropped, {}, src="gateway")
 

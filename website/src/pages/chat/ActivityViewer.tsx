@@ -869,8 +869,10 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
   // same panel. It is optional because this tab also renders outside a chat (no
   // panel to open into), where the standalone detail page stays the target.
   const navigate = useNavigate()
+  // Under the ['artifacts'] prefix, so every frame that re-reads the library below
+  // (`artifact_update`, a refresh, a reconnect) re-reads this chat's list with it.
   const { data: artifactData, isFetching: artifactsFetching, isError: artifactsError } = useQuery<{ artifacts: Artifact[] }>({
-    queryKey: ['session-artifact-records', slot],
+    queryKey: ['artifacts', 'session-records', slot],
     queryFn: () => api.artifacts({ touchedBy: slot }),
     enabled: !!slot,
   })
@@ -893,7 +895,6 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
     s => slotRowByKey(s.dashboard.slots, slot)?.folder_id || '',
   )
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
     qc.invalidateQueries({ queryKey: ['artifacts'] })
   }
   const pinMut = useMutation({
@@ -1262,6 +1263,8 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     dispatchRedux(clearTerminalSubagents({ slot }))
   }, [dispatchRedux, slot, terminalIds, subagents])
 
+  // A cron or channel tab's runs carry its linked session key (`runBelongsToSlot`).
+  const linkedSessionKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.linked_session_key || '')
   // Dynamic Workflow runs (M6) — dedup + caching + self-managed polling.
   // Through the api client, which REJECTS on a non-OK response (its doc comment
   // states the rule: "never as 'no runs'") and carries the backend body as an
@@ -1273,10 +1276,10 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     enabled: open,
     // Fast only on the Workflows view or while this chat has a running run;
     // a slow heal tick otherwise, and no tick at all on a hidden tab.
-    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot),
+    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot, linkedSessionKey),
     refetchIntervalInBackground: false,
   })
-  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot))
+  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot, linkedSessionKey))
   const wfRunningCount = wfRunsForSlot.filter(r => r.status === 'running').length
 
   // Subagent events are subscribed eagerly at WS connect time — no need to toggle here.

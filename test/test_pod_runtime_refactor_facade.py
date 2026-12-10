@@ -82,12 +82,10 @@ def _pin(cfg: PodConfig, checkout: Path) -> None:
     rt.write_env_file(cfg, _POD, {"CHECKOUT": str(checkout)})
 
 
-# --------------------------------------------------------------------------- #
 # Each case: (patched name, setup(cfg, tmp_path, monkeypatch) -> consumer thunk).
 # The setup pins every EARLIER collaborator so the consumer reaches the patched
 # name without touching the host; the patched name itself is installed by the
 # test body, after setup, so a setup cannot accidentally satisfy it.
-# --------------------------------------------------------------------------- #
 
 
 def _port_owner_linux(cfg, tmp_path, mp):
@@ -517,14 +515,12 @@ def test_the_package_reexports_are_the_runtime_objects() -> None:
         assert getattr(pod, name) is getattr(rt, name), name
 
 
-# --------------------------------------------------------------------------- #
 # Platform flags. ``IS_WINDOWS`` / ``IS_MACOS`` are the most-patched names on the
 # runtime namespace, and a reader holding its own copy of a flag misses a patch
 # silently wherever the host already agrees with the patched value -- which is how a
 # miss stays green on Linux and fails only on another platform's shard. So every
 # owner that branches on a flag gets a row that drives BOTH values and expects the
 # branch to change.
-# --------------------------------------------------------------------------- #
 
 
 class _ProbeSocket:
@@ -655,10 +651,8 @@ def test_a_platform_flag_patched_on_the_runtime_reaches_every_owner(
         assert reached.value.args == (expected,)
 
 
-# --------------------------------------------------------------------------- #
 # The facade contract: where each name lives and how the runtime namespace
 # reaches it.
-# --------------------------------------------------------------------------- #
 _POD_DIR = Path(rt.__file__).parent
 
 #: The runtime namespace's surface: the pod CLI, Dev Fleet and the pod suite read
@@ -815,6 +809,7 @@ _RUNTIME_SURFACE = frozenset(
         "is_scenario_ref",
         "json",
         "launchd",
+        "left_behind_homes",
         "listening_pid_tool_available",
         "loaded_teardown_hook",
         "loopback_owner_pids",
@@ -937,13 +932,11 @@ def test_a_write_of_a_core_name_stays_on_the_core() -> None:
         assert vars(rt)["IS_WINDOWS"] is not platform_compat.IS_WINDOWS
 
 
-# --------------------------------------------------------------------------- #
 # Round trips. mock restores a name the runtime does not hold by deleting it and
 # then setting it back; monkeypatch restores by writing the saved value. Forwarded
 # to the owner, each leaves it holding what it held before, however they nest.
 # ``mock.patch(..., create=True)`` skips that set and is refused by
 # ``test_pod_runtime_refactor_create_guard.py`` instead.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -1104,10 +1097,8 @@ def test_a_reader_waits_for_an_owner_another_thread_is_still_importing(
     assert outcome == {"waited": True, "value": "ready"}
 
 
-# --------------------------------------------------------------------------- #
 # Star import. ``import *`` consults ``__all__`` and never ``__getattr__``, so the
 # re-exported names reach a star importer only through the declared list.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_public_reexport_is_declared_for_a_star_import() -> None:

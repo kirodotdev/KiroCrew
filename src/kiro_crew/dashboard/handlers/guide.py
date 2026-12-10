@@ -53,6 +53,15 @@ from kiro_crew.dashboard.guide_observe import (
     observation_hub_for,
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
+from kiro_crew.dashboard.handlers.guide_link import api_guide_open
+from kiro_crew.guide_app_show import (
+    APP_SHOW_AVAILABLE,
+    AppActionRefused,
+    action_ids,
+    check_app_session_actions,
+    declared_targets,
+)
+from kiro_crew.guide_catalog import ACTION_APP_SHOW
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -152,9 +161,14 @@ async def _json_body(request: web.Request) -> dict[str, Any]:
 #: ``member.propose_self`` a crewmate asking the user for more through a card
 #: (:mod:`handlers.member_self`), so a wake or the hidden welcome kickoff cannot
 #: pick either.
+#:
+#: ``guide.start`` is not here: a guide offer is a card that does nothing until
+#: the person presses Start, and a guide only points, so any turn in a live
+#: dashboard slot may offer one. A conversation holds at most one live guide
+#: (``GuideStore.start_superseding`` replaces the unfinished one), so a wake that
+#: offers again replaces its own card instead of adding another.
 _USER_TURN_OPERATIONS = frozenset(
     {
-        "guide.start",
         "guide.observe",
         "cards.propose",
         "member.update_self",
@@ -162,6 +176,8 @@ _USER_TURN_OPERATIONS = frozenset(
         # ``request_server`` (handlers.template_server_request): a card in front of
         # the person, so only their own turn raises it -- never a patrol or a wake.
         "cards.request_server",
+        # ``propose_hook`` (handlers.request_hook): the same, for a hook card.
+        "cards.request_hook",
         # The crew-scoped session reads (``handlers_instances_crew_reads``) disclose
         # another crew's transcripts with the owner's credential, so they take the
         # user-turn bar here and add their own owner-sent arm on top of it.
@@ -175,6 +191,15 @@ _USER_TURN_OPERATIONS = frozenset(
 #: Request mark :func:`_resolve_agent_caller` sets when it admitted a turn the
 #: user did not send, because it runs in the calling crewmate's own thread.
 REQ_OWN_GOAL_TURN = "own_goal_turn"
+
+#: Request mark :func:`_resolve_agent_caller` sets, with *app_session*, to the app
+#: whose own session is calling (its live slot carries that app's name), or ``""``.
+REQ_CALLER_APP = "guide_caller_app"
+
+#: Request mark :func:`_resolve_agent_caller` sets to whether the running turn is
+#: one the person sent, read where it checked the turn (not after the route's
+#: later awaits, by which time another turn may run in the slot).
+REQ_USER_SENT = "guide_user_sent"
 
 
 def _is_crewmate_thread(slot: Any) -> bool:
@@ -190,7 +215,7 @@ def _is_crewmate_thread(slot: Any) -> bool:
 
 
 async def _resolve_agent_caller(
-    request: web.Request, operation: str, *, own_goal: bool = False
+    request: web.Request, operation: str, *, own_goal: bool = False, app_session: bool = False
 ) -> tuple[str, str]:
     """The verified caller's ``(slot_key, session_key)``. Raises :class:`GuideError`.
 
@@ -204,11 +229,10 @@ async def _resolve_agent_caller(
     proves nothing about who is asking; the turn's own opener provenance
     (``_turn_channel_origin``) and any channel steer admitted into it
     (``_turn_channel_narrowed``) are what the gateway recorded when the turn
-    started. An operation that puts something in front of the person (a guide
-    or a change card), asks the person's tab what it shows (an observation, which
-    a timeout turns into a change to their running guide) or changes the calling
-    crewmate's own record (:data:`_USER_TURN_OPERATIONS`) also needs the turn to be
-    one the person sent (``_turn_user_sent``): a loop wake, a cron or app
+    started. An operation that puts a change card in front of the person, asks
+    the person's tab what it shows (an observation, which a timeout turns into a
+    change to their running guide) or changes the calling crewmate's own record
+    (:data:`_USER_TURN_OPERATIONS`) also needs the turn to be one the person sent (``_turn_user_sent``): a loop wake, a cron or app
     injection, a ``session_send`` and a sub-agent completion are refused with
     403 ``not_user_turn``, and so is a user's turn once any text that is not the
     user's was steered into it (``chat_delivery.steer_into_running_turn``).
@@ -220,6 +244,15 @@ async def _resolve_agent_caller(
     milestones and check-ins in front of the user whenever its work calls for
     it. It then marks the request (:data:`REQ_OWN_GOAL_TURN`) so the route keeps
     that turn to those cards.
+
+    *app_session* (passed only by the guide routes an app's own session may use)
+    admits an app's agent: the app claim the transport derived from the calling
+    session (``request["app"]``) must name the app whose live slot it is
+    (``slot._app``), and the request is marked :data:`REQ_CALLER_APP` with that
+    name, so the route can keep the app to the actions it may start
+    (``guide_app_show.check_app_session_actions``). Without it, or when the
+    two names differ, an app is refused as before (``app_caller`` /
+    ``app_scoped_caller``).
     """
     from kiro_crew.dashboard.handlers._shared import _read_session_key
     from kiro_crew.dashboard.session_control import (
@@ -231,9 +264,9 @@ async def _resolve_agent_caller(
     if request.get("internal_auth") is not True:
         _audit(sk, operation, "denied", "internal secret required")
         raise GuideError(403, "internal_secret_required", "forbidden")
-    app_name = request.get("app", "")
-    if app_name:
-        _audit(str(app_name), operation, "denied", "app callers cannot start guides")
+    app_name = str(request.get("app", "") or "")
+    if app_name and not app_session:
+        _audit(app_name, operation, "denied", "app callers cannot start guides")
         raise GuideError(403, "app_caller", "apps cannot guide the dashboard user")
     if not sk:
         _audit("anonymous", operation, "denied", "missing session key")
@@ -260,9 +293,17 @@ async def _resolve_agent_caller(
             "no_live_slot",
             "this session is not open in a dashboard tab, so there is no one to guide",
         )
-    if getattr(slot, "_app", ""):
+    slot_app = str(getattr(slot, "_app", "") or "")
+    if app_name and app_name != slot_app:
+        # An app claim on a session the app does not own (a token caller, or a
+        # cron, subagent or workflow of the app with no live slot of its own).
+        _audit(app_name, operation, "denied", "app does not own this session")
+        raise GuideError(403, "app_caller", "apps cannot guide the dashboard user")
+    if slot_app and (not app_session or app_name != slot_app):
         _audit(sk, operation, "denied", "app-scoped slot")
         raise GuideError(403, "app_scoped_caller", "app-scoped sessions cannot start guides")
+    request[REQ_CALLER_APP] = slot_app
+    request[REQ_USER_SENT] = getattr(slot, "_turn_user_sent", False) is True
     if slot_key.startswith(UNATTENDED_SLOT_PREFIXES):
         _audit(sk, operation, "denied", "unattended slot")
         raise GuideError(403, "unattended_caller", "scheduled runs cannot start guides")
@@ -300,7 +341,7 @@ async def _resolve_agent_caller(
 async def api_guide_agent_actions(request: web.Request) -> web.Response:
     """GET /api/guide/agent/actions — the registered action catalog."""
     try:
-        await _resolve_agent_caller(request, "guide.actions")
+        await _resolve_agent_caller(request, "guide.actions", app_session=True)
     except GuideError as exc:
         return _refusal(exc)
     await _catalogs_ready()
@@ -316,20 +357,61 @@ async def api_guide_agent_start(request: web.Request) -> web.Response:
     plus ``delivered_clients`` (0 means queued: the
     offer is held for ``GET /api/guide/pending``, not shown) and ``superseded``
     (the ids of this conversation's unfinished guides the offer replaced).
+
+    Any turn running in the caller's live dashboard slot may offer one, the
+    person's or not: the offer does nothing until they press Start. A turn the
+    person did not send may only replace a guide that is still an offer: one
+    they started is ``409 guide_in_progress``. Nothing a guide carries takes
+    effect without the person's press: ``crewmate.create`` only opens the New
+    Bot form with the fields filled in, its step says the assistant filled
+    them, and the Bot is created only by their own Create
+    (:func:`run_guided_crewmate_create`). An app's own session may offer ``ui.show`` and
+    ``ui.find`` (``guide_app_show.check_app_session_actions``). ``app.show`` is
+    validated in full and then refused as ``409 app_show_not_available`` until
+    the dashboard can walk it (``guide_app_show.APP_SHOW_AVAILABLE``).
     """
     try:
-        slot_key, sk = await _resolve_agent_caller(request, "guide.start")
+        slot_key, sk = await _resolve_agent_caller(request, "guide.start", app_session=True)
         body = await _json_body(request)
         await _catalogs_ready()
         unknown = sorted(set(body) - {"actions", "intro"})
         if unknown:
             raise GuideError(400, "invalid_body", f"unknown field '{unknown[0][:64]}'")
+        caller_app = str(request.get(REQ_CALLER_APP) or "")
+        actions = body.get("actions")
+        try:
+            check_app_session_actions(actions, caller_app)
+        except AppActionRefused as exc:
+            _audit(sk, "guide.start", "denied", exc.code)
+            raise GuideError(403, exc.code, exc.message) from None
+        user_sent = request.get(REQ_USER_SENT) is True
+        ids = action_ids(actions)
+        declared = await asyncio.to_thread(declared_targets, caller_app) if caller_app else None
+
+        def app_targets(name: str) -> dict[str, dict[str, str]] | None:
+            # Only the calling app's own targets: no other app's can validate.
+            return declared if name == caller_app else None
+
+        if ACTION_APP_SHOW in ids and not APP_SHOW_AVAILABLE:
+            try:
+                guide_catalog.validate_actions(actions, app_targets=app_targets)
+            except guide_catalog.GuideCatalogError as exc:
+                raise GuideError(400, exc.code, exc.message) from None
+            _audit(sk, "guide.start", "denied", "app_show_not_available")
+            raise GuideError(
+                409,
+                "app_show_not_available",
+                "app.show: this version of the dashboard cannot point at an app's "
+                "controls yet; describe where the control is in words",
+            )
         await _broadcast_swept(request)
         guide, superseded = _store(request).start_superseding(
             slot_key=slot_key,
             session_key=sk,
-            actions=body.get("actions"),
+            actions=actions,
             intro=body.get("intro"),
+            app_targets=app_targets,
+            replace_started=user_sent,
         )
     except GuideError as exc:
         return _refusal(exc)
@@ -354,7 +436,7 @@ async def api_guide_agent_start(request: web.Request) -> web.Response:
 async def api_guide_agent_status(request: web.Request) -> web.Response:
     """GET /api/guide/agent/status[?guide_id=] — the caller's own guide."""
     try:
-        slot_key, _sk = await _resolve_agent_caller(request, "guide.status")
+        slot_key, _sk = await _resolve_agent_caller(request, "guide.status", app_session=True)
         await _broadcast_swept(request)
         guide = _store(request).status_for_caller(
             slot_key=slot_key, guide_id=request.query.get("guide_id") or None
@@ -367,10 +449,14 @@ async def api_guide_agent_status(request: web.Request) -> web.Response:
 async def api_guide_agent_cancel(request: web.Request) -> web.Response:
     """POST /api/guide/agent/cancel — retire the caller's own guide."""
     try:
-        slot_key, sk = await _resolve_agent_caller(request, "guide.cancel")
+        slot_key, sk = await _resolve_agent_caller(request, "guide.cancel", app_session=True)
         body = await _json_body(request)
         await _broadcast_swept(request)
-        guide = _store(request).cancel_by_caller(slot_key=slot_key, guide_id=body.get("guide_id"))
+        guide = _store(request).cancel_by_caller(
+            slot_key=slot_key,
+            guide_id=body.get("guide_id"),
+            user_sent=request.get(REQ_USER_SENT) is True,
+        )
     except GuideError as exc:
         return _refusal(exc)
     await _broadcast(request.app["state"], guide)
@@ -496,13 +582,26 @@ async def api_guide_agent_language(request: web.Request) -> web.Response:
     (:func:`caller_ui_locale`). ``find_ui`` asks it once per call so the labels
     it returns are spelled as the user's screen spells them, whatever language
     the conversation is in. Read-only, and nothing else about the tab crosses.
+
+    For an app's own session the answer also carries ``app`` and
+    ``app_targets``, the app's declared ``contributes.guideTargets``
+    (``[{"id", "label", "page"}, ...]``), so ``find_ui`` can offer ``app.show``
+    for them in the same call. An app's session reaches this route on every
+    search: its live observation (``guide.observe``) is refused, so ``find_ui``
+    always falls back to asking the language here.
     """
     try:
-        slot_key, _sk = await _resolve_agent_caller(request, "guide.language")
+        slot_key, _sk = await _resolve_agent_caller(request, "guide.language", app_session=True)
     except GuideError as exc:
         return _refusal(exc)
     tag, source = caller_ui_locale(request.app["state"], slot_key)
-    return web.json_response({"ui_lang": tag, "source": source})
+    out: dict[str, Any] = {"ui_lang": tag, "source": source}
+    app = str(request.get(REQ_CALLER_APP) or "")
+    if app:
+        declared = await asyncio.to_thread(declared_targets, app)
+        out["app"] = app
+        out["app_targets"] = [{"id": k, **v} for k, v in sorted((declared or {}).items())]
+    return web.json_response(out)
 
 
 def _observe_ids(
@@ -805,3 +904,4 @@ def register_guide_routes(app: web.Application) -> None:
     app.router.add_post("/api/guide/refuse", api_guide_refuse)
     app.router.add_post("/api/guide/replan", api_guide_replan)
     app.router.add_post("/api/guide/observe", api_guide_observe)
+    app.router.add_post("/api/guide/open", api_guide_open)

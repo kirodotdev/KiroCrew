@@ -347,6 +347,39 @@ class TestMigrateRelocatedSkillUris:
         assert migrate_relocated_skill_uris() == 0
         assert json.loads(spec.read_text(encoding="utf-8"))["resources"] == [old]
 
+    def test_asks_for_state_only_for_a_spec_it_would_rewrite(self, env, monkeypatch) -> None:
+        # Each get_capabilities call reads and parses the whole capability
+        # sidecar, and this pass runs on every agent-config rebuild.
+        from kiro_crew.agent import migrate_relocated_skill_uris
+
+        _skills, agents = env
+        for i in range(3):
+            (agents / f"helper{i}.json").write_text(
+                json.dumps(
+                    {
+                        "name": f"helper{i}",
+                        "resources": [
+                            "file://AGENTS.md",
+                            "skill://~/.kiro/crew/skills/x/SKILL.md",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+        spec = self._write(agents, [f"skill://~/.kiro/crew/skills/{self.OLD}/SKILL.md"])
+        asked: list[str] = []
+
+        def get_capabilities(name):
+            asked.append(name)
+            return None
+
+        monkeypatch.setattr("kiro_crew.agent_state.get_capabilities", get_capabilities)
+        assert migrate_relocated_skill_uris() == 1
+        assert json.loads(spec.read_text(encoding="utf-8"))["resources"] == [
+            f"skill://~/.kiro/crew/skills/{self.NEW}/SKILL.md"
+        ]
+        assert asked == [json.loads(spec.read_text(encoding="utf-8"))["name"]]
+
     def test_leaves_workspace_relative_and_wildcard_uris_alone(self, env) -> None:
         from kiro_crew.agent import migrate_relocated_skill_uris
 

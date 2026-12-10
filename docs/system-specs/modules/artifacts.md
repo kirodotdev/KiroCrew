@@ -152,7 +152,8 @@ target, the same frame a Bot's Dashboard tab draws. The page comes from the
 shared built-in template catalog (`dashboard_templates/builtin/`, one catalog for
 Bots and sessions alike), and its read is
 `GET /api/chat/slots/{slot}/dashboard`, which answers the member route's body
-(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction) for a
+(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction, which
+asks the redactor once per distinct string of a value) for a
 store key derived from the slot (`instance.session_instance_key`, a digest under
 `session-dashboards/`). Every fold a field reads is read from that slot, so the
 page shows the work ledger and crew log that session wrote. The read is
@@ -591,7 +592,7 @@ with a message before any request, and a given N always reads that version.
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/api/artifacts` | `?tag&kind&q` filters + `?folder=` scoping (absent = all; empty = unfiled/root; id = that folder) + `?session=` scoping (same absent/empty distinction; validated like `origin_session_key`) + `?pinned=` (tri-state — unrecognized values don't scope); returns `{artifacts: […], output_cap}`. Each listed record carries `sweepable`, the auto-widget sweep's own `_is_sweepable_auto_widget` verdict, and `output_cap` is `MAX_AUTO_WIDGET_ARTIFACTS`, the count the sweep keeps |
-| `POST` | `/api/artifacts` | JSON body — creates, returns full artifact + content; optional `folder` key (id or human path, mkdir -p). A create by an app's own token records and answers `created_by_app` |
+| `POST` | `/api/artifacts` | JSON body — creates, returns full artifact + content; optional `folder` key (id or human path, mkdir -p). A create by an app's own token records and answers `created_by_app`. On a `source_path` dedup an optional `expected_token` fences the bump as on `PATCH`: `409` and nothing written when a content write landed since that read (the file panel's Snapshot of a copied file sends it) |
 | `GET` | `/api/artifacts/{slug}` | Returns full artifact + content. A store read that is refused or fails (`ArtifactError`, `OSError`) answers 500 with a JSON `{error}`, as do `/versions/{n}` and `/events` |
 | `PATCH` | `/api/artifacts/{slug}` | Partial update; MCP-authenticated content updates snapshot by default, dashboard saves snapshot only with `snapshot: true`; optional `folder` key is metadata-only. A random `content_token` is stored with the artifact and replaced on every content write. An optional `expected_token` from a prior read makes a store-backed content write conditional: `409 {error, code: "artifact_conflict", current_token}` and nothing written when another content write landed since that read, `400` when malformed. A live file-backed artifact serves no token |
 | `DELETE` | `/api/artifacts/{slug}` | Permanent delete |
@@ -599,14 +600,14 @@ with a message before any request, and a given N always reads that version.
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
 | `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
-| `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes` (is_sensitive_path + `O_NOFOLLOW` + `MAX_FILE_BYTES` cap). Idempotent by `source_path` |
+| `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)` (the sensitive-path gate + `O_NOFOLLOW` + the opened file's inode in the allowlist + `MAX_FILE_BYTES` cap), on the artifact store's worker, so a resolver stall cannot refuse a healthy document ([security: `is_sensitive_resolved_path`](security.md)). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
 | `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
 | `GET` | `/api/artifacts/{slug}/versions/{n}` | Specific version content |
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
 | `POST` | `/api/artifacts/{slug}/events` | Record a `referenced` impression event without touching content or version |
-| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` |
+| `GET` | `/api/artifact-folders` | Folder tree with `item_count` + breadcrumb `path` (every path comes from one `breadcrumbs()` call: one lock hold and one folder-id map, not one per folder) |
 | `POST` | `/api/artifact-folders` | Create folder `{name, parent?\|parent_id?, color?}`; spawns background emoji-icon task (at most one in flight per folder: a rename during it queues only the latest name, deleting the folder drops that queued request, and the in-flight task is never cancelled; an entry bound to an event loop other than the running one is pruned before each spawn, since its cleanup can never run) |
 | `PATCH` | `/api/artifact-folders/{id}` | Rename / reparent / reorder / icon / color |
 | `DELETE` | `/api/artifact-folders/{id}` | `?delete_contents=` picks keep (re-parent, default) vs cascade (delete subtree incl. artifacts) |
@@ -782,7 +783,7 @@ code for a responsibility goes to its module:
 | Owner | Responsibility |
 |---|---|
 | `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`) |
-| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner, folder-reference resolution and `_publish_governance_denied` |
+| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner (`_run_off_loop`) and folder-reference resolution (`_resolve_folder_ref_off_loop`), both on the artifact store's own four-worker `mc-artifacts` pool (`kiro_crew.artifact_store_pool.artifact_store_executor`, never `subprocess_executor`, where spawns and teardowns can hold every worker for minutes), and `_publish_governance_denied` |
 | `library_reads.py` | The read routes: `GET /api/artifacts` with its filters, search snippets and content and snippet caches, and an artifact's detail, asset, versions and event log |
 | `session_documents.py` | `GET /api/artifacts/session-docs` and `POST /api/artifacts/materialize` |
 | `dashboard_package_gate.py` | The `kind="dashboard"` write gate create and update consult: the binding refusals, the promote verdict and the stored-snapshot classification |
@@ -823,6 +824,12 @@ the Home view (`ArtifactsPageHome.tsx`); the quick-create tiles
 options, column sort and import-refusal wording (`artifactsPageModel.ts`).
 Every other module imports the page, never an owner.
 
+The library query and the tag options both read `GET /api/artifacts`. With no
+tag, kind or chat-scope filter they share one cache entry
+(`['artifacts', 'all-tags']`), so an open, an `artifact_update` frame or a
+socket recovery reads the library once; a filtered list adds the unfiltered
+read the tag options need.
+
 The `/artifacts/<slug>` page is `website/src/pages/ArtifactDetailPage.tsx`
 (the pop-out window renders the same page). It calls the owner hooks beside it in
 the page's hook order, which `ArtifactDetailPage.owners.test.tsx` pins, and keeps
@@ -839,7 +846,30 @@ sticky header and its More menu (`ArtifactDetailPageHeader.tsx`); and everything
 below the header (`ArtifactDetailPageBody.tsx`). Every other module imports the
 page, never an owner.
 
+The page offers Edit only on a current document of an editable kind whose read
+masked nothing. When the read set `content_redacted`, a Save would write the whole
+text with the placeholders over the text they hide, so the document stays
+read-only on the page. A masked canvas is the exception: it stays editable, because the
+server puts each hidden value back under its placeholder (see "Masked text stays the
+owner's" in the canvas section). Every other write that sends back
+what the read showed follows the same rule, on the generic header and on the canvas
+page alike: a past version whose read set `content_redacted` offers no Revert, a
+read that set `name_redacted` offers no rename, and one that set `tags_redacted`
+shows its tag chips with no add or remove, since a tag change sends the whole list.
+The read sets those two flags the way it sets `content_redacted`: only when masking
+changed the stored value. The type control sends only the kind, so it stays
+(`ArtifactDetailPage.maskedEdit.test.tsx`).
+
 ### Publish panel (`PublishHub`) — reading a publish outcome
+
+The generic artifact page loads `PublishHub` in its own chunk, so the
+dashboard's first load does not carry it. The page fetches that chunk at idle
+once it mounts (`components/publishPanelLoad.ts`), so a Publish click renders
+the panel without a fetch. A warm-up that fails does not reload the page:
+`main.tsx` skips its stale-chunk reload for it, as for the app registry's
+speculative load. It shows nothing; Publish loads the chunk again and takes the
+normal recovery, and a chunk that will not load shows a notice in the panel's
+place with Try Again.
 
 `PublishHub` posts to the row's declared `endpoint` and must recognize **two**
 response shapes, because two different routes answer that POST:
@@ -1307,6 +1337,9 @@ inputs, distinguished by the leading **star** column:
   banner instead). Search matches name/source (incl. the
   originating session title); the file-type filter applies to both inputs.
 
+A refused folder create, rename, move or delete shows the page's error banner;
+a refused delete leaves the folder where it was.
+
 The page opens on the **All** view by default. The Starred/All selection is
 persisted per-browser (`localStorage['mc-artifacts-pinned-only']`), so a user
 who last chose **Starred** resumes there on their next visit.
@@ -1627,8 +1660,12 @@ The save then runs a page written as `view.html` once, offline
 `member_dashboard_fields.verify_package_page`) and returns the outcome as the reply's
 `verification` block: `passed`, `failed` with each error's message and its line and
 column in the agent's own `view.html`, `timed_out` when the run hit its limit, or
-`skipped` with the reason. **The page is not given the record.** The check runs before the
-page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
+`skipped` with the reason. A `subscribe` callback that throws counts as a script error
+too: the frame catches a callback's throw so the page's other callbacks still run, and
+hands it to a hook only the check installs before the page
+(`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
+`Error` with the line it was thrown on); the tab installs no hook.
+**The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
 lengths, nulls and absent fields, each value's type, a string's length and the kinds of its
@@ -1714,13 +1751,21 @@ in light and dark and preserve the intended design. A decorative surface can
 remain when it carries no text. A defined custom property is not an error.
 The host stylesheet retains its scheme-aware fallbacks. The colour checks read
 at most `MAX_THEME_RULES` (400) CSS rules and 16 selectors per rule, and a page
-past that bound is told the check stopped (`THEME_CUT_SHORT`).
+past that bound is told the check stopped (`THEME_CUT_SHORT`). Every check reads
+`theme.css` and each `<style>` element with its `/* ... */` comments replaced by
+white space, as a browser does: a `/*` inside a quoted string or an unquoted
+`url()` is text, and an unclosed comment ends with its own sheet.
 A type check (`font_warnings`, carried in `theme_warnings`) adds a soft line,
 worded as a pairing rule, when the page sets more than two distinct font
 families (a role variable and its generic families count as one: sans, serif
 or mono) or names a typeface instead of a role variable or a generic family;
 an `@font-face` that loads an inline `data:` font counts as the family it
-names. The frame's base styles carry three type role variables built only from
+names. A theme token counts as a family only when its name holds `font` and no
+other font property as a word of the name (size, weight, style, spacing and the
+like); a value that opens as a number or a numeric function, or carries a size,
+is read as the `font` shorthand, whose families follow the size (a length or a
+numeric function), so a `--font-size-lg: 1.25rem` type scale is not read as a
+typeface. The frame's base styles carry three type role variables built only from
 CSS generic families, never a named typeface: `--font-sans: system-ui,
 sans-serif` (the body default), `--font-serif: ui-serif, serif` and
 `--font-mono: ui-monospace, monospace`.
@@ -1895,9 +1940,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   text and one resolved `color`, so any JSON Canvas reader (Obsidian) opens the
   board. What JSON Canvas has no field for rides along as added fields: `shape`,
   `swatch` (the named colour), `hex`, `fill`, `weight`, `border`, `borderColor`,
-  `borderHex`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
+  `borderHex`, `shadow`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `valign` (only `"top"`, on rectangles, ellipses and diamonds), `locked`
   on nodes, and `swatch`, `line`, `dashed`, `route` on edges. Array order is
-  stacking order, back to front.
+  stacking order, back to front. `shadow` is a boolean on shapes and stickies only:
+  unset (a board saved before the option) keeps the drop shadow, `false` is off
+  and `true` is on; new shapes and stickies are stored with `false`, and a
+  see-through or dashed shape never draws one.
 - **Default styles** (`canvasDefaults.ts`) ride in one optional top-level
   `defaultStyles` field, `{"shape": {...}, "sticky": {...}, "text": {...}}`: the
   look a new object of that group starts with. `shape` covers rectangles,
@@ -1928,6 +1976,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A line can carry a text label, written as the standard JSON Canvas edge
+  `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
+  read, and an untouched label is written back as the file has it. The editor
+  starts one from the line's toolbar, Enter on a selected line, or a double-click
+  on the line, draws it as
+  a pill on the line, and the whole typed edit is one undo step.
+- The arrow keys nudge the selected, unlocked shapes to the next grid snap point
+  (half a grid cell) in that direction; a section carries the shapes it holds, as
+  in a drag. A nudge is ignored while a pointer drag is active or a modifier key
+  (Ctrl/Cmd, Alt, Shift) is held.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -1953,6 +2011,76 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   Editing that edge writes its endpoints, sides, arrows and route together in
   model orientation. Undo restores the original source values. A canvas created
   in Kiro with no source uses the ordinary JSON Canvas writer above.
+- An image is a JSON Canvas `file` node: `file` is the path relative to the
+  canvas, with added fields `shape: "image"` and `alt`, and no colour or text. A
+  `file` node whose path ends in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` reads as
+  an image even without `shape`; any other `file` node stays a foreign slot. The
+  editor resizes an image with its aspect ratio kept (`canvasImages.ts`). A new image
+  fits within 480 × 360 without enlargement, except that a smaller side below 24
+  raises both sides with one scale; a long screenshot can exceed the fit box. Reading
+  a stored image with a positive side below 24 likewise raises both sides uniformly.
+  An image with no resolvable address draws a dashed placeholder at the same size
+  with the file name. An attempted load that fails draws a compact `ErrorNotice`
+  clipped inside that box, with the failed address and an agent hand-off. The
+  hand-off controls do not start board gestures; the notice's text passes through
+  to shape selection and dragging. Its stored `file` is never rewritten, and a
+  changed address retries the picture. `CanvasEditor` takes an `imageSrc(file)`
+  resolver for the address; with none, every image draws as the placeholder.
+- **Pictures of a store-owned canvas** live in `<slug>/assets/<sha256>.<ext>`
+  (`artifacts_canvas_assets.py`), and the document names one as
+  `assets/<sha256>.<ext>`. The name is the hash of the bytes, so the same picture
+  added twice is one file, and a name is never rewritten, so an old version keeps its
+  picture. Only PNG, JPEG, WebP and GIF are taken, found from the bytes and not from
+  what the caller declared, up to 10 MiB each; SVG and BMP are refused.
+  - `POST /api/artifacts/{slug}/assets` takes the raw bytes and answers
+    `{name, file, mime, width, height}`. It needs the owner dashboard or the internal
+    transport, refuses a restricted session, reads at most the limit (a declared length
+    over it is refused before any read, an undeclared one is cut at the limit), and is
+    audited as `canvas_asset_upload`. It answers 400 for a file that is not an allowed
+    picture or an artifact that is not a store-owned canvas (a canvas linked to a file
+    holds none yet), 404 for an unknown slug and 413 for an oversized body.
+    An assets directory that is a symlink or junction is refused. Uploads publish
+    through the unresolved, pinned parent; they never touch an existing file by name.
+  - `GET /api/artifacts/{slug}/assets/{name}` serves one, with the type from its name's
+    extension, `nosniff` and a long private cache. A name that is not exactly a stored
+    asset's form is a 404 before the filesystem is touched; the read is the same
+    no-follow, store-contained read an image artifact's sidecar uses. The artifact
+    must exist and be store-owned, but its current kind need not be canvas: retained
+    canvas versions keep their pictures after a kind change. Uploads still require
+    a current canvas.
+  - No picture is deleted while its canvas exists, so every kept version keeps its
+    pictures, even after the versions that named one are pruned. Deleting the
+    artifact removes the folder with it. Reclaiming unused pictures is a later
+    change.
+  - On the page, a picture arrives by the dock's **Add image** button, a drop or a
+    paste. It is uploaded first and added as one undo step only once stored, so a
+    failed upload leaves the board unchanged and shows the server's reason in a
+    dismissable `ErrorNotice` with the agent hand-off; a file refused before upload (its
+    type or size) gets a plain note instead. A canvas that can store pictures takes a
+    paste through the paste event, not the key press, since a handled key press stops
+    the browser sending one. A picture has no text, so Enter and a double-click leave
+    it selected rather than editing it. Keyboard copy and cut write a board marker
+    through the browser's clipboard event, replacing an older system picture only
+    when a selection was copied. The marker takes precedence over image files on
+    paste; an outside picture copied afterwards has no marker and uploads normally.
+    Menu Copy replaces the system payload through the shared text-copy helper,
+    including its copy-event fallback on HTTP. While that write is pending or
+    if both methods fail, this editor pastes its board copy instead of an older
+    system picture. A successful write, a native copy/cut event, or leaving the
+    window clears that fallback intent. Text inputs and read-only canvases keep
+    native clipboard events.
+  - The board's own copy remembers the canvas it came from (`CanvasEditor`'s
+    `documentId`, the slug). Pasting into another canvas that can store pictures
+    (`uploadImage`) first fetches each source-owned picture through `storedImageSrc`
+    and uploads its bytes to the destination. Only after all transfers succeed does
+    one undo step paste the selection, replacing each picture's `file` with its new
+    stored path and keeping its connectors. A failed fetch or upload shows the
+    existing upload-failed `ErrorNotice` and leaves the destination unchanged; the
+    board clipboard stays intact, so pasting back into the source restores a cut.
+    Pictures that are not stored source assets, or whose destination cannot store
+    pictures, are still left out with their connectors (`clipForCanvas`). Pasting
+    into the source stays synchronous. An editor with no `documentId` treats every
+    paste as its own.
 - A document that is not a JSON Canvas object at all is reported as unreadable.
 
 - **Created with its kind named.** The Artifacts page's **New canvas** stores an
@@ -2091,27 +2219,123 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
 - **Read-only where a save could do harm.** A past version opens pan-and-zoom
   only, and so does a current canvas with no `content_token` (one mirroring a
   file through `source_path`), since a save could not be checked against what
-  changed on disk. A canvas whose shown content was masked (the detail read
-  redacts credentials and suspicious URLs, and then sets `content_redacted`) is
-  read-only too, since an autosave writes the whole document and would put the
-  placeholders over the text they hide. The exception is a masked read whose
-  `content_token` is one this page's own saves made current or replaced (each
-  save adds the token it returned and the token it was based on): the masking
-  covers only bytes the page itself wrote, so the page keeps showing the bytes
-  its last save wrote, keeps its undo history and stays editable. Such a read
-  never sets the page's save token back, so a refetch still on an earlier own
-  token cannot turn the next save into a conflict. A fresh load, a read under
-  any other token (another tab, an agent), Reload (which forgets those tokens)
-  and a past version open read-only as above. The edit callback refuses new changes
-  while read-only, and an eyedropper result is ignored after its picker unmounts.
-  An adopted foreign live token updates the shown read's redaction status even
-  when its bytes are unchanged; own/base-token echoes and untokened reads cannot
-  clear a masked Reload's read-only state.
+  changed on disk. The edit callback refuses new changes while read-only, and an
+  eyedropper result is ignored after its picker unmounts.
   Edits already waiting before a version switch can still be flushed.
   A document the reader cannot parse is not opened at all, so
   the editor never saves an empty canvas over content it could not read. A
   chat's artifact side panel draws a canvas read-only too
   (`CanvasPanelView.tsx`); editing happens on the detail page.
+- **Masked text stays the owner's.** A canvas whose shown content was masked (the
+  detail read redacts credential values, and then sets `content_redacted`) stays
+  editable. Its autosave sends the placeholders back, and `PATCH` puts each value
+  back under the placeholder the save still carries
+  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`).
+
+  **Only the editor's save built from a masked read is merged or refused; every
+  other save is written exactly as sent, as it was before the merge.** The
+  marker is `placeholders_token`: the token of the masked read the page's
+  placeholders came from. Only the editor sends it, and only while its page
+  shows text from a masked read (`content_redacted` on the read it opened,
+  reloaded or adopted from another writer). A page that opened a canvas hiding
+  nothing never sends it, so literal `[REDACTED: credential]` text (a new sticky
+  holding it, a copy of one) is written as sent, including after a credential
+  typed in that session was saved. A save from outside the editor (an app token's,
+  an agent's) is written as sent, placeholders and all, even when it sends the
+  marker: the merge runs only for the owner's dashboard call, because an app that
+  could send it would get a 200/400 oracle on hidden values (`TestMergeScope`). The
+  marker was chosen over a caller check or a new route because it is what the
+  merge needs anyway (it names the one read whose placeholders can be paired),
+  adds the `placeholders_token` field, and cannot be present on a save that main's editor builds.
+  The merge also needs, each pinned by a route test
+  (`TestMergeScope`): a dashboard save (never an agent's), of a stored `canvas`
+  (not a `json` record), that sets no `kind`, whose `expected_token` is the stored
+  token. A marked save is checked even when the stored canvas no longer hides
+  anything (`TestMarkedSaveOverACanvasThatHidesNothing`): the editor keeps its
+  marker while its page holds text from a masked read, so an undo of the deletion
+  of the last hidden value sends a placeholder with no value behind it, and that
+  is refused (400 `masked_merge_restored`), never stored with a "Saved". Literal
+  placeholder text the store already held stays. A save without the marker over
+  such a canvas is still written as sent. A marked save is also refused when the
+  stored canvas cannot be read, and when the read filter cuts the stored text
+  into something that is not a document (an unterminated key block masks to the
+  end of the text): with nothing to pair against, the page's placeholders would
+  replace the stored values. A marked save to a record that is no longer a
+  `canvas` is written as sent, as the scope pin says. A write that changes only
+  the kind of a `canvas` rotates the content token (`ArtifactStore.update`, after
+  the update's own validation, so a refused change keeps the token), so a
+  masked save made against the old kind answers 409 instead of writing its
+  placeholders over the stored values. A kind-only change on any other kind keeps
+  the token, so an editor that changes its own document's type still saves with
+  the token it holds (`TestMergeScope`).
+
+  The page keeps the text it typed: a save's reply is masked, but the page never
+  takes it over its own copy. A credential typed into the canvas therefore stays
+  as typed on that page, and copying that sticky, moving the credential or editing
+  between two credentials goes out as the page holds it, with no placeholder to
+  merge. Only placeholders from the masked read are paired. When
+  `placeholders_token` differs from `expected_token` (a "Keep mine" after a 409
+  saves the old draft against the live token) the route answers 400 and writes
+  nothing, because the old placeholders would pair with the newer version's
+  values. The page therefore never offers that save on a masked canvas: its 409
+  notice offers "Copy my edited notes" (the text of the shapes the owner edited)
+  and "Reload the canvas" in place of "Keep my version", which an unmasked canvas
+  keeps; a copy the browser refuses shows in the error style, not the green
+  primary one. Every masked-merge refusal carries a `code` that names its cause,
+  so the page says which edit to undo: `masked_merge_stale` (placeholders from an
+  older read), `masked_merge_copied` (a hidden credential copied or moved to
+  another note), `masked_merge_restored` (a note brought back after a saved
+  deletion; redo the deletion), `masked_merge_edited` (an edit among several in
+  one note) and `masked_merge_refused` for any other cause. The page shows its own
+  message for each and offers "Reload the canvas" instead of a retry that would be
+  refused again; the stale one also offers "Copy my edited notes", since the
+  reload drops the edits. Identical placeholders carry no identity, so a value goes
+  back only where the pairing is certain: a text (a shape's field, by node `id`)
+  that still carries placeholders must carry as many as it held, with the text
+  between each two of them unchanged; only the text before the first and after
+  the last may change. After a save stored a credential typed next to a
+  placeholder, the stored text masks to one placeholder more than the page's copy
+  holds (the page keeps the credential it typed), so such a text is paired through
+  the filter: its masked form must match the stored text's, each placeholder the
+  page still holds takes its stored value and each credential the page holds
+  stays as typed, and must equal the value already stored in its slot: a typed
+  credential that was reordered, or typed after the last save, is refused rather
+  than allowed to take another value's place (the page reloads). In a canvas
+  that hides more than one note, an edited text is also refused, with
+  `masked_merge_copied`, unless (1) the words before its first placeholder and after
+  its last still contain the note's own, whole, and (2) no other hidden note's
+  outer words occur whole in the edit and are strictly longer than the note's own:
+  typing around the placeholder adds to the note's words, while a paste of another
+  note's words drops some (`TestPastedThenEditedNote`, including `Alice key <A>`
+  pasted over `Bob credential <B>` and `production key <A>` pasted over
+  `key <B>`) or is explained by that note with more characters. The outer words
+  come from the edit as the page sent it when a newly typed credential adds a
+  placeholder to its masked form, so typing a credential does not skip the check. A tie saves, so two
+  notes that mask alike can each be edited, and a paste over a bare note (no words
+  of its own) is refused whenever the pasted words are longer than none. Known
+  limits: an edit that cuts or rewords the words next to the placeholder is
+  refused in a canvas that hides more than one note, and a paste of words that are
+  of at most the note's own length is not told apart from typing; closing that needs
+  placeholder identity in the masked read. Known limit: a page that
+  holds a credential it typed gets 200 when the typed text equals the value
+  stored in that slot and 400 otherwise, so a save can confirm a whole-value
+  guess for that slot. Refusing both would also refuse the page keeping its own
+  typed credential after a save, the case this merge exists for; the caller is
+  the owner's own dashboard session and already sends the text it typed. A text with no
+  placeholder left deletes its values. Anything
+  else is refused, never guessed: one of several removed, a placeholder moved,
+  copied or pasted into another shape, an edit between two placeholders, or an
+  undo that brings back text whose deletion an earlier save already stored. Plain
+  placeholder text the store already held stays as it is. The merged document must
+  redact to exactly what the save redacts to, or the route answers 400 and writes
+  nothing, so no restored value
+  can reach a reader the filter masks it for. Every read stays masked, the
+  save's reply included. A masked
+  read whose `content_token` is one this page's own saves made current or replaced
+  (each save adds the token it returned and the token it was based on) shows the
+  bytes its last save wrote, keeps its undo history, and never sets the page's save
+  token back, so a refetch still on an earlier own token cannot turn the next save
+  into a conflict.
 - **Not picked by hand.** Like `dashboard`, the kind is in `ALLOWED_KINDS` but
   not in `USER_SELECTABLE_KINDS`: prose flipped to `canvas` is a document the
   editor cannot read. The store does not validate the document's shape on write;
@@ -2194,6 +2418,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   fallback on `OSError` keeps serving the artifact) and the staging file is removed. The pinned POSIX `dir_fd` branch renames once.
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
+  A missing legacy file is the normal case and is not logged.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
   `decode_meta` in `kiro_crew.artifact_store.records`, which ignores unknown keys
   and supplies defaults for missing keys, so future schema additions don't break
@@ -2275,7 +2500,11 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   `object-src 'none'`, `base-uri 'none'` and `form-action 'none'`, so a document
   cannot fetch, open a WebSocket or beacon to another host even without its own
   `<meta>` CSP. Every shipped caller's meta CSP already blocks the same channels,
-  so nothing they render changes. `default-src` stays unset, so script, style,
+  so nothing they render changes. One mint differs: an MCP App stashed for a relayed remote pane
+  names its own policy (`mcp_app`: its sanitized `connectDomains` and `baseUriDomains`, validated
+  against the same origin grammar). Its document gets `allow-forms`, those origins in `connect-src`
+  and `base-uri 'self'`, and the dashboard document's own CSP as a second policy, so it reaches
+  exactly what the same app reaches inline, where its frame inherits that policy. `default-src` stays unset, so script, style,
   image and font sources stay as the document's meta CSP decides; in-frame
   navigation is not governed by CSP. The same response's
   `frame-ancestors` is **`'self'` plus the ancestors `'self'` cannot express**
@@ -2736,6 +2965,15 @@ adding a parallel watcher (see `kiro_crew.knowledge.artifact_ingest`):
     backlog from a long off-window drains across successive starts with the most
     recent artifacts first, instead of arriving as one unbounded burst of billed
     extraction calls. Unchanged artifacts do not consume budget.
+  - **A harness refusal ends the pass's ingests.** When the extraction pool
+    refuses (`KnowledgeHarnessUnavailable`, a signed-out Kiro CLI or KAS
+    included, or `KnowledgeSpecUnconfirmed`), no artifact can be extracted
+    until the harness is fixed. The pass logs one warning and counts every
+    later eligible artifact as deferred. The refused artifact's ingest job
+    fails with the refusal's text, as any refused ingest does, and no
+    `artifact_item_state` row is written for it, so the next start or Sync
+    tries them all again.
+    Any other failed ingest is logged and the pass goes on.
 - **Security.** Ingested text *and* the LLM-originated artifact name (used as
   the source/item title) are passed through `redact_credentials()` and
   `redact_exfiltration_urls()` before landing in the Knowledge store (per
@@ -2846,6 +3084,14 @@ new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
 `/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
 A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
 wrote reaches a published copy only through a snapshot the owner's own surfaces take.
+A reconnect re-reads what a missed `artifact_update` frame would have refreshed:
+`refreshServerStateAfterReconnect` invalidates `['artifact', slug]` and
+`['artifact-versions', slug]` for each slug an artifact page has open (an active
+`['artifact-versions', slug]` read, which only that page makes), skipping a slug
+with an unsaved edit buffer as the frame does, plus `['artifact-events']` and
+`['artifact-comments']`, so an open artifact page shows a write that landed while
+the socket was down. Library cards that share the `['artifact', slug]` key are not
+re-read, so a reconnect does not re-download every visible card's content.
 
 **Live refresh — file-backed artifacts** — the funnel above only covers
 mutations that pass through a handler, so an agent (or any other tool) writing
@@ -2929,9 +3175,11 @@ chat**. Any other failure shows an `ErrorNotice` with **Try again**, never the
 chat that was open before.
 
 **Send to a session (frontend)** — the **More** menu's submenu
-(`ArtifactSendToSessionSubmenu`, driven by the page-owned
-`useArtifactSendToSession` so a New-session create outlives the menu closing) lists "New session" plus the ten most recent live
-sessions, leaving out artifact-bound companion chats.
+(`ArtifactSendToSessionSubmenu`; the page-owned `useArtifactSendToSession`
+keeps the New-session create, so it outlives the menu closing) lists "New session"
+plus the ten most recent live sessions, leaving out artifact-bound companion chats.
+The submenu reads that list itself while it is open, so another session's row
+write does not re-render the page.
 Picking one navigates there through the page's `sendNav` and appends a one-line
 reference (`Reference artifact "<name>" (slug \`<slug>\`; load it with
 artifact_get).`) to that session's composer draft with `mergeIntoDraft`, so an
@@ -2943,7 +3191,13 @@ selection composer, the comments sidebar's own boxes (add, reply, in-place
 edit), which report through `CommentsSidebar`'s `onDraftDirtyChange`, and the
 floating thread popover's reply and edit boxes, which report the same way through
 `CommentThreadPopover`'s; a confirmed discard closes the popover, and answering the
-prompt is not an outside click that dismisses it. A
+prompt is not an outside click that dismisses it. These boxes close only once
+the write lands: the host's add, reply and edit callbacks return a promise of
+whether it did, and a refused write keeps the typed text in its box beside the
+failure notice. Each box has one write on the wire at a time and holds its text
+read-only until that write answers, its send button spinning and marked busy
+at full strength rather than dimmed, and a write that lands after its box was
+cancelled never closes a box opened since. A
 confirmed discard takes effect at once: the sidebar's boxes reset (its
 `discardSignal`) and the selection toolbar remounts, closing its box. So after a
 new session is created, any draft still present was typed since, and the
@@ -2980,8 +3234,11 @@ and publishes its stake (`usePublishNavigationStake`), so the global sidebar,
 the command palette and browser Back cannot discard it; `beforeunload` covers
 only a real unload. The registry needs a synchronous answer, so the guard
 refuses the exit and opens the page's async discard dialog (`useConfirm`, not
-`window.confirm`); after a discard the user repeats the navigation, since the
-registry does not pass its target. A navigation intent forwarded from a popout ("Ask agent to
+`window.confirm`). An exit that passes a resume to the ask (the sidebar row,
+the command palette's navigate, every `useGuardedLeave` handler) is carried out
+once the discard is confirmed, after the page's other guards are asked again;
+any other exit (browser Back, a forwarded intent, a native menu entry) still
+needs the user to repeat it. A navigation intent forwarded from a popout ("Ask agent to
 address", timeline session links, send-to-session) runs that same check in the
 main window before `applyNavIntentInMain` stages a prefill, switches slot or
 navigates, and a refusal drops the whole intent. The append-to-open-composer
@@ -3008,7 +3265,9 @@ the Redux slots snapshot (`slot.artifact === slug`), so no extra endpoint exists
 the WS `slots` event already carries the binding. The flow keeps it to at most
 one *active* bound session per slug by archiving before creating; the resolver
 tolerates more by picking the most recently active, so a race or a History-page
-resume degrades gracefully rather than erroring.
+resume degrades gracefully rather than erroring. The page selects only the
+bound rows (`shallowEqual`), so a write to any other session's row does not
+re-render it.
 
 **Create is one round trip** — the `POST /api/chat/slots` response carries the
 binding, so it is dispatched straight into the slots list (`addSlotOptimistic`)

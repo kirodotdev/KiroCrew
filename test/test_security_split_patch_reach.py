@@ -3,7 +3,7 @@
 Two splits shaped this family. ``kiro_crew.security`` is a forwarding facade: ``_EXPORTS``
 names the module that owns each re-exported name, and a write on the package lands in that
 owner. The controls the package defined itself live in the owners it imports at its foot
-(``deny_gate``, ``display_safety``, ``memory_audit``, ``text_redaction``).
+(``deny_gate``, ``deny_gate_narrowing``, ``display_safety``, ``memory_audit``, ``text_redaction``).
 ``kiro_crew.security.shell_normalizer`` keeps argv attribution and re-imports what its
 callers name from the lexical owners below it (``shell_normalizer_*.py``).
 

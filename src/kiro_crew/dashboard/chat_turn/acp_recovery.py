@@ -49,6 +49,7 @@ from kiro_crew.llm_helpers import (
     acp_error_needs_fresh_credentials,
     connection_recovery_open,
     connection_retry_delay,
+    credential_give_up_detail,
     credential_give_up_text,
 )
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
@@ -311,8 +312,16 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     # single-tenant runtime, which is every runtime at cap 1 with no
     # sub-agent on it, takes the first branch.
     _own_fault = runtime_death.caused_by_this_session(client)
+    # A Stop that already resolved to idle is invisible to the suppress
+    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
+    # only this gate can see it (the same pairing as _on_acp_session_not_found).
+    _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _own_fault:
-        slot._acp_pipe_death_retries += 1
+        # A death during the person's Stop (a hard Stop is what kills the
+        # runtime) is not charged: the turn ends here unreplayed and never
+        # lands, so no landed reset would hand the charge back.
+        if not _stopped:
+            slot._acp_pipe_death_retries += 1
     else:
         runtime_death.note_shared_death(slot.key)
     # Both counts run side by side and the limit is tested against whichever
@@ -325,10 +334,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             slot.key,
             _death_attempts,
         )
-    # A Stop that already resolved to idle is invisible to the suppress
-    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
-    # only this gate can see it (the same pairing as _on_acp_session_not_found).
-    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+    if _stopped:
         pass
     elif (
         _prompt_depth == 0
@@ -440,6 +446,8 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
     # conversation is occupied, so the pre-existing "start a new chat"
     # verdict is the correct one and stays unchanged.
     _own_fault = True
+    # A Stop in flight or already resolved: see the same gate in _on_process_died.
+    _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _is_pipe_death:
         # The pipe death that arrives as a plain AcpError is the same
         # mid-answer death the typed arm handles: the reloaded native
@@ -455,7 +463,9 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         # unchanged.
         _own_fault = runtime_death.caused_by_this_session(client)
         if _own_fault:
-            slot._acp_pipe_death_retries += 1
+            # Not charged during a Stop, as in _on_process_died.
+            if not _stopped:
+                slot._acp_pipe_death_retries += 1
         else:
             runtime_death.note_shared_death(slot.key)
         _exhausted = (
@@ -471,8 +481,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         _status = gn.GATEWAY_SESSION_BUSY_RETRYING_TEXT
         turn._status = _status
         _retry_notice = gn.GATEWAY_NOTICE_SESSION_BUSY_RETRYING
-    # Resolved Stop: see the same gate in _on_process_died.
-    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+    if _stopped:
         pass
     elif _exhausted:
         logger.info("Retry budget exhausted for slot %s (own_fault=%s)", slot.key, _own_fault)
@@ -628,15 +637,18 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     elif _creds:
         # The fresh process failed too, so the helper itself is broken
         # and a new chat would fail the same way: the provider's own
-        # instruction is the only actionable line.
-        # Stays English: ``credential_give_up_text(exc)`` is the provider
-        # helper's own instruction, carried verbatim; a token would localize
-        # only the surrounding "Then send your message again." fragment and
-        # drop that instruction.
+        # instruction is the only actionable line. The token words the card in
+        # the reader's language and carries that instruction verbatim as its
+        # detail; the English stays for the log and the channel mirrors.
+        _give_up = f"Error: {credential_give_up_text(exc)} Then send your message again."
         slot.append(
             "error",
-            f"Error: {credential_give_up_text(exc)} Then send your message again.",
+            _give_up,
             "msg msg-err",
+            meta=gn.gateway_notice_meta(
+                gn.GATEWAY_NOTICE_CREDENTIALS_RELOAD_FAILED,
+                detail=credential_give_up_detail(exc),
+            ),
         )
     else:
         slot.append(
@@ -871,15 +883,13 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # No tokens streamed (guarded in _run_chat's elif), so no chunk message exists;
     # strip defensively before re-queue all the same.
     slot.purge_chunks()
-    if _should_suppress_requeue(slot):
-        # A Stop still resolving ends the episode, so its count goes too.
-        slot._turn_retries = {}
-    elif _stop_pressed(turn):
-        # Resolved Stop: skip the "retrying" card the post-backoff re-read
-        # would only withdraw (see _on_process_died). This ends the
-        # turn with no requeue, so it owes the same per-turn budget refresh
-        # as the post-backoff drop arm below: the attempt counted above
-        # would otherwise shorten the next turn's ladder.
+    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+        # A Stop still resolving, or one already resolved: skip the "retrying"
+        # card the post-backoff re-read would only withdraw (see
+        # _on_process_died). This ends the turn with no requeue, so it owes
+        # the same per-turn budget refresh as the post-backoff drop arm below:
+        # the attempts counted above would otherwise shorten the next turn's
+        # ladder and keep its fallback walk mid-chain.
         slot._transient_5xx_retries = 0
         slot._turn_retries = {}
         slot._infra_retries = 0
@@ -1256,7 +1266,10 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # this ladder (subagent.py `_stream_with_transient_retry`) with
     # intentionally identical semantics — same activity predicate,
     # same one-shot post-activity rule. A fix to either copy's
-    # predicate or budget rules must be mirrored in the other.
+    # predicate or budget rules must be mirrored in the other. One deliberate
+    # divergence: the subagent copy sends again, after a wait on the dependency
+    # scope, a continue a throttle or capacity error refused before any event
+    # (docs/system-specs/modules/subagent.md, the in-turn ladder).
     #
     # ACCEPTED TRADEOFF (owner decision — do NOT re-add a
     # tool-call fail-fast guard): a mid-stream 5xx is rare, and the

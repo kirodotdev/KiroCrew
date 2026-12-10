@@ -77,10 +77,8 @@ async def test_a_pages_fetch_signs_the_api_origin_it_names(rows: Any) -> None:
     relay, provider = Relay(), PageProvider()
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch(API))
-    # The page's request itself is still failed; nothing is re-opened.
-    assert relay.methods("Fetch.failRequest") == [
-        {"requestId": "R2", "errorReason": "BlockedByClient"}
-    ]
+    # The page's request itself goes on; nothing is re-opened.
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
     assert relay.methods("Page.navigate") == []
     # The provider never sees the URL the page built.
     ((target, origin, url, _site),) = provider.asked
@@ -143,8 +141,8 @@ async def test_a_sign_in_host_or_an_origin_not_bare_is_never_signed(named: str) 
     guard = _page_guard(relay, provider)
     await guard.on_event(TAB, SID, _fetch(API))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    # Refused: told as the plain block is, with the sign-in host, never the named one.
-    assert [(o["reason"], o["host"]) for o in guard.take(TAB)] == [("page_request_blocked", IDP)]
+    # Refused: nothing is signed or told, and the request goes on.
+    assert guard.take(TAB) == [] and relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
 
 
 @pytest.mark.asyncio
@@ -233,7 +231,7 @@ async def test_a_takeover_during_the_providers_wait_writes_nothing() -> None:
     guard.held = lambda _t: holds["now"]
     await guard.on_event(TAB, SID, _fetch(API))
     assert len(provider.asked) == 1 and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert guard.take(TAB)[-1]["outcome"] == "held"
 
 
 @pytest.mark.asyncio
@@ -252,7 +250,7 @@ async def test_a_gate_narrowed_during_the_providers_wait_writes_nothing() -> Non
     guard_box["g"] = guard
     await guard.on_event(TAB, SID, _fetch(API))
     assert len(provider.asked) == 1 and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert guard.take(TAB)[-1]["reason"] == "other"
 
 
 @pytest.mark.asyncio
@@ -396,13 +394,3 @@ def test_a_page_request_url_past_the_cap_keeps_no_start_url() -> None:
     guard._note_sent(TAB, _sent(at_cap, "N1")["params"])
     guard._note_sent(TAB, _sent(at_cap + "a", "N2")["params"])
     assert guard._sent == {(TAB, "N1"): at_cap, (TAB, "N2"): ""}
-
-
-def test_a_page_request_id_past_the_cap_is_not_kept() -> None:
-    guard = _page_guard(Relay(), PageProvider())
-    cap = sign_in_guard._SENT_ID_CAP
-    guard._note_sent(TAB, _sent(f"{API}/p", "N" * cap)["params"])
-    guard._note_sent(TAB, _sent(f"{API}/p", "N" * (cap + 1))["params"])
-    long_tab = "T" * (cap + 1)
-    guard._note_sent(long_tab, _sent(f"{API}/p", "N1", frame=long_tab)["params"])
-    assert guard._sent == {(TAB, "N" * cap): f"{API}/p"}

@@ -17,7 +17,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.lesson_events import LESSON_SOURCE_USER
+from kiro_crew.lesson_events import LESSON_SOURCE_USER, lesson_writer_is_automatic
 from kiro_crew.llm_helpers import run_bg_oneliner
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
@@ -29,10 +29,7 @@ def _candidate_sweepable_source(candidate: object) -> bool:
     Only a row with a known writer other than a person (``user_explicit``) may be
     swept; a missing or non-string source is the protected side.
     """
-    if not isinstance(candidate, dict):
-        return False
-    source = candidate.get("source")
-    return isinstance(source, str) and bool(source) and source != LESSON_SOURCE_USER
+    return isinstance(candidate, dict) and lesson_writer_is_automatic(candidate.get("source"))
 
 
 _CONTRADICTION_PROMPT = (

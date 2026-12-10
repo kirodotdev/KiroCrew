@@ -55,6 +55,7 @@ writes the effective cap, and the controller's own sampling is unchanged.
 | `adaptive/signals.py` | `Sample` (one observation), `Thresholds`, `SpawnGateStats` (typed `stats.admission.spawn_gate`), and the pure `classify(sample, thresholds) -> PressureReport`. |
 | `adaptive/policy.py` | `AdaptivePolicy` -- the deterministic AIMD state machine over two tracks (execution cap, spawn-gate capacity). `PolicyParams`, `Decision`, `params_from_config`. No clock, no I/O. |
 | `adaptive/controller.py` | `AdaptiveController` -- the gateway-loop task: samples the host off-loop, feeds the policy, applies decisions through `SubagentManager.set_effective_cap` and `GatewayManager.set_spawn_capacity`, exposes `state()`, and the process registry `register/current/current_state` that `resource_status` reads. |
+| `adaptive/busy.py` | `LoopBusySampler` -- the daemon thread the controller arms before each sleep; if the controller has not woken by that deadline, it reads the loop thread's frame once and names the code running there (see *Visibility*). |
 
 ## Signals
 
@@ -68,11 +69,11 @@ has a "not measured" value and an unmeasured field never fires.
 | `fds` | `/proc/self/fd` or `/dev/fd` count vs `RLIMIT_NOFILE` soft | both tracks | `>= 80 %` of the limit |
 | `procs` | daemon `stats.admission.host_budget` (`procs` / `max_procs`) | both tracks | `>= 90 %` of the budget |
 | `start_latency` | `record_start(duration_ms, ...)` hook (session/new, backend initialize) | both tracks | p95 over the window `>= 30 s` |
-| `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) |
+| `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) from at least `timeout_min_events` (2) distinct attributable timeouts in the window, so one timed-out start is a single signal; a subagent run whose session start (shared, replacement shared, fallback or dedicated) failed with its own timed-out `session/new` keeps that start's sample id (`AcpSessionStartTimeout.start_sample`, read off the error's chain in `acquire_session`) and counts once with it while the start is in the window |
 | `completion_rate` | successful runs / successful plus attributable runs finished in window (needs >= 5; `non_congestion` runs are left out) | both tracks | `< 0.5` |
 | `slow_keys` | distinct PoolKeys with a slow or failing start in the window | both tracks | `>= 2` |
-| `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate) | both tracks; **sufficient alone for the gate** | `>= 2` in window, from `>= slow_keys` (2) pools (below) |
-| `gate_slow_inits` | `SpawnGate` snapshot `slow_inits`: successful inits in the daemon's last `SLOW_INIT_WINDOW_SECS` (60) that took `>= SLOW_INIT_FRACTION` (80 %) of their own `initialize_timeout_secs` | both tracks; **sufficient alone for the gate** | `>= gate_slow_inits` (2), from `>= slow_keys` (2) pools (below), so one slow but healthy server does not cut it |
+| `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate); a backend that answered `initialize` with an error settles `refused`, which is not one | both tracks; **sufficient alone for the gate** | `>= 2` in window, from `>= slow_keys` (2) servers (below) |
+| `gate_slow_inits` | `SpawnGate` snapshot `slow_inits`: successful inits in the daemon's last `SLOW_INIT_WINDOW_SECS` (60) that took `>= SLOW_INIT_FRACTION` (80 %) of their own `initialize_timeout_secs` | both tracks; **sufficient alone for the gate** | `>= gate_slow_inits` (2), from `>= slow_keys` (2) servers (below), so one slow but healthy server does not cut it |
 | provider 429 | `record_provider_throttle(scope)` | **per provider** | reported on `Decision.throttled_providers`; **never** a host signal |
 
 `PressureReport.exec_signals` is the set minus `HOST_ONLY_SIGNALS`, and
@@ -85,18 +86,26 @@ distinct gate signals, `gate_severe` is memory at the critical line, and
 line. `corroborated` (which `SUFFICIENT_ALONE` still feeds) only retires slow
 start.
 
-**One pool failing is that server, not the host.** The daemon's snapshot also
-reports `failing_pools` and `slow_init_pools`: how many distinct pools (the
-permit's PoolKey label) the failures and the slow inits of its last
-`SLOW_INIT_WINDOW_SECS` (60) came from. `gate_failures` and `gate_slow_inits`
-fire only when that count reaches `slow_keys` (2), on both tracks, so a server
-whose own starts keep failing or keep running slow, two a minute, neither cuts
-the gate every other server starts through nor keeps a cut gate from climbing
-back. A fork the OS refused with a pressure errno (`ENOMEM`, `EAGAIN`, `EMFILE`,
-`ENFILE`, `ENOSPC`) is the host's whichever pool asked, so each counts as a pool
-of its own. A daemon or an in-process gate that does not report the two counts
-(`-1` in `SpawnGateStats`) is judged on the counts alone. Two pools failing in the same
-window still cut the gate, whatever the reason they fail.
+**One server failing is that server, not the host.** The daemon's snapshot also
+reports `failing_servers` and `slow_init_servers`: how many distinct servers
+(server name plus command hash, the permit's `server`) the failures and the slow
+inits of its last `SLOW_INIT_WINDOW_SECS` (60) came from. It still reports
+`failing_pools` and `slow_init_pools`, the same counts by PoolKey label, which
+split one server started from chats with different env or work dirs into
+several. `gate_failures` and `gate_slow_inits` fire only when the server count
+(the pool count from a daemon that reports no servers) reaches `slow_keys` (2),
+on both tracks, so a server whose own starts keep failing or keep running slow,
+in however many chats, neither cuts the gate every other server starts through
+nor keeps a cut gate from climbing back. A fork the OS refused with a pressure
+errno (`ENOMEM`, `EAGAIN`, `EMFILE`, `ENFILE`, `ENOSPC`) is the host's whichever
+pool asked, so each counts as a server of its own. A daemon or an in-process gate
+that reports neither count (`-1` in `SpawnGateStats`) is judged on the counts
+alone. Two servers failing in the same window still cut the gate, whatever the
+reason they fail, with one exception: a backend that started and ANSWERED
+`initialize` with a JSON-RPC error or a malformed result (`Backend._init_refused`,
+for example an app server whose upstream sign-in expired) settles `refused`. It
+is counted in `outcomes.refused`, never in `outcomes.failure`, so it is not gate
+evidence at all; a crash, an exit or a timeout during `initialize` still is.
 
 Attributable means a congestion failure: a start or turn that timed out, a
 stall, a backend that never initialised (`controller.ATTRIBUTABLE_MARKERS`).
@@ -195,13 +204,13 @@ memory and on failing or slow inits, and climbs only on clean backend inits with
 (slow start doubles its step, never its bar), so a 20-wide fan-out takes it past
 8 within a few windows. Like every other `mcp_gateway` admission key the
 daemon's ceiling is fixed at its launch; a later `max_subagents` change reaches
-it at the next broker start. The host budget is unchanged: at 40 GiB available
-it derives a 273-process ceiling, far above 20 subagents with five private
-servers each. Pinned by `test_subagent_memory_bounds_concurrency.py`
+it at the next broker start. The host budget is sized from the machine (total RAM, clamped to a
+container memory limit): a 16 GiB host derives a 109-process ceiling, above 20
+subagents with five private servers each. Pinned by `test_subagent_memory_bounds_concurrency.py`
 (`test_the_spawn_gate_ceiling_reaches_the_subagent_ceiling`,
 `test_twenty_backend_initializations_run_at_once_under_the_derived_ceiling`,
 `test_the_gate_track_climbs_past_eight_on_clean_init_evidence`,
-`test_the_host_budget_admits_twenty_subagents_of_backends_at_40_gib`).
+`test_the_host_budget_admits_twenty_subagents_of_backends_on_a_16_gib_host`).
 
 The degrade reason the gateway publishes to session health
 (`_wire_overload_health`) keeps its closed set, but `adaptive_pause` and

@@ -343,6 +343,7 @@ class CompactionCoordinator:
         if session:
             session.prompt_count += 1
             self._record_floor(key, session, provider, pct)
+        self._observe_for_upkeep(key, provider, pct)
 
         # Only the proactive threshold may yield to an admitted human answer.
         # Keep the critical ceiling, unknown readings, pending verdicts and
@@ -372,6 +373,21 @@ class CompactionCoordinator:
             elif pct > 0:
                 self._deps.logger.info("Session %s context at %.0f%%", key, pct)
         return pct
+
+    def _observe_for_upkeep(self, key: str, provider: LLMProvider, pct: float) -> None:
+        """Hand the turn's reading to the pinned-memory upkeep reminder; never raises."""
+        try:
+            from kiro_crew import pinned_memory_upkeep
+
+            known = pct > 0 and not self._deps.context_pct_is_unknown(provider)
+            pinned_memory_upkeep.observe(
+                key,
+                pct if known else None,
+                self.effective_autocompact_pct(key),
+                self._deps.context_warn_margin_pct,
+            )
+        except Exception:
+            self._deps.logger.debug("pinned memory upkeep: reading not kept", exc_info=True)
 
     def _record_floor(self, key: str, session: Any, provider: LLMProvider, pct: float) -> None:
         """Pin a session that started with no history to its first confirmed reading.
@@ -655,6 +671,16 @@ class CompactionCoordinator:
         if session is not None:
             session.needs_context_reinjection = True
             session_compaction_mark.persist(self._owner._session_map, folded)
+
+    async def _persist_reinjection_mark(self, key: str) -> None:
+        """Write the session map's copy of a mark the caller armed on its own session.
+
+        For the arms that set the in-memory flag on the session they hold, so a
+        replacement registered under *key* is not looked up and armed instead.
+        """
+        session_map = self._owner._session_map
+        session_compaction_mark.persist(session_map, self._owner._fold_key(key))
+        await session_compaction_mark.aflush(session_map, key)
 
     def consume_needs_reinjection(self, key: str) -> bool:
         """Consume the one-shot post-compaction reinjection flag.
@@ -1055,6 +1081,7 @@ class CompactionCoordinator:
                             # and the next turn's pre-turn drain drops the late
                             # frames only after that turn's prompt was built.
                             claude_session.needs_context_reinjection = True
+                            await self._persist_reinjection_mark(key)
                     else:
                         self._deps.logger.exception("Compact failed for %s", key)
                     self.state.cooldown_until[key] = (
@@ -1482,8 +1509,10 @@ class CompactionCoordinator:
                     # No status: the harness can still finish this /compact, and the
                     # next turn's pre-turn drain drops the late frames only after
                     # that turn's prompt was built. Both arms below can keep this
-                    # session; a restart that replaces it discards the flag with it.
+                    # session; a restart that replaces it discards the flag with it,
+                    # and its fresh claim drops the persisted copy.
                     session.needs_context_reinjection = True
+                    await self._persist_reinjection_mark(key)
                 if (
                     _harness_managed_backend(session.provider) is not None
                     and self._owner._sessions.get(key) is session

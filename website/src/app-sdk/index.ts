@@ -130,6 +130,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   notification_dismiss: 'notification',
   notifications_clear: 'notification',
   notification_channel_settings: 'notification',
+  notification_dnd: 'notification',
   sessions_restarting: 'sessions',
   // Bare {ts} refresh signal: the session-health verdict moved. Carries no slot,
   // session key or counts, so it rides the same `sessions` declaration.
@@ -643,6 +644,8 @@ export function AppApiProvider({
 
 export { useChatSession } from './useChatSession'
 export { default as ChatPanel } from './ChatPanel'
+// What `ChatPanel`'s `onStatus` reports.
+export type { ChatPanelStatus } from './ChatPanel'
 // The marker protocol, so an embedding app can interpret `[OPTIONS:]` /
 // `[STEERING …]` without rendering our transcript components.
 export * from './protocol'
@@ -652,6 +655,7 @@ export type { ChatEmbedHideKey } from './chatEmbedHide'
 // The keys `ChatPanel`'s `hide` prop accepts. The list is a runtime value too, so an
 // app reads it to tell a host that honors a key from an older one.
 export type { ChatPanelHideKey } from './chatEmbedHide'
+export type { ChatEmbedRead } from './ChatEmbed'
 export { default as ChatMessageList } from './ChatMessageList'
 // The dashboard's pull-request panel. An external app's panel reaches only the
 // source endpoints its `permissions.api` declares (see ./PullRequestPanel).

@@ -403,6 +403,9 @@ class ChannelAgentMismatchError(Exception):
     """The thread's channel is served by a different agent than the import's slot."""
 
 
+#: Only the newest messages of an imported thread are kept, so the slot stays small.
+_IMPORT_THREAD_MAX_MESSAGES = 50
+
 IMPORT_CODE_CHANNEL_NOTICE = (
     "This thread is a Slack code channel's own session, so it cannot be imported"
     " into another dashboard session. Open the code channel's session instead."
@@ -490,10 +493,9 @@ async def _import_thread_to_slot(slack: Any, ds: Any, channel: str, thread_ts: s
     ]
     if not msgs:
         return None
-    # Cap to last 50 messages to avoid bloating the slot
-    truncated = len(msgs) > 50
+    truncated = len(msgs) > _IMPORT_THREAD_MAX_MESSAGES
     if truncated:
-        msgs = msgs[-50:]
+        msgs = msgs[-_IMPORT_THREAD_MAX_MESSAGES:]
     check_anchor_handoff(thread_ts, "")
     # The thread fetch awaited: read the channel's agent again before any slot.
     if channel_agent_mismatch(channel, "", "") is not None:

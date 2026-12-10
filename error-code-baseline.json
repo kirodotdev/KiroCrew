@@ -5,30 +5,6 @@
       "dynamic_status": 1,
       "missing_code": 13
     },
-    "apps/builtins/issue_radar/backend/http_routes/ai.py": {
-      "missing_code": 8
-    },
-    "apps/builtins/issue_radar/backend/http_routes/investigation.py": {
-      "missing_code": 7
-    },
-    "apps/builtins/issue_radar/backend/http_routes/issue_writes.py": {
-      "missing_code": 18
-    },
-    "apps/builtins/issue_radar/backend/http_routes/items.py": {
-      "missing_code": 21
-    },
-    "apps/builtins/issue_radar/backend/http_routes/recommendations.py": {
-      "missing_code": 12
-    },
-    "apps/builtins/issue_radar/backend/http_routes/repositories.py": {
-      "missing_code": 23
-    },
-    "apps/builtins/issue_radar/backend/http_routes/tagging.py": {
-      "missing_code": 20
-    },
-    "apps/builtins/issue_radar/backend/routes.py": {
-      "missing_code": 7
-    },
     "apps/route_registry.py": {
       "missing_code": 3
     },
@@ -40,8 +16,9 @@
       "opaque_body": 2
     },
     "apps/routes_install.py": {
-      "missing_code": 5,
-      "opaque_body": 4
+      "dynamic_status": 1,
+      "missing_code": 2,
+      "opaque_body": 2
     },
     "apps/routes_listing.py": {
       "missing_code": 5
@@ -186,7 +163,7 @@
     },
     "dashboard/handlers/core_config_patch.py": {
       "dynamic_status": 1,
-      "missing_code": 3
+      "missing_code": 2
     },
     "dashboard/handlers/core_config_view.py": {
       "dynamic_status": 1

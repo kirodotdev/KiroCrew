@@ -117,7 +117,10 @@ only if the transcript still exists with the exact signature the generation
 started from; otherwise it refuses (returns `False`) and the generator discards
 the payload without pushing a WS update or advancing its turn mark. The same
 check drops a summary a mid-generation append has already made stale, rather
-than storing it as the latest word.
+than storing it as the latest word. `_summarize_one` makes the same signature
+check inside its `publication_hold` before `set_cached_summary`: a transcript
+deleted during the model call gets no sidecar and an empty summary, so the
+caller falls back to the title; a changed one gets its summary back uncached.
 
 **Both halves of the identity are snapshotted by the CALLER, before the model
 call.** The generation is captured next to `sig`, never read at write time, for
@@ -235,8 +238,8 @@ Dispatched from `_finish_queue_cycle` in `dashboard/chat_turn/queue_cycle.py` �
 hub, alongside auto-titling — as a background task, for a cycle in which a turn
 reached a provider (learn-cron-dashboard.md, "Every turn exit runs the turn's
 tail"); a cycle of local commands has nothing to summarize. Not from `hooks.py`: the
-`Stop` hook event is script/config-driven and fires only for dashboard turns, and
-shipped behavior does not belong on a user-extension seam.
+`Stop` hook event is script/config-driven, and shipped behavior does not belong on
+a user-extension seam.
 
 `_should_summarize()` returns a **skip reason string** rather than a boolean, so a
 declined pass is auditable in logs; a feature that silently declines to run is
@@ -245,7 +248,7 @@ indistinguishable from one that is broken.
 | Reason | Cause |
 |---|---|
 | `disabled` | The flag is off — the common case, and it costs nothing |
-| `in_flight` | A pass for this slot is already running. The marker is taken **before the first await**, so two concurrent callers cannot both reach the model call — on-demand generation made that reachable from two clients at once |
+| `in_flight` | A pass for this slot is already running. The marker is taken **before the first await**, so two concurrent callers cannot both reach the model call — on-demand generation made that reachable from two clients at once. A turn-end pass skipped this way is owed, not dropped: the running pass read the transcript before that turn landed, so when it ends it runs that pass as the turn would have (`slot._summary_pass_owed`, in memory only): the config is read again and every gate applies. A Generate click whose model call a turn ends inside answers after that pass |
 | `running` | A turn is in flight (`slot.running`). Consulted directly rather than inferred from the stop reason, because the marker is cleared at turn start: an empty `_last_stop_reason` means BOTH "idle session restored in a later process" and "streaming right now". **Holds under `force`** |
 | `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches. |
 | `stop_reason:<r>` | The turn did not cleanly end |
@@ -520,7 +523,7 @@ than "not the dashboard":
 | Slack | `slack/handler_runtime/turn.py` (native ACP loop, run by `slack/handler.py`) or `messaging/driver.py` (`TurnDriver`) |
 | Discord, Telegram, Teams, Webex, WeCom, WeChat | `messaging/driver.py` (`TurnDriver`), one shared loop |
 | Task runner | `task_executor.py`, streaming an ACP client directly |
-| Cron wake | `slack/gateway_runtime/cron_turn.py` and `cron_delivery.py`; the result is *appended* into a `cron-<id>` slot by `dashboard/cron_inject.py` — a bare append with no turn lifecycle |
+| Cron wake | `slack/gateway_runtime/cron_turn.py`, `cron_turn_sequence.py` and `cron_delivery.py`; the result is *appended* into a `cron-<id>` slot by `dashboard/cron_inject.py` — a bare append with no turn lifecycle |
 | Agent webhooks | `dashboard/handlers/hooks.py` |
 | Workflow phase calls | `workflows/agent_exec.py` |
 | Subagents | `subagent.py` — never a `_ChatSlot` at all, so a `.intents` sidecar is not reachable |

@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.notifications.bus import normalize_note
 from kiro_crew.owner_only_files import owner_only_opener
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -121,13 +122,15 @@ def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None 
     try:
         for note in log:
             ttl = note.get("ttl")
-            epoch = _note_ts_epoch(note)
+            # The timestamp is parsed last, and only for a note that can expire:
+            # most held notes are not passive or carry no ttl, and parsing theirs
+            # decides nothing.
             if (
                 note.get("priority") == "passive"
                 and isinstance(ttl, int)
                 and not isinstance(ttl, bool)  # bool is an int subclass
                 and ttl > 0
-                and epoch is not None
+                and (epoch := _note_ts_epoch(note)) is not None
                 # ttl < now - epoch (not epoch + ttl < now): adding an
                 # arbitrarily large int TTL to a float epoch raises
                 # OverflowError, and the sweep-wide guard would abort the
@@ -242,8 +245,9 @@ def _load_notifications() -> list[dict[str, Any]]:
 # Notification file I/O runs exclusively on this single-worker executor when
 # an event loop is running: appends (from the delivery sink) and rewrites
 # (from delete/ack/clear) execute strictly in submission order, so the QUEUE
-# needs no lock and the loop never blocks on file I/O. Creating the executor
-# does need one -- see _notification_io_executor.
+# needs no lock and the loop never blocks on file I/O. It is enqueue-only, so
+# the loop's submit never waits on another thread's pool-worker start. Creating
+# the executor does need a lock -- see _notification_io_executor.
 _notification_io_pool: concurrent.futures.ThreadPoolExecutor | None = None
 
 
@@ -268,7 +272,7 @@ def _notification_io_executor() -> concurrent.futures.ThreadPoolExecutor:
     if _notification_io_pool is None:
         with _notification_io_pool_lock:
             if _notification_io_pool is None:
-                _notification_io_pool = concurrent.futures.ThreadPoolExecutor(
+                _notification_io_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=1, thread_name_prefix="notif-io"
                 )
     return _notification_io_pool

@@ -235,6 +235,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
+    # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
+    # attested session only.
+    app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -356,8 +359,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/guide/refuse", "api_guide_refuse"),
         ("POST", "/api/guide/replan", "api_guide_replan"),
         ("POST", "/api/guide/observe", "api_guide_observe"),
+        ("POST", "/api/guide/open", "api_guide_open"),
     ):
         app.router.add_route(_method, _path, _deferred("guide", _name))
+    # A guide link opened as an address (``guide_link.go_page``): the shell for
+    # the person's own navigation, a plain redirect for any other load.
+    app.router.add_get("/go/{kind}/{target}", _deferred("guide_link", "go_page"))
     # A crewmate's own record (``kirocrew-mate``). Same split again: the agent
     # half (update_self, the card-backed asks) is MCP-only under the strict
     # "/api/member/self" prefix; the undo is the user's click, owner-only cookie
@@ -482,6 +489,11 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/cards/agent/request-server", "api_cards_agent_request_server"),
     ):
         app.router.add_route(_method, _path, _deferred("template_server_request", _name))
+    # ``propose_hook`` (kirocrew-core): any chat or bot asks for a hook, same prefix.
+    for _method, _path, _name in (
+        ("POST", "/api/cards/agent/request-hook", "api_cards_agent_request_hook"),
+    ):
+        app.router.add_route(_method, _path, _deferred("request_hook", _name))
     # Its ``template.mcp_server`` card's step and Undo: owner-only cookie auth
     # (deliberately off the strict prefix), card-hooked.
     app.router.add_post(
@@ -897,6 +909,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get("/api/artifacts/{slug}", api_artifact_detail)
     app.router.add_get("/api/artifacts/{slug}/asset", api_artifact_asset)
     app.router.add_get("/api/artifacts/{slug}/docx", api_artifact_docx)
+    from kiro_crew.dashboard.handlers.artifacts import (
+        api_canvas_asset_read,
+        api_canvas_asset_upload,
+    )
+
+    app.router.add_post("/api/artifacts/{slug}/assets", api_canvas_asset_upload)
+    app.router.add_get("/api/artifacts/{slug}/assets/{name}", api_canvas_asset_read)
     app.router.add_patch("/api/artifacts/{slug}", api_artifact_update)
     app.router.add_delete("/api/artifacts/{slug}", api_artifact_delete)
     app.router.add_post("/api/artifacts/{slug}/settle", api_artifact_settle_blank)

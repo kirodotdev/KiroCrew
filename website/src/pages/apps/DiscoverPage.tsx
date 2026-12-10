@@ -34,18 +34,21 @@ import { registriesReadError, useMarketRegistriesQuery } from '../../components/
 import { categoryCounts, categoryFor, categoryLabel, type Category } from '../../components/appstore/categories'
 import { editorialCopy } from '../../components/appstore/editorialCopy'
 import { sourceKey, sourceRowKey, type RegistryApp } from '../../components/appstore/types'
+import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import { exploreSeed, rankByUsage } from '../../components/appstore/usageRank'
 import { api } from '../../api/client'
 import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
+import { compareRecentlyUpdated } from '../../components/appstore/updatedOrder'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import useAppsData from './useAppsData'
 import { useAppActions } from './useAppActions'
 import { useAppUpdates } from './useAppUpdates'
-import UpdatesList from './UpdatesList'
+import UpdatesList, { PermissionsWaitingList } from './UpdatesList'
 import { cardDataKey } from './cardDataKey'
 import {
   registryListingFailureMessage, registryRefreshFailureMessage,
@@ -130,6 +133,8 @@ export default function DiscoverPage() {
 const UPDATES_PATH = '/apps/-/updates'
 
 type DiscoverTab = 'featured' | 'updates'
+/** All apps order: usage with explore picks (default), or an explicit sort. */
+type SortKey = 'recommended' | 'name' | 'category' | 'updated'
 
 /** URL → sub-tab. Anything that is not the Updates path is Featured — `/apps`
  *  is the default mount and stays the canonical Featured URL. */
@@ -144,7 +149,10 @@ function DiscoverPageBody() {
   const [category, setCategory] = useState<Category | 'all'>('all')
   const [source, setSource] = useState<string | null>(null)
   const [installedOnly, setInstalledOnly] = useState(false)
-  const [sort, setSort] = useState<'name' | 'category'>('name')
+  const [sort, setSort] = useState<SortKey>('recommended')
+  // One seed per page visit; it changes by UTC day, so the explore picks hold
+  // still across refreshes.
+  const [seed] = useState(() => exploreSeed())
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [successMsg, setSuccessMsg] = useState('')
   /* Whether the success notice carries the Library link. Only the
@@ -181,7 +189,8 @@ function DiscoverPageBody() {
   const {
     apps, appsError, registryError, loading,
     browseApps, featuredSections, categories, sources, updatables,
-    announceAppsChanged, registriesUnknown, catalogUnavailable, registryFetchFailures,
+    announceAppsChanged, registriesUnknown, catalogUnavailable, catalogFetchSkipped, registryFetchFailures,
+    usageScores,
   } = useAppsData()
 
   // Each added Kiro Space store is one more source in the rail.
@@ -212,6 +221,12 @@ function DiscoverPageBody() {
   } = useAppActions({
     apps, browseApps, appsError, registryError, announceAppsChanged, sources, registriesUnknown,
   })
+  // The Updates tab's waiting list: the enabled apps the Library tile and the
+  // sidebar row mark, by the same test as their detail page's banner.
+  const waitingApps = useMemo(
+    () => apps.filter(a => a.enabled && !a.unavailable && hasPermissionsWaiting(a)),
+    [apps],
+  )
 
   // Transient success surface for the shared update hook: the hook reports
   // outcomes, this page owns display + auto-dismiss (the Library's 4s).
@@ -394,10 +409,15 @@ function DiscoverPageBody() {
 
   const filteredBrowse = useMemo(() => {
     const list = [...(installedOnly ? installedBrowse : categoryBrowse)]
+    // Recommended orders the browsing view only: a search lists its matches by
+    // name, as it did before, so what is typed decides what shows first.
+    if (sort === 'recommended' && !query.trim()) return rankByUsage(list, { seed, scores: usageScores, compare: compareText })
     return list.sort((a, b) => sort === 'category'
       ? compareText(categoryFor(a.tags), categoryFor(b.tags)) || compareText(a.displayName, b.displayName)
-      : compareText(a.displayName, b.displayName))
-  }, [categoryBrowse, installedBrowse, installedOnly, sort])
+      : sort === 'updated'
+        ? compareRecentlyUpdated(a, b)
+        : compareText(a.displayName, b.displayName))
+  }, [categoryBrowse, installedBrowse, installedOnly, sort, query, seed, usageScores])
 
   /* Editorial placements survive category picks, but not a search or source
      filter: unrelated featured apps would contradict the selected source. */
@@ -591,7 +611,12 @@ function DiscoverPageBody() {
           /* Updates sub-page: the pending-updates worklist. This panel owns
              the tab's frame (loading, the all-current empty state); the row
              list and its Update All header render through UpdatesList, driven
-             by the shared useAppUpdates instance above. */
+             by the shared useAppUpdates instance above. Below it, once
+             loaded and whatever the updates show, the apps with permissions
+             waiting. The two lists hold different items, so no row moves
+             between them: a row above is an update offer, gone once the update
+             lands; a row below is an approval request, and an app can sit in
+             both. */
           loading ? (
             <div className="text-center py-12 text-muted text-sm">{i18nT('pages.appsPage.loading_apps')}</div>
           ) : updatables.length === 0 ? (
@@ -599,19 +624,41 @@ function DiscoverPageBody() {
                loaded: on a failed registry/apps fetch the count is UNKNOWN —
                a success checkmark there would visually assert "up to date"
                over a dismissed error notice, so the failed state wears the
-               warning glyph and offers a refetch instead of an exit. */
-            registryError || appsError ? (
+               warning glyph and offers a refetch instead of an exit. The
+               offline listing (`catalogUnavailable`) is the same case: it
+               answers 200 without the catalog's rows, so the apps only the
+               catalog lists are missing and the count is incomplete. A listing
+               the operator held off the network (`catalogFetchSkipped`) is a
+               choice, not a failed check, and keeps the all-clear. */
+            registryError || appsError || (catalogUnavailable && !catalogFetchSkipped) ? (
               <EmptyState
                 icon={<AlertTriangle size={36} />}
                 title={i18nT('pages.discoverPage.updates_check_failed')}
                 action={
-                  <button
-                    type="button"
-                    className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer"
-                    onClick={announceAppsChanged}
-                  >
-                    {i18nT('pages.discoverPage.updates_retry')}
-                  </button>
+                  registryError || appsError ? (
+                    <button
+                      type="button"
+                      className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer"
+                      onClick={announceAppsChanged}
+                    >
+                      {i18nT('pages.discoverPage.updates_retry')}
+                    </button>
+                  ) : (
+                    // The offline listing takes the store refresh, not the
+                    // refetch a failed read gets: the refresh drops the
+                    // catalog's remembered failure first, or the retry would
+                    // answer from that memory. It is a gateway write, so it
+                    // carries the header refresh's offline gate.
+                    <button
+                      type="button"
+                      className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer aria-disabled:opacity-30 aria-disabled:cursor-default"
+                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'))}
+                      onClick={handleRefresh}
+                      aria-disabled={refreshing || !connected || undefined}
+                    >
+                      {i18nT('pages.discoverPage.updates_retry')}
+                    </button>
+                  )
                 }
               />
             ) : (
@@ -639,7 +686,7 @@ function DiscoverPageBody() {
               onUpdateAll={updateAll}
             />
           )
-        }</TabsContent>
+        }{!loading && waitingApps.length > 0 && <PermissionsWaitingList rows={waitingApps} onOpen={openDetail} />}</TabsContent>
         <TabsContent value="featured">{
           /* An added store keeps the rail and its own sections up whatever
              the git catalog did: a failed or empty catalog read must not hide
@@ -772,10 +819,13 @@ function DiscoverPageBody() {
                   <span className="flex items-center gap-1.5">
                     <span>{i18nT('pages.appsPage.sort')}</span>
                     <SimpleSelect
-                      options={['name', 'category']}
-                      optionLabels={[i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
+                      options={['recommended', 'name', 'category', 'updated']}
+                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category'), i18nT('pages.appsPage.recently_updated')]}
                       value={sort}
-                      onChange={v => setSort(v as 'name' | 'category')}
+                      onChange={v => setSort(v as SortKey)}
+                      // The trigger hugs the picked label, so the list must not
+                      // take its width: "Name" would clip "Recommended".
+                      contentClassName="min-w-max"
                       aria-label={i18nT('pages.appsPage.sort_apps')}
                       style={{ flexShrink: 0 }}
                     />

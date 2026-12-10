@@ -60,8 +60,8 @@ class _Rows:
         self.rows.append(kwargs)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, _floor_monkeypatch):
+@pytest.fixture(autouse=True, name="_isolated_home")
+def isolated_home_fixture(tmp_path, _floor_monkeypatch):
     """Every test writes into its own data home, never the live one."""
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
@@ -73,15 +73,15 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     reset_degraded_observations()
 
 
-@pytest.fixture()
-def rows(monkeypatch) -> list[dict[str, Any]]:
+@pytest.fixture(name="rows")
+def rows_fixture(monkeypatch) -> list[dict[str, Any]]:
     sink = _Rows()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     return sink.rows
 
 
-@pytest.fixture()
-def granted(monkeypatch) -> dict[str, Any]:
+@pytest.fixture(name="granted")
+def granted_fixture(monkeypatch) -> dict[str, Any]:
     """Both apps declare the grant and stand enabled; each switchable."""
     state: dict[str, Any] = {"declares": True, "enabled": True}
 
@@ -137,7 +137,7 @@ class _Manager:
         self.agents[key] = agent or ""
         self.live.add(key)
         if self.on_open is not None:
-            self.on_open(key)
+            await asyncio.to_thread(self.on_open, key)
         return _Provider(), True, False
 
     def get_agent(self, key: str) -> str:
@@ -268,8 +268,12 @@ def test_no_method_takes_an_app_name() -> None:
         AppMembersSDK.retire,
     ):
         assert "app" not in inspect.signature(method).parameters
+    # Only a create names an agent, one of the app's own (level 63,
+    # ``test_app_members_agent``): a turn runs the Bot's worker and a list or a retire
+    # reads no agent. No method takes a template: the Bot runs the conductor and its
+    # worker as every Bot does, on its own file.
+    for method in (AppMembersSDK.list, AppMembersSDK.run, AppMembersSDK.retire):
         assert "agent" not in inspect.signature(method).parameters
-    # Nor a template: the Bot runs the conductor and its worker as every Bot does.
     assert "template" not in inspect.signature(AppMembersSDK.create).parameters
 
 
@@ -676,6 +680,29 @@ def test_the_roster_record_alone_names_a_bots_app(granted) -> None:
     assert [m.member_id for m in _run(_sdk().list())] == [mine.member_id, "left-behind"]
     assert _run(_sdk().retire("left-behind")) is True
     assert "left-behind" not in _roster()
+
+
+def test_the_list_masks_free_text_as_the_roster_does(granted) -> None:
+    # ``config.json`` is writable outside the create rule (an owner edit, an agents sync),
+    # so a credential-shaped value read back is masked whole, as ``/v1/crew/bots`` masks it.
+    from kiro_crew.dashboard.handlers.agents import _roster_mask
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    mine = _create()
+    # Benign text passes through unchanged.
+    assert _run(_sdk().list()) == (mine,)
+    assert mine.description == "finds work"
+    token = f"token {github_classic(seed=33)}"
+
+    def mutate(doc: dict) -> dict:
+        doc["agents"][mine.name]["display_name"] = token
+        doc["agents"][mine.name]["description"] = token
+        return doc
+
+    update_config_locked(mutate=mutate)
+    (listed,) = _run(_sdk().list())
+    assert token not in (listed.display_name, listed.description)
+    assert listed.display_name == listed.description == _roster_mask(token)
 
 
 def test_a_bot_that_no_longer_names_the_app_is_left_out(granted) -> None:

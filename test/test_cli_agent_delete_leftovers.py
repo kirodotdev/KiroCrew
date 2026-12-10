@@ -22,6 +22,7 @@ from kiro_crew import crewmate_worktree
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard import goal_reminder
 from kiro_crew.dashboard.agent_admin import avatars
 from kiro_crew.dashboard.handlers import agents as agents_facade
@@ -132,7 +133,7 @@ def test_worktrees_print_one_line_each_and_a_failed_lookup_exits_1(
     agents_dir.mkdir()
     _seed(agents_dir)
     monkeypatch.setattr(
-        crewmate_worktree, "remove_for_member", lambda *_a: (["/ws/done"], ["/ws/dirty"])
+        crewmate_worktree, "remove_for_member", lambda *_a, **_k: (["/ws/done"], ["/ws/dirty"])
     )
 
     _delete(agents_dir)
@@ -144,7 +145,7 @@ def test_worktrees_print_one_line_each_and_a_failed_lookup_exits_1(
     cfg = KiroCrewConfig.load()
     cfg.agents[CREW] = KiroCrewAgentConfig(kiro_agent="kirocrew")
     cfg.save()
-    monkeypatch.setattr(crewmate_worktree, "remove_for_member", lambda *_a: None)
+    monkeypatch.setattr(crewmate_worktree, "remove_for_member", lambda *_a, **_k: None)
     with pytest.raises(SystemExit) as exc:
         _delete(agents_dir)
     assert exc.value.code == 1
@@ -160,7 +161,7 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     agents_dir = tmp_path / "agents"
     agents_dir.mkdir()
     _seed(agents_dir)
-    (config_dir() / "crons.json").write_text("{not json", encoding="utf-8")
+    (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
 
     with pytest.raises(SystemExit) as exc:
         _delete(agents_dir)
@@ -170,3 +171,23 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     out = capsys.readouterr()
     assert f"Removed private template copy: {CREW}" in out.out
     assert out.err.strip() == f"Error: could not remove the goal check-ins of '{CREW}'"
+
+
+def test_a_sandboxed_delete_refuses_before_anything_is_removed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cron store is read-only in the sandbox, so the delete must not commit first."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    _seed(agents_dir)
+    jobs_before = _job_names()
+
+    with patch("kiro_crew.sandbox_launch_mark.launched_in_sandbox", return_value=True):
+        with pytest.raises(SystemExit) as exc:
+            _delete(agents_dir)
+
+    assert exc.value.code == 1
+    assert "cannot run inside the agent sandbox" in capsys.readouterr().err
+    assert CREW in KiroCrewConfig.load().agents
+    assert (agents_dir / f"{CREW}.json").exists()
+    assert _job_names() == jobs_before

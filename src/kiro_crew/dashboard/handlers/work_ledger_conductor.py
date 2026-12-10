@@ -15,8 +15,9 @@ import asyncio
 import contextlib
 import functools
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from aiohttp import web
 
@@ -24,11 +25,18 @@ from kiro_crew import conductor_patrol, session_ledger, work_ledger
 from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.errors import CrewLogError
-from kiro_crew.dashboard import session_control, session_managers, trace_binding
+from kiro_crew.dashboard import (
+    session_control,
+    session_control_replay,
+    session_managers,
+    trace_binding,
+)
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
     _code_channel_caller,
     _own_ledger,
+    _readmit_caller,
+    _refuse_non_internal,
 )
 from kiro_crew.dashboard.handlers.work_ledger_read import (
     _MAX_EVENT_TAIL,
@@ -45,6 +53,7 @@ from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _baseline_overflows,
     _board_header,
     _board_lock,
+    _conductor_unit,
     _crew_store,
     _current_item_and_board,
     _drain_before_cancelling,
@@ -529,7 +538,23 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     also BOOTSTRAP the ledger, which is the only way one comes into existence;
     every other action answers ``no_ledger`` until then, so a conductor cannot
     bind or decide against a ledger that was never opened.
+
+    A resend of the same ``request_id`` gets the first write's reply rather than a
+    second write (``session_control_replay``).
     """
+    refused = _refuse_non_internal(request, "work_ledger_record")
+    if refused is not None:
+        return refused
+    return await session_control_replay.once(
+        request,
+        "work_ledger_record",
+        lambda: _work_ledger_record(request),
+        readmit=_readmit_caller,
+    )
+
+
+async def _work_ledger_record(request: web.Request) -> web.Response:
+    """:func:`api_work_ledger_record` for one post, run once per ``request_id``."""
     key, refusal = await _caller_key(request, "work_ledger_record")
     if refusal is not None:
         return refusal
@@ -539,6 +564,8 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     if bad is not None:
         return bad
     assert body is not None
+    # The tool's resend id, which ``once`` has read; the schema refuses an unknown key.
+    body = session_control_replay.without_request_fields(body)
     # ``work_dispatch`` marks its create; the field never reaches the schema, which
     # is also the ``work_ledger_record`` tool's input schema. The mark can only add
     # a refusal, so ANY presence of the key counts as one (rfc-work-dispatch.md,
@@ -1026,8 +1053,8 @@ async def release_on_handoff(
     worker = session_ledger.ledger_key(worker_key)
     item_id, kept = "", ""
 
-    async def _kept() -> str:
-        # Why the item stays open: "gone" (not this worker's open item), "person", or "".
+    async def _kept() -> Literal["gone", "person", ""]:
+        # Why the item stays open; "gone" means it is not this worker's open item.
         from kiro_crew.dashboard.handlers.work_ledger_board import names_person
 
         item = await asyncio.to_thread(work_ledger.read_work_item, conductor_key, item_id)
@@ -1268,7 +1295,7 @@ async def _bootstrap(
 def _set_pair_field(action: str, value: Any) -> Any:
     """A pair field as the entry logs it: a retire that unbound the item logs ``""``,
     since an absent field reads as "unchanged" to the fold."""
-    if action == "retire":
+    if action in ("retire", "release"):
         return value or ""
     return value
 
@@ -1311,6 +1338,14 @@ def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
             worker_session_key=cleaned.get("worker_session_key"),
             worker_instance_id=cleaned.get("worker_instance_id"),
             reason=cleaned.get("reason"),
+        )
+    if action == "release":
+        # Reached only from the history delete (``release_deleted_worker``), never
+        # from the record route: ``release`` is not in :data:`RECORD_ACTIONS`.
+        return work_ledger.apply_local_release(
+            key,
+            str(cleaned.get("item_id") or ""),
+            worker_session_key=cleaned.get("worker_session_key"),
         )
     if action == "bind" and cleaned.get("worker_instance_id"):
         # Reached only from the gateway's own remote create, never from the record
@@ -1360,3 +1395,154 @@ def _write(key: str, action: str, cleaned: dict[str, Any]) -> dict[str, Any]:
         new_goal=cleaned.get("new_goal"),
         pending_wake_at=cleaned.get("pending_wake_at"),
     )
+
+
+# ── a deleted worker chat's release ───────────────────────────────────────
+
+#: The history delete's refusal when the worker's open item could not be released.
+CODE_WORKER_RELEASE_UNRECORDED = "worker_release_unrecorded"
+
+
+def _refuse_release(worker: str, why: str) -> web.Response:
+    logger.warning("History delete refused for worker %s: %s", worker, why)
+    return web.json_response(
+        {
+            "error": (
+                "This chat is the worker of an open work-board item, and that item could "
+                f"not be released ({why}), so the chat was not deleted. Deleting it now "
+                "would let a later chat with the same key report into that item. Try again."
+            ),
+            "code": CODE_WORKER_RELEASE_UNRECORDED,
+        },
+        status=409,
+    )
+
+
+#: One lock per worker key, so two overlapping deletes of the same worker release one at a
+#: time. The delete-in-flight window counts overlapping deletes, it does not serialize them.
+#: Weakly held: an entry goes away when its last holder does.
+_RELEASE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+async def release_deleted_worker(state: DashboardState, history_key: str) -> web.Response | None:
+    """Release the open LOCAL item *history_key*'s worker chat is bound to.
+
+    Overlapping calls for one worker run one at a time, from the first binding read to the
+    recorded release or its rollback. Without that, a second delete reads the binding the
+    first just removed, sees none, unlinks the transcript, and the first release then fails
+    and restores the binding for a chat that is gone.
+    """
+    worker = session_ledger.ledger_key(history_key)
+    if not worker or "\0" in worker:
+        return None
+    lock = _RELEASE_LOCKS.get(worker)
+    if lock is None:
+        lock = _RELEASE_LOCKS[worker] = asyncio.Lock()
+    async with lock:
+        return await _release_deleted_worker_locked(state, history_key)
+
+
+async def _release_deleted_worker_locked(
+    state: DashboardState, history_key: str
+) -> web.Response | None:
+    """Release the open LOCAL item *history_key*'s worker chat is bound to.
+
+    Called by the history delete (``sessions_parts.delete_routes``) inside the row's
+    delete-in-flight window and BEFORE the unlink. A worker binding is keyed on the
+    slot key, which is recycled, so a later chat under the same key would otherwise
+    be routed to this item, and a rebuild would write the binding back. The release
+    is a recorded conductor-board ``release`` entry, so the ``work`` fold, and every
+    rebuild from it, holds the item open and unbound.
+
+    ``None`` when nothing needed releasing or the release was recorded; otherwise the
+    409 ``worker_release_unrecorded`` the delete must answer, with nothing unlinked.
+    The worker is ``session_ledger.ledger_key(history_key)``, the exact spelling every
+    bind stores under; no other fold is tried, so a chat whose key only folds alike
+    under another rule keeps its binding.
+
+    Left alone: no binding; a hub mailbox binding (``close_work_item_for_slot`` closes
+    those after the unlink); and a binding whose item is terminal, remote or no
+    longer names this worker, since none of those routes the worker.
+    """
+    # Call-time, as ``remote_work_item`` reads it: the mailbox module is not loaded
+    # at boot.
+    from kiro_crew.remote_dispatch_mailbox import is_mailbox
+
+    worker = session_ledger.ledger_key(history_key)
+    if not worker or "\0" in worker:
+        return None
+    try:
+        binding = await asyncio.to_thread(work_ledger.read_binding, worker, strict=True)
+        if binding is None or is_mailbox(binding[0]):
+            return None
+        board, item_id = binding
+        item = await asyncio.to_thread(work_ledger.read_work_item, board, item_id, strict=True)
+        # ``None`` reads the same for a gone item and for a file that is there but
+        # corrupt. Only the first routes nobody; a rebuild restores the second.
+        unreadable = item is None and await asyncio.to_thread(
+            work_ledger.item_path(board, item_id).exists
+        )
+    except (OSError, WorkLedgerError):
+        return _refuse_release(worker, "its binding or item could not be read")
+    if unreadable:
+        return _refuse_release(worker, "its item file is present but unreadable")
+    if item is None:
+        # A missing item record is not "routes nobody" while the board's conductor still
+        # holds its log: a rebuild restores the item and, unreleased, its binding. Fail
+        # closed there. With no conductor unit (purged or deleted board) nothing can
+        # rebuild it, so the stale binding routes nobody and the delete may go ahead.
+        try:
+            unit = await asyncio.to_thread(
+                functools.partial(_conductor_unit, strict=True), state, board
+            )
+        except Exception:
+            logger.warning(
+                "History delete: conductor unit lookup failed for %s", board, exc_info=True
+            )
+            return _refuse_release(worker, "the board's crew log could not be read")
+        if unit:
+            return _refuse_release(
+                worker, "its item record is missing; rebuild the work ledger, then try again"
+            )
+        return None
+    if item.is_terminal or item.worker_instance_id or item.worker_session_key != worker:
+        return None
+    if not crew_log_emit.enabled():
+        return _refuse_release(worker, "the crew log is off")
+    try:
+        unit = await asyncio.to_thread(
+            functools.partial(_conductor_unit, strict=True), state, board
+        )
+    except Exception:
+        logger.warning("History delete: conductor unit lookup failed for %s", board, exc_info=True)
+        return _refuse_release(worker, "the board's crew log could not be read")
+    if not unit:
+        # No conductor unit (its chat was deleted first) means no record the fold
+        # could rebuild the binding from, so the local release is the whole job.
+        try:
+            await asyncio.to_thread(
+                work_ledger.apply_local_release, board, item_id, worker_session_key=worker
+            )
+        except (OSError, WorkLedgerError):
+            return _refuse_release(worker, "the local release could not be written")
+        logger.info("History delete: released item %s of board %s locally", item_id, board)
+        return None
+    try:
+        resp = await _record_conductor_write(
+            state,
+            board,
+            unit,
+            "release",
+            {"action": "release", "item_id": item_id, "worker_session_key": worker},
+            operation="history_delete.release",
+        )
+    except Exception:  # noqa: BLE001 - nothing is unlinked yet, so a refusal is safe
+        # A storage read that raises before the write (``snapshot_for_write`` on an
+        # unreadable events file) is a refusal, not a 500: a bulk clear then reports this
+        # row and still runs the cleanup of the rows it already deleted.
+        logger.warning("History delete: recording the release failed for %s", worker, exc_info=True)
+        return _refuse_release(worker, "the release could not be recorded")
+    if resp.status == 200:
+        logger.info("History delete: released item %s of board %s from %s", item_id, board, worker)
+        return None
+    return _refuse_release(worker, f"the board refused it with HTTP {resp.status}")

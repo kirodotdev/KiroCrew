@@ -36,7 +36,6 @@ from kiro_crew.apps.builtins.dev_fleet import (
 )
 from kiro_crew.testing.wait import async_wait_until
 
-# ==========================================================================
 # Untracked-discard contract: _dirty_split classification, the refusal
 # payload builders, and the late-executed `git clean` discard path.
 #
@@ -44,7 +43,6 @@ from kiro_crew.testing.wait import async_wait_until
 # no real subprocess. `_git` is driven by a per-subcommand fake so a test can
 # say "status -uno is clean, ls-files lists two files" without parsing argv by
 # position.
-# ==========================================================================
 
 
 def _git_by_subcommand(mapping, default=""):
@@ -679,7 +677,6 @@ async def test_discard_override_respects_overridable_codes(monkeypatch, code, sh
         assert results["error"] == f"not prunable: {code}"
 
 
-# ---------------------------------------------------------------------------
 # CONSENT-BY-PATH-LIST invariants (the reshaped discard API)
 #
 # A discard is honoured only when the caller submits the EXACT set it was
@@ -688,7 +685,6 @@ async def test_discard_override_respects_overridable_codes(monkeypatch, code, sh
 # rendering cannot identify one file, so a rewritten name is refused), and
 # set(submitted) == set(fresh). The `git clean` pathspec then names those raw
 # paths, each spelled `:(literal)` so no filename is read as pathspec magic.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

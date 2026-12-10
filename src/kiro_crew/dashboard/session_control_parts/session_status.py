@@ -545,19 +545,37 @@ async def created_session_status(
     # Zero when nothing was cut, so a reader distinguishes "no overflow" from a
     # cut whose size it must know to judge the roster it was handed.
     roster_omitted = max(0, len(roster) - MAX_SESSION_STATUS_ROWS)
-    retained = sorted(roster)[:MAX_SESSION_STATUS_ROWS]
     # A `gone` row -- the tree names it and the dashboard does not hold it -- splits
     # into `closed` and `lost`, and the two call for OPPOSITE actions: ignore a
     # worker that finished and closed its tab, re-dispatch one lost with its
     # process. The split is read from the ``session/closed`` edge the status fold
     # already projects, so it is a disk fold per gone slot and runs OFF the loop,
     # the same worker-thread discipline the history scan above keeps. Scoped to the
-    # retained, tree-attested, now-absent slots so no fold is paid for a row that
-    # will not carry the distinction.
-    gone_slots = [key for key in retained if key in tree_children and state.get_slot(key) is None]
+    # tree-attested, now-absent slots, and made BEFORE the cut below because the
+    # cut ranks on it; the tree read caps those slots at the row bound, so the fold
+    # count is never more than an uncut roster pays.
+    gone_slots = sorted(
+        key for key in roster if key in tree_children and state.get_slot(key) is None
+    )
     gone_lifecycles = (
         await asyncio.to_thread(_gone_slot_lifecycles, gone_slots) if gone_slots else {}
     )
+
+    # The cut keeps the sessions open now first, then the gone rows a patrol acts
+    # on (`lost`, and `unknown` history-only births), then the `closed` ones, each
+    # group in key order: an open worker is the one a patrol waits on, a lost one
+    # the one it re-dispatches, a closed one the one it can spare. The kept rows
+    # are then listed in key order, as an uncut roster is. A slot gone during the
+    # fold has no lifecycle and ranks with `lost`, the fail-safe reading below.
+    # shortcut: a live slot the `resolvable_keys` fence below drops still takes a
+    # kept place, so such a reply can hold fewer rows than the bound (never a wrong
+    # one); rank by fence membership if callers report short over-bound replies.
+    def cut_rank(key: str) -> tuple[int, str]:
+        if state.get_slot(key) is not None:
+            return 0, key
+        return (2 if gone_lifecycles.get(key, {}).get("status") == "closed" else 1), key
+
+    retained = sorted(sorted(roster, key=cut_rank)[:MAX_SESSION_STATUS_ROWS])
     # The gone fold above is the LAST suspension in this verb, and the live-row
     # containment must be computed after it, not before. A live worker can be moved
     # across the workspace boundary mid-fold -- `api_chat_slot_workspace` reassigns
@@ -799,7 +817,39 @@ def read_messages(
     # Stop the cursor before the streaming tail (see ``TRANSIENT_ROLES``): those
     # rows are deleted when the segment flushes, so a cursor past them would sit
     # beyond the list that replaces them and never return the finished reply.
-    messages = [m for m in raw_window if m.get("role") not in TRANSIENT_ROLES]
+    # A stop card at the end of the window is not settled either while its
+    # segment can still flush: ``_flush_segment`` walks back over the open run
+    # (chunk rows, tool-group rows, stop cards) and lands the finished reply BEFORE
+    # every stop card in it, so each card moves one place down. A cursor past the
+    # card would then serve it twice and the reply never. The flush runs inside
+    # the turn, and a reply's text can reach it with no chunk row (the redaction
+    # buffer may hold it all), so the window stops at the first card in that run
+    # while the turn still runs or the run holds a chunk. Once the turn is over and
+    # no chunk is left, nothing moves and the card is served.
+    # shortcut: a card served while no turn ran (the end of an earlier turn) still
+    # moves if a later turn starts with no user row and streams straight after it
+    # (an agent-started turn): a read that lands while that reply streams is
+    # refused (409), and otherwise the card is served again and the reply skipped,
+    # as before. Keeping such a card in place is the flush's job, not the read's.
+    # Imported here, as ``deferred_steer`` is below: loading this module pulls in no turn code.
+    # The runner is the one import path for the turn owners' names.
+    from kiro_crew.dashboard.chat_runner import _TOOL_GROUP_ROLES
+    from kiro_crew.dashboard.state import is_stop_event_row
+
+    settled = run_start = len(raw_window)
+    open_reply = bool(getattr(slot, "turn_running", False))
+    for i in range(len(raw_window) - 1, -1, -1):
+        role = raw_window[i].get("role")
+        if role == "chunk":
+            open_reply = True
+        elif role not in _TOOL_GROUP_ROLES and not is_stop_event_row(raw_window[i]):
+            break
+        run_start = i
+    if open_reply:
+        settled = next(
+            (j for j in range(run_start, settled) if is_stop_event_row(raw_window[j])), settled
+        )
+    messages = [m for m in raw_window[:settled] if m.get("role") not in TRANSIENT_ROLES]
     durable_end = len(messages)
     total = base + durable_end
     if since is not None:

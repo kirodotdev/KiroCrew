@@ -38,7 +38,7 @@ Episode model (the dedupe/hysteresis core, kept pure for testability):
 A note names the memory its figure measured. When the agent slice's ceiling is
 the tighter reading (``ResourceStatus.agent_ceiling``), the note says "Agent
 memory" and adds the host's own figure, which is what the dashboard's memory
-gauge shows; otherwise it says "Host memory", as it always did.
+gauge shows; otherwise it says "Host memory".
 
 Thresholds are the existing ``agent.resource_pressure_gb`` /
 ``agent.resource_critical_gb`` config keys (read by ``resource_status.probe``
@@ -64,7 +64,14 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Callable
 
+from kiro_crew import platform_compat
+from kiro_crew.kernel_oom_log import KernelOomLog, OomKill
 from kiro_crew.notifications.bus import _MAX_BODY_LEN, NotificationPayload
+from kiro_crew.notifications.memory_fall_watch import (
+    SIGNAL_FALL,
+    MemoryFallWatch,
+    linux_free_gb,
+)
 from kiro_crew.notifications.memory_sharing_hint import SharingHint, sharing_hint
 from kiro_crew.platform_compat_metrics import linux_memory_psi_full_avg10
 from kiro_crew.resource_status import (
@@ -396,8 +403,27 @@ class ResourcePressureNotifier:
         psi_fn: Callable[[], float | None] = linux_memory_psi_full_avg10,
         view_stall_fn: Callable[[], int | None] = _out_of_view_memory_stall_us,
         sharing_hint_fn: Callable[[], SharingHint | None] = sharing_hint,
+        fall_watch: bool = False,
+        oom_log_factory: Callable[[], KernelOomLog] = KernelOomLog,
     ) -> None:
         self._bus = bus
+        # The one-second free-memory watch (``memory_fall_watch``), started on the
+        # first sample once the memory guard is wired, Linux only. Off unless the
+        # gateway asks for it, so a notifier built in a test starts no thread.
+        self._fall_watch_on = fall_watch
+        self._fall_watch: MemoryFallWatch | None = None
+        # The fall rate (GB/s) the watch last signalled, consumed by the next sample.
+        self._fall_rate: float | None = None
+        self._fall_sample: asyncio.Task[None] | None = None
+        # Kernel OOM kills (``kernel_oom_log``), read on the probe thread while
+        # ``kernel_oom`` is wired and handed to it on the loop, like the slice reports.
+        self._oom_log_factory = oom_log_factory
+        self._oom_log: KernelOomLog | None = None
+        self._oom_kills: list[OomKill] = []
+        self._oom_unnamed = 0
+        # Named kills past the bound, counted so the loss is logged, never silent.
+        self._oom_dropped = 0
+        self.kernel_oom: Callable[[list[OomKill], int], object] | None = None
         self._probe = probe_fn
         self._clock = clock
         self._disk_fn = disk_fn
@@ -501,6 +527,7 @@ class ResourcePressureNotifier:
           ran releases the slot so sampling resumes.
         """
         try:
+            self._start_fall_watch()
             now = self._clock()
             if now < self._next_sample or self._inflight:
                 return
@@ -524,6 +551,7 @@ class ResourcePressureNotifier:
                 if not self._probe_started:
                     self._inflight = False
                 return
+            self._deliver_kernel_oom()
             if self._slice_oom_reports or self._slice_oom_dropped:
                 # A push failure leaves its reports for the next tick and must not
                 # cost this sample its pressure check.
@@ -564,9 +592,58 @@ class ResourcePressureNotifier:
                 or self._view_reading is not None
             ):
                 self._next_sample = now + FAST_SAMPLE_INTERVAL_SECS
-            self._maybe_guard(status, self.guard_trigger(status))
+            if self._fall_watch is not None:
+                self._fall_watch.thresholds = (status.pressure_gb, status.critical_gb)
+            trigger = self.guard_trigger(status)
+            psi_for_fall = self._fall_rate
+            self._fall_rate = None
+            self._maybe_guard(status, trigger, fall_rate=psi_for_fall)
         except Exception:
             logger.debug("resource-pressure sample failed", exc_info=True)
+
+    def _start_fall_watch(self) -> None:
+        """Start the free-memory watch once, on the loop, when the guard is wired."""
+        if (
+            self._fall_watch is not None
+            or not self._fall_watch_on
+            or self.memory_guard is None
+            or not platform_compat.IS_LINUX
+        ):
+            return
+        loop = asyncio.get_running_loop()
+
+        def _signal(kind: str, rate: float) -> None:
+            loop.call_soon_threadsafe(self.on_fall_signal, kind, rate)
+
+        self._fall_watch = MemoryFallWatch(_signal, read_free_gb=linux_free_gb)
+        self._fall_watch.start()
+
+    def on_fall_signal(self, kind: str, rate: float) -> None:
+        """On the loop: sample now; on a fall, hand the guard the ``fall`` trigger."""
+        if kind == SIGNAL_FALL:
+            self._fall_rate = rate
+        self._next_sample = 0.0
+        if self._fall_sample is None or self._fall_sample.done():
+            self._fall_sample = asyncio.get_running_loop().create_task(self.maybe_sample())
+
+    def _deliver_kernel_oom(self) -> None:
+        """Hand the kills the probe thread read to ``kernel_oom``. Never raises."""
+        kills, unnamed, dropped = self._oom_kills, self._oom_unnamed, self._oom_dropped
+        if not kills and not unnamed and not dropped:
+            return
+        self._oom_kills, self._oom_unnamed, self._oom_dropped = [], 0, 0
+        if dropped:
+            logger.warning(
+                "kernel OOM killer: %d earlier kill(s) were not kept, so their chats are not told",
+                dropped,
+            )
+        sink = self.kernel_oom
+        if sink is None:
+            return
+        try:
+            sink(kills, unnamed)
+        except Exception:
+            logger.warning("kernel OOM report failed", exc_info=True)
 
     def _run_probe(self) -> ResourceStatus:
         """Worker-thread wrapper: run the probe and release the in-flight slot."""
@@ -587,6 +664,22 @@ class ResourcePressureNotifier:
             # reports each kill once, and a probe that timed out leaves its
             # report here unread, so the next tick's (usually empty) result
             # must not overwrite it before the loop pushes it.
+            if self.kernel_oom is not None:
+                try:
+                    if self._oom_log is None:
+                        self._oom_log = self._oom_log_factory()
+                    kills, unnamed = self._oom_log.read_new()
+                    # Added to, never replaced, like the slice reports below; bounded,
+                    # with the overflow counted like theirs.
+                    pending = self._oom_kills + kills
+                    excess = len(pending) - MAX_PENDING_OOM_REPORTS
+                    if excess > 0:
+                        del pending[:excess]
+                        self._oom_dropped += excess
+                    self._oom_kills = pending
+                    self._oom_unnamed += unnamed
+                except Exception:
+                    logger.debug("kernel OOM read failed", exc_info=True)
             try:
                 msg = check_agents_slice_pressure()
             except Exception:
@@ -636,7 +729,11 @@ class ResourcePressureNotifier:
             self._inflight = False
 
     def guard_trigger(self, status: ResourceStatus) -> str | None:
-        """``"critical"``, ``"psi"``, ``"psi-cgroup"`` or None: whether the guard should run now.
+        """``"critical"``, ``"fall"``, ``"psi"``, ``"psi-cgroup"`` or None: whether the guard should run now.
+
+        ``fall`` is the free-memory watch's signal (``memory_fall_watch``) since the
+        last sample: free memory is falling fast enough to reach critical within its
+        horizon, whatever the posture reads now. Critical wins over it.
 
         Off with ``agent.resource_critical_gb = 0`` on every arm: the critical
         decision posture never occurs then, and PSI only stands in for critical,
@@ -652,11 +749,13 @@ class ResourcePressureNotifier:
         ``avg10`` takes about 13 s to fall below the bar after a stall ends, and
         each sample in between would stop another tree.
         """
-        if not status.critical_gb or status.critical_gb <= 0:
+        if status.critical_gb <= 0:
             return None
         decision_posture = status.decision_posture
         if decision_posture == POSTURE_CRITICAL:
             return "critical"
+        if self._fall_rate is not None:
+            return "fall"
         if decision_posture not in (POSTURE_TIGHT, POSTURE_AMPLE):
             return None
         psi = self._psi
@@ -672,13 +771,18 @@ class ResourcePressureNotifier:
         task = self._guard_pass
         return isinstance(task, asyncio.Future) and not task.done()
 
-    def _maybe_guard(self, status: ResourceStatus, trigger: str | None) -> None:
+    def _maybe_guard(
+        self, status: ResourceStatus, trigger: str | None, *, fall_rate: float | None = None
+    ) -> None:
         """Hand the sample to the memory guard when *trigger* holds. Never raises."""
         guard = self.memory_guard
         if guard is None or trigger is None:
             return
         self._view_base = None
-        psi = self._view_share if trigger == "psi-cgroup" else self._psi
+        if trigger == "fall":
+            psi = fall_rate
+        else:
+            psi = self._view_share if trigger == "psi-cgroup" else self._psi
         try:
             self._guard_pass = guard(status, psi, trigger)
         except Exception:

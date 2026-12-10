@@ -211,23 +211,20 @@ const KIRO_CLI_MISSING_KIND = 'kiro_cli_missing'
 export const isKiroCliMissing = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
   m.kind === KIRO_CLI_MISSING_KIND || (m.meta as { kind?: string } | undefined)?.kind === KIRO_CLI_MISSING_KIND
 
-/** Row kinds the backend stamps on the error a Kiro Cloud chat leaves when it
- *  moved onto a new cloud sandbox (`providers/acp_runtime_start.py`): its cloud
- *  session could not be reopened (`replayed`), or Edit & Resend, a reset or
- *  compaction dropped it (`replaced`). The row's wire text is the channel
- *  fallback; the card shows the localized sentence instead. */
-const CLOUD_SESSION_NOTICE_KEYS: Record<string, string> = {
-  cloud_session_replayed: 'sessionEnvironments.kiroCloud.replayed',
-  cloud_session_replaced: 'sessionEnvironments.kiroCloud.replaced',
-  // The same kind of start notice, for a chat whose folder was an earlier run's
-  // scratch folder (`session_allocation_parts/get_or_create.py`).
+/** Row kinds the backend stamps on a session-start notice, with the catalog key
+ *  the card shows instead of the row's wire text (the channel fallback): a chat
+ *  whose folder was an earlier run's scratch folder
+ *  (`session_allocation_parts/get_or_create.py`). Rows of the removed Kiro Cloud
+ *  Sessions (`cloud_session_replayed`, `cloud_session_replaced`) are not listed,
+ *  so an old chat still shows them with their stored text. */
+const START_NOTICE_KEYS: Record<string, string> = {
   hidden_scratch_cwd_skipped: 'pages.chat.errorCard.hidden_scratch_folder',
 }
 
-/** The catalog key of a Kiro Cloud sandbox notice row, or `''`. */
-const cloudSessionNoticeKey = (meta: ChatMessage['meta']): string => {
+/** The catalog key of a session-start notice row, or `''`. */
+const startNoticeKey = (meta: ChatMessage['meta']): string => {
   const kind = (meta as { kind?: string } | undefined)?.kind
-  return (kind && Object.hasOwn(CLOUD_SESSION_NOTICE_KEYS, kind) && CLOUD_SESSION_NOTICE_KEYS[kind]) || ''
+  return (kind && Object.hasOwn(START_NOTICE_KEYS, kind) && START_NOTICE_KEYS[kind]) || ''
 }
 
 /** Consecutive tagged session-start failures at which the card stops offering
@@ -752,9 +749,9 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
   // Swap the gateway's "please retry" wording ONLY on a row that renders the
   // Resume button. A row with no control keeps the wire text: telling the
   // reader to resume beside nothing is worse than the mismatch it would fix.
-  const cloudNotice = cloudSessionNoticeKey(meta)
-  const content = cloudNotice
-    ? i18nT(cloudNotice)
+  const startNotice = startNoticeKey(meta)
+  const content = startNotice
+    ? i18nT(startNotice)
     : (onContinue && (resumeContent ?? retryProse(wireContent))) || wireContent
   if (featureRequestFormUrl) {
     // A feature request the plan could not afford: the one action that still
@@ -886,6 +883,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       <div className="self-center w-full max-w-full min-w-0" data-testid="error-card" data-auth-required="true">
         <KiroSignInStrip
           title={signInWorks ? content : i18nT('components.kiroSignInPrompt.keep_title')}
+          teammateTitle={signInWorks ? undefined : i18nT('components.kasLogin.crew_signed_out')}
           reauth
           requestId={requestIdOf(rawContent ?? wireContent)}
           testId="error-card-sign-in"

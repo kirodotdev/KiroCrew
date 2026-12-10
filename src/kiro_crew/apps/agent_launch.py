@@ -577,6 +577,7 @@ async def app_agent_turn_backend(sessions: Any, session_key: str, cfg: Any = Non
         cfg.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+        required_pick=None,
     )
 
 

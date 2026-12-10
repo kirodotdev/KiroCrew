@@ -19,6 +19,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.providers.acp import _write_cli_overlay, _write_tool_search_overlay
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.workspace_cli_settings import (
     _EXCLUDE_COMMENT,
     CLI_SETTINGS_LOCK_NAME,
@@ -47,6 +48,7 @@ def _git(cwd: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_v2
 from kiro_crew.vector_memory_constants import _MAX_EPISODIC_RETIRED_PER_WRITE
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -181,14 +182,16 @@ def retire_stale_episodic_v1(
         # Text fallback: exact phrase matching. The rows the vector arm just
         # tombstoned are already is_deleted=1 on this connection, so the
         # ``seen`` check only guards the two patterns against each other.
-        patterns = [f"%{key_suffix}: {old_value}%", f"%{key_suffix} {old_value}%"]
+        suffix = _episodic_search._like_literal(key_suffix)
+        value = _episodic_search._like_literal(old_value)
+        patterns = [f"%{suffix}: {value}%", f"%{suffix} {value}%"]
         for pat in patterns:
             remaining = _MAX_EPISODIC_RETIRED_PER_WRITE - len(seen)
             if remaining <= 0:
                 break
             for r in store.db.execute(
                 "SELECT id, text FROM episodic_memories WHERE is_deleted = 0 AND text LIKE ? "
-                "ORDER BY created_at DESC, id LIMIT ?",
+                "ESCAPE '\\' ORDER BY created_at DESC, id LIMIT ?",
                 (pat, remaining),
             ).fetchall():
                 if r["id"] not in seen:

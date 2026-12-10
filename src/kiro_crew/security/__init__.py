@@ -265,12 +265,14 @@ _EXPORTS: dict[str, str] = {
     "_split_deny_frags": "denied_rules",
     "builtin_denied_rules": "denied_rules",
     "compute_effective_denied": "denied_rules",
+    "default_effective_denied": "denied_rules",
     "edition_denied_rules": "denied_rules",
     "enabled_rule_ids": "denied_rules",
     "floor_enforced_builtin_command_ids": "denied_rules",
     "is_safe_user_regex": "denied_rules",
     "pinned_builtin_command_ids": "denied_rules",
     "pinned_builtin_command_ids_for_snapshot": "denied_rules",
+    "unloadable_profile_pin_ids": "denied_rules",
     # deny_gate
     "SecurityEventLog": "deny_gate",
     "_FORMAT_SPEC_RE": "deny_gate",
@@ -291,6 +293,7 @@ _EXPORTS: dict[str, str] = {
     "is_denied": "deny_gate",
     "is_denied_synthesized_target": "deny_gate",
     "maintenance_executor": "deny_gate",
+    "would_deny": "deny_gate",
     # diagnostics
     "REFUSAL_DIAGNOSTIC_PREFIX": "diagnostics",
     "RefusalDiagnostic": "diagnostics",
@@ -464,6 +467,7 @@ _EXPORTS: dict[str, str] = {
     "caller_canonicalised": "paths",
     "canonical_path_refusal": "paths",
     "crew_home_prefixes": "paths",
+    "gate_expands_spelling": "paths",
     "is_sensitive_bash_command": "paths",
     "is_sensitive_canonical_path": "paths",
     "is_sensitive_path": "paths",
@@ -772,7 +776,13 @@ sys.modules[__name__].__class__ = _ReExportModule
 # The owners of the controls this package defines itself read ``_submodule`` (and
 # ``deny_gate`` and ``memory_audit`` its ``logger``) from it, so they are imported once
 # both are bound, and before ``__all__`` is derived so a star import names them too.
-from . import deny_gate, display_safety, memory_audit, text_redaction  # noqa: E402
+from . import (  # noqa: E402
+    deny_gate,
+    deny_gate_narrowing,
+    display_safety,
+    memory_audit,
+    text_redaction,
+)
 
 # ``from kiro_crew.security import *`` consults this list and never reaches
 # ``__getattr__``, so without it a star import would carry only the names this
@@ -934,12 +944,14 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _split_deny_frags,
         builtin_denied_rules,
         compute_effective_denied,
+        default_effective_denied,
         edition_denied_rules,
         enabled_rule_ids,
         floor_enforced_builtin_command_ids,
         is_safe_user_regex,
         pinned_builtin_command_ids,
         pinned_builtin_command_ids_for_snapshot,
+        unloadable_profile_pin_ids,
     )
     from kiro_crew.security.deny_gate import (  # noqa: F401
         _FORMAT_SPEC_RE,
@@ -961,6 +973,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         is_denied,
         is_denied_synthesized_target,
         maintenance_executor,
+        would_deny,
     )
     from kiro_crew.security.diagnostics import (  # noqa: F401
         REFUSAL_DIAGNOSTIC_PREFIX,
@@ -1141,6 +1154,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         caller_canonicalised,
         canonical_path_refusal,
         crew_home_prefixes,
+        gate_expands_spelling,
         is_sensitive_bash_command,
         is_sensitive_canonical_path,
         is_sensitive_path,

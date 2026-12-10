@@ -30,6 +30,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import * as api from './devFleetApi'
 import { ApiError, api as gatewayApi } from '../../api/client'
 import { restartExhaustedNotice } from '../../utils/backendStatus'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 import { i18nT } from '../../i18n/t'
 import { compareText, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
@@ -65,12 +66,20 @@ const _actionErrorListeners = new Set<(msg: string) => void>()
 // is still on the page when they come back, not only in the notification bell.
 let _lastActionError: string | null = null
 
-/** Test seam: the latest-error slot and dismissal receipt are module/browser state. */
+let _toastSeq = 1
+
+/**
+ * Test seam: the latest-error slot, the toast counter, the bound dispatch and the
+ * dismissal receipt are module/browser state. The two listener sets are not: each
+ * mounted page removes its own listener when it unmounts.
+ */
 export function __resetDevFleetNoticesForTests(): void {
   _lastActionError = null
+  _toastSeq = 1
+  _dispatch = null
   persistDismissedUndoKey(null)
 }
-let _toastSeq = 1
+registerModuleStateReset(__resetDevFleetNoticesForTests)
 
 function notify(msg: string, opts?: { type?: 'success' | 'error' | 'info' }) {
   const t: Toast = { id: _toastSeq++, msg, type: opts?.type || 'info' }
@@ -570,7 +579,7 @@ export default function DevFleetPage() {
 
   async function toggleExpand(name: string) {
     const open = !expanded[name]; setExpanded((e) => ({ ...e, [name]: open }))
-    if (open && !detail[name] && !detailLoading[name]) {
+    if (open && !detailLoading[name]) {
       setDetailLoading((d) => ({ ...d, [name]: true }))
       try { const dd = await api.get('/worktree?name=' + encodeURIComponent(name)); setDetail((d) => ({ ...d, [name]: dd })) }
       catch (e: unknown) { setDetail((d) => ({ ...d, [name]: { error: (e as Error)?.message || String(e) } })) }
@@ -1304,13 +1313,13 @@ export default function DevFleetPage() {
         {provActive && provLogOpen[w.name] && pr ? (
           <ProvLogPre lines={pr.lines || []} streaming={pr.status === 'running' || pr.status === 'starting'} />
         ) : null}
-        {open && detailLoading[w.name] ? <ContentSkeleton rows={3} /> : null}
+        {open && detailLoading[w.name] && !detail[w.name] ? <ContentSkeleton rows={3} /> : null}
         {open && detail[w.name] ? (
           <div style={{ padding: '4px 0 14px 30px', fontSize: 12, minWidth: 640 }}>
             {detail[w.name].error
               // Read failure of the row's detail fetch — nothing typed, hand-off on.
               ? <ErrorNotice message={detail[w.name].error} askAgent testId={`worktree-detail-error-${w.name}`} />
-              : <DetailPanel w={w} d={detail[w.name]} busy={busy} onRemove={() => removeWorktree(w.name, { ...w, ...detail[w.name] })} onLoadLogs={() => loadPodLogs(w.name)} logs={podLogs[w.name]} logsLoading={podLogsLoading[w.name]} />}
+              : <DetailPanel w={w} d={detail[w.name]} busy={busy} refreshing={!!detailLoading[w.name]} onRemove={() => removeWorktree(w.name, { ...w, ...detail[w.name] })} onLoadLogs={() => loadPodLogs(w.name)} logs={podLogs[w.name]} logsLoading={podLogsLoading[w.name]} />}
           </div>
         ) : null}
       </div>

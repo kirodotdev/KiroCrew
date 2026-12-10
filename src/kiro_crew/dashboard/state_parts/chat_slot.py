@@ -37,6 +37,7 @@ from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
+    from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
@@ -69,7 +70,9 @@ class _ChatSlot:
         "title",
         "backend",
         "trigger_skills",
+        "context_withheld",
         "app_agent_owner",
+        "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
         "served_model",
@@ -123,6 +126,7 @@ class _ChatSlot:
         "_rejection_reasons",
         "_trust_held",
         "_trust_card_scoped",
+        "_trust_owner_set",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -141,8 +145,11 @@ class _ChatSlot:
         "_title_task",
         "_fork_title_spent",
         "_summary_in_flight",
+        "_summary_pass_owed",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
+        "_live_thinking",
         "_last_stop_reason",
         "_created_by",
         "_attribution",
@@ -174,6 +181,7 @@ class _ChatSlot:
         "_telemetry_notice_shown",
         "_project_hook_files_notice_shown",
         "_session_notice_marks",
+        "_project_hooks_last_shown",
         "_on_message",
         "_on_row",
         "_on_card_event",
@@ -223,6 +231,7 @@ class _ChatSlot:
         "mutes_opened",
         "muted",
         "tags",
+        "_hidden_tag_ids",
         "tags_revision",
         "_pending_subagent_failures",
         "_pending_synthesis",
@@ -264,6 +273,7 @@ class _ChatSlot:
         "_refusal_client_pick_epoch",
         "replays",
         "_model_access_fallback_used",
+        "_model_access_swap_unserved",
         "_posttoken_retry_used",
         "_last_turn_structural_terminal",
         "_last_turn_structural_terminal_loop_id",
@@ -353,6 +363,7 @@ class _ChatSlot:
         "_turn_in_flight_prompt",
         "_restored_turn_marker",
         "_active_turn_session_key",
+        "_active_turn_history_key",
         "_responsive",
         "_side",
         "_acp_client",
@@ -374,6 +385,7 @@ class _ChatSlot:
         "_turn_channel_narrowed",
         "_turn_channel_origin",
         "_turn_user_sent",
+        "_run_automation_started",
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_wrote_text",
@@ -443,6 +455,7 @@ class _ChatSlot:
     mutes_opened: bool
     muted: bool
     tags: list[str]
+    _hidden_tag_ids: list[str]
     tags_revision: str
     color_index: int | None
     color_hex: str | None
@@ -460,7 +473,9 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     backend: str
     trigger_skills: tuple[str, ...] | None
+    context_withheld: frozenset[str]
     app_agent_owner: str
+    session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
     _model_withheld: bool
@@ -491,8 +506,11 @@ class _ChatSlot:
     _title_retry_pending: bool
     _fork_title_spent: bool
     _summary_in_flight: bool
+    _summary_pass_owed: bool
     _detail_render_lock: asyncio.Lock
+    _live_thinking: LiveThinking
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
@@ -525,6 +543,9 @@ class _ChatSlot:
     # Marks of the session-start spec notices this chat showed, oldest first
     # (``dashboard.session_notice_marks``); saved on the metadata line.
     _session_notice_marks: list[str]
+    # Per folder, the project-hooks state this chat last showed, or a click in its
+    # own card (``turn_spec_hooks._surface_kas_project_hooks``); memory only.
+    _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
     _pending_reset_clears_cwd: bool
     _pending_discard_conversation_key: str | None
@@ -617,6 +638,7 @@ class _ChatSlot:
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
     _trust_held: bool
     _trust_card_scoped: bool
+    _trust_owner_set: bool
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -679,6 +701,7 @@ class _ChatSlot:
     _file_changes_flush: asyncio.Future[None] | None
     linked_session_key: str
     _active_turn_session_key: str
+    _active_turn_history_key: str
     _responsive: Any
     _side: SideState | None
     _acp_client: None
@@ -733,6 +756,7 @@ class _ChatSlot:
     _refusal_client_pick_epoch: int
     replays: RecoveryReplays
     _model_access_fallback_used: bool
+    _model_access_swap_unserved: bool
     _posttoken_retry_used: bool
     _last_turn_structural_terminal: bool
     _last_turn_structural_terminal_loop_id: str
@@ -770,6 +794,9 @@ class _ChatSlot:
     _turn_channel_narrowed: bool
     _turn_channel_origin: bool
     _turn_user_sent: bool
+    # True until a turn or steer not positively established as automation runs.
+    # The final ``chat_done`` reports and resets it as ``automation_started``.
+    _run_automation_started: bool
     _turn_owner_sent: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
@@ -1369,7 +1396,8 @@ class _ChatSlot:
         a re-pin would be a display that names the wrong model, and there are
         too many writers to keep an explicit reset at each one.
 
-        DISPLAY only. This is never a write source: the pin is deliberately
+        Read for display and for the model a turn's usage row names
+        (``turn_stats``). This is never a write source: the pin is deliberately
         KEPT when withheld (it is inert and self-heals on re-upgrade), and the
         pin-to-agent row writes ``slot.model`` itself.
         """
@@ -1522,6 +1550,7 @@ class _ChatSlot:
     queue_append = _slot_turns.queue_append
     _note_enqueue = _slot_turns._note_enqueue
     queue_insert = _slot_turns.queue_insert
+    queue_restore = _slot_turns.queue_restore
     queue_pop = _slot_turns.queue_pop
     note_pending_subagent_delivery = _slot_turns.note_pending_subagent_delivery
     owes_subagent_delivery = _slot_turns.owes_subagent_delivery

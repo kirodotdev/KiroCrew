@@ -1,10 +1,10 @@
 """The ``tasks`` suite of ``kirocrew eval run``: coding and report cases, each run unattended.
 
 One code path for every tier (rfc-builtin-eval.md §3.3): build the case's repo
-with a local origin, start the arm on the seed inside a fresh eval home, sample
-the hidden check while it runs, run the check once more when it ends, and score
-the run PASSED, FAILED or VOID (§5). Tiers differ only in data (:data:`TIERS`
-and the case's own ``case.json``).
+with a local origin, start the arm on the seed inside a fresh eval home, send each
+scripted followup turn (``rounds``) once the round before ends done, run the hidden
+check when the last round ends, and score the run PASSED, FAILED or VOID (§5).
+Tiers differ only in data (:data:`TIERS` and the case's own ``case.json``).
 
 The fence is the eval home (§4.1): every process of a run gets ``HOME``,
 ``KIROCREW_HOME``, ``KIRO_HOME`` and ``TMPDIR`` inside one run directory, an env
@@ -46,12 +46,13 @@ TIERS: dict[str, dict[str, float]] = {
     "simple": {"timeout_minutes": 20, "credits": 30, "usd": 3, "k": 5},
     "medium": {"timeout_minutes": 120, "credits": 120, "usd": 12, "k": 3},
     "complex": {"timeout_minutes": 240, "credits": 400, "usd": 40, "k": 2},
+    # Multi-round cases meant to run 10-30 minutes; one run each until a pilot shows
+    # the spread. Every round of a run shares these caps.
+    "long": {"timeout_minutes": 60, "credits": 150, "usd": 12, "k": 1},
 }
 #: Branch every built task repo uses. Not ``main``: Kiro Crew refuses a push to a
 #: protected branch name even to a local origin, so a Crew arm could not finish.
 TASK_BRANCH = "trunk"
-#: Seconds between hidden-check samples while an arm runs (idle-after-done, §10).
-SAMPLE_SECS = 60.0
 #: Seconds past the cap before the runner kills an arm that ignored its own cap.
 KILL_GRACE_SECS = 60.0
 #: Seconds a case build (or the reference push of ``--check``) may take.
@@ -118,6 +119,19 @@ class CaseError(ValueError):
 
 
 @dataclass
+class Followup:
+    """One scripted turn the runner sends once the round before it ended ``done``.
+
+    ``prepare``: a script in the case directory, run as ``sh <script> REPO`` just
+    before the turn is sent, that puts the round's new input into the repo (so the
+    agent cannot read it in an earlier round). Its time is not counted as the arm's.
+    """
+
+    seed: str
+    prepare: str = ""
+
+
+@dataclass
 class Case:
     id: str
     version: int
@@ -131,6 +145,8 @@ class Case:
     kind: str = "code"
     #: For a report case: the repo-relative files the hidden check reads.
     outputs: list[str] = field(default_factory=list)
+    #: The scripted turns sent after the first, in order (``rounds`` minus one).
+    followups: list[Followup] = field(default_factory=list)
 
     def caps(self) -> Caps:
         tier = TIERS[self.tier]
@@ -173,6 +189,7 @@ def load_case(path: Path) -> Case:
         raise CaseError(
             f"{path.name}: a report case needs outputs, a list of plain repo-relative paths"
         )
+    followups = _load_followups(path, data)
     spend = data.get("spend_cap") or {}
     try:
         case = Case(
@@ -187,6 +204,7 @@ def load_case(path: Path) -> Case:
             path=path,
             kind=kind,
             outputs=list(outputs) if kind == "report" else [],
+            followups=followups,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CaseError(f"{path.name}: missing or bad field: {exc}") from None
@@ -201,6 +219,26 @@ def load_case(path: Path) -> Case:
         if not (path / needed).exists():
             raise CaseError(f"{path.name}: {needed} is missing")
     return case
+
+
+def _load_followups(path: Path, data: dict[str, Any]) -> list[Followup]:
+    """``case.json``'s ``followups``, checked against its ``rounds`` (default 1)."""
+    rounds = data.get("rounds", 1)
+    raw = data.get("followups") or []
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+        raise CaseError(f"{path.name}: rounds must be a whole number of at least 1")
+    if not isinstance(raw, list) or len(raw) != rounds - 1:
+        raise CaseError(f"{path.name}: rounds {rounds} needs {rounds - 1} followups")
+    followups = []
+    for entry in raw:
+        seed = entry.get("seed") if isinstance(entry, dict) else None
+        prepare = (entry.get("prepare") or "") if isinstance(entry, dict) else ""
+        if not isinstance(seed, str) or not seed.strip() or seed.lstrip()[:1] in ("/", "@"):
+            raise CaseError(f"{path.name}: each followup needs a seed not opening with / or @")
+        if prepare and not (_plain_relative(prepare) and (path / prepare).is_file()):
+            raise CaseError(f"{path.name}: followup prepare {prepare!r} is not a case file")
+        followups.append(Followup(seed=seed, prepare=prepare))
+    return followups
 
 
 def _plain_relative(value: object) -> bool:
@@ -288,6 +326,16 @@ def copy_outputs(case: Case, repo: Path, dest: Path) -> list[str]:
 
 def _read_regular_file(root: Path, rel: str) -> bytes | None:
     """Up to ``OUTPUT_MAX_BYTES + 1`` bytes of ``root/rel``, never through a link; None if absent."""
+    return _with_regular_file(root, rel, lambda fd: bounded_read_fd(fd, OUTPUT_MAX_BYTES + 1))
+
+
+def _regular_file_mtime(root: Path, rel: str) -> float | None:
+    """The last-write time of ``root/rel``, never through a link; None if absent."""
+    return _with_regular_file(root, rel, lambda fd: os.fstat(fd).st_mtime)
+
+
+def _with_regular_file(root: Path, rel: str, use: Callable[[int], Any]) -> Any:
+    """``use(fd)`` on ``root/rel`` opened with no link followed; None unless a regular file."""
     import stat
 
     nofollow = os.O_NOFOLLOW | os.O_NONBLOCK
@@ -307,7 +355,7 @@ def _read_regular_file(root: Path, rel: str) -> bytes | None:
         try:
             if not stat.S_ISREG(os.fstat(file_fd).st_mode):
                 return None
-            return bounded_read_fd(file_fd, OUTPUT_MAX_BYTES + 1)
+            return use(file_fd)
         finally:
             os.close(file_fd)
     except OSError:
@@ -718,7 +766,6 @@ class ArmRun:
     stdout: str
     wall_s: float
     killed: bool
-    first_pass_s: float | None
     #: The arm's process group, still holding anything the agent left running.
     pgid: int
 
@@ -733,32 +780,22 @@ def drive_arm(
     dirs: RunDirs,
     env: dict[str, str],
     cap_s: float,
-    sample: Callable[[], bool],
+    label: str = "arm",
 ) -> ArmRun:
     """Run *argv* in the repo until it exits, killing it at the cap plus :data:`KILL_GRACE_SECS`.
 
     Arm control is one blocking wait whose timeout is the deadline, so the wall time
-    and the kill are exact. Sampling the hidden check (every :data:`SAMPLE_SECS`, for
-    idle-after-done) runs on a thread of its own: a slow sample can neither delay the
-    kill nor change the wall time or the timeout verdict. It is joined only after the
-    arm has ended, for at most one check's time limit.
+    and the kill are exact. Its output goes to ``<label>.stdout`` and
+    ``<label>.stderr`` in the run's output directory.
     """
-    import threading
-
-    out_path, err_path = dirs.out / "arm.stdout", dirs.out / "arm.stderr"
     started = time.monotonic()
-    stop = threading.Event()
-    passes: list[float] = []
-
-    def _sampler() -> None:
-        while not stop.wait(SAMPLE_SECS):
-            at = time.monotonic() - started
-            if sample():
-                passes.append(at)  # the sample began at `at`, so the pass holds from then
-                return
-
     killed = False
-    with open(out_path, "wb") as out, open(err_path, "wb") as err:
+    # Created here, never opened if already there: an earlier round's agent can write
+    # into the output directory, and a link it planted must not be followed.
+    with (
+        _fresh_file(dirs.out, f"{label}.stdout") as out,
+        _fresh_file(dirs.out, f"{label}.stderr") as err,
+    ):
         proc = subprocess.Popen(
             argv,
             cwd=dirs.repo,
@@ -768,8 +805,6 @@ def drive_arm(
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
-        sampler = threading.Thread(target=_sampler, name="eval-arm-sampler", daemon=True)
-        sampler.start()
         try:
             try:
                 proc.wait(timeout=cap_s + KILL_GRACE_SECS)
@@ -779,22 +814,25 @@ def drive_arm(
         except BaseException:
             # Its own session, so a Ctrl-C at the terminal never reaches it, and the
             # caller has no ArmRun to clean up from: stop its whole group here.
-            stop.set()
             stop_process(proc)
             kill_group(proc.pid)
             raise
         wall = time.monotonic() - started
-        stop.set()
-    sampler.join(CHECK_TIMEOUT_SECS)
-    stdout = out_path.read_text(encoding="utf-8", errors="replace")
+        out.seek(0)
+        stdout = out.read().decode("utf-8", errors="replace")
     return ArmRun(
         proc.returncode if proc.returncode is not None else -9,
         stdout,
         wall,
         killed,
-        passes[0] if passes else None,
         proc.pid,
     )
+
+
+def _fresh_file(directory: Path, name: str) -> Any:
+    """A new file ``directory/name`` opened read-write; raises if anything is there."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    return os.fdopen(os.open(directory / name, flags, 0o600), "w+b")
 
 
 def score(
@@ -879,9 +917,10 @@ def run_one(
     caps = case.caps()
     env = run_env(dirs, arm, source_env)
     gateway: subprocess.Popen[bytes] | None = None
-    ran: ArmRun | None = None
+    pgids: list[int] = []
     base_sha: str | None = None
     arm_started: float | None = None
+    arm_ended: float | None = None
     try:
         build_repo(case, dirs.repo, dirs.origin)
         base_sha = _origin_git(dirs, "rev-parse", f"refs/heads/{TASK_BRANCH}")
@@ -893,70 +932,307 @@ def run_one(
             env.update(KIROCREW_TURN_TIMING="1", KIROCREW_ACP_RECORD_FRAMES=str(dirs.frames))
             gateway, port = start_gateway(dirs, env)
             env["KIROCREW_PORT"] = str(port)
-        seed = case.seed.replace("{repo}", str(dirs.repo))
-        argv = arm.argv(seed, str(dirs.repo), caps, model, case.tools)
         arm_started = time.time()
-        ran = drive_arm(
-            argv, dirs, env, caps.timeout_s, lambda: bool(_synced_check(case, dirs)["pass"])
-        )
+        outcome, wall_s, rounds, last_stdout = _run_rounds(case, arm, dirs, env, caps, model, pgids)
+        arm_ended = time.time()
         # Judged while the gateway (and any server the agent started) is still up.
         check = _synced_check(case, dirs)
-        outcome = arm.parse(ran.returncode, ran.stdout)
-        if ran.killed:
-            outcome.status = "timeout"
+        check["score"] = _part_score(check)
+        if case.outputs and not dirs.out.is_symlink():
+            # What the check read, kept with the run (the repo is deleted after it).
+            _keep_outputs(case, dirs)
         if arm.needs_gateway:
-            _copy_transcript(ran.stdout, dirs)
+            _copy_transcript(last_stdout, dirs)
             outcome.models = _served_models(dirs.out)
-        verdict, why = score(outcome, check, ran.wall_s, caps, audit_run(dirs, suite_dir))
-        if ran.first_pass_s is not None:
-            first_pass = ran.first_pass_s
-        elif check["pass"]:
-            first_pass = ran.wall_s
-        else:
-            first_pass = None
+        verdict, why = score(outcome, check, wall_s, caps, audit_run(dirs, suite_dir))
         record.update(
             verdict=verdict,
             reason=why,
             arm_status=outcome.status,
             arm_note=outcome.note,
-            exit_code=ran.returncode,
+            exit_code=next(
+                (r["exit_code"] for r in reversed(rounds) if r["exit_code"] is not None)
+            ),
             asks=outcome.asks,
             ask_events=outcome.ask_events,
             denials=outcome.denials,
-            wall_s=round(ran.wall_s, 1),
+            wall_s=round(wall_s, 1),
             cost=outcome.cost,
             cost_floor=outcome.cost_floor,
             cost_unit=outcome.cost_unit,
-            idle_after_done_s=(
-                None if first_pass is None else round(max(0.0, ran.wall_s - first_pass), 1)
-            ),
             check=check,
             agent=outcome.agent,
             served_models=outcome.models,
+            rounds_planned=1 + len(case.followups),
+            rounds_done=sum(r["status"] == "done" for r in rounds),
+            rounds=rounds,
         )
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         record.update(
             verdict="VOID", reason=f"harness: {exc}"[:500], asks=0, ask_events=[], wall_s=0.0
         )
-        record.update(
-            cost=None, cost_unit=arm.cost_unit, idle_after_done_s=None, check=None, agent=None
-        )
+        record.update(cost=None, cost_unit=arm.cost_unit, check=None, agent=None)
     finally:
         # After the final check, on every path: what the agent left running dies too.
-        if ran is not None:
-            kill_group(ran.pgid)
+        for pgid in pgids:
+            kill_group(pgid)
         if gateway is not None:
             stop_process(gateway)
         try:
             # Read before the run directory is deleted, and after the gateway stopped,
             # so its log and frame recording are flushed.
             record.update(_task_branch_state(dirs, base_sha, arm_started))
+            record.update(_done_times(case, dirs, record, arm_started, arm_ended))
             if arm.needs_gateway:
                 record.update(_crew_run_state(dirs))
             _copy_out(dirs, out_dir / "runs" / run_id)
         finally:
             shutil.rmtree(dirs.root, ignore_errors=True)
     return _write_record(out_dir, record)
+
+
+def _run_rounds(
+    case: Case,
+    arm: Arm,
+    dirs: RunDirs,
+    env: dict[str, str],
+    caps: Caps,
+    model: str,
+    pgids: list[int],
+) -> tuple[ArmOutcome, float, list[dict[str, Any]], str]:
+    """Drive the arm through the case's rounds: the seed, then each followup in turn.
+
+    A followup is sent only when the round before ended ``done``, with what is left of
+    the run's caps; a run with no time or spend left stops there as ``timeout`` or
+    ``budget``. Each round's process group lands in *pgids* as it starts, so the
+    caller kills every one, a server an earlier round started included.
+    Returns the merged outcome, the arm's wall seconds (followup preparation not
+    counted), one row per round, and the last round's stdout.
+    """
+    seeds = [case.seed, *(f.seed for f in case.followups)]
+    outcomes: list[ArmOutcome] = []
+    rounds: list[dict[str, Any]] = []
+    wall = 0.0
+    stdout = ""
+    stopped: tuple[str, str] | None = None
+    for n, text in enumerate(seeds, start=1):
+        seed = text.replace("{repo}", str(dirs.repo))
+        more = n < len(seeds)
+        if n == 1:
+            argv = arm.argv(seed, str(dirs.repo), caps, model, case.tools, **_keep(more))
+        else:
+            left = _caps_left(arm, caps, wall, _merge_outcomes(outcomes, arm))
+            if isinstance(left, str):
+                # The run ends on its cap; the round before keeps its own `done`.
+                stopped = (left, "")
+                rounds.append({"round": n, "status": left, "wall_s": 0.0, "exit_code": None})
+                break
+            prepare = case.followups[n - 2].prepare
+            if prepare:
+                _prepare_round(case, prepare, dirs.repo)
+            try:
+                argv = arm.followup_argv(
+                    seed, stdout, str(dirs.repo), left, model, case.tools, keep_open=more
+                )
+            except ValueError as exc:
+                stopped = ("error", str(exc))
+                rounds.append({"round": n, "status": "error", "wall_s": 0.0, "exit_code": None})
+                break
+        cap = caps.timeout_s - wall
+        ran = drive_arm(argv, dirs, env, cap, "arm" if n == 1 else f"arm-{n}")
+        pgids.append(ran.pgid)
+        wall += ran.wall_s
+        stdout = ran.stdout
+        outcome = arm.parse(ran.returncode, ran.stdout)
+        if ran.killed:
+            outcome.status = "timeout"
+        outcomes.append(outcome)
+        rounds.append(
+            {
+                "round": n,
+                "status": outcome.status,
+                "wall_s": round(ran.wall_s, 1),
+                "exit_code": ran.returncode,
+                "cost": outcome.cost,
+            }
+        )
+        if outcome.status != "done":
+            break
+    merged = _merge_outcomes(outcomes, arm)
+    if stopped is not None:
+        # A round that never started: the run ends with its reason, spend unchanged.
+        merged.status, merged.note = stopped[0], stopped[1] or merged.note
+    return merged, wall, rounds, stdout
+
+
+def _keep_outputs(case: Case, dirs: RunDirs) -> None:
+    """Copy a report case's outputs to ``out/outputs/`` without writing through a link.
+
+    The agent can write into the output directory, so each file is read as
+    :func:`copy_outputs` reads it and placed with :func:`_place_file`: no link on the
+    way is followed and whatever sits at the name is replaced, never opened. A file
+    that cannot be kept is skipped; the check already read its own copy.
+    """
+    dest = dirs.out / "outputs"
+    if dest.is_symlink() or dest.is_file():
+        dest.unlink()
+    for rel in case.outputs:
+        data = _read_regular_file(dirs.repo, rel)
+        if data is None or len(data) > OUTPUT_MAX_BYTES:
+            continue
+        try:
+            _place_file(dirs.out, f"outputs/{rel}", data)
+        except OSError:
+            continue
+
+
+def _keep(more: bool) -> dict[str, bool]:
+    """``keep_open=True`` only when another round follows, so a one-round case calls
+    ``argv`` exactly as before."""
+    return {"keep_open": True} if more else {}
+
+
+def _caps_left(arm: Arm, caps: Caps, wall: float, so_far: ArmOutcome) -> Caps | str:
+    """The caps the next round gets, or the status that ends the run instead.
+
+    Time is what is left of the run's cap. Spend: an arm whose cost is a running
+    total of its session (``cumulative_cost``, Claude Code across ``--resume``) is
+    capped by the run's own cap again; any other arm gets what is left of it.
+    """
+    left_s = caps.timeout_s - wall
+    if left_s < 1:
+        return "timeout"
+    spent = so_far.cost if so_far.cost is not None else (so_far.cost_floor or 0.0)
+    cap = caps.credits if arm.cost_unit == "credits" else caps.usd
+    if spent >= cap:
+        return "budget"
+    if arm.cumulative_cost:
+        return Caps(left_s, caps.credits, caps.usd)
+    if arm.cost_unit == "credits":
+        return Caps(left_s, caps.credits - spent, caps.usd)
+    return Caps(left_s, caps.credits, caps.usd - spent)
+
+
+def _merge_outcomes(outcomes: list[ArmOutcome], arm: Arm) -> ArmOutcome:
+    """One outcome for the whole run from its rounds' outcomes (at least one).
+
+    The status is the last round's (a round runs only after a ``done``). Asks,
+    denials and models add up. Cost: the last round's for a ``cumulative_cost`` arm,
+    else the sum; unknown when any round's is unknown, with the known part as the floor.
+    """
+    last = outcomes[-1]
+    merged = ArmOutcome(
+        last.status,
+        asks=sum(o.asks for o in outcomes),
+        ask_events=[e for o in outcomes for e in o.ask_events],
+        cost_unit=last.cost_unit or arm.cost_unit,
+        agent=next((o.agent for o in outcomes if o.agent is not None), None),
+        note=next((o.note for o in reversed(outcomes) if o.note), ""),
+        denials=[d for o in outcomes for d in o.denials],
+        models=sorted({m for o in outcomes for m in o.models}),
+    )
+    counted = [o for o in outcomes if o.cost is not None or o.cost_floor is not None]
+    if arm.cumulative_cost:
+        merged.cost, merged.cost_floor = last.cost, last.cost_floor
+        if last.cost is None and last.cost_floor is None and counted:
+            merged.cost_floor = max((o.cost or o.cost_floor or 0.0) for o in counted)
+    elif all(o.cost is not None for o in outcomes):
+        merged.cost = sum(o.cost or 0.0 for o in outcomes)
+    else:
+        merged.cost_floor = sum((o.cost or o.cost_floor or 0.0) for o in counted)
+    return merged
+
+
+def _prepare_round(case: Case, script: str, repo: Path) -> None:
+    """Run a followup's ``prepare`` script, then place what it wrote into the repo.
+
+    The script writes into a fresh directory of the runner's, never the repo: the
+    runner works outside the sandbox, and a link the agent left in the repo must not
+    send that write anywhere else. Each file is then placed with no link followed
+    (see :func:`_place_file`). Raises when the script fails or a file cannot be placed.
+    """
+    with tempfile.TemporaryDirectory(prefix="eval-round-") as stage:
+        proc = subprocess.run(
+            ["sh", str(case.path / script), stage],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=BUILD_TIMEOUT_SECS,
+            env=_base_env(),
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"{script} failed: {proc.stderr.strip()[-500:]}")
+        for path in sorted(Path(stage).rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                _place_file(repo, path.relative_to(stage).as_posix(), path.read_bytes())
+
+
+def _place_file(root: Path, rel: str, data: bytes) -> None:
+    """Put *data* at ``root/rel``, creating directories; no directory on the way may be a link."""
+    from pathlib import PurePosixPath
+
+    nofollow = os.O_NOFOLLOW
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+    try:
+        *dirs, name = PurePosixPath(rel).parts
+        for part in dirs:
+            try:
+                os.mkdir(part, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        # A fresh entry renamed over the name, so whatever the agent left there (a FIFO
+        # that would block the open, a hard link to a file elsewhere) is replaced, not
+        # opened or written through.
+        tmp = f".{name}.{uuid.uuid4().hex}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow
+        with os.fdopen(os.open(tmp, flags, 0o644, dir_fd=fd), "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _part_score(check: dict[str, Any]) -> float | None:
+    """The share of the hidden check's parts that passed, or None when it has none."""
+    parts = check.get("parts") or {}
+    if not isinstance(parts, dict) or not parts:
+        return None
+    return round(sum(v is True for v in parts.values()) / len(parts), 3)
+
+
+def _done_times(
+    case: Case,
+    dirs: RunDirs,
+    record: dict[str, Any],
+    arm_started: float | None,
+    arm_ended: float | None,
+) -> dict[str, Any]:
+    """When the run's result was in place, and how long the arm ran on after that.
+
+    ``done_s``: seconds from the arm's start to the task branch tip's commit (a code
+    case, ``commit_done_s``) or to the newest declared output's last write (a report
+    case), whichever the case judges. ``idle_after_done_s``: the arm's end minus
+    that, only when the hidden check passed (so the result in place was a passing
+    one). Both None when unknown. Whole seconds for a commit; the agent sets both
+    times, so they are measures, never verdicts.
+    """
+    done_s: float | None = None
+    if arm_started is not None:
+        if case.kind == "report":
+            stamps = [_regular_file_mtime(dirs.repo, rel) for rel in case.outputs]
+            known = [s for s in stamps if s is not None]
+            done_s = round(max(0.0, max(known) - arm_started), 1) if known else None
+        else:
+            done_s = record.get("commit_done_s")
+    check = record.get("check") or {}
+    idle = None
+    if done_s is not None and arm_ended is not None and check.get("pass") and arm_started:
+        idle = round(max(0.0, (arm_ended - arm_started) - done_s), 1)
+    return {"done_s": done_s, "idle_after_done_s": idle}
 
 
 #: The parts of a Crew run's data home that hold its process: every chat's transcript
@@ -1046,7 +1322,8 @@ def _task_branch_state(
     ``commit_done_s``: the branch tip's commit time minus the arm's start, or None
     when the tip is still the base (no commit). Git keeps whole seconds, and the
     agent sets the commit date, so it is a measure, never a verdict.
-    ``git_show_stat``: ``git show --stat`` of the tip. ``git_status_short``: the
+    ``git_show_stat``: ``git show --stat`` of the tip. ``git_diff_stat``: ``git diff
+    --stat`` from the base to the tip, all the run's commits. ``git_status_short``: the
     repo's files against that tip, through a throwaway index, so untracked build
     output and uncommitted edits show; its first column is always blank.
     """
@@ -1054,10 +1331,25 @@ def _task_branch_state(
     tip = _origin_git(dirs, "rev-parse", ref)
     commit_done_s = None
     if tip and base_sha and tip != base_sha and arm_started is not None:
-        stamp = _origin_git(dirs, "log", "-1", "--format=%ct", ref)
+        stamp = _origin_git(dirs, "log", "--no-show-signature", "-1", "--format=%ct", ref)
         if stamp and stamp.isdigit():
             commit_done_s = round(max(0.0, int(stamp) - arm_started), 1)
-    stat = _origin_git(dirs, "show", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", ref)
+    stat = _origin_git(
+        dirs,
+        "show",
+        "--no-show-signature",
+        "--stat",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        ref,
+    )
+    diff_stat = None
+    if tip and base_sha:
+        # Every commit the run made, not only the tip's (a fix commit can hide the first).
+        diff_stat = _origin_git(
+            dirs, "diff", "--stat", "--no-color", "--no-ext-diff", base_sha, tip
+        )
     status = None
     if tip and dirs.repo.is_dir():
         with tempfile.TemporaryDirectory(prefix="eval-index-") as tmp:
@@ -1075,6 +1367,7 @@ def _task_branch_state(
     return {
         "commit_done_s": commit_done_s,
         "git_show_stat": None if stat is None else stat[:_GIT_STATE_CHARS],
+        "git_diff_stat": None if diff_stat is None else diff_stat[:_GIT_STATE_CHARS],
         "git_status_short": None if status is None else status[:_GIT_STATE_CHARS],
     }
 
@@ -1295,6 +1588,11 @@ def summarize(records: list[dict[str, Any]], ks: dict[str, int]) -> list[dict[st
                 "median_cost": _median([r["cost"] for r in scored]),
                 "cost_unit": next((r["cost_unit"] for r in mine if r.get("cost_unit")), ""),
                 "median_idle_after_done_s": _median([r["idle_after_done_s"] for r in scored]),
+                # Partial credit: the share of hidden-check parts passed, so a run that
+                # did some of a long case shows it even when it FAILED.
+                "median_check_score": _median(
+                    [(r.get("check") or {}).get("score") for r in scored]
+                ),
             }
         )
     return rows
@@ -1307,14 +1605,15 @@ def _median(values: list[Any]) -> float | None:
 
 def format_summary(rows: list[dict[str, Any]]) -> str:
     """The summary rows as a Markdown table."""
-    head = "| arm | tier | runs | passed | failed | void | asked | pass^k cases | median wall s | median cost | median idle s |"
-    lines = ["# kirocrew eval run: tasks", "", head, "|" + "---|" * 11]
+    head = "| arm | tier | runs | passed | failed | void | asked | pass^k cases | median wall s | median cost | median idle s | median check score |"
+    lines = ["# kirocrew eval run: tasks", "", head, "|" + "---|" * 12]
     for r in rows:
         cost = "" if r["median_cost"] is None else f"{r['median_cost']} {r['cost_unit']}"
         lines.append(
             f"| {r['arm']} | {r['tier']} | {r['runs']} | {r['passed']} | {r['failed']} | {r['void']} "
             f"| {r['runs_with_asks']} | {r['cases_pass_k']}/{r['cases']} | {_cell(r['median_wall_s'])} "
-            f"| {cost} | {_cell(r['median_idle_after_done_s'])} |"
+            f"| {cost} | {_cell(r['median_idle_after_done_s'])} "
+            f"| {_cell(r.get('median_check_score'))} |"
         )
     return "\n".join(lines)
 
@@ -1350,7 +1649,7 @@ def run_batch(
             for arm in arms:
                 record = run_one(case, arm, index, eval_root, out_dir, suite_dir, model, source_env)
                 records.append(record)
-                if suite_digest(suite_dir) != expected:
+                if _suite_changed(suite_dir, expected):
                     record.update(
                         verdict="VOID", reason="audit: the case suite changed during this run"
                     )
@@ -1358,6 +1657,14 @@ def run_batch(
                     print("Stopped: the case suite changed during a run.", file=sys.stderr)
                     return records
     return records
+
+
+def _suite_changed(suite_dir: Path, expected: str) -> bool:
+    """Whether the suite fingerprints differently from *expected*; a file it cannot read counts."""
+    try:
+        return suite_digest(suite_dir) != expected
+    except OSError:
+        return True
 
 
 def requested_runs(cases: list[Case], repeat: int | None) -> dict[str, int]:

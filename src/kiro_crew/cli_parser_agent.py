@@ -67,6 +67,7 @@ Examples:
   kirocrew chat                      # Interactive mode
   kirocrew chat -m 'check my CRs'    # Single message
   git diff | kirocrew chat -m -      # Single message read from stdin
+  kirocrew chat -m 'hi' --json       # Its result as one JSON line, for scripts
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
   kirocrew chat --resume ID          # Reopen the chat --list shows with this id
@@ -176,7 +177,21 @@ Tool permission prompt (same keys as kiro-cli chat):
         "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
     )
     headless.add_argument(
-        "--json", action="store_true", help="Print the run's result as one JSON object"
+        "--json", action="store_true", help="Print the result as one JSON object (also with -m)"
+    )
+    headless.add_argument(
+        "--keep-open",
+        dest="keep_open",
+        action="store_true",
+        help="On a done run, stop the chat's automation but leave it open, so a later "
+        "--continue-slot run can send it the next turn",
+    )
+    headless.add_argument(
+        "--continue-slot",
+        dest="continue_slot",
+        metavar="KEY",
+        help="Send the seed as the next turn of this open chat (the slot an earlier "
+        "--keep-open run printed) instead of opening a new one",
     )
 
 
@@ -967,9 +982,18 @@ Examples:
 def register_memory_parser(sub: _Commands) -> None:
     mem_parser = cli_help.add_command(sub, "memory")
     mem_sub = mem_parser.add_subparsers(dest="mem_action")
-    mem_sub.add_parser("list", help="Show semantic memory entries")
+    mem_list = mem_sub.add_parser("list", help="Show semantic memory entries")
+    mem_list.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
     mem_search = mem_sub.add_parser("search", help="Search memory (vector + markdown layers)")
     mem_search.add_argument("query", help="Search query text")
+    # The markdown layer is the default store's only, so a named store searches its rows.
+    mem_search.add_argument(
+        "--store",
+        default=None,
+        help="Store to search (default: the default store); a named store has no history layer",
+    )
     mem_search.add_argument(
         "--layer",
         choices=["vector", "history", "all"],
@@ -999,7 +1023,10 @@ def register_memory_parser(sub: _Commands) -> None:
         "--since",
         help="History only: include days on or after DATE (YYYY-MM-DD)",
     )
-    mem_sub.add_parser("stats", help="Show memory statistics")
+    mem_stats = mem_sub.add_parser("stats", help="Show memory statistics")
+    mem_stats.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
     mem_sub.add_parser("audit", help="Scan memory for suspicious content")
     mem_export = mem_sub.add_parser("export", help="Export one memory store's rows to JSON")
     mem_export.add_argument("--output", "-o", help="Output file (default: stdout)")
@@ -1165,6 +1192,36 @@ def register_memory_parser(sub: _Commands) -> None:
         "--store", default=None, help="Store to read (default: the default store)"
     )
     dream_list.add_argument("--json", action="store_true", help="Print JSON")
+    dream_label = dream_sub.add_parser(
+        "label",
+        help="Mark a sample of proposals agree or disagree, and show precision per kind",
+        description="Draws up to --per-kind open proposals of each kind that carry no "
+        "label yet and asks agree or disagree for each. Labels go to a file under the "
+        "data home, never into the store, and the shadow report shows precision per kind.",
+    )
+    dream_label.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
+    dream_label.add_argument(
+        "--per-kind", type=int, default=10, help="Most proposals drawn per kind (default 10)"
+    )
+    dream_label.add_argument("--kind", default=None, help="Only this proposal kind")
+    dream_label.add_argument("--seed", type=int, default=0, help="Draw seed (default 0)")
+    label_mode = dream_label.add_mutually_exclusive_group()
+    label_mode.add_argument(
+        "--list", action="store_true", help="Print the draw with ids and ask nothing"
+    )
+    label_mode.add_argument(
+        "--mark",
+        nargs=2,
+        action="append",
+        metavar=("ID", "VERDICT"),
+        help="Store VERDICT (agree or disagree) for proposal ID; repeatable",
+    )
+    label_mode.add_argument(
+        "--report", action="store_true", help="Print precision per kind and ask nothing"
+    )
+    dream_label.add_argument("--json", action="store_true", help="Print JSON")
     mem_shadow = mem_sub.add_parser(
         "shadow",
         help="Report what each shadow memory stage would change (read-only)",
@@ -1180,9 +1237,9 @@ def register_memory_parser(sub: _Commands) -> None:
         "--stage",
         default=None,
         choices=[
-            "lesson_origin_gate",
             "lesson_tier_policy",
             "fact_origin_gate",
+            "pref_kind_routing",
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",

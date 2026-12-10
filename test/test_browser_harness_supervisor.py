@@ -20,7 +20,7 @@ import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX
 
 from kiro_crew import sandbox_leaves, sandbox_precreate
-from kiro_crew.browser_harness import HARNESS_VERSION, helper_worker, supervisor
+from kiro_crew.browser_harness import HARNESS_VERSION, helper_worker, local_network, supervisor
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.security import paths_lists
 from kiro_crew.testing.wait import await_until
@@ -354,6 +354,11 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         assert (supervisor._HEADLESS_ARG in argv) is headless
         assert supervisor._NO_SANDBOX_ARG not in argv
         assert f"--user-data-dir={sup.profile_dir}" in argv
+        # The cloud metadata endpoints are classed as loopback, so the
+        # local-network grant never opens them: exactly these two, nothing else.
+        overrides = [a for a in argv if a.startswith("--ip-address-space-overrides")]
+        assert overrides == list(local_network.METADATA_LAUNCH_ARGS)
+        assert "169.254.0.0/16=loopback" in overrides[0]
 
 
 @pytest.mark.asyncio
@@ -444,14 +449,18 @@ def test_clearing_the_restored_session_never_follows_a_link(tmp_path: Path) -> N
 
 def _fake_helpers() -> types.ModuleType:
     mod = types.ModuleType("helpers")
-    mod.goto_url = lambda url: {"frameId": "f", "url": url}  # type: ignore[attr-defined]
     mod.page_info = lambda: {"url": "about:blank"}  # type: ignore[attr-defined]
 
     def boom(*_a, **_kw):
         raise RuntimeError("Session with given id not found")
 
+    def cdp(method, **params):
+        if method == "Page.navigate":
+            return {"frameId": "f", "url": params["url"]}
+        return boom()
+
     mod.click_at_xy = boom  # type: ignore[attr-defined]
-    mod.cdp = boom  # type: ignore[attr-defined]
+    mod.cdp = cdp  # type: ignore[attr-defined]
     mod.upload_file = lambda path: "never"  # type: ignore[attr-defined]
     return mod
 
@@ -901,6 +910,9 @@ async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
         async def start(self, upstream: Any) -> str:
             self.upstream = upstream
             return "http://127.0.0.1:1/s"
+
+        async def send(self, method: str, params: Any = None, *_a: Any, **_k: Any) -> Any:
+            return {}  # the local-network grant at start
 
         async def close(self) -> None:
             await self.upstream.close()

@@ -683,6 +683,23 @@ class TestRealSigninHandleFailures:
         h = self._handle(monkeypatch, resume_exc=RuntimeError("no sandbox backend"))
         assert h.wait(threading.Event()) is False
 
+    def test_the_wait_stops_at_the_wall_clock_budget(self, monkeypatch):
+        from kiro_crew.cloud import launch_engine as le
+
+        h = self._handle(monkeypatch)
+        clock = [0.0]
+        calls: list[float] = []
+
+        def slow_attempt(*_a, **_k):
+            calls.append(clock[0])
+            clock[0] += 13.0  # a remote check plus its pause
+            return False
+
+        monkeypatch.setattr(le.login, "_now", lambda: clock[0])
+        monkeypatch.setattr(le.login, "wait_until_logged_in", slow_attempt)
+        assert h.wait(threading.Event()) is False
+        assert len(calls) == 12  # 12 × 13 s reaches 150 s, well short of 30 attempts
+
     def test_a_failure_starting_device_login_does_not_strand_the_crew(self, monkeypatch):
         # start_device_login shells out to SSM. If it raises in the constructor, the
         # job would fail BEFORE register() — stranding a provisioned, billing
@@ -805,6 +822,19 @@ class TestRealEnginePreflight:
         engine = self._engine(monkeypatch, {"reachable": False})
         with pytest.raises(AWSError, match="AWS credentials did not resolve"):
             engine.preflight("default", "us-east-1")
+
+    def test_a_named_cause_leads_the_launch_failure_not_the_cli_text(self, monkeypatch):
+        from kiro_crew.cloud.aws import AWSError
+
+        reach = {
+            "reachable": False,
+            "cause": "region_rejects_credentials",
+            "note": "Region af-south-1 rejected these credentials.",
+            "detail": "aws: [ERROR]: InvalidClientTokenId",
+        }
+        engine = self._engine(monkeypatch, reach)
+        with pytest.raises(AWSError, match="Region af-south-1 rejected these credentials"):
+            engine.preflight("default", "af-south-1")
 
 
 class TestRealEngineRegistration:

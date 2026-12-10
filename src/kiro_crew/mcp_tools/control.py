@@ -111,7 +111,7 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     Everything that decides HOW to sleep runs here, on the worker; the sleep
     itself is a :class:`_WaitStep` the dispatch loop times, so a thousand
     parked sessions cost no thread (see ``mcp_shared.DeferredTool``). Each step
-    is one keepalive POST, at most once per ``_ping_secs``.
+    is one keepalive POST, at most once per ``ping_secs``.
     """
     args = validate_tool_args(args, WAIT_SCHEMA)
 
@@ -778,3 +778,4 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         SUGGEST_FOLLOWUP_SCHEMA,
         validate_judge_spec,
     )
+    from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING  # noqa: F401

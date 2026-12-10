@@ -12,19 +12,19 @@ dispatch), and the empty install.
 
 from __future__ import annotations
 
-import ast
 import asyncio
-import inspect
 import json
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_resume_all_helpers import dispatched_fixture  # noqa: F401
+from chat_resume_all_helpers import _drain, _frames, _interrupted
 from chat_test_helpers import _make_state
 from dashboard_owner_helpers import as_owner
 
@@ -41,21 +41,6 @@ from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _START_TIMEOUT = "Request initialize timed out after 90s"
-
-
-@pytest.fixture
-def dispatched(monkeypatch):
-    """Stub the real turn dispatcher and the audit sink."""
-    started = AsyncMock(return_value=True)
-    mock_sel = MagicMock()
-    monkeypatch.setattr(ch, "_start_next_queued_turn", started)
-    monkeypatch.setattr(ch, "sel", lambda: mock_sel)
-    return SimpleNamespace(started=started, sel=mock_sel)
-
-
-def _interrupted(slot) -> None:
-    """A user row with no reply: the shape a gateway restart mid-turn leaves."""
-    slot.append("user", "refactor the parser", "msg msg-u")
 
 
 def _interrupted_long_ago(slot) -> None:
@@ -79,20 +64,6 @@ def _mark_running(slot) -> None:
     task = MagicMock()
     task.done.return_value = False
     slot.task = task
-
-
-def _frames(state) -> MagicMock:
-    sink = MagicMock()
-    state.broadcast_ws_owners = sink
-    return sink
-
-
-async def _drain(state) -> None:
-    while state._background_tasks:
-        await await_until(
-            asyncio.gather(*list(state._background_tasks), return_exceptions=True),
-            what="the resume-all background tasks",
-        )
 
 
 async def _press(state) -> dict:
@@ -878,7 +849,10 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
     tmp_path, dispatched, monkeypatch
 ):
     """Loop teardown is what cancels a run: one frame marked ``cancelled`` still
-    goes out, with the slots recorded so far, and the button is free again."""
+    goes out, with the slots recorded so far, and the button is free again.
+
+    The run dispatches one chat at a time, in order, so the cancel lands while the
+    first chat's dispatch is in flight and the later ones have not queued yet."""
     state = _make_state(tmp_path)
     frames = _frames(state)
     for i in range(3):
@@ -889,8 +863,7 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
 
     async def start(_state, slot):
         entered.append(slot.key)
-        if len(entered) == 3:
-            all_in.set()
+        all_in.set()
         await hold.wait()
         return True
 
@@ -900,7 +873,7 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
         status, _body = mod.start_resume_all(state, {"app": ""})
         assert status == 202
         run, _run_id, _total = getattr(state, mod._RUN_ATTR)
-        await await_until(all_in, what="every dispatch in flight")
+        await await_until(all_in, what="the first dispatch in flight")
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
             await await_until(run, what="the cancelled run finishing")
@@ -913,12 +886,14 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
     assert outcome["cancelled"] is True
     assert outcome["resumed"] == [] and outcome["failed"] == []
     assert getattr(state, mod._RUN_ATTR) is None
-    # Only loop teardown cancels a run, so each slot whose dispatch was in flight
-    # keeps its queued recovery entry for the restart to reload.
+    assert entered == ["s0"]
+    # Only loop teardown cancels a run, so the slot whose dispatch was in flight
+    # keeps its queued recovery entry for the restart to reload; the later ones
+    # queued nothing and stay interrupted, with their Resume.
     assert {k: state._slots[k].queue_depth for k in ("s0", "s1", "s2")} == {
         "s0": 1,
-        "s1": 1,
-        "s2": 1,
+        "s1": 0,
+        "s2": 0,
     }
 
 
@@ -930,7 +905,7 @@ def test_an_exception_outside_the_slot_work_still_sends_the_outcome(
     naming every slot it never recorded, and is logged through
     ``_log_task_exception``."""
 
-    async def resume_one_then_fail(_state, candidates, _claims, outcome):
+    async def resume_one_then_fail(_state, candidates, _claims, outcome, **_kwargs):
         outcome["resumed"].append(candidates[0][0])
         raise OSError("boom")
 
@@ -1358,138 +1333,3 @@ def test_the_sidebar_names_the_same_bound_the_run_holds():
     ).read_text(encoding="utf-8")
     (shown,) = re.findall(r"export const RESUME_ALL_MAX_RUNNING = (\d+)", source)
     assert int(shown) == mod.RESUME_ALL_MAX_RUNNING
-
-
-# ── the boot after a planned restart (``restart_resume``) ───────────────────
-
-
-def _record(monkeypatch, tmp_path, names: list[str] | None) -> Path:
-    """Point the record at *tmp_path*; write *names* as a planned restart would."""
-    from kiro_crew.dashboard import restart_resume
-
-    path = tmp_path / "resume-intent.json"
-    monkeypatch.setattr(restart_resume, "intent_path", lambda: path)
-    if names is not None:
-        restart_resume.write_intent(names)
-    return path
-
-
-def _boot(state) -> MagicMock:
-    from kiro_crew.dashboard import restart_resume
-
-    async def _go() -> None:
-        await restart_resume.resume_after_restart(state)
-        await _drain(state)
-
-    frames = _frames(state)
-    asyncio.run(_go())
-    return frames
-
-
-def test_a_planned_restart_resumes_only_the_chats_it_recorded_once(
-    tmp_path, dispatched, monkeypatch
-):
-    state = _make_state(tmp_path)
-    _interrupted(state.get_or_create_slot("cut"))
-    _interrupted(state.get_or_create_slot("crashed-earlier"))
-    path = _record(monkeypatch, tmp_path, ["cut"])
-
-    ((event, outcome),) = [c.args for c in _boot(state).call_args_list]
-
-    assert event == mod.RESUME_ALL_DONE_FRAME
-    assert outcome["resumed"] == ["cut"]
-    assert not path.exists(), "the record is cleared after its one attempt"
-    dispatched.started.assert_awaited_once()
-    # The next boot finds no record and resumes nothing, so it never loops.
-    _boot(state)
-    dispatched.started.assert_awaited_once()
-
-
-def test_a_record_left_by_a_restart_that_never_happened_resumes_nothing(
-    tmp_path, dispatched, monkeypatch
-):
-    """A record older than a restart takes belongs to a restart that did not run.
-
-    A later crash boot must not resume those chats, and the record is still
-    cleared so no boot reads it again.
-    """
-    import os
-    import time
-
-    from kiro_crew.dashboard import restart_resume
-
-    state = _make_state(tmp_path)
-    _interrupted(state.get_or_create_slot("cut"))
-    path = _record(monkeypatch, tmp_path, ["cut"])
-    old = time.time() - restart_resume._INTENT_MAX_AGE_SECS - 60
-    os.utime(path, (old, old))
-
-    assert _boot(state).call_args_list == []
-    dispatched.started.assert_not_awaited()
-    assert not path.exists()
-
-
-def test_a_planned_restart_with_no_running_chat_clears_an_earlier_record(tmp_path, monkeypatch):
-    """An empty record removes a stale one, so it cannot outlive this restart."""
-    from kiro_crew.dashboard import restart_resume
-
-    path = _record(monkeypatch, tmp_path, ["left-over"])
-    assert path.exists()
-    restart_resume.write_intent([])
-    assert not path.exists()
-
-
-def test_a_boot_with_no_record_resumes_nothing(tmp_path, dispatched, monkeypatch):
-    """A crash writes no record: its chats keep Resume and wait for the owner."""
-    state = _make_state(tmp_path)
-    slot = state.get_or_create_slot("crashed")
-    _interrupted(slot)
-    path = _record(monkeypatch, tmp_path, None)
-
-    assert _boot(state).call_args_list == []
-    dispatched.started.assert_not_awaited()
-    # The chat is left exactly as the crash left it: one unanswered user row.
-    assert [(m["role"], m["content"]) for m in slot.messages] == [("user", "refactor the parser")]
-    assert not path.exists()
-
-
-def test_a_recorded_chat_waiting_on_an_approval_is_refused_and_cleared(
-    tmp_path, dispatched, monkeypatch
-):
-    state = _make_state(tmp_path)
-    slot = state.get_or_create_slot("asks")
-    _interrupted(slot)
-    path = _record(monkeypatch, tmp_path, ["asks"])
-    pending = MagicMock()
-    pending.done.return_value = False
-    slot._approval_futures = {"tool-1": pending}
-
-    ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
-
-    assert outcome["skipped"] == [{"slot": "asks", "code": "slot_approval_pending"}]
-    assert not path.exists()
-    dispatched.started.assert_not_awaited()
-
-
-def test_the_dashboard_boot_schedules_the_resume_once_ready_and_never_awaits_it():
-    """Off the boot path: one call after ``state.ready`` is set, not awaited."""
-    from kiro_crew.dashboard import server
-
-    tree = ast.parse(inspect.getsource(server.start_dashboard))
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "schedule_resume_after_restart"
-    ]
-    ready = [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Attribute) and t.attr == "ready" for t in node.targets)
-    ]
-    awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
-    assert len(calls) == 1 and ready
-    assert calls[0].lineno > max(ready)
-    assert id(calls[0]) not in awaited

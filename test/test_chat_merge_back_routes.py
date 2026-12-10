@@ -320,7 +320,7 @@ class TestEndToEndWithTheForkRoute:
         parent.title = "Parent"
         parent._titled = True
         _seed(parent, ("user", "pick a cache"), ("assistant", "memcached or redis?"))
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         async with _client(state) as client:
             resp = await client.post("/api/chat/slots/parent/fork", json={})
             forked = await resp.json()
@@ -342,7 +342,7 @@ class TestEndToEndWithTheForkRoute:
             stranger = state.get_or_create_slot("parent")
             stranger.created_at = "2026-10-01T12:00:01+00:00"
             _seed(stranger, ("user", "an unrelated chat"), ("assistant", "hello"))
-            state.flush_slot_now(stranger)
+            await asyncio.to_thread(state.flush_slot_now, stranger)
             assert stranger._disk_meta_created_at not in ("", child.forked_from_created_at)
             calls_before_refusals = len(model.calls)
             draft_status, draft_body = await _draft(client, slot=child.key)
@@ -444,7 +444,7 @@ class TestEndToEndWithTheForkRoute:
         assert (status, body["deferred"]) == (200, True), body
         assert _cards(replacement) == []
         replacement.task = None
-        replacement.flush_deferred_notes()
+        replacement.flush_deferred_notes(markers_only=False)
         [card] = _cards(replacement)
         assert card["content"] == "Redis works."
         note_id = card["meta"]["noteId"]
@@ -600,7 +600,7 @@ class TestCarrierClosedAfterTheCard:
             assert [slot.key for slot in twins] == ["workflow-wf-1", "parent"]
             for slot in twins:
                 await _run_turn(state, slot, f"a turn in {slot.key}")
-                state.flush_slot_now(slot)
+                await asyncio.to_thread(state.flush_slot_now, slot)
             _, draft = await _draft(client)
             merge_status, merged = await _merge(client, "Redis works.", draft)
             assert (merge_status, merged["parent"], merged["deferred"]) == (
@@ -620,7 +620,7 @@ class TestCarrierClosedAfterTheCard:
         assert [entry["content"] for entry in twin._pending_context] == ["Redis works."]
         prompts = await _run_turn(state, twin, "carry on")
         assert prompts[0].count("Redis works.") == 1
-        state.flush_slot_now(twin)
+        await asyncio.to_thread(state.flush_slot_now, twin)
         assert not state.conversation_log.get_metadata(key).get("deferred_notes")
 
     @pytest.mark.asyncio
@@ -642,7 +642,7 @@ class TestCarrierClosedAfterTheCard:
             assert create.status == 200, await create.json()
             for slot in _slots_on_session(state, session):
                 await _run_turn(state, slot, f"a turn in {slot.key}")
-                state.flush_slot_now(slot)
+                await asyncio.to_thread(state.flush_slot_now, slot)
             carrier = state._slots["workflow-wf-1"]
             carrier.task = asyncio.get_running_loop().create_future()
             _, draft = await _draft(client)
@@ -681,7 +681,7 @@ class TestCarrierClosedAfterTheCard:
             )
             carrier = state._slots["workflow-wf-first"]
             await _run_turn(state, carrier, "workflow result acknowledged")
-            state.flush_slot_now(carrier)
+            await asyncio.to_thread(state.flush_slot_now, carrier)
             created = await client.post("/api/chat/slots", json={"name": "parent"})
             created_body = await created.json()
             assert (created.status, created_body["key"]) == (200, "parent"), created_body
@@ -713,7 +713,7 @@ class TestCarrierClosedAfterTheCard:
             assert create.status == 200, await create.json()
             for slot in _slots_on_session(state, session):
                 await _run_turn(state, slot, f"a turn in {slot.key}")
-                state.flush_slot_now(slot)
+                await asyncio.to_thread(state.flush_slot_now, slot)
             _, draft = await _draft(client)
             merge_status, merged = await _merge(client, "Redis works.", draft)
             assert (merge_status, merged["parent"]) == (200, "workflow-wf-1"), merged
@@ -752,7 +752,7 @@ class TestCarrierClosedAfterTheCard:
             assert [slot.key for slot in twins] == ["workflow-wf-1", "workflow-wf-2", "parent"]
             for slot in twins:
                 await _run_turn(state, slot, f"a turn in {slot.key}")
-                state.flush_slot_now(slot)
+                await asyncio.to_thread(state.flush_slot_now, slot)
             _, draft = await _draft(client)
             merge_status, merged = await _merge(client, "Redis works.", draft)
             assert (merge_status, merged["parent"]) == (200, "workflow-wf-1"), merged
@@ -902,7 +902,7 @@ class TestCarrierClosedAfterTheCard:
             )
             carrier = state._slots["workflow-wf-first"]
             await _run_turn(state, carrier, "workflow result acknowledged")
-            state.flush_slot_now(carrier)
+            await asyncio.to_thread(state.flush_slot_now, carrier)
             created = await client.post("/api/chat/slots", json={"name": "parent"})
             assert created.status == 200, await created.json()
             carrier.task = asyncio.get_running_loop().create_future()
@@ -968,7 +968,7 @@ class TestCarrierClosedAfterTheCard:
         assert "Redis works." not in [entry["content"] for entry in twin._pending_context]
         twin.task.cancel()
         twin.task = None
-        assert twin.flush_deferred_notes() == 1
+        assert twin.flush_deferred_notes(markers_only=False) == 1
         assert twin._pending_context[-1]["content"] == "held plain note"
 
 
@@ -983,7 +983,7 @@ async def _open_parent_beside_its_workflow_slot(state, client, session: str) -> 
     assert create.status == 200, await create.json()
     for slot in _slots_on_session(state, session):
         await _run_turn(state, slot, f"a turn in {slot.key}")
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
 
 
 async def _mint_parent_beside_a_carrier_holding_the_card(state, chats):
@@ -997,7 +997,7 @@ async def _mint_parent_beside_a_carrier_holding_the_card(state, chats):
         )
         carrier = state._slots["workflow-wf-first"]
         await _run_turn(state, carrier, "workflow result acknowledged")
-        state.flush_slot_now(carrier)
+        await asyncio.to_thread(state.flush_slot_now, carrier)
         created = await client.post("/api/chat/slots", json={"name": "parent"})
         assert created.status == 200, await created.json()
         minted = state._slots["parent"]

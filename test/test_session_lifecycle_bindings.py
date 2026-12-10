@@ -115,7 +115,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "open_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "refresh_defaults": ("function", True, "8d9c819b471f", "fleet"),
     "reload_provider_factory": ("function", True, "80d446c30ec5", "fleet"),
-    "remove": ("function", True, "958babeb61c8", "teardown"),
+    "remove": ("function", True, "654d7fbe52bc", "teardown"),
     "remove_if_unclaimed": ("function", True, "1eda252b53bd", "teardown"),
     "reset": ("function", True, "5c423b13a12d", "teardown"),
     "retire_kiro_identity_sessions": ("function", True, "0929bcd2b0e5", "identity_retirement"),
@@ -485,9 +485,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, "Instance fields read") == read
 
 
-# --------------------------------------------------------------------------- #
 # Loggers, moved classes, the facade's namespace
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", session_lifecycle._OWNERS)
@@ -574,9 +572,7 @@ def test_a_read_through_the_facade_sees_the_counter_its_owner_rebinds(
     assert too_long not in session_lifecycle._parked_queue
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

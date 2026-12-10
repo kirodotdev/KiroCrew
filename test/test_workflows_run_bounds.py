@@ -31,9 +31,7 @@ from kiro_crew.workflows.runner import (
     describe_agent_error,
 )
 
-# --------------------------------------------------------------------------- #
 # the ceiling is configurable but never removable
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -63,9 +61,7 @@ def test_clamp_run_timeout_bounds_a_service_default_too() -> None:
     assert clamp_run_timeout(99999999, default=99999999) == MAX_RUN_TIMEOUT_SECS
 
 
-# --------------------------------------------------------------------------- #
 # failure diagnostics
-# --------------------------------------------------------------------------- #
 
 
 def test_describe_agent_error_names_the_type_and_message() -> None:
@@ -117,9 +113,7 @@ def test_describe_agent_error_never_includes_a_traceback() -> None:
     assert 'File "' not in described
 
 
-# --------------------------------------------------------------------------- #
 # the ceiling error text is bounded (stored on the record + injected into chat)
-# --------------------------------------------------------------------------- #
 
 
 def test_ceiling_error_text_names_a_single_agent() -> None:
@@ -181,9 +175,7 @@ def test_ceiling_error_text_keeps_the_silence_suffix_under_the_cap() -> None:
     assert text.endswith("; and 251 more, no event for 21590.0s")
 
 
-# --------------------------------------------------------------------------- #
 # per-agent diagnostics persist
-# --------------------------------------------------------------------------- #
 
 
 def test_registry_records_a_reason_even_when_none_is_supplied() -> None:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +35,7 @@ from kiro_crew.sandbox_plan import (
 )
 from kiro_crew.sandbox_workspace import _literal_ancestor_guards, _resolution_entries
 from kiro_crew.security import is_sensitive_write_path
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX path layout")
 
@@ -44,6 +46,7 @@ def _git(*args: str, cwd: Path) -> None:
         cwd=cwd,
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -349,6 +352,79 @@ def test_a_git_that_does_not_finish_listing_refuses_the_launch(
         gc.git_control_layout_for((str(repo),))
 
 
+def _include(repo: Path, target: Path) -> None:
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as fh:
+        fh.write(f"[include]\n\tpath = {target}\n")
+
+
+def _listings(monkeypatch: pytest.MonkeyPatch, exit_code: int | None = None) -> list[str]:
+    """The file of each ``git config --file`` run; answered with *exit_code* when given."""
+    files: list[str] = []
+    real = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if list(argv[1:3]) == ["config", "--file"]:
+            files.append(argv[3])
+            if exit_code is not None:
+                return subprocess.CompletedProcess(argv, exit_code, b"", b"")
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return files
+
+
+@_POSIX_ONLY
+def test_an_unchanged_walk_is_not_listed_by_git_again(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every sandboxed spawn plans these seals; files that did not change need no git run."""
+    extra = tmp_path.resolve() / "extra.cfg"
+    extra.write_text("", encoding="utf-8")
+    _include(repo, extra)
+    listed = _listings(monkeypatch)
+    first = gc.git_control_layout_for((str(repo),))
+    assert str(extra) in listed
+    count = len(listed)
+    assert gc.git_control_layout_for((str(repo),)) == first
+    assert len(listed) == count
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("change", ["rewrite in place", "create the absent include"])
+def test_a_changed_include_is_walked_again_and_its_new_target_sealed(
+    repo: Path, tmp_path: Path, change: str
+) -> None:
+    base = tmp_path.resolve()
+    for name in ("one.cfg", "two.cfg"):
+        (base / name).write_text("", encoding="utf-8")
+    inc = base / "inc.cfg"
+    if change == "rewrite in place":
+        inc.write_text("[include]\n\tpath = one.cfg\n", encoding="utf-8")
+    _include(repo, inc)
+    assert str(base / "two.cfg") not in gc.git_control_layout_for((str(repo),)).readonly
+    before = inc.stat() if inc.exists() else None
+    inc.write_text("[include]\n\tpath = two.cfg\n", encoding="utf-8")
+    if before is not None:
+        # Same size and the old mtime put back: only the bytes and the change time differ.
+        os.utime(inc, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert inc.stat().st_size == before.st_size
+    assert str(base / "two.cfg") in gc.git_control_layout_for((str(repo),)).readonly
+
+
+@_POSIX_ONLY
+def test_a_walk_whose_git_failed_is_not_kept(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extra = tmp_path.resolve() / "extra.cfg"
+    extra.write_text("", encoding="utf-8")
+    _include(repo, extra)
+    real = subprocess.run
+    _listings(monkeypatch, exit_code=128)
+    assert str(extra) not in gc.git_control_layout_for((str(repo),)).readonly
+    monkeypatch.setattr(subprocess, "run", real)
+    assert str(extra) in gc.git_control_layout_for((str(repo),)).readonly
+
+
 def test_the_spawn_refuses_rather_than_seal_nothing_on_overflow(monkeypatch) -> None:
     from kiro_crew.sandbox_seals import SandboxCeilingUnsealable
 
@@ -378,7 +454,7 @@ def test_a_git_on_path_is_never_run(
     shim_dir.mkdir()
     marker = tmp_path / "ran"
     shim = shim_dir / "git"
-    shim.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    shim.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n", encoding="utf-8")
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     gc.git_control_layout_for((str(repo),))

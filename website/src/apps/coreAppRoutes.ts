@@ -34,6 +34,7 @@ export const CORE_APP_ROUTE_SEGMENTS = new Set([
   'manifest',
   'migrate-cleanup',
   'open',
+  'owner-ceilings',
   'token',
   'uninstall',
   'update',

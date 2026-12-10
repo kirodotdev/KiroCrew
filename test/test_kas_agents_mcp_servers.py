@@ -1160,6 +1160,8 @@ class TestRuntimeSuppliesTheStubbedSet:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(stub_server_names)
             return [{"id": agent}]
@@ -1191,6 +1193,8 @@ class TestRuntimeSuppliesTheStubbedSet:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append((session_key, member_dispatch))
             return [{"id": agent}]
@@ -1777,16 +1781,17 @@ class TestHoistManagedServers:
             return {"name": name, "command": "/usr/bin/python3", "args": args, "env": [], **keys}
 
         slow = stub("slow", timeout=200_000)  # flake-ok: server spec data, not a wait
-        _, array = hoist_servers_for_session(
-            [stamped], "kirocrew", [slow, stub("aliased", timeoutMs=90_000), stub("plain")]
-        )
+        secs = stub("secs", timeout=60)  # flake-ok: server spec data, not a wait
+        pooled = [slow, stub("aliased", timeoutMs=90_000), stub("plain"), secs]
+        _, array = hoist_servers_for_session([stamped], "kirocrew", pooled)
         timeouts = {e["name"]: e.get("_meta", {}).get("kiro", {}).get("timeout") for e in array}
         assert timeouts == {
             "kirocrew-core": 120_000,
             "slow": 200_000,
             "aliased": 90_000,
             "plain": 150_000,
-        }, "its own timeout, else the default the agent block gets"
+            "secs": 150_000,
+        }, "its own timeout (when it is at least a second), else the agent block's default"
         assert "_meta" not in slow, "the caller's entry is copied, never mutated"
 
     def test_the_non_kas_path_returns_its_array_unpinned(self):

@@ -18,16 +18,18 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .denied_rules_catalog import BUILTIN_DENIED_RULES
+from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 
 if TYPE_CHECKING:
     from .denied_rules_catalog import DeniedCommandRule
 
 
-_RULES_BY_ID: dict[str, DeniedCommandRule] = {r.id: r for r in BUILTIN_DENIED_RULES}
+_RULES_BY_ID: dict[str, DeniedCommandRule] = {
+    r.id: r for r in (*BUILTIN_DENIED_RULES, *PIN_ONLY_DENIED_RULES)
+}
 
-# Reverse map (pattern → rule id) for SEL audit enrichment on a regex-tier match.
-_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in BUILTIN_DENIED_RULES}
+# Reverse map includes pin-only rows for persisted governance and SEL enrichment.
+_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in _RULES_BY_ID.values()}
 
 
 # ── Git-publish rule patterns are NOT evaluated in the Python regex tier ──
@@ -178,6 +180,7 @@ _SELF_PROTECTION_UNGATED_FLOOR_IDS: frozenset[str] = frozenset(
         "self-protection-gateway-restart",
         "self-protection-stop",
         "self-protection-service-uninstall",
+        "self-protection-service-manager",
         "self-protection-cloud",
         "self-protection-skills-authority-retire",
         "self-protection-cron-remove",
@@ -243,6 +246,13 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
     "self-protection-service-uninstall": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommands stop and remove this gateway's service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
+    ),
+    "self-protection-service-manager": (
+        "Matched structurally on the command's argv: a service manager (systemctl or "
+        "launchctl) is asked to stop, restart or remove this gateway's own service. This "
         "floor has no catalog row and no opt-out. A person can stop the gateway "
         "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
         "kirocrew CLI in their own terminal."

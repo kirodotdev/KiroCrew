@@ -90,7 +90,7 @@ from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
-# JSON Schema type → Python type names for log messages
+# JSON Schema type → the label log messages use for it
 _JSON_TYPE_LABELS: dict[str, str] = {
     "string": "string",
     "integer": "integer",
@@ -806,6 +806,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         model=section.get("model"),
         role_models=coerce_role_models(section.get("role_models")),
         role_efforts=coerce_role_efforts(section.get("role_efforts")),
+        optimizer_instructions=section.get("optimizer_instructions"),
         model_context_tokens=section.get("model_context_tokens"),
         spec_pins=coerce_spec_pins(section.get("spec_pins")),
         fallback_model=coerce_fallback_model(section.get("fallback_model")),
@@ -1372,6 +1373,17 @@ def _title_refresh_every_turns(value: object, default: int) -> int:
     return every if every == 0 else max(every, _sections.TITLE_REFRESH_EVERY_TURNS_MIN)
 
 
+def _title_instructions(value: object, default: str) -> str:
+    """Parse ``dashboard.title_instructions``: trimmed text, at most MAX characters.
+
+    A non-string takes *default*, the field's ``""``, which is the built-in
+    instructions. Surrounding whitespace carries nothing, so all-whitespace reads as
+    ``""`` too, and a value over MAX is cut there.
+    """
+    text = value.strip() if isinstance(value, str) else default
+    return text[: _sections.TITLE_INSTRUCTIONS_MAX_CHARS].rstrip()
+
+
 def _session_folder_root_or_empty(value: object) -> str:
     """``dashboard.session_folder_root`` as a trimmed string; "" (off) for any non-string.
 
@@ -1423,14 +1435,16 @@ def _feature_previews(value: object, default: dict) -> dict:
 
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:
     section = _sections.SectionReader(DashboardConfig, dashboard_data)
-    gitlab_hosts = _coerce_gitlab_hosts(section.get("gitlab_hosts"))
+    gitlab_hosts = _coerce_gitlab_hosts(section.get("gitlab_hosts"), allow_url_root=True)
+    # A GitLab entry may carry its URL root; another provider claims a host, not a path.
+    gitlab_authorities = _sections.gitlab_host_authorities(gitlab_hosts)
     jira_hosts = _coerce_jira_hosts(section.get("jira_hosts"))
     github_hosts = _sections._coerce_github_hosts(
-        section.get("github_hosts"), claimed=(*gitlab_hosts, *jira_hosts)
+        section.get("github_hosts"), claimed=(*gitlab_authorities, *jira_hosts)
     )
     bitbucket_server_hosts = _sections._coerce_bitbucket_server_hosts(
         section.get("bitbucket_server_hosts"),
-        claimed=(*gitlab_hosts, *jira_hosts, *github_hosts),
+        claimed=(*gitlab_authorities, *jira_hosts, *github_hosts),
     )
     return DashboardConfig(
         url=section.get("url"),
@@ -1462,10 +1476,12 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         bot_name=section.get("bot_name"),
         avatar=section.get("avatar"),
         merge_queued_messages=section.get("merge_queued_messages"),
+        title_refresh_enabled=section.read("title_refresh_enabled", _safe_bool),
         title_refresh_every_turns=section.read(
             "title_refresh_every_turns", _title_refresh_every_turns, unclamped=_safe_int
         ),
         title_ticket_prefix=section.read("title_ticket_prefix", _safe_bool),
+        title_instructions=section.read("title_instructions", _title_instructions),
         upload_max_mb=section.read(
             "upload_max_mb",
             _safe_int,
@@ -1568,6 +1584,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             if isinstance(nudge := section.get("update_nudge"), dict)
             else section.default("update_nudge")
         ),
+        update_reminders=section.read("update_reminders", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(
@@ -1622,7 +1639,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         bitbucket_server_hosts=bitbucket_server_hosts,
         gerrit_hosts=_sections._coerce_gerrit_hosts(
             section.get("gerrit_hosts"),
-            claimed=(*gitlab_hosts, *jira_hosts, *github_hosts, *bitbucket_server_hosts),
+            claimed=(*gitlab_authorities, *jira_hosts, *github_hosts, *bitbucket_server_hosts),
         ),
         # These two parse raw JSON entries into DTOs, so they are handed only a
         # stored value; an omitted key is the field default as built.

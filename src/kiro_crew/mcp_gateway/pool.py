@@ -172,7 +172,7 @@ READ_BUFFER_LIMIT_BYTES: int = (
 # limit) get their text content spilled to file and truncated inline.
 # Config-driven via ``mcp_gateway.response_spill_threshold_bytes`` / env var
 # ``KIROCREW_MCP_SPILL_THRESHOLD``.
-_DEFAULT_SPILL_THRESHOLD = 256 * 1024  # 256 KiB
+_DEFAULT_SPILL_THRESHOLD = 256 * 1024
 
 
 def _resolve_spill_threshold(*, read_config: bool = True) -> int:
@@ -194,9 +194,12 @@ def _resolve_spill_threshold(*, read_config: bool = True) -> int:
     if not read_config:
         return _DEFAULT_SPILL_THRESHOLD
     try:
-        from kiro_crew.config.loader import _raw_config
+        from kiro_crew.config.loader import _raw_config, config_local_path, read_merged_config_files
+        from kiro_crew.config.resolution import _deep_merge
 
-        cfg_val = (_raw_config().get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        cfg_val = (merged.get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
         if isinstance(cfg_val, int) and not isinstance(cfg_val, bool) and cfg_val >= 0:
             return cfg_val
     except Exception:

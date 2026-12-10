@@ -18,8 +18,7 @@
 2 src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_recipe.py
 2 src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_watchers.py
 6 src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
-1 src/kiro_crew/apps/builtins/aws_control/crew/packaging/tests/test_pipeline_composition.py
-3 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_routes_composition_contract.py
+1 test/crew_packaging/test_pipeline_composition.py
 2 test/metrics/test_metrics_schema.py
 8 test/metrics/test_session_duration.py
 8 test/scale_budget/test_catalog_budget.py
@@ -372,10 +371,6 @@
 4 test/test_ingestion_facade.py
 1 test/test_interactions_facade.py
 1 test/test_interrupted_children_spawn_unblocked.py
-5 test/test_issue_radar_crew_fabric.py
-7 test/test_issue_radar_crew_routes_work.py
-3 test/test_issue_radar_crew_runtime_sweep.py
-5 test/test_issue_radar_crew_runtime_wake.py
 2 test/test_jsonl_util.py
 8 test/test_kas_allowed_commands.py
 1 test/test_kas_deny_by_default.py
@@ -395,7 +390,6 @@
 2 test/test_kas_spec_hooks_turn_loop.py
 8 test/test_kas_subagent_targets.py
 1 test/test_kill_chokepoint_ratchet.py
-1 test/test_kiro_cloud_sandbox_notice.py
 5 test/test_knowledge.py
 6 test/test_knowledge_add_source.py
 3 test/test_knowledge_agent_source.py

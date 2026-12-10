@@ -30,7 +30,8 @@ Four families make up the floor:
 Each family lives in an owner module beside this one, and this module is the
 import path of every name they define: ``argv_floor_git`` holds release
 detection, ``argv_floor_self`` the subcommand floors and the credential-mint
-predicates, ``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
+predicates, ``argv_floor_self_service`` the service-manager self floor,
+``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
 gate that decides whether a line can run an ssh verb, ``argv_floor_ssh_bodies`` that
 floor's reading of substitution bodies, and
 ``argv_floor_hosts`` the names and addresses that floor counts as this host.
@@ -75,6 +76,7 @@ logger = logging.getLogger(__name__)
 # module. New work goes to the owner of its family:
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
+#   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
@@ -83,6 +85,7 @@ logger = logging.getLogger(__name__)
 #   floors resolve a variable reference with
 #   ``argv_floor_ssh_words`` -- the separator unmask and the word helpers the git/tar floor reads
 #   ``argv_floor_ssh_options`` -- the ssh-family option grammar and option-value readers
+#   ``argv_floor_ssh_written`` -- the words as written the ssh floor gives its nested readings
 #   ``argv_floor_ssh`` -- the ssh self-target floor
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
@@ -95,12 +98,14 @@ logger = logging.getLogger(__name__)
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.argv_floor_self",
+    "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
     "kiro_crew.security.argv_floor_ssh_operand",
     "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh_words",
     "kiro_crew.security.argv_floor_ssh_options",
+    "kiro_crew.security.argv_floor_ssh_written",
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
@@ -372,10 +377,35 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _self_module_flag_scan,
         _self_module_name_index,
         _self_program_index,
+        _self_subcommand_frames,
         _self_token_frames,
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+    )
+    from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
+        _AMBIGUOUS_SHORTS,
+        _GATEWAY_LAUNCHD_TARGETS,
+        _GATEWAY_UNIT_FILES,
+        _GATEWAY_UNIT_NAMES,
+        _LAUNCHCTL_DOWN_VERBS,
+        _LOWERED_FLAG_SHORTS,
+        _LOWERED_VALUE_SHORTS,
+        _SERVICE_MANAGER_PROGRAMS,
+        _SHORT_VALUE_READINGS,
+        _SYSTEMCTL_DOWN_VERBS,
+        _SYSTEMCTL_FLAG_SHORTS,
+        _SYSTEMCTL_LONG_OPTIONS,
+        _SYSTEMCTL_NOW_VERBS,
+        _SYSTEMCTL_VALUE_LONG_OPTIONS,
+        _SYSTEMCTL_VALUE_SHORTS,
+        _is_launchctl_option_group,
+        _is_self_service_manager_stop,
+        _launchctl_takes_gateway_down,
+        _names_gateway_unit,
+        _systemctl_long_option,
+        _systemctl_reading,
+        _systemctl_takes_gateway_down,
     )
     from kiro_crew.security.argv_floor_ssh import (  # noqa: F401
         _BINARY_COPY_VERBS,
@@ -414,6 +444,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ssh_reading_depth,
         _ssh_to_self_union,
         _ssh_verb_basename,
+        _unsubstituted,
     )
     from kiro_crew.security.argv_floor_ssh_assign import (  # noqa: F401
         _FLAT_ARG_RE,
@@ -493,6 +524,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_sq_apostrophes,
         _unmask_separators,
     )
+    from kiro_crew.security.argv_floor_ssh_written import (  # noqa: F401
+        _resolves_no_option_word,
+        _shells_read_alike,
+        _written_bodies,
+        _written_nested,
+        _written_scripts,
+    )
     from kiro_crew.security.argv_floor_tar import (  # noqa: F401
         _GLOB_WORDS,
         _RAW_COMMAND,
@@ -517,7 +555,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
+    from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
+    from kiro_crew.security.call_views import substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )

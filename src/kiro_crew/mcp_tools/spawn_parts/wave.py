@@ -26,7 +26,7 @@ from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVER
 from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
-from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why
+from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.subagent_read_collected import post_mark_collected
 from kiro_crew.validation import (
@@ -704,6 +704,12 @@ class _SubAgentsStep(DeferredTool):
                     "status": "completed",
                     "text": result_text,
                 }
+                if sa_st.get("stopped") is True:
+                    # A stop leaves ``error`` unset, so it lands here. This call marks the
+                    # child collected, so the completion event that says it was stopped is
+                    # not injected either: the record has to say it.
+                    record["status"] = "stopped"
+                    record["note"] = stopped_run_note(sa_st)
                 # Exactly True: a status read that does not say (a run recovered
                 # from disk, a stopped or failed run) attaches nothing.
                 if sa_st.get("made_no_tool_calls") is True:
@@ -715,6 +721,9 @@ class _SubAgentsStep(DeferredTool):
                 stale = sa_st.get("stale_turn_end")
                 if isinstance(stale, str) and stale:
                     record["stale_turn_end"] = f"This agent {stale}"
+                downgrade = sa_st.get("served_model_downgrade")
+                if isinstance(downgrade, str) and downgrade:
+                    record["served_model_downgrade"] = f"This agent ran on {downgrade}."
                 withheld = sa_st.get("crew_tools_withheld")
                 if isinstance(withheld, str) and withheld:
                     record["crew_tools_withheld"] = f"This agent {withheld}"
