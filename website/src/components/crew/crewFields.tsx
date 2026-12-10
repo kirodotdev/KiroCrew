@@ -121,6 +121,8 @@ function WorkspaceForm({
   // Auto-fill directory from workspace name (unless user manually edited it)
   const handleNameChange = (v: string) => {
     setWsName(v)
+    // The hint only ever says the name is required, so a name answers it.
+    if (v.trim()) setWsHint('')
     if (!dirTouched) {
       const slug = v.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
       setWsDir(slug ? `workspace-${slug}` : 'workspace')

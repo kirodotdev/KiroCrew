@@ -5,7 +5,7 @@
  * directly from the Apps UI instead of editing config.json.
  */
 import type React from 'react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import {
   Plus, Trash2, GitBranch, Database, ExternalLink, RefreshCw, X, ShieldCheck, Pin, Users,
@@ -120,6 +120,12 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
   const [editRepo, setEditRepo] = useState('')
   const [editBranch, setEditBranch] = useState('')
   const [error, setError] = useState('')
+  // The empty-repo hint is client-side validation, not a failure, so it is kept
+  // apart from `error` and shown as a plain hint beside the field.
+  const [repoRequired, setRepoRequired] = useState(false)
+  // The hint is not a live region, so an empty submit moves focus to the Repo
+  // input: its aria-describedby then reads the hint out.
+  const repoInputRef = useRef<HTMLInputElement>(null)
   const [trustNotice, setTrustNotice] = useState<string[]>([])
   const [lastSyncedAt, setLastSyncedAt] = useState('')
   // Add, remove, refresh and sync all write to the gateway, so each is refused
@@ -207,7 +213,8 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
     // for a URL made the backend reject it (400) since names disallow '/' & ':'.
     const name = editName.trim()
     const branch = editBranch.trim()
-    if (!repo) { setError(i18nT('components.registryManager.repo_name_is_required')); return }
+    setRepoRequired(!repo)
+    if (!repo) { setError(''); repoInputRef.current?.focus(); return }
     if (!isValidRepo(repo)) {
       setError(i18nT('components.registryManager.repo_must_be_a_git_url_or_an_alphanumeric_name_h'))
       return
@@ -481,10 +488,18 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
               <label htmlFor="registry-repo" className="text-[12px] text-muted mb-1 block">{i18nT('components.registryManager.repo')}</label>
               <Input
                 id="registry-repo"
+                ref={repoInputRef}
+                aria-describedby={repoRequired ? 'registry-repo-required' : undefined}
+                aria-invalid={repoRequired ? true : undefined}
                 className="w-full"
                 placeholder={i18nT('components.registryManager.https_github_com_org_app_registry')}
                 value={editRepo}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEditRepo(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  setEditRepo(e.target.value)
+                  // A repo answers only the "required" hint; `error` stays until
+                  // the next submit, Cancel or dismiss.
+                  if (e.target.value.trim()) setRepoRequired(false)
+                }}
                 {...ime.bindComposition()}
                 onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
                   if (e.key !== 'Enter') return
@@ -493,6 +508,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                   handleAdd()
                 }}
               />
+              {repoRequired && <div id="registry-repo-required" className="text-danger text-[13px] mt-1">{i18nT('components.registryManager.repo_name_is_required')}</div>}
             </div>
             <div>
               <label htmlFor="registry-branch" className="text-[12px] text-muted mb-1 block">{i18nT('components.registryManager.branch')}</label>
@@ -514,7 +530,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
           </div>
           {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
           <div className="flex items-center gap-2 justify-end">
-            <Btn className="border-border-strong bg-bg-elevated" onClick={() => { setAdding(false); setError('') }}>{i18nT('components.registryManager.cancel')}</Btn>
+            <Btn className="border-border-strong bg-bg-elevated" onClick={() => { setAdding(false); setError(''); setRepoRequired(false) }}>{i18nT('components.registryManager.cancel')}</Btn>
             <Btn
               className="border-border-strong bg-bg-elevated"
               onClick={handleAdd}
