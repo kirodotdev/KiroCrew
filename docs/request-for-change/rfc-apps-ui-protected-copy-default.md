@@ -5,7 +5,7 @@ author: JLargent42, with Kiro Crew
 created: 2026-12-10
 last-audited: 2026-12-10
 audited-at: 1cc96c31c2
-doc-pr: 0
+doc-pr: 50864
 implementation-prs: [48798]
 tracking-issues: [50863]
 supersedes: []
