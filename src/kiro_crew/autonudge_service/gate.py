@@ -30,9 +30,11 @@ from kiro_crew.autonudge_service.model import (
 )
 from kiro_crew.autonudge_service.subject import (
     _JUDGE_PR_SEEN_REMARKS,
+    _pr_checks_only_progressed,
     _pr_facts_as_last_settled,
     _pr_facts_digest,
     _pr_observation_of,
+    _pr_progress_digest,
     loop_subject,
 )
 from kiro_crew.autonudge_service.timers import _drain_registered_section
@@ -748,6 +750,9 @@ async def _publish_pr_observation(
     staged_baseline: dict = {"digest": this_digest, "remarks": ids[:_JUDGE_PR_SEEN_REMARKS]}
     if settled:
         staged_baseline["settled"] = settled
+    progress = _pr_progress_digest(comparable)
+    if progress:
+        staged_baseline["progress"] = progress
     return unchanged, staged_baseline
 
 
@@ -1016,6 +1021,9 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
     #: one. Only the publish below can answer it, and only while the previous
     #: reading is still stored, so it is carried from there rather than recomputed.
     reading_unchanged = False
+    #: Whether the reading differs from that one only by checks starting, passing or
+    #: being superseded while another is still pending, read whole.
+    checks_only_progressed = False
     #: What ``judge_pr_seen`` becomes, but only once a verdict exists.
     staged_pr_seen: dict = {}
     #: The question that baseline answers, captured BEFORE publishing and re-checked
@@ -1044,6 +1052,10 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         else:
             reading_unchanged, staged_pr_seen = published
             short_digest = _short_reading_digest(monitor, loop.judge_pr_seen)
+            facts = monitor.last_observation
+            checks_only_progressed = not judge.pr_target_is_unread(
+                facts
+            ) and _pr_checks_only_progressed(facts, loop.judge_pr_seen)
 
     if terminal:
         # The subject is finished (a merged or closed pull request). The session
@@ -1436,7 +1448,12 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             monitor.last_observed_at = time.time()
             self._persist_soon()
             return False
-        if judged is None and observation is not None and not reading_unchanged:
+        if (
+            judged is None
+            and observation is not None
+            and not reading_unchanged
+            and not checks_only_progressed
+        ):
             # No judge ran, and this probe is a FETCHER: it published a reading and
             # raised no observations, so the kernel's quiet reports that nothing was
             # DECIDED rather than that nothing is there. Charging it as quiet would
@@ -1456,6 +1473,12 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             # promise true for a watch on a machine with no judge -- an unchanged
             # board is still free -- and the streak floor still covers a criterion
             # about elapsed time, which is the one kind a digest cannot see.
+            #
+            # A whole reading that differs only by checks starting, passing or being
+            # superseded, while some check is still pending, is earned the same way:
+            # a CI run finishing lane by lane leaves nothing to act on until a check
+            # fails (the new-blocker wake above), a remark lands, or the last pending
+            # check finishes, and each of those changes the progress digest.
             #
             # Keyed on the published reading rather than on the loop's shape,
             # because that is what says this probe judges nothing: a classifying

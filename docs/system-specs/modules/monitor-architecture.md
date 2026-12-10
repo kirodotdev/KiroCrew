@@ -1869,7 +1869,8 @@ board with an unanswered advisory finding whose text never changed is still
 indistinguishable to a probe, which is why that evidence stays on the prompt loop,
 whose agent turn reads the bodies, in both positions of this key. The comment-aware
 recipes arm that loop gated with `judge: false`: a finding's arrival changes its
-reading (a body digest, or the lane's check run finishing) and wakes it, and the
+reading (a body digest, the lane's check run failing, or the last pending check
+finishing) and wakes it, and the
 quiet floor re-delivers a turn for one the woken turn left unanswered.
 
 The PR-level comment-body digest is carried as one condition,
