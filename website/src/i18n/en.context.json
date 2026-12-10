@@ -174,6 +174,7 @@
     "components.canvas.swatch_ice": "Name of a very pale blue-green colour in the canvas editor's colour palette, read out and shown as a tooltip; the colour of ice, not frozen water itself.",
     "components.canvas.swatch_red": "Name of the red colour in the canvas editor's colour palette, read out and shown as a tooltip.",
     "components.canvas.swatch_sky": "Name of a pale sky-blue colour in the canvas editor's colour palette, read out and shown as a tooltip.",
+    "components.canvas.vertical_top": "Row in the canvas shape toolbar's Alignment menu, under the Vertical heading, next to Middle: sits the shape's text at the top of the shape instead of the middle. Top means the upper edge, not a ranking.",
     "components.canvas.zoom_menu": "Accessible name and tooltip of the canvas editor's zoom control, a menu button showing the current zoom percentage that opens zoom in, zoom out, 100% and fit.",
     "components.changeCards.import_name_empty": "Hint under the name field of a bot import card when the field is empty.",
     "components.changeCards.import_name_invalid": "Error under the name field of a bot import card when the server refuses the typed name.",
