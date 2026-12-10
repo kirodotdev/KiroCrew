@@ -1660,11 +1660,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!row?.ref) return
     pickedFromList.current = id
     openRef.current(row)
-    if (!drawn) return
+    // A memory the view does not draw (another topic, far off) is flown to where the picture places it.
+    const at = drawn ?? placeOf(picRef.current.picture, id)
+    if (!at) return
     // On a wide screen the card covers the canvas's right edge: the memory goes to the middle of what is left.
     const view = viewRef.current, width = sizeRef.current.width
     const shift = phone ? 0 : Math.min(PANEL_PX + 24, width / 2) / 2 / view.k
-    flyTo({ ...view, cx: drawn.x + shift, cy: drawn.y })
+    flyTo({ ...view, cx: at.x + shift, cy: at.y })
   }, [flyTo, phone])
   /** A tap whose dot had moved: tried once more when the read it started ends. */
   const movedTap = useRef<{ seq: number; id: string } | null>(null)
