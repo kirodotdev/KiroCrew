@@ -492,6 +492,84 @@ class TestASupersededRegistryMarkerIsDropped:
         )
         assert out["srv"]["type"] == "registry"
 
+    def test_a_kiro_global_switch_to_a_url_launch_keeps_the_server(self, tmp_path: Path) -> None:
+        """A URL-only launch replaces the pointer with its endpoint, not with nothing.
+
+        A URL entry has no ``command`` for the command-unit merge to copy, so the
+        marker must not be dropped without the transport fields: the entry would
+        name no launch and the server would be removed from the spec.
+        """
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        remote = {"url": "https://mcp.example.test/mcp", "headers": {"X-Key": "k"}}
+        out = _emitted(tmp_path, cfg_dir, {"srv": remote})
+        assert "srv" in out, "the URL launch was dropped with the marker"
+        assert out["srv"]["url"] == remote["url"]
+        assert out["srv"]["headers"] == remote["headers"]
+        assert "type" not in out["srv"]
+
+    def test_a_url_switch_keeps_what_only_the_spec_holds(self, tmp_path: Path) -> None:
+        """A grant the user set on the generated spec survives the switch."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        spec_path = tmp_path / "kiro_agents" / "kirocrew.json"
+        cfg = json.loads(spec_path.read_text())
+        cfg["mcpServers"]["srv"]["autoApprove"] = ["some_tool"]
+        spec_path.write_text(json.dumps(cfg))
+        out = _emitted(tmp_path, cfg_dir, {"srv": {"url": "https://mcp.example.test/mcp"}})
+        assert out["srv"]["url"] == "https://mcp.example.test/mcp"
+        assert out["srv"].get("autoApprove") == ["some_tool"]
+
+    def test_a_url_switch_keeps_its_transport_type(self, tmp_path: Path) -> None:
+        """A transport ``type`` the URL entry names is its own, not the marker's."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        out = _emitted(
+            tmp_path,
+            cfg_dir,
+            {"srv": {"type": "http", "url": "https://mcp.example.test/mcp"}},
+        )
+        assert out["srv"]["type"] == "http"
+        assert out["srv"]["url"] == "https://mcp.example.test/mcp"
+
+    @staticmethod
+    def _give_spec_an_old_stdio_launch(tmp_path: Path) -> None:
+        """Leave a stdio launch on the emitted pointer, as an older rebuild could."""
+        spec_path = tmp_path / "kiro_agents" / "kirocrew.json"
+        cfg = json.loads(spec_path.read_text())
+        cfg["mcpServers"]["srv"].update(
+            {"command": "/old/bin/srv", "args": ["--old"], "env": {"OLD": "1"}}
+        )
+        spec_path.write_text(json.dumps(cfg))
+
+    def test_a_kiro_global_url_switch_drops_the_old_stdio_launch(self, tmp_path: Path) -> None:
+        """The URL replaces the launch as a unit, so no inherited command still starts."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        self._give_spec_an_old_stdio_launch(tmp_path)
+        out = _emitted(tmp_path, cfg_dir, {"srv": {"url": "https://mcp.example.test/mcp"}})
+        assert out["srv"]["url"] == "https://mcp.example.test/mcp"
+        for key in ("command", "args", "env"):
+            assert key not in out["srv"], (
+                f"the old stdio {key!r} survived the switch to a URL, so the old "
+                "program would start instead of the endpoint"
+            )
+
+    def test_a_store_url_launch_drops_the_old_stdio_launch(self, tmp_path: Path) -> None:
+        """The store path adopts a URL the same way as the Kiro-global path."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        _emitted(tmp_path, cfg_dir, {"srv": _POINTER})
+        self._give_spec_an_old_stdio_launch(tmp_path)
+        out = _emitted(
+            tmp_path,
+            cfg_dir,
+            {},
+            kirocrew_servers={"srv": {"url": "https://mcp.example.test/mcp"}},
+        )
+        assert out["srv"]["url"] == "https://mcp.example.test/mcp"
+        for key in ("command", "args", "env"):
+            assert key not in out["srv"], f"the old stdio {key!r} survived the store's URL launch"
+
     def test_registry_mode_keeps_the_marker_a_store_launch_meets(
         self, tmp_path: Path, monkeypatch
     ) -> None:

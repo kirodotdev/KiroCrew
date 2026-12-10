@@ -69,7 +69,7 @@ def mcp_entry_names_launch(entry: Any) -> bool:
     return any(isinstance(entry.get(key), str) and entry.get(key) for key in ("command", "url"))
 
 
-def drop_superseded_registry_marker(entry: dict, spec: dict) -> None:
+def drop_superseded_registry_marker(entry: dict, spec: dict, *, adopt_url: bool = True) -> None:
     """Drop *entry*'s registry marker when *spec* declares a launch without one.
 
     A ``"type": "registry"`` entry defers its launch to an admin's catalog
@@ -79,13 +79,29 @@ def drop_superseded_registry_marker(entry: dict, spec: dict) -> None:
     keys the source names, so without this a marker an earlier rebuild wrote is
     read back on every rebuild and the server can never be routed. A source
     whose own entry carries the marker keeps it.
+
+    With *adopt_url*, a URL-only *spec* also replaces the entry's launch as one
+    unit: the merges copy no ``url`` for a source without a ``command``, and a
+    ``command``/``args``/``env`` left on the entry would start that old program
+    instead of connecting to the endpoint. Keys outside the launch, such as
+    ``autoApprove``, stay. A caller whose entry keeps its own launch (an
+    edition's server) passes ``adopt_url=False``.
     """
-    if (
+    if not (
         mcp_entry_names_launch(spec)
         and mcp_entry_is_registry_governed(entry)
         and not mcp_entry_is_registry_governed(spec)
     ):
-        entry.pop("type", None)
+        return
+    entry.pop("type", None)
+    if not adopt_url or spec.get("command") or not spec.get("url"):
+        return
+    for key in ("command", "args", "env", "url", "headers", "type"):
+        if key in spec:
+            value = spec[key]
+            entry[key] = dict(value) if isinstance(value, dict) else value
+        else:
+            entry.pop(key, None)
 
 
 def mcp_entry_installs_server(entry: Any) -> bool:
