@@ -841,9 +841,9 @@ async def _consolidate(
             semantic_json += _refused_semantic_notice(refused_note)
             # The writers read every key as it was before the model call, but
             # only these fields of it: a correction is verified against all
-            # three, and the V1 writer retires the old ``value_json``. The full
-            # rows, their stored vectors and the entry list the block was cut
-            # from go here, so the model turn does not hold them.
+            # three, and the V1 writer retires the old ``value_json``. The page
+            # rows and the entry list the block was cut from go here, so the
+            # model turn does not hold them.
             semantic_snapshot = {
                 row["key"]: {
                     field: row[field]
