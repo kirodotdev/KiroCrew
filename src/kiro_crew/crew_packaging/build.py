@@ -134,7 +134,6 @@ from typing import IO  # noqa: F401
 
 #: Name -> the owner that DEFINES it, relative to this module's package.
 _EXPORTS: dict[str, str] = {
-    # contract
     "BUNDLE_VERSION": "pipeline.contract",
     "ExportRefused": "pipeline.contract",
     "PLAN_FILENAME": "pipeline.contract",
@@ -143,7 +142,6 @@ _EXPORTS: dict[str, str] = {
     "_BUILD_WRITES_EMPTY": "pipeline.contract",
     "_MAX_PROMPT_BYTES": "pipeline.contract",
     "_STAGING_OWNED_TOP_LEVEL": "pipeline.contract",
-    # scan
     "Leak": "pipeline.scan",
     "_AWS_KEY_PREFIXES": "pipeline.scan",
     "_B64_DECODE_BUDGET": "pipeline.scan",
@@ -167,14 +165,12 @@ _EXPORTS: dict[str, str] = {
     "_scan_decoded_runs": "pipeline.scan",
     "redact_credentials": "pipeline.scan",
     "scan_text": "pipeline.scan",
-    # sensitive
     "_CREDENTIAL_DIR_PARTS": "pipeline.sensitive",
     "_CREDENTIAL_NAME_RE": "pipeline.sensitive",
     "_SENSITIVE_RELATIVE_DIRS": "pipeline.sensitive",
     "_looks_sensitive_standalone": "pipeline.sensitive",
     "refused_by_location": "pipeline.sensitive",
     "refused_by_name": "pipeline.sensitive",
-    # pinned
     "_NOFOLLOW_READ_FLAGS": "pipeline.pinned",
     "_dir_fd_closed": "pipeline.pinned",
     "_dir_fd_supported": "pipeline.pinned",
@@ -191,19 +187,16 @@ _EXPORTS: dict[str, str] = {
     "_refuse_redirects_in_chain": "pipeline.pinned",
     "_refuse_without_nofollow_primitive": "pipeline.pinned",
     "_walk_no_reparse": "pipeline.pinned",
-    # destination
     "_is_plain_file_no_follow": "pipeline.destination",
     "_mkdir_guarded": "pipeline.destination",
     "_refuse_unc_out": "pipeline.destination",
     "_refuse_unusable_parent": "pipeline.destination",
     "_write_bytes_nofollow": "pipeline.destination",
     "_write_nofollow": "pipeline.destination",
-    # hashing
     "_sha": "pipeline.hashing",
     "_staged_tree_hash": "pipeline.hashing",
     "_tree_hash": "pipeline.hashing",
     "bundle_digest": "pipeline.hashing",
-    # crew
     "ResolvedCrew": "pipeline.crew",
     "_default_config_dir": "pipeline.crew",
     "_default_kiro_home": "pipeline.crew",
@@ -211,14 +204,12 @@ _EXPORTS: dict[str, str] = {
     "_validated_crew_name": "pipeline.crew",
     "read_agent_spec": "pipeline.crew",
     "resolve_crew": "pipeline.crew",
-    # candidates
     "Candidate": "pipeline.candidates",
     "_CONTAINER_OWNED_MCP": "pipeline.candidates",
     "_canonical_server": "pipeline.candidates",
     "enumerate_all": "pipeline.candidates",
     "mcp_candidates": "pipeline.candidates",
     "skill_candidates": "pipeline.candidates",
-    # plan
     "Drift": "pipeline.plan",
     "Plan": "pipeline.plan",
     "_KINDS": "pipeline.plan",
@@ -230,22 +221,18 @@ _EXPORTS: dict[str, str] = {
     "read_plan": "pipeline.plan",
     "verify": "pipeline.plan",
     "write_plan": "pipeline.plan",
-    # prompt
     "_MAX_REDIRECT_HOPS": "pipeline.prompt",
     "_inline_prompt": "pipeline.prompt",
     "_refuse_share_reached_through_ancestors": "pipeline.prompt",
     "_resolve_prompt_path": "pipeline.prompt",
     "_within": "pipeline.prompt",
-    # spec
     "SpecResult": "pipeline.spec",
     "_BUILTIN_TOOL_GROUPS": "pipeline.spec",
     "_DROPPED_SPEC_KEYS": "pipeline.spec",
     "_clean_mcp_server": "pipeline.spec",
     "build_spec": "pipeline.spec",
-    # layout
     "_copy_skill": "pipeline.layout",
     "_write_guarded": "pipeline.layout",
-    # staging
     "_CapturedTree": "pipeline.staging",
     "_RUN_ID": "pipeline.staging",
     "_STAGING_MARKER_BODY": "pipeline.staging",
@@ -265,16 +252,13 @@ _EXPORTS: dict[str, str] = {
     "_verify_build_wrote_captured_fd": "pipeline.staging",
     "_verify_captured_is_staging_fd": "pipeline.staging",
     "_write_marker_exclusive": "pipeline.staging",
-    # report
     "BuildReport": "pipeline.report",
     "_HARD_LINK_UNSUPPORTED_ERRNOS": "pipeline.report",
     "_publish_report": "pipeline.report",
     "_refuse_report_dir_without_hard_link_support": "pipeline.report",
     "_refuse_unless_our_report": "pipeline.report",
     "_write_report_temp": "pipeline.report",
-    # transaction
     "build_bundle": "pipeline.transaction",
-    # cli
     "_cmd_build": "pipeline.cli",
     "_cmd_plan": "pipeline.cli",
     "_print_decision": "pipeline.cli",

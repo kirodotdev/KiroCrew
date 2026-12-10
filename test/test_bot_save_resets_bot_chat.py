@@ -482,6 +482,61 @@ class TestAnEditOutsideTheDashboard:
         assert bot.chat.model == ""
 
 
+class TestAChatThatInheritsTheBotsEffort:
+    """The chat holds no level of its own, so its live session runs the Bot's."""
+
+    @pytest.fixture(autouse=True)
+    def _inherits(self, bot):
+        bot.chat.reasoning_effort = ""
+
+    @pytest.mark.asyncio
+    async def test_an_editor_effort_save_restarts_it_at_its_next_turn(self, bot):
+        await _put(bot.app, {"reasoning_effort": "high"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+        bot.state.sessions.reset.assert_not_called()
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "")
+
+    @pytest.mark.asyncio
+    async def test_an_effort_edit_outside_the_dashboard_restarts_it(self, bot, watcher):
+        await watcher(_edit(reasoning_effort="low"))
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    async def test_an_effort_save_over_a_queued_effort_pick_restarts_it(self, bot):
+        from kiro_crew.dashboard.session_control_parts.model_switch import PendingModelPick
+
+        # The pick has not landed, so the live session still runs the Bot's old level.
+        bot.chat._pending_model_pick = PendingModelPick(
+            model=None,
+            caller_session_key="dashboard:chat-9-9",
+            caller_tab_id="tab",
+            caller_fenced=False,
+            pick_gen=bot.chat._model_pick_gen,
+            reasoning_effort="high",
+            effort_gen=bot.chat._effort_pick_gen,
+        )
+
+        await _put(bot.app, {"reasoning_effort": "high"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "live, body", [(False, {"reasoning_effort": "high"}), (True, {"model": NEW_MODEL})]
+    )
+    async def test_no_live_session_or_a_model_save_queues_no_reset(self, bot, live, body):
+        # The chat inherits the Bot's model as well, which turn admission re-checks.
+        bot.chat.model = ""
+        if not live:
+            bot.state.sessions.get_provider = MagicMock(return_value=None)
+
+        await _put(bot.app, body)
+
+        assert not bot.chat._pending_reset_history_key
+
+
 @pytest.mark.asyncio
 async def test_an_effort_edited_outside_the_editor_rebuilds_the_factory():
     # The factory reads a Bot's effort from the config it was built with, so the

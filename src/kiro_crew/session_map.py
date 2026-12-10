@@ -16,6 +16,7 @@ from pathlib import Path
 
 from kiro_crew import session_map_links as _links
 from kiro_crew import session_map_selection as _selection
+from kiro_crew import session_map_sids as _sids
 from kiro_crew import session_map_store as _store
 from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
@@ -957,6 +958,7 @@ class SessionMap:
                 existing.pop(UNLANDED_SID_FIELD, None)
             if existing.get(HEAD_SID_FIELD) not in (None, sid):
                 existing.pop(HEAD_SID_FIELD, None)
+            _sids.note_replaced_sid(existing, sid)
             existing["sid"] = sid
             existing.pop(NATIVE_FORK_FIELD, None)
             if provider:
@@ -1550,6 +1552,7 @@ class SessionMap:
     drop_slack_link_claim = _links.drop_slack_link_claim
     _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
@@ -1572,6 +1575,7 @@ class SessionMap:
     is_mirror_paused = _links.is_mirror_paused
     get_link = _links.get_link
     set_link = _links.set_link
+    sids_by_key = _sids.sids_by_key  # every key's earlier ids too: ``session_map_sids``
 
     # Whom a conversation belongs to and what it runs as: ``kiro_crew.session_map_selection``.
     app_owner = _selection.app_owner
@@ -1590,6 +1594,7 @@ _OWNERS: tuple[str, ...] = (
     "kiro_crew.session_map_store",
     "kiro_crew.session_map_links",
     "kiro_crew.session_map_selection",
+    "kiro_crew.session_map_sids",
 )
 
 

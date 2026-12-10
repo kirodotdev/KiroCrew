@@ -2478,7 +2478,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.title-instructions",
     "label": "Title Instructions",
     "labelKey": "pages.settings.chatPanel.title_instructions",
-    "hint": "How an auto title should read, for example “Start with the repo name, then a verb”. A title written as a sentence is not used. A title over 12 words is not used either (24 characters in Chinese, Japanese or Thai, and 40 in Slack or Telegram). A title you renamed never changes.",
+    "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
+    "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
     "tab": "chat",
     "type": "input",
     "occurrence": 1,
@@ -3338,6 +3339,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
+    }
+  },
+  {
+    "id": "display.keep-the-roster-open-on-the-bots-page",
+    "label": "Keep the roster open on the Bots page",
+    "labelKey": "pages.settings.displayPanel.keep_bots_roster_open",
+    "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "dock"
     }
   },
   {

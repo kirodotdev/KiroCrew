@@ -23,6 +23,7 @@ import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRea
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
 import type { PromptHistoryItem } from '../../components/composerPromptHistory'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** `GET /api/chat/slots/{slot}/pinned-memory`: one memory the chat pins now. */
 export interface ChatPinnedMemoryEntry {
@@ -188,6 +189,13 @@ const crewWorkersEtags = new Map<string, { etag: string; data: CrewWorkersAnswer
  *  body instead of a whole page. Capped so the pages held stay a few MB. */
 const HELD_PAGES_MAX = 6
 const heldPages = new Map<string, { page: ChatSlotDetailResponse; limit: number; etag: string | null }>()
+
+/** Test seam: forget every held worker list and slot page, as a reload would. */
+function __resetChatReadCachesForTests(): void {
+  crewWorkersEtags.clear()
+  heldPages.clear()
+}
+registerModuleStateReset(__resetChatReadCachesForTests)
 
 type SlotDetailRead = (query: Record<string, string>, etag: string | null) => Promise<{ page: ChatSlotDetailResponse | null; etag: string | null }>
 

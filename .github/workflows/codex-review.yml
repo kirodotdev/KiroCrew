@@ -1243,6 +1243,9 @@ jobs:
             #   - `no-test-side-effects` -- guards against out-of-tmp writes;
             #     a wrong downgrade auto-clears data destruction on the
             #     machine running the suite.
+            #   - `yolo-and-trust-stay-unbound` -- its findings include a
+            #     YOLO or Trust grant reaching a caller the decision does not
+            #     name; a wrong downgrade auto-clears that grant leak.
             #   - NOT fenced (downgrade adjudication is the intended path):
             #     no-blocking-call-on-event-loop, no-new-work-on-gateway-boot-
             #     path, top-level-imports, changelog-is-written-at-version-
@@ -1263,7 +1266,8 @@ jobs:
             #     a-wheel-install-job-pins-its-python,
             #     a-route-declares-its-action-and-tier,
             #     a-cross-file-check-reruns-on-latest-main,
-            #     a-shell-byte-filter-runs-in-the-c-locale, and the
+            #     a-shell-byte-filter-runs-in-the-c-locale,
+            #     a-test-size-is-not-checked-against-the-real-host, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:
@@ -1284,7 +1288,7 @@ jobs:
             # upstream grep and misread a real security finding as unfenced.
             if grep -qE -- "$CHAIN_RE" "$f" \
                && { grep -E -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
-                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects" >/dev/null; }; then
+                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound" >/dev/null; }; then
               fenced=$((fenced + 1))
               fenced_ids="$fenced_ids F$count"
               { printf -- '--- F%s (security class -- withheld from adjudication) ---\n' "$count"; cat "$f"; } \

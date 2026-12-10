@@ -178,9 +178,6 @@ export interface RowPlacement {
    *  The row hides the divider while it or this next row is the open row, which it
    *  reads from the row-status store (./rowStatus). */
   dividerNext: Slot | null
-  /** Paint-order stamp, clamped by the facade. The row never reads it: it exists so a
-   *  row whose position moved compares unequal and re-renders for the layout spring. */
-  orderStamp: number
   /** Layout projection on for this copy (the facade's displacement-window gate). */
   rowAnimEnabled: boolean
   /** The lane's first population is still settling: the row keeps its projection
@@ -288,7 +285,6 @@ export interface SessionRowView {
   navScope: string
   holdContainer: string
   dividerNext: Slot | null
-  orderStamp: number
   rowAnimEnabled: boolean
   rowMotionHeld: boolean
   conductor: ConductorRowView | null
@@ -1093,7 +1089,6 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     navScope: placement.navScope,
     holdContainer: placement.holdContainer,
     dividerNext: placement.dividerNext,
-    orderStamp: placement.orderStamp,
     rowAnimEnabled: placement.rowAnimEnabled,
     rowMotionHeld: placement.rowMotionHeld ?? false,
     conductor: placement.conductor ?? null,
@@ -1141,7 +1136,7 @@ export function opensElsewhereOf(slot: Slot): string | null {
  *  without a line here is a type error rather than a field equality never compares. */
 const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
-  holdContainer: true, dividerNext: true, orderStamp: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
+  holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
   folderConductor: true, crew: true,
   crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,

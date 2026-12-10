@@ -42,6 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 __all__ = [
     "build_loopback_opener",
@@ -80,7 +81,13 @@ def _is_loopback_host(host: "str | None") -> bool:
         return False
 
 
-class _LoopbackOnly(urllib.request.HTTPSHandler):
+if TYPE_CHECKING or hasattr(urllib.request, "HTTPSHandler"):
+    _HttpsSlot = urllib.request.HTTPSHandler
+else:  # no OpenSSL (kiro_crew.mcp_no_openssl): no default HTTPSHandler to displace
+    _HttpsSlot = urllib.request.AbstractHTTPHandler
+
+
+class _LoopbackOnly(_HttpsSlot):
     """Refuse an ``https://`` URL or a non-loopback ``http://`` host before any connect.
 
     Subclasses ``HTTPSHandler`` so ``build_opener`` drops its default one. That

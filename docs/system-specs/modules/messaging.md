@@ -869,7 +869,7 @@ Its contract:
 - **Real fence grammar.** An opener is ≤3 spaces of indent plus a run of ≥3 backticks or tildes (a backtick fence's info string may not contain a backtick); a closer is a run of the SAME character at least as long with nothing else on the line. Fence content is **opaque**, so a ``` line inside a ````diff block is content — the backtick-parity counters in the per-channel splitters get exactly this wrong and invert their open/closed state for the rest of the message.
 - **Language-tag carry.** A cut inside a fence seals the chunk with a synthetic closer (same char, matching length) and reopens the next chunk with the original opener line, info string and indent included. The closer's cost is budgeted while inside a fence, so sealing can never push a chunk over — except after a whole-line placement, which deliberately does not reserve it (see Budget above).
 - **Prefix stability (the streaming contract).** Without a `redactor`, or with one and `stable=True`, splitting is greedy left-to-right and every cut depends only on the text BEFORE it, so re-splitting a longer prefix of the same stream reproduces every chunk except the last one byte-for-byte. A streaming caller sends sealed chunks as they appear and keeps only the final chunk as a live buffer. This outranks cut-quality heuristics: a nicer cut point that has to peek at the line after the cut is not allowed. With a `redactor` and the default `stable=False`, the budget search reads the whole body and so is NOT prefix-stable (text arriving later can move a boundary); streaming callers therefore pass `stable=True`.
-- **Cut preference.** Outside a fence: paragraph break if one sits at least halfway into the budget, else the last line break if it sits at least a quarter in, else a hard cut filling the budget (Discord's `limit//2` / `limit//4` ladder). Inside a fence: line boundaries only, hard-cutting a line only when it cannot fit a chunk at all. A hard cut splits one line across a chunk boundary, so **both** halves start a rendered line and the cut is pulled back until neither invents a fence: the prefix must leave the fence state untouched, and the remainder must not begin with indent or a fence character (judged by its first character alone — parsing a remainder that is still arriving would move an already-sealed cut). A clean cut also keeps every visible character whole: it never lands before a mark of any kind (combining, spacing or enclosing, so a Thai or Devanagari vowel sign, a variation selector and a keycap included), a zero-width joiner, a skin tone or a tag character, after a joiner, or after an odd run of regional indicators, so a flag, a ZWJ emoji or an accented letter never shows broken on both sides of the seam (`messaging.graphemes.joins_previous`, the rule the iMessage, notification, title and computer-use cutters already use). Outside a fence, a cut that would end inside a Markdown link (`[label`, between `]` and `(`, or `[label](url`) moves back to the link's `[` when the chunk keeps at least a quarter of the budget and the cut there is clean in the same sense, so neither half of a link posted as its own message is dead text; it reads only the text before the cut and the one character after it, so prefix stability holds, and an escaped `\[`, an image `![`, a bracket inside a code span, a line that may open a fence and a link that starts near the chunk's start or is longer than a chunk keep the cut at the budget. A fragment where every candidate lands inside a run admits no such cut, and the residue policy has two tiers: the line is placed **whole**, in a chunk holding it and nothing else, whenever the **line itself** is no longer than the caller's full `limit` — measured on the line alone, so the chunk carries its fence scaffolding on top of `limit` rather than cutting the line to make room (see Budget above); only a logical line longer than `limit`, undeliverable whole at any budget the caller allows, falls back to the widest prefix-clean cut, where the deferred remainder can still read as a delimiter. That last case is documented degradation in the same regime as an under-sized budget, and it now requires a single unbreakable line longer than the whole limit — not merely a no-clean-cut fragment that outgrew the current chunk, and not one whose fence scaffolding pushed the scaffolded sum over. The whole-line placement is reached by sealing the buffered chunk first, and that seal is keyed on cut cleanliness alone, never on the line's length: a seal driven by a line still arriving would move once the rest of it landed, rewriting a chunk already sent.
+- **Cut preference.** Outside a fence: paragraph break if one sits at least halfway into the budget, else the last line break if it sits at least a quarter in, else a hard cut filling the budget (Discord's `limit//2` / `limit//4` ladder). Inside a fence: line boundaries only, hard-cutting a line only when it cannot fit a chunk at all. A hard cut splits one line across a chunk boundary, so **both** halves start a rendered line and the cut is pulled back until neither invents a fence: the prefix must leave the fence state untouched, and the remainder must not begin with indent or a fence character (judged by its first character alone — parsing a remainder that is still arriving would move an already-sealed cut). A clean cut also keeps every visible character whole: it never lands before a mark of any kind (combining, spacing or enclosing, so a Thai or Devanagari vowel sign, a variation selector and a keycap included), a zero-width joiner, a skin tone or a tag character, after a joiner, or after an odd run of regional indicators, so a flag, a ZWJ emoji or an accented letter never shows broken on both sides of the seam (`messaging.graphemes.joins_previous`, the rule the iMessage, notification, title and computer-use cutters already use). Outside a fence, a cut that would end inside a Markdown link (`[label`, between `]` and `(`, or `[label](url`) moves back to the link's `[` when the chunk keeps at least a quarter of the budget and the cut there is clean in the same sense, so neither half of a link posted as its own message is dead text; it reads only the text before the cut and the one character after it, so prefix stability holds, and an escaped `\[`, an image `![`, a bracket inside a code span, a line that may open a fence and a link that starts near the chunk's start or is longer than a chunk keep the cut at the budget. A cut inside a bare url, which every platform links by itself (`https://`, `http://` or `www.` not continuing a word), moves back the same way to the url's first character (to the `<` of an angle autolink, and also for a cut inside the scheme itself, judged by the one character after the cut; a scheme after a url character such as `/`, `=` or `.` belongs to the url already open, and a url ends at its first non-ASCII character), under the same quarter floor, code-span and cleanliness guards, because the head left behind would be a working link to the wrong page; the url of a Markdown link is left to the link rule. A fragment where every candidate lands inside a run admits no such cut, and the residue policy has two tiers: the line is placed **whole**, in a chunk holding it and nothing else, whenever the **line itself** is no longer than the caller's full `limit` — measured on the line alone, so the chunk carries its fence scaffolding on top of `limit` rather than cutting the line to make room (see Budget above); only a logical line longer than `limit`, undeliverable whole at any budget the caller allows, falls back to the widest prefix-clean cut, where the deferred remainder can still read as a delimiter. That last case is documented degradation in the same regime as an under-sized budget, and it now requires a single unbreakable line longer than the whole limit — not merely a no-clean-cut fragment that outgrew the current chunk, and not one whose fence scaffolding pushed the scaffolded sum over. The whole-line placement is reached by sealing the buffered chunk first, and that seal is keyed on cut cleanliness alone, never on the line's length: a seal driven by a line still arriving would move once the rest of it landed, rewriting a chunk already sent.
 - **Whitespace.** Leading whitespace is never stripped (stripping it silently re-indents split code). Trailing whitespace is trimmed only when sealing outside a fence, where it cannot be content.
 - **Tables.** A trailing pipe-bearing line is pushed to the next chunk when an earlier cut is nearby, which keeps a header row with its separator row; otherwise table lines are plain lines. Full table conversion stays with the per-channel renderers.
 - **Termination.** Pathological input — a single unbreakable 10k-char line, a 5000-backtick run, a budget too small to hold a line's own fence scaffolding — terminates, at worst emitting over-budget chunks rather than spinning. Whole-line placement seals progress by consuming the line; the dirty-cut fallback keeps a width of at least one character. The **final** chunk of an unclosed fence is left open on purpose: callers own final presentation, and a streaming caller still holds it as a live buffer.
@@ -2263,13 +2263,20 @@ The remaining channels (WeCom, Weixin, Feishu) implement `_handle_busy` as
 one-shot notice, or ask the user to resend when steer is unavailable. They have
 no receipt and no drain because their reply is bound to the inbound request, so a
 hold-then-deliver follow-up turn could not be acknowledged and delivered reliably
-later.
+later. Feishu never steers into a compaction, whose prompt answers nothing a steer
+could join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep
+the key in `_compacting` until they end, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, a message gets the resend reply.
 
 WeCom keeps that posture even though it CAN now push proactively: a held message
 would still have to be answered against a request that was already answered, so a
 `/queue` directive there is refused with a resend prompt rather than silently
 steered — merging text the user asked to keep separate is the one outcome worse
-than refusing.
+than refusing. WeCom also never steers into a compaction, whose prompt answers
+nothing a steer could join: `_handle_compact` and `_maybe_notice`'s hard-threshold
+compaction keep the key in `_compacting` until they end, and `compaction_in_flight`
+reports Crew's automatic compaction; while either holds the key, a message gets the
+resend reply.
 
 ### `steer` (the default): fold into the running turn
 
@@ -2339,6 +2346,10 @@ join. `_handle_compact` keeps its key in `_compacting` from `try_acquire` until 
 automatic compaction; while either holds the key, a message takes the queue path and
 is answered once the compaction gives the session back.
 
+Teams applies the same rule with its own `_compacting`, which holds the key for as
+long as `_handle_compact` holds the session and while the hard-threshold compaction in
+`_maybe_notice` runs.
+
 Discord applies the same rule with `_turn_channels`, the channel and provider a
 turn records once it holds the session (in its `prepare` hook) and only that turn
 removes. It is not the published renderer: that is built before the acquire, so a
@@ -2358,6 +2369,11 @@ whether its turn is still answering (its renderer started and not finished; Feis
 renderer records no start, so its token is only "not finished"); once it is not,
 the record counts as none, and another channel's turn that took the key in between
 is not steered into from the old place.
+
+Webex never steers into a compaction either. `_compact_provider`, which runs both its
+`/compact` and the hard-threshold compaction in `_maybe_notice`, keeps the key in
+`_compacting` until the compaction ends, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, `_handle_busy` takes the queue path.
 
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;
@@ -2947,6 +2963,17 @@ All of that, including both reply strings, is
 surface, owner, deliver)`; a dispatcher supplies the session key, its bound
 `ReceiptSurface`, the caller's owner token and a `deliver` that sends one reply
 to the caller's own address and hands back what landed.
+
+**A Stop before the prompt reads as stopping.** Weixin, Feishu and iMessage pick
+their own reply from what the cancel returns, and WhatsApp from `stop_turn`'s
+outcome. A `no_turn` (`idle` from `stop_turn`) on a session that is still held gets
+the stopping reply, as on the channels that answer every held session that way:
+the usual holder is a turn still building its prompt, which the recorded Stop ends
+unprompted (`ChannelTurns`). Only a released session reads nothing-running. A
+session held with no provider turn for another reason reads as stopping too,
+though the Stop may end nothing there: a manual `/compact` waiting for its result,
+a turn whose reply is still being delivered, or a turn already past the pipeline's
+last Stop look whose prompt is about to go out.
 
 **The queue drop is the CALLER's, not the session's.** Under `unified` one queue
 holds several principals, so `clear_queue` takes an ownership predicate over an
@@ -3666,7 +3693,11 @@ default install no Slack session was ever LLM-titled.
   sees its `TimeoutError` up to `_CANCEL_GRACE_SECS` (10s) later and the cut turn's
   credits still land under `bg:{source}_auto_title` (acp-client.md,
   "Turn-boundary loss diagnostics"). `get_lock()` serializes the shared background
-  session and rebinds per event loop.
+  session and rebinds per event loop. The prompt is self-contained, so the turn
+  passes `fresh_conversation=True`: where the provider swaps conversations in
+  place it neither resends `_bg`'s earlier turns nor leaves its own for the next
+  caller; elsewhere `_bg` recycles as before (history.md, the dedupe and merge
+  judges).
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the
@@ -6018,7 +6049,13 @@ frame can be resolved by another's ACK), while `aibot_send_msg` mints its own
 unique `req_id` and its verdict is exact. A refused tail chunk is therefore
 reported with its position rather than assumed delivered. This matters because
 `drive_turn` persists the full text, so a silent truncation would leave history and
-delivery disagreeing about what the user was told.
+delivery disagreeing about what the user was told. A rotation (below) that freezes a bubble inside a fenced code block opens the
+continuation with that fence's own opener line, read by `rebalance_fenced_cuts` from the
+answer up to the cut (a cut inside a line judged with that line whole once it ends, so a
+cut through the opener line still reopens and one through the closer line does not), on every live frame and on the `on_done` split alike, so the code
+after the cut stays code and the block's own closer does not open a block that swallows
+the rest of the answer. The opener is display only: it is added after the seam grade, the
+live frame's budget pays for it, and the bubble offsets never count it.
 
 **A credential may not straddle a bubble ROTATION seam either.** An answer that
 outruns a bubble's ~10-minute lifetime is rotated: the current bubble is SEALED
@@ -7193,6 +7230,11 @@ text=...)` check runs after callback admission and receives the text only when
 that parser reads it as `stop`, so a bare `/stop` keeps the pure-cancel exemption
 on a channel governance has denied.
 
+iMessage never steers into a compaction, whose prompt answers nothing a steer could
+join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep the key
+in `_compacting` until they end, and `compaction_in_flight` reports Crew's automatic
+compaction; while either holds the key, a message gets the resend reply.
+
 **Topology: v1 requires the gateway to run ON the Messages host,** and refuses
 to start elsewhere. A gateway running remotely could point `cli_path` at a
 transparent stdio wrapper and would appear to work — it can read chats and
@@ -7807,6 +7849,13 @@ silence, and a muted conversation is one the operator switched off. The
 awaiting-compact flag records that the nudge WAS SENT, so it is set only when one
 goes out: setting it while suppressed would spend the single nudge a conversation
 gets on a message nobody read. `/compact` and a fresh generation both clear it.
+
+WhatsApp never steers into a compaction, whose prompt answers nothing a steer could
+join. `_compacting` holds the session key while `_handle_compact` holds the session
+and while the hard-threshold compaction in `_maybe_notice` runs, and
+`compaction_in_flight` reports Crew's automatic compaction; while either holds the
+key, a follow-up gets `BUSY_NOTE` and is sent again, because this channel queues
+nothing.
 
 **`/compact` compacts, and its receipt describes what already happened.** It runs
 in place under atomic `try_acquire` (compacting while a turn is mutating the same

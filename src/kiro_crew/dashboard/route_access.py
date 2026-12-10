@@ -79,6 +79,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Owner or the session itself.
+    ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -432,7 +434,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "gateway.live_target.cutover", UNSTABLE
     ),
     # Only an app token whose app holds the route's exact permissions.api entry
-    # (handlers/gateway_cutover.py). Reads the pointer state; writes nothing.
+    # (handlers/gateway_cutover.py). Reads the pointer state and the gateway's service
+    # facts; writes nothing.
     ("GET", "/api/gateway/live-target"): RouteAccess("gateway.live_target.read", UNSTABLE),
     # The same gate: take, renew and release a removal lease, which holds a cutover off
     # while it lives.

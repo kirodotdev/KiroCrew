@@ -3248,6 +3248,7 @@
         "lesson_extraction_enabled": true,
         "repeated_failures_notice": false,
         "kind_routing": "enforce",
+        "pref_kind_routing": "off",
         "extraction_instructions": "",
         "lesson_origin_gate": "enforce",
         "fact_origin_gate": "off",
@@ -3263,6 +3264,7 @@
         "inject_memory": true,
         "inject_lessons": true,
         "inject_lessons_per_turn": "off",
+        "lesson_triggers": "off",
         "inject_activity": true,
         "startup_recall_timeout_secs": 1.0,
         "migrated": false,
@@ -3868,6 +3870,24 @@
       "defaultValue": "enforce"
     },
     {
+      "path": "memory.pref_kind_routing",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Preference Kind Routing",
+      "help": "Whether consolidation's pref.* and user.* facts get the same state check as project.* ones, so the status of tracked work is not stored as a fact about you. 'off' (default) keeps today's prompt and writes. 'shadow' writes every fact as before and, in one small extra model call after the writes, only counts within fixed size caps which ones would be skipped. 'enforce' tells consolidation that pref.* and user.* are only for your own preferences and who you are, and skips a state item. Facts you save yourself, the preferences file and stored facts are never changed.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
+    },
+    {
       "path": "memory.extraction_instructions",
       "kind": "core",
       "type": "string",
@@ -4107,6 +4127,24 @@
       "tags": [],
       "label": "Lessons Per Message",
       "help": "On each follow-up message, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, which lessons 'enforce' would add. 'enforce' adds them. A stored true reads as 'enforce' and false as 'off'. Requires inject_lessons.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
+    },
+    {
+      "path": "memory.lesson_triggers",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Lesson Triggers",
+      "help": "Check a lesson that carries a trigger (a tool name and an argument pattern) at the tool call it is about. 'shadow' shows nothing and records each match for the shadow report. 'enforce' shows the lesson once per session at a matching call. 'off' (default) skips the check. A trigger never refuses or allows a call; a PreToolUse hook refuses one.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -13792,7 +13830,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Self-Hosted GitLab Hosts",
-      "help": "Exact hostnames (optionally host:port) of self-managed GitLab instances that glab-backed features may reach: the Changes panel, session source links, the monitor's merge-request path and Issue Radar. Empty = gitlab.com only (deny-by-default): a merge-request URL is only sent to the glab CLI if its host is an exact member of this list, so a pasted link cannot aim the credential-bearing CLI at an arbitrary or internal host. Suffixes and wildcards are not matched. Adding an entry authorizes the local glab CLI, with its token, to reach that host, including hosts only resolvable on your network.",
+      "help": "Exact hostnames (optionally host:port) of self-managed GitLab instances that glab-backed features may reach: the Changes panel, session source links, the monitor's merge-request path and Issue Radar. Empty = gitlab.com only (deny-by-default): a merge-request URL is only sent to the glab CLI if its host is an exact member of this list, so a pasted link cannot aim the credential-bearing CLI at an arbitrary or internal host. Suffixes and wildcards are not matched. An instance served under a relative URL root lists it after the host (gitlab.example.com/gitlab); Issue Radar does not use such an entry. Adding an entry authorizes the local glab CLI, with its token, to reach that host, including hosts only resolvable on your network.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []

@@ -583,6 +583,10 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
         # own answer, whatever answered the report before it.
         item["asked"] = True
         item["answered"] = False
+    elif action == "accept":
+        # The ``work`` fold's rule: a verdict belongs to the bar it measured, and the
+        # new bar starts with none.
+        item["verdict"] = None
     fields = _WORK_CONDUCTOR_FIELDS.get(action, ())
     for name in fields:
         if name not in data or name not in item:
@@ -713,6 +717,10 @@ def _workstreams_step(state: dict[str, Any], entry: Entry) -> None:
         return
     if entry.type == WORK_ENTRY_TYPE:
         _workstreams_advanced(state, entry)
+        if entry.data.get("mirror") is True:
+            # This session's own copy of a report it filed as a worker on its parent's
+            # board; that board's log holds the record, so it mints no board here.
+            return
         _workstreams_work(state, entry)
         return
     if entry.type == WORK_CHARGE_ENTRY_TYPE:

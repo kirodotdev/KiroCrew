@@ -372,7 +372,7 @@ the gateway names the account the list was read for.
 With such an account and an empty list, the group still shows, with the empty
 text.
 
-**Settings → Remote Crew** shows the same list in a **Shared Crews** card, read
+**Settings → Remote Crew** shows the same list in a **Shared with me** card, read
 from the same request, so the two can't disagree. Under its note the card shows
 one muted line, **Signed in with** and the account kind, such as Builder ID. For
 IAM Identity Center it adds the portal host, so a sign-in to the wrong portal is
@@ -562,6 +562,11 @@ A Shared Crew on the Kiro relay leases with its crew API key. Store the key unde
 kirocrew config set tunnel.relay_lease_credential secret://<name>
 kirocrew config set tunnel.relay_lease_token_type API_KEY
 ```
+
+Without the token type the lease service takes the key for a person's sign-in and
+refuses it; the Tunnel tile then names `tunnel.relay_lease_token_type`. A running
+Kiro Crew picks up either setting only after a restart, and `kirocrew config set`
+says so.
 
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or

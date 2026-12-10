@@ -232,6 +232,10 @@ WAIT_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("seconds", int, required=True, min_val=60, max_val=WAIT_TOOL_MAX_SECS),
         FieldSpec("reason", str, required=True, max_len=MAX_SHORT_STRING),
+        # 0 and negative pids name process groups to kill(2), and 1 is init,
+        # which never exits. Above pid_t's range os.kill overflows, and
+        # pid_exists reads that as alive.
+        FieldSpec("until_pid", int, min_val=2, max_val=2**31 - 1),
     ],
 )
 

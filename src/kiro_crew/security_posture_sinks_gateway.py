@@ -361,7 +361,8 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Memory graph activity frames",
         "memory_graph_activity.py",
         "The memory_activity frame sent to owner dashboard sockets when memories "
-        "are read: store, kind, time and up to 64 memory ids, never memory text. "
+        "are read: store, kind, time and the memory ids the read carried (one "
+        "prompt's lessons and findings, or one bounded recall reply), never memory text. "
         "Each id passes through the graph routes' own id redaction before the frame "
         "is broadcast.",
     ),
@@ -643,6 +644,30 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "served to the Agent Capabilities panel or returned through the workflow MCP tools. "
         "These values can contain model-authored text or tool results, so every nested key and "
         "value passes through the credential chain (inside URLs too) before egress.",
+    ),
+    (
+        "Kiro Workflows run messages",
+        "kas_workflows/router.py",
+        "Run and step names, step notes, held approval titles, commands and plan text, "
+        "and the reconnect replies the router writes into a chat transcript, "
+        "a bell notification, the security event log or an approval card. Kiro Agent "
+        "and the recipe author supply this text, so it is redacted where the router "
+        "builds it, before any of those surfaces sees it.",
+    ),
+    (
+        "Kiro Workflows step questions",
+        "kas_workflows/asks.py",
+        "A workflow step's (or a chat's own Kiro Agent) question text, answer labels "
+        "and plan task text, shown on the run view, the chat's permission card and a "
+        "channel approval card. Redacted where the question is parsed.",
+    ),
+    (
+        "Kiro Workflows step chat",
+        "kas_workflows/step_transcripts.py",
+        "Text of a workflow step's own session, kept from the session/update frames "
+        "its Kiro Agent process sends and served by the step transcript route. "
+        "Neutralized, redacted through redact_via_context and capped as each "
+        "transcript is rendered.",
     ),
     (
         "Chat pin previews",
@@ -1236,8 +1261,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
         "level 41) and writes into the app's own `exports` folder. The data-home snapshot "
         "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
-        "under the app's credential policy; each chat or kiro-cli session file is read as "
-        "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
+        "under the app's credential policy; each chat or kiro-cli session file must be text "
+        "`redacted_for_app` reads (strict UTF-8 holding no NUL, whatever its first bytes, so "
+        "UTF-16 or UTF-32 text is left out and counted) and is passed through it before it is "
+        "archived, and a member name "
         "that pass would change is left out. A pass that cannot complete refuses the export, "
         "and a refusal's message is masked the same way before the app reads it. The one "
         "unredacted part is the image bytes of the chat pictures an app that holds "

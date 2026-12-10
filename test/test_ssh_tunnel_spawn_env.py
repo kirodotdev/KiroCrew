@@ -52,6 +52,7 @@ async def test_ssh_child_gets_the_environment_returned_with_its_argv(monkeypatch
     monkeypatch.setattr(child, "refused_plugin_message", lambda: "")
     monkeypatch.setattr(child, "refused_aws_message", lambda: RefusedAws("", ""))
     monkeypatch.setattr(child, "refused_plugin_folder", lambda refused: RefusedAws("", ""))
+    monkeypatch.setattr(child, "left_off_plugin_folder", lambda refused: RefusedAws("", ""))
 
     tunnel = _tunnel("ssh")
     await tunnel.start()

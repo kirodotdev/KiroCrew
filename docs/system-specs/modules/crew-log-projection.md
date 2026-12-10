@@ -660,7 +660,7 @@ overwrite that slot's own file. On the request path (`cold=False`) such a read a
 | route | answers |
 |---|---|
 | `GET /api/sessions/{id}/crew-log?from=&to=` | The entries in a seq range, oldest first, with every `ref` on the page resolved (FR-4). |
-| `GET /api/sessions/{id}/crew-log/projection/{name}` | One fold's `value` and the `seq` it folded through. A slot-keyed name (any of `SLOT_PROJECTION_NAMES`) is resolved to the slot recorded in that session's own header first, and the fold then joins every unit the slot ran under; a session whose slot cannot be proved gets the empty fold, never another slot's. A tree-keyed fold (`worktree`) is refused here (400 `unknown_projection`, the answer an unregistered name gets): folding the one unit this route addresses would serve a part of the record as the whole. |
+| `GET /api/sessions/{id}/crew-log/projection/{name}` | One fold's `value` and the `seq` it folded through. A slot-keyed name (any of `SLOT_PROJECTION_NAMES`) is resolved to the slot recorded in that session's own header first, and the fold then joins every unit the slot ran under; a session whose slot cannot be proved gets the empty fold, never another slot's. When no header names a slot -- the slot's ACP session is not live (an idle timeout, a gateway restart before its next turn) or has not run a turn yet -- the route reads the slot the key names if that slot is open in the dashboard (`_open_slot_key`); a header that names a slot wins, and an id naming no open slot gets the empty fold. A tree-keyed fold (`worktree`) is refused here (400 `unknown_projection`, the answer an unregistered name gets): folding the one unit this route addresses would serve a part of the record as the whole. |
 | `GET /api/sessions/{id}/crew-log/projections` | Every ADVERTISED fold (`PROJECTION_NAMES`), keyed by name, from ONE resolution and ONE warm read of the unit (`fold_session_warm`), so a caller showing them together cannot be handed a mix from two units; `unit` names the unit they came from. Each fold keeps its own `seq`, which differs by design: an entry advances the folds it belongs to and leaves the rest. |
 
 **The BATCH read answers two things the folds cannot.** A fold says what it holds;
@@ -2477,6 +2477,13 @@ itself -- the 60 s the cold read spends -- is gone, and it is where the cost was
 
 `<unit's store dir>/.cuts`, a decimal count, seeded `0` at `create`. Not named like a
 history segment, so every segment walk and retention ignore it, and it goes with the unit.
+
+A unit that states no count (made before the counter existed, or retired by a failed raise)
+gets one from the next handle that appends (`store_cuts._adopt_cuts`): a fresh even value,
+written under the append lock that every cut also holds, so no cut is in flight and the value
+can equal no count the unit issued before. Without it a busy unit, which is never cut, would
+stay on the digest path for good: its slot savepoints refused or never written, and every
+resume walking it from its first record.
 
 **What question it answers.** A warm continuation and a savepoint resume both have to prove
 the same thing before standing on state folded earlier: that the records that fold consumed

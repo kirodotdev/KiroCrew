@@ -882,7 +882,11 @@ class _OneShotBus:
             sock, _ = self.listener.accept()
         except OSError:
             return
-        self.peer = FakeBusPeer(sock).start()
+        # Published before the peer thread starts, so a client that got any reply
+        # from the peer already sees it here.
+        peer = FakeBusPeer(sock)
+        self.peer = peer
+        peer.start()
 
     def close(self) -> None:
         if self._thread.is_alive():

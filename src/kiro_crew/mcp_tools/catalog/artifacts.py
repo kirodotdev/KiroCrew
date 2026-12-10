@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.validation_parts.artifact_schemas import ARTIFACT_COMMENT_TEXT_MAX
+from kiro_crew.validation_parts.artifact_schemas import (
+    ARTIFACT_COMMENT_TEXT_MAX,
+    ARTIFACT_DESCRIPTION_MAX,
+    ARTIFACT_NAME_MAX,
+)
 
 
 def schemas() -> list[dict[str, Any]]:
@@ -34,7 +38,12 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Human-readable name (e.g. 'CR Queue Dashboard'). Used to derive the slug if omitted.",
+                        "maxLength": ARTIFACT_NAME_MAX,
+                        "description": (
+                            "Human-readable name (e.g. 'CR Queue Dashboard'). Used to derive "
+                            "the slug if omitted. "
+                            f"HARD LIMIT: {ARTIFACT_NAME_MAX} characters."
+                        ),
                     },
                     "content": {
                         "type": "string",
@@ -95,7 +104,11 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "description": {
                         "type": "string",
-                        "description": "Short description of what the artifact shows or does.",
+                        "maxLength": ARTIFACT_DESCRIPTION_MAX,
+                        "description": (
+                            "Short description of what the artifact shows or does. "
+                            f"HARD LIMIT: {ARTIFACT_DESCRIPTION_MAX} characters."
+                        ),
                     },
                     "tags": {
                         "type": "array",
@@ -174,11 +187,19 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "name": {
                         "type": "string",
-                        "description": "New name (optional rename).",
+                        "maxLength": ARTIFACT_NAME_MAX,
+                        "description": (
+                            "New name (optional rename). "
+                            f"HARD LIMIT: {ARTIFACT_NAME_MAX} characters."
+                        ),
                     },
                     "description": {
                         "type": "string",
-                        "description": "New description (optional).",
+                        "maxLength": ARTIFACT_DESCRIPTION_MAX,
+                        "description": (
+                            "New description (optional). "
+                            f"HARD LIMIT: {ARTIFACT_DESCRIPTION_MAX} characters."
+                        ),
                     },
                     "tags": {
                         "type": "array",

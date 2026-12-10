@@ -1047,6 +1047,55 @@ redacted for the app. A session renamed, regenerated or moved to another project
 then gets no call. Event shape and timing:
 [API reference, Session Title Ready](api-reference.md#session-title-ready).
 
+### `contributes.guideTargets` — Controls a Guide May Point At
+
+Names the controls on your app's own page that a Kiro Crew guide may point at.
+The guide names a control by its `id` only, never by a selector or a route, so
+your page decides how to find it. An `app.show` guide opens your app's page and
+points at the control: your app's own agent may start one for your app, and the
+person's own chat may start one for any enabled app. `find_ui` tells your app's
+agent, and the person's agent, where a declared control is (its label and page)
+and offers that guide. The dashboard opens
+`/apps/<your app>?guide_page=<page>` (the declared `page`, percent-encoded, or
+no query without one); read `guide_page` from the location to show that part of
+your page. Mark the control with the page SDK's `useGuideTarget(id)` (level 80)
+and put the ref it returns on it:
+
+```tsx
+const exportRef = sdk.useGuideTarget?.('export')
+return <button ref={exportRef}>Export</button>
+```
+
+The guide points at the control only while exactly one marked copy of it is
+shown on your page. A control that is not marked, or not declared, is never
+pointed at. Your routed page sits inside a root the dashboard adds, a `div` with
+`display: contents`, so it draws no box and your layout is the same as without
+it; the dashboard's own search by a control's name (`ui.find`) does not look
+inside your page.
+
+```json
+{
+  "contributes": {
+    "guideTargets": [
+      { "id": "export", "label": "Export", "page": "/reports" },
+      { "id": "budget.new", "label": "New budget" }
+    ]
+  }
+}
+```
+
+| Field | Type | Purpose |
+|-------|------|---------|
+| `id` | string | Stable target id: starts with a lowercase letter, then `a-z 0-9 . _ -`, at most 64 characters, unique within the app |
+| `label` | string | The control's on-screen name, 1 to 80 characters of plain text: no control characters, no `<` or `>` |
+| `page` | string | Optional path inside your app's page that shows the control, starting with `/`, at most 200 characters. It is percent-decoded once and must then be a plain path: no `%` left (so `%252e` is refused), no `\`, `?`, `#`, `//`, `.` or `..` segment and no control character. The decoded path is what is stored |
+
+At most **50** targets per app. A malformed entry refuses the install. Your app's
+own session sees only your app's targets; the person's own chat sees every
+enabled app's. A target whose label
+names a control that widens what the agent may do (approve, grant, trust, allow) is
+refused when a guide names it. Targets of a disabled app are not offered.
+
 ## Store artwork
 
 ### App Icon
@@ -2208,7 +2257,7 @@ packages at all.
 | `permissions.proposeCrewmate` | boolean | **Preview, switched off**: `ctx.crewmate` stays `None` until an owner view lists the cards. May propose one Bot from a `.crewmate` bundle through `ctx.crewmate`. Gates a real capability like `spawn`: `ctx.crewmate` is absent unless the value is literally `true`. Each proposal is an owner change card; only the owner's press creates the Bot ([api-reference](api-reference.md#bot-proposals-ctxcrewmate)) |
 | `permissions.agentTurns` | boolean | May run agent turns on sessions keyed `<app>-<id>` through `ctx.turns`: every tool goes through the host's tool gate under this app's identity, and every turn is admitted as Crew automation. Gates a real capability like `spawn`: `ctx.turns` is absent unless the value is literally `true` ([api-reference](api-reference.md#agent-turns-ctxturns)) |
 | `permissions.chatSlots` | boolean | May open and drive dashboard chat slots keyed `<app>-<id>` through `ctx.chat_slots`: turns through the host's own chat runner under this app's identity, the slot's queue, stop, archive, transcript and the AutoNudge loops on those slots (through `ctx.chat_slots` or, for a backend with no `ctx`, `/api/autonudge` with the app token), never another slot. Every such loop is time-bounded and stops when the app is disabled. Shown at the trust prompt. `ctx.chat_slots` is absent unless the value is literally `true` (App Kit seam level 7, [api-reference](api-reference.md#chat-slots-ctxchat_slots)) |
-| `permissions.sandboxedChildren` | boolean | May start long-lived sandboxed programs of its own through `ctx.start_sandboxed_child` or, in a spawned backend, the backend SDK's `start_sandboxed_child`: in the `standard` or `strict` sandbox, under the host's fixed resource limits, with redacted output read a bounded line at a time and a stop that ends only that program's own process tree, and no process id, signal or port. Read with the owner's enable on every start, and refused (with a Security Event Log row) otherwise. The programs stop when the app is disabled or removed, and when the process that started them exits. Shown at the trust prompt (App Kit seam level 29, [api-reference](api-reference.md#sandboxed-children-ctxstart_sandboxed_child)) |
+| `permissions.sandboxedChildren` | boolean | May start long-lived sandboxed programs of its own through `ctx.start_sandboxed_child` or, in a spawned backend, the backend SDK's `start_sandboxed_child`: in the `standard` or `strict` sandbox or, from level 69, the install's own tier (`INSTALL_SANDBOX_MODE`), under the host's fixed resource limits, with redacted output read a bounded line at a time and a stop that ends only that program's own process tree, and no process id, signal or port. Read with the owner's enable on every start, and refused (with a Security Event Log row) otherwise. The programs stop when the app is disabled or removed, and when the process that started them exits. Shown at the trust prompt (App Kit seam level 29, [api-reference](api-reference.md#sandboxed-children-ctxstart_sandboxed_child)) |
 | `permissions.githubCli` | string[] | The `gh` commands the Gateway runs for the app with the person's `gh` login through `ctx.github_cli`: ids of the Gateway's frozen catalog, such as `GET repos/{owner}/{repo}/pulls/{number}` or `POST repos/{owner}/{repo}/issues/{number}/comments`. An id the catalog does not hold, and anything but a list, declares nothing. The app never receives the token, only the exit code and the redacted output, and every call is checked against the live list, the owner's approval and enable, and recorded in the Security Event Log. Shown at the trust prompt and in the install summary; an install approves the listed commands, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 32, [api-reference](api-reference.md#github-cli-ctxgithub_cli)) |
 | `permissions.workflows` | string[] | The Dynamic Workflows the app ships and may run as itself through `ctx.workflows`: ids, each the script `workflows/<id>.py` beside your `app.json` (1 to 64 of `a-z`, `0-9` and `-`, starting and ending with a letter or digit). The Gateway reads the script from your app's folder; your app never passes one. An invalid id, a repeat and anything but a list declare nothing. Every start is checked against the live list, the owner's approval and enable, runs under Shared Crew admission with its agents judged under your app's limits and given none of the Gateway's own tools, and is recorded in the Security Event Log; your app reads and cancels only its own runs. Shown at the trust prompt and in the install summary; an install approves the listed ids, and an update that adds one waits for the owner's approval on the app's page (App Kit seam level 35, [api-reference](api-reference.md#workflows-ctxworkflows)) |
 | `permissions.hiddenSessions` | boolean | Keeps the chats this app creates out of the session lists: the chat sidebar, the Sessions page, recently closed and Older sessions. The app creates such a chat with `mode` set to its own app id on `POST /api/chat/slots`, from its backend (app token, or `ctx.chat_slots.open(state, key, hidden=True)`) or its page (the SDK adds `embed_app`); any other mode is refused with `invalid_mode`, so it never hides another app's chat or yours, and an existing chat keeps its mode. A send to `POST /api/chat` that recreates such a chat (one that lived only in memory, after a gateway restart) keeps the mode on the same terms when it repeats `mode` from the same caller: your app token, or your page with `embed_app` set to your app id; otherwise the chat comes back plain and listed. Taken only while the app is installed, enabled and trusted, and only as the literal `true`; once that stops, its closed chats are listed in Older sessions again. Hides the list row only: the chat's approvals and questions still chime and notify like any chat's, and nothing is deleted. Open them from the app's page (an embedded `ChatPanel` shows its own bound chat). Shown at the trust prompt and on the app's detail page |

@@ -185,6 +185,26 @@ def _set_file_state(store, source_id: str, file_path: str, status: str) -> None:
     store.db.commit()
 
 
+def _resolved_filter(uri_filter: str) -> str:
+    """The ``?uri=`` filter in the spelling add_source stores a local path under.
+
+    add_source keeps ``Path(uri).resolve()`` for every non-remote uri, so the
+    filter folds a local path the same way (on Windows: separators, drive
+    letter case, ``.`` and ``..``). A remote uri, a UNC or extended-length
+    prefix (which add_source refuses before resolving, as resolving one on
+    Windows reaches the network), or a path that cannot be resolved, is
+    compared as typed.
+    """
+    if uri_filter.startswith(_REMOTE_URI_PREFIXES):
+        return uri_filter
+    if len(uri_filter) >= 2 and uri_filter[0] in ("\\", "/") and uri_filter[1] in ("\\", "/"):
+        return uri_filter
+    try:
+        return str(Path(uri_filter).resolve())
+    except (OSError, RuntimeError, ValueError):
+        return uri_filter
+
+
 def _source_rows(store, uri_filter: str | None) -> list:
     """The sources listing with per-source item counts, in one off-loop take.
 
@@ -207,11 +227,9 @@ def _source_rows(store, uri_filter: str | None) -> list:
         "JOIN items i ON i.id = sl.item_id) GROUP BY sid) c ON s.id = c.sid "
     )
     if uri_filter:
-        resolved_filter = (
-            str(Path(uri_filter).resolve()) if uri_filter.startswith("/") else uri_filter
-        )
         return store.db.execute(
-            head + "WHERE s.uri = ? ORDER BY s.updated_at DESC", (resolved_filter,)
+            head + "WHERE s.uri IN (?, ?) ORDER BY s.updated_at DESC",
+            (uri_filter, _resolved_filter(uri_filter)),
         ).fetchall()
     return store.db.execute(head + "ORDER BY s.updated_at DESC").fetchall()
 

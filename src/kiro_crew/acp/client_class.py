@@ -118,6 +118,7 @@ class AcpClient:
     _session_mcp_excludes_local: bool
     _session_mcp_inline_settings: dict[str, Any] | None
     _stdin_lock: asyncio.Lock
+    _steering_request_text_map: dict[int, tuple[int, str]]
     _steering_waiter_map: dict[int, asyncio.Future[Any]]
     _unanswered_steering_id_set: set[int]
     _windows_tree_cleanup_failed: bool
@@ -334,6 +335,9 @@ class AcpClient:
         # their per-tool rule in force (``SessionProjection.unhonoured_servers``). No
         # member mount may re-add one, whatever the backend's PerToolDeny says.
         self._session_mcp_unhonoured: frozenset[str] = frozenset()
+        # ``(server, reason code)`` for each spec server the array leaves out, recorded
+        # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
+        self._mcp_withheld: tuple[tuple[str, str], ...] = ()
         # Tool ids the projection asks the harness itself to deny
         # (``SessionProjection.harness_deny_rules``), seeded by the opencode routing.
         self._session_harness_deny_rules: tuple[str, ...] = ()
@@ -1536,6 +1540,7 @@ class AcpClient:
     steer = _client_turn_control.steer
     _steering_request_ready = _client_turn_control._steering_request_ready
     _steering_waiters = _client_turn_control._steering_waiters
+    _steering_request_texts = _client_turn_control._steering_request_texts
     _unanswered_steering_ids = _client_turn_control._unanswered_steering_ids
     _settle_steering_answer = _client_turn_control._settle_steering_answer
     _steer_via_steering_request = _client_turn_control._steer_via_steering_request
@@ -1676,9 +1681,11 @@ class AcpClient:
         A ``_session/steering`` steer (``ACP_BACKENDS_STEERING_REQUEST``) and a
         concurrent-prompt steer (``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``) are
         reported consumed only when their turn ends cleanly, so a cancelled or
-        failed turn leaves them for the caller to queue. goose discards a steer
-        still queued when its run ends, so its accepted steer is reported
-        consumed only on goose's echo, and the caller requeues it otherwise.
+        failed turn leaves them for the caller to queue; a stopped claude turn
+        still reports the steers a model cycle had started on, which claude
+        keeps. goose discards a steer still queued when its run ends, so its
+        accepted steer is reported consumed only on goose's echo, and the caller
+        requeues it otherwise.
         Only the dashboard composer keeps such an entry; kiro-cli's
         ``_session/steer`` keeps every steer delivered into the turn.
         """

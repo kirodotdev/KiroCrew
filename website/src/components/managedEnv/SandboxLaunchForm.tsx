@@ -19,6 +19,7 @@ import { api } from '../../api/client'
 import { managedEnvApi } from '../../api/managedEnvApi'
 import { MANAGED_ENV_LIST_KEY, STATE_LABEL_KEY, rowState } from './SandboxCrewRowActions'
 import { i18nT } from '../../i18n/t'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 const SSH_CONFIG_KEY = ['managed-env-ssh-config'] as const
 
@@ -191,6 +192,7 @@ export function resetSandboxNameDraft(): void {
   nameDraft = ''
   jobAtEdit = undefined
 }
+registerModuleStateReset(resetSandboxNameDraft)
 
 export default function SandboxLaunchForm({ provisioner, launch, launching, disabled, activeJob }: RemoteProvisionerFormProps) {
   const [name, setNameState] = useState(nameDraft)

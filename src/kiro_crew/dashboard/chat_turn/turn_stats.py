@@ -387,6 +387,19 @@ def _session_selected_auto(slot: Any) -> str:
     return "auto" if isinstance(selected, str) and selected.strip().lower() == "auto" else ""
 
 
+def _turn_effort(turn: Any) -> str:
+    """The reasoning effort this turn asked its session for, for the usage row.
+
+    Read off the allocation the turn built at admission (``_allocation_kwargs``),
+    never off the slot when the turn ends: a level picked while the reply
+    streams is written to the slot at once and the session takes it at the next
+    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
+    none: no level picked, or a turn that ended before its admission.
+    """
+    asked = getattr(turn, "_allocation_kwargs", None) or {}
+    return asked.get("reasoning_effort_override") or ""
+
+
 def _turn_outcome(stop_reason: str | None, *, exhausted: bool = False) -> str:
     """Map an EVENT_COMPLETE stop_reason to a low-cardinality turn outcome.
 
@@ -1162,6 +1175,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
                 emit_metric=False,
                 # Final: no text chunk can arrive after the terminal event.
                 delivered=turn._saw_text_chunk,
+                reasoning_effort=_turn_effort(turn),
             )
         )
     # The turn's crew log closers are STASHED, not emitted here. This
@@ -1387,6 +1401,7 @@ async def _persist_abnormal_turn_usage(
     since: object = _NO_PRIOR_STATS,
     usage: TurnUsage | None = None,
     delivered: bool | None = None,
+    reasoning_effort: str = "",
 ) -> bool:
     """Write the usage row for a turn ending without ``EVENT_COMPLETE``.
 
@@ -1432,6 +1447,10 @@ async def _persist_abnormal_turn_usage(
 
     ``delivered`` is whether the turn streamed any reply text, as on the
     complete path's row; ``None`` leaves the field off.
+
+    ``reasoning_effort`` is the level the turn asked its session for
+    (:func:`_turn_effort`), as on the complete path's row; ``""`` leaves the
+    key off.
     """
     try:
         if usage is None:
@@ -1457,6 +1476,7 @@ async def _persist_abnormal_turn_usage(
             elapsed_ms=elapsed_ms,
             model_source=client,
             delivered=delivered,
+            reasoning_effort=reasoning_effort,
             # Abnormal-turn histogram sampling is out of scope here
             # (the usage ROW is the deliverable); opt the row's persist out of
             # the metric so it does not file a sample under slot.key, which for a

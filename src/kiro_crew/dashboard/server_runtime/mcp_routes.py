@@ -184,6 +184,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/lessons", handlers.api_lessons_create)
     app.router.add_delete("/api/lessons", handlers.api_lessons_delete)
     app.router.add_patch("/api/lessons", handlers.api_lessons_update)
+    app.router.add_put("/api/lessons/trigger", handlers.api_lessons_trigger)
     # MCP resource subscriptions (rfc-mcp-resource-subscriptions §4.9.3): feature-
     # flagged, so the handlers module loads on first request, never at boot.
     app.router.add_get(
