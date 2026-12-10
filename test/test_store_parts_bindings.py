@@ -105,7 +105,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "add_entity": ("function", "fc113ff01d75", "entity_graph"),
     "add_entity_aliases": ("function", "dc8cff7ac442", "entity_graph"),
     "add_entity_relation": ("function", "dd9f11760b73", "entity_graph"),
-    "add_item": ("function", "97f1ab4d6091", "item_rows"),
+    "add_item": ("function", "288481ecd0c6", "item_rows"),
     "add_mention": ("function", "123c2662e807", "entity_graph"),
     "add_source": ("function", "a571982a4ff8", "source_rows"),
     "add_source_location": ("function", "4cf2da4b899d", "item_ownership"),

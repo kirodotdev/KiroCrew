@@ -768,6 +768,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # call time.
     _seen_tool_identity: dict[str, tuple[str, str]] = {}
     turn._seen_tool_identity = _seen_tool_identity
+    turn._grant_approved_calls = set()
     # Identified call key -> digests of the (title, kind) the SEL last recorded
     # for it, so a tool_call_update that changes neither writes no `refined` row.
     # Keyed like `_failed_write_calls`, so the first-source map bounds the count,

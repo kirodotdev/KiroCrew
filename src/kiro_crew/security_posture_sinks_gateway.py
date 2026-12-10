@@ -1282,10 +1282,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
         "level 41) and writes into the app's own `exports` folder. The data-home snapshot "
         "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
-        "under the app's credential policy; each chat or kiro-cli session file is read as "
-        "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
+        "under the app's credential policy; each chat or kiro-cli session file must be text "
+        "`redacted_for_app` reads (strict UTF-8 holding no NUL, whatever its first bytes, so "
+        "UTF-16 or UTF-32 text is left out and counted) and is passed through it before it is "
+        "archived, and a member name "
         "that pass would change is left out. A pass that cannot complete refuses the export, "
-        "and a refusal's message is masked the same way before the app reads it.",
+        "and a refusal's message is masked the same way before the app reads it. The one "
+        "unredacted part is the image bytes of the chat pictures an app that holds "
+        "`export.sessions.attachments` asks for: no text redactor can read an image, so it is "
+        "copied as it is, and the trust prompt says so on that entry's own line. A file among "
+        "those pictures that decodes as UTF-8 (an SVG, or text under a picture's name) is text, "
+        "and goes through `redacted_for_app` like a transcript. Only a file that opens as a "
+        "PNG, JPEG, GIF, WebP or BMP image is copied as it is, and one whose bytes also read "
+        "as text is copied only when `redacted_for_app` would change nothing in it; anything "
+        "else, UTF-16 text among it, is left out and counted.",
     ),
     (
         "An app's copy of kiro-cli's conversation tables",

@@ -949,14 +949,19 @@ for apps with little data, times one minus the uninstall share. A listing with
 no usable score keeps name order, with no explore picks. Only rows without a
 server-attached `_registry` are scored, so an added
 registry cannot borrow an official app's standing by reusing its name. Of the
-first ten rows, eight are the best scores in order and two are explore picks
-drawn without repeats from every other row, scored or not, spread through
-those ten. The picks come from a seed of the UTC day and a random id kept in
-this browser's storage, so they hold for a day and differ between people; the
-id never leaves the browser. Rows after the first ten keep score order, then
+first ten rows, eight are score slots and two are explore picks. The score
+slots are scored apps drawn without repeats, each weighted by its score to
+the eighth power, in draw order, so a better app is on more first screens and
+higher, but apps with close scores share the slots
+([rfc-app-store-recommended-score-slots.md](../../request-for-change/rfc-app-store-recommended-score-slots.md));
+with fewer than eight scored apps, unscored rows fill the rest by name. The
+explore picks are drawn without repeats from every other row, scored or not,
+spread through those ten. Both draws come from a seed of the UTC day and a
+random id kept in this browser's storage, so they hold for a day and differ
+between people; the id never leaves the browser. Rows after the first ten keep score order, then
 unscored rows by name. A list of ten rows or fewer (a narrow category, say)
 has nothing beyond its first screen to explore from, so it keeps plain score
-order.
+order, with no draw.
 
 List rows, featured app rows (including collections), and the detail header show
 a visible Source line. Configured labels come from the shared registries query,
@@ -3164,6 +3169,17 @@ count is **frozen at publish time**: it refreshes only when the catalog
 republishes (each publish re-fetches; the content-digest revision changes
 with it), so it is a trust-scale indicator, not a live metric. Absence means
 "unknown" and renders nothing — never zero.
+
+`updatedAt` (UTC `YYYY-MM-DDTHH:MM:SSZ`, baked at publish into git-source
+entries) orders Discover's "Recently updated" sort. It is not a trust cue, but
+an external index could pin its apps to the top with a future date, so
+`_apply_trust_fields` strips it from external rows: external apps always sort
+among the undated. It enters through both catalog projections, validated by
+`official_catalog.valid_updated_at`: `inventory()` (the offline fallback) and
+`list_catalog_rows()` (the online storefront path). Unlike the star count it is
+safe to serve from the cache, because a poisoned cache can only reorder rows.
+Absence or an unparseable value means "unknown": the row sorts last, by name
+(`updatedOrder.ts`).
 
 Writers: `apps/manager_builtins.py` (`_BUILTIN_APPS`, `_DEFAULT_ON_BUILTINS`,
 `_DEFAULT_ON_BACKFILL`, `register_builtin_apps`, `backfill_default_on_builtins`),
@@ -9171,10 +9187,15 @@ level 65 adds `thinking` to the slot-detail read, the running turn's reasoning. 
 reader receives the same always-redacted text, which `ChatMessageList` draws as
 `liveThinking` and `ChatEmbed` passes on;
 level 66 adds `ctx.seams.register`, an in-process app's provider for a seam core declares,
-registered under its own id, never over another holder and only for its own load (§30).
+registered under its own id, never over another holder and only for its own load (§30);
+level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
+`attachments=True` on `ctx.host_exports.sessions`, the chat pictures' image bytes carried as
+they are (§55);
+level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
+`submit` never waits on a thread start (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62 and 68 have one name each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12214,6 +12235,7 @@ that wants one helper does not pay for the security stack.
 | Files (level 27) | `atomic_write(..., parent_dir_fd)`, `pinned_parent_replace_supported()` | `atomic_write.atomic_write`'s `parent_dir_fd`, forwarded as given; `atomic_write.pinned_parent_replace_supported` |
 | Files (level 46) | `read_prefix_nofollow(path, n, *, within_root, within_root_is_canonical)` | `hooks.safe_read_file_bytes_nolink` with `max_bytes=n` and `allow_truncate=True`, after a type check of `n` |
 | Files (level 62) | `copy_file_nofollow(path, dest_dir)` | `hooks.safe_copy_file_nolink`, its answer kept only when it is a `str` |
+| Thread pool (level 68) | `blocking_pool(max_workers, thread_name_prefix)` | a new `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor(max_workers=..., thread_name_prefix=...)`, after a type and range check of both |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
@@ -12562,6 +12584,32 @@ documented `pin_parent` plus `copy_file_pinned` recipe cannot. It adds no reach:
 caller could already read the same bytes through `read_bytes_nofollow`, and the copy lands
 in a directory the caller names and owns. Pinned by
 `test/test_app_backend_sdk_copy_nofollow.py`.
+`blocking_pool(max_workers, thread_name_prefix)` (level 68, ungated) builds a new
+`EnqueueOnlyThreadPoolExecutor`, the class behind the loop's default executor and every
+pool `executors` builds, for an app that hands blocking calls (a `git` or service-manager
+command) to a pool from the gateway's event loop. The stdlib `ThreadPoolExecutor.submit`
+holds `concurrent.futures.thread._global_shutdown_lock`, one lock for every pool in the
+process, while it starts a worker, and on a Windows host near its commit limit that start
+takes seconds, long enough for the loop-stall watchdog to exit the gateway
+(`enqueue_only_pool.py`); this class's `submit` takes only the pool's own lock and starts no
+thread. Each call builds a new pool the caller owns and shuts down, never one of the
+gateway's shared pools (`executors.subprocess_executor` and the rest stay unoffered), so
+while the process runs an app's wedged call takes up only the app's own workers, never a
+thread the gateway's own work waits on. It is not set apart at interpreter exit:
+`enqueue_only_pool._join_at_exit` waits for every worker still running a call, of a pool
+already shut down without `wait` too, as it does for the gateway's own pools of the class
+and as the stdlib's hook does, so an app call that never returns holds the exit. That is
+the class's behaviour, unchanged by this seam. The pool is for `run_in_executor`: the docs
+do not offer `loop.set_default_executor`, since an in-process app runs on the gateway's
+loop and a shut-down default executor refuses every `asyncio.to_thread` and DNS lookup of
+the gateway. `max_workers` is an `int` from 1 to 32, the stdlib's own ceiling
+for a pool sized by default, and `thread_name_prefix` a non-empty printable `str` of at most
+64 characters; anything else raises `TypeError` (a `bool` included) or `ValueError` before a
+thread starts. Building it starts the pool's first worker and its grower thread on the
+calling thread, so an app builds it once, at load. `join_at_exit` is not offered: the pool
+is joined at interpreter exit as the stdlib's are. It adds no reach: it runs the caller's
+own callables in the caller's own process. Pinned by
+`test/test_app_backend_sdk_blocking_pool.py`.
 `stricter_sandbox_mode(mode, floor)` (level 48, ungated: it only answers) is the clamp itself,
 `_clamp_sandbox_mode_to_floor`, with a floor the caller names instead of the governed one, so
 an app runs a child of its own at least as strictly as the agent
@@ -13130,6 +13178,7 @@ plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `l
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
 `ArtifactNotFoundError` and `ArtifactValidationError`. Level 62 adds `copy_file_nofollow`.
+Level 68 adds `blocking_pool`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13229,7 +13278,9 @@ private and keep their `_host.py` gap: chat slot and auto-nudge internals (they 
 to the app-owned chat slot seam of ruling item 4),
 `link_unfurl.pinned_connector` and `PinnedResolver`, the downloader's own staging and
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
-verified download is the public form of `download_to`), `executors.subprocess_executor`,
+verified download is the public form of `download_to`), `executors.subprocess_executor`
+and the gateway's other shared pools (an app builds a pool of its own with `blocking_pool`,
+level 68),
 `KiroCrewConfig` beyond the UI language (`ui_language`, level 26) and the app's own Bots
 (`ctx.members`, level 36, § 54, which replaces the `KiroCrewConfig`, `KiroCrewAgentConfig`,
 `member_workspace`, `memory_stores` and `execution_context` reaches a Bot-making app took to
@@ -13343,7 +13394,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
-`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/sandboxed_child_host.py`,
+`apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
 `apps/hooks_integration.py` (`_stop_sandboxed_children`), `apps/manifest_sections.py`
@@ -13379,6 +13430,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,
+`test/test_app_backend_sdk_blocking_pool.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
@@ -15738,9 +15790,12 @@ a declared permission shown at install. `permissions.hostData` is that shape.
 
 **Declared, shown at install, checked on every call.** `permissions.hostData` is a list of
 entries from the frozen table in `apps/host_data_grants.py`: `awsProfiles.read`,
-`awsProfiles.edit`, `artifacts.read`, and at level 41 `export.snapshot`, `export.sessions` and
-`export.conversations`. An entry off the table, a repeat, or anything but a
-list of strings fails validation (`host_data_errors`). `ctx.aws_profiles` is `None` unless
+`awsProfiles.edit`, `artifacts.read`, at level 41 `export.snapshot`, `export.sessions` and
+`export.conversations`, and at level 67 `export.sessions.attachments`. An entry off the
+table, a repeat, anything but a list of strings, and `export.sessions.attachments` without
+`export.sessions` (it only adds to that export, so on its own it would grant nothing) fail
+validation (`host_data_errors`). `export.sessions.attachments` is a separate entry, never
+implied by `export.sessions`. `ctx.aws_profiles` is `None` unless
 the manifest declares an `awsProfiles.*` entry, and `ctx.artifact_library` unless it
 declares `artifacts.read`, and `ctx.host_exports` unless it declares an `export.*` entry. The trust prompt lists each declared entry in plain words in its
 own box (`trust-host-data`), a store entry discloses the list before install, and the CLI
@@ -15759,7 +15814,8 @@ exactly one Security Event Log row however it leaves, caller `app:<name>`, sourc
 by `host_data_grants.admitted` and nowhere else, as `allowed`, a denial with its reason, a
 mapped outcome (`not_found` for a missing artifact) or `error` with the exception's class.
 An adopted former built-in may declare only the entries its wheel copy declares (E9), so
-the AWS Control wheel copy declares all six.
+the AWS Control wheel copy declares the six it adopts with; `export.sessions.attachments`
+is not among them, and the app adopts it in its own repository.
 
 **The profile registry (`ctx.aws_profiles`, `apps/aws_profiles_sdk.py`).** `awsProfiles.read`
 gives `registry()` (each entry's name, region and the AWS account id it was last verified
@@ -15812,7 +15868,7 @@ conversation store, which it built by private name (`snapshot.snapshot_main`,
 `snapshot.prepare_redacted_copy`, `config.paths.data_home`, `kiro_sessions_dir`,
 `identity_stores`, `hooks.emit_internal_read_audit`). The ruling's shape is that the gateway
 makes each copy, redacts it before it is written, and writes it into the app's own data
-folder. Three more `hostData` entries give it: `export.snapshot` is `snapshot()`, the
+folder. Four more `hostData` entries give it: `export.snapshot` is `snapshot()`, the
 snapshot `kirocrew snapshot` builds, then always redacted by the snapshot format's own egress
 pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
 tool-output redactor's shared pair and then the active credential policy (`snapshot_redact.for_app_policy`,
@@ -15827,10 +15883,47 @@ cannot stage through descriptors (Windows) it refuses, as `kirocrew snapshot` do
 gateway's chat transcripts under `crew/` and, with `cli`, kiro-cli's session files under
 `cli/`: a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file past 64 MiB
 when inspected or when read, a folder that cannot be opened or listed, and a tree past 32
-levels left out and counted in `leftOut`), each file UTF-8 text and redacted
+levels left out and counted in `leftOut`), each file text the redactor reads and redacted
 (`apps.app_redaction.redacted_for_app`, the pass every app seam uses: the active credential
 policy under `always_scan`, a loaded companion's patterns included, failing closed) before
-it is archived, a member name the redactor would change left out;
+it is archived, a member name the redactor would change left out. Text is one rule for
+every reader of this export, the `crew/` and `cli/` halves and the pictures alike
+(`host_exports_sdk._redacted_text`): strict UTF-8 holding no NUL. UTF-16 or UTF-32 text
+with no byte order mark decodes as UTF-8 around its NULs while no redactor reads it, so
+on the `crew/` and `cli/` halves a file that holds a NUL is left out and counted whatever
+its first bytes (those walks never carry an image), and so is one that does not decode.
+Only the pictures reader lets a NUL stand inside bytes that open as a raster image (the
+shared `messaging.raster.sniff_raster_mime`), which it judges as an image. A session's pictures
+folder beside its transcript (`sessions/<stem>.attachments/`, `chat_attachments`) is not
+walked as text, whatever an app passes: without a true `attachments` (any false value,
+`None` included) every entry in it is left out and counted.
+`export.sessions.attachments` (level 67) lets `sessions(attachments=True)` carry those
+pictures under `crew/<stem>.attachments/`. A file among them that is text by that rule (an
+SVG, or text under a picture's name, since a picture's type is its extension alone) is
+redacted like a transcript. Otherwise its bytes go byte for byte only when
+they open as a raster format the chat stores (PNG, JPEG, GIF, WebP or BMP, by their
+opening bytes, through the shared `messaging.raster.sniff_raster_mime`), since no text
+redactor can read an image; anything else is not an image and is left out and counted:
+bytes of no image format, and UTF-16 or UTF-32 text, which a UTF-8 decode either refuses
+or passes around its NULs without a redactor reading it. A raster image whose bytes also
+decode as UTF-8 (a small BMP, GIF or WebP can, and so can text that opens with `BM`) goes
+byte for byte when the redactor would change nothing in it, and is left out and counted
+when it would: redacting would cut the picture short, and carrying it would carry the
+text. The entry is checked on every
+call by the same `grant_refusal` as `export.conversations`, a refusal naming that entry.
+The pictures go
+with exactly the sessions whose transcript the same call archived (a transcript the walk
+left out takes its pictures with it, and a folder with no transcript carries nothing), and
+only when the transcript's header is one the person's own export lets travel
+(`portability_archive._transcript_header_verdict`: an incognito or temporary chat, or a
+header that cannot be read, keeps its pictures out). Only the folder's own regular files of a picture type
+(`chat_attachments.IMAGE_EXTENSIONS`) are carried, each opened through the folder's
+descriptor with no link followed: a link at the folder's name, a link, a hard link or a
+subfolder inside it, a file of any other type, a picture past 25 MiB (the chat's own
+per-picture ceiling, `chat_attachments.MAX_ATTACHMENT_BYTES`) when inspected or when read,
+one that would take the archive's pictures past 4 GiB (`MAX_ATTACHMENTS_BYTES`), and a name
+the redactor would change are left out and counted. The answer's `attachments` counts the
+pictures carried (`files` counts them too);
 a platform without the pinned walk refuses (`unsupported_platform`), as the built-in's
 sessions backup did on Windows, an archive that cannot be built is `build_failed`, and one
 with no file in it `nothing_to_export`. `export.conversations` lets `sessions(conversations=True)`
@@ -15848,15 +15941,24 @@ or junction, and the file created exclusive and no-follow through the `exports` 
 name the gateway chooses; a failed copy removes the partial file. The app names no path, and
 no export's unredacted bytes ever sit in the app's folder. Each call answers the file's name,
 path, size and SHA-256. Each call writes exactly one row through `host_data_grants.admitted`:
-allowed, a denial with its reason (an absent `export.conversations` too, naming that entry),
+allowed, a denial with its reason (an absent `export.conversations` or
+`export.sessions.attachments` too, naming that entry),
 or `error` for a call that fails before it is refused, such as staging that cannot be made;
-a refusal writes nothing into the app's folder. The snapshot leaves `apps/` out, so an
+a refusal writes nothing into the app's folder. Every export is redacted except the image
+bytes `export.sessions.attachments` carries, which the entry's own trust prompt line
+(`Credentials are removed from text but not from images`) and CLI summary line say; with
+that entry declared the copies box leads with `host_data_exports_desc_with_pictures`, which
+says only text is cleaned, instead of the lead that says every copy is, and an update that
+adds it holds it on the app's page under `grants_reconsent_host_exports_with_pictures`
+for the same reason. The snapshot leaves `apps/` out, so an
 export is never swept into the next one.
 
-**Levels 39 and 41.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library`
-are level 39's, and `ctx.host_exports` with the three `export.*` entries level 41's;
-`scripts/adoption_pin.py` counts the key at 39 (41 when it names an `export.*` entry), both
-level 39 context names at 39 and `ctx.host_exports` at 41. None of the seams has a backend
+**Levels 39, 41 and 67.** `permissions.hostData`, `ctx.aws_profiles` and `ctx.artifact_library`
+are level 39's, `ctx.host_exports` with the three redacted `export.*` entries level 41's,
+and `export.sessions.attachments` with `sessions(attachments=True)` level 67's;
+`scripts/adoption_pin.py` counts the key at 39 (41 when it names an `export.*` entry, 67
+when it names `export.sessions.attachments`), both level 39 context names at 39 and
+`ctx.host_exports` at 41. None of the seams has a backend
 SDK spelling: the app that needs them runs its routes in the gateway. The library read's
 two classes do, at level 61 (`backend_sdk.host_data_errors`): the store's own
 `ArtifactNotFoundError` and `ArtifactValidationError`, the same objects as
@@ -15876,20 +15978,35 @@ profile when it cannot, and re-points the default), the library (the list and a 
 link at the slug, a hard-linked or linked `meta.json`, a linked `current.html`, a record
 under another slug; no store write on any read; a file-backed artifact's live content and
 its snapshot fallback), and the install surfaces (the CLI summary, the store disclosure, E9
-and the pin tool at 39 and 41). `test/test_app_host_exports.py` pins the exports: each entry's
+and the pin tool at 39, 41 and 67). `test/test_app_host_exports.py` pins the exports: each entry's
 grant; the snapshot always redacted, a redaction that cannot complete refusing with nothing
 written; the sessions walk leaving out a link, a hard link, a non-UTF-8 file and a name the
-redactor changes, and redacting every file; the conversation tables carried redacted under
+redactor changes, and redacting every file; UTF-16LE and UTF-16BE text with no byte order
+mark left out and counted by every reader (`crew/`, `cli/` and the pictures) while UTF-8
+text beside it is redacted and carried, and the same text behind a `BM` or `GIF89a`
+opening left out and counted on the `crew/` and `cli/` halves; the chat pictures carried byte for byte in
+each raster format, an SVG and text under a picture's name redacted, a picture whose
+bytes read as UTF-8 carried whole when clean and left out when they spell a credential
+(text opening with `BM` among them), UTF-16 text and bytes of no image format left out, only
+under their own entry (refused with nothing written without the declaration, the approval
+or the enable, held on an update that adds it, refused by validation without
+`export.sessions`), left out and counted when not asked for by any false value, left out
+for a private chat, a
+transcript the walk left out and a folder with no transcript, and a link at or in the
+folder, a hard link, another file type, a subfolder and a picture past either bound left out
+and counted; the conversation tables carried redacted under
 the audit, a relocated or linked store skipped, an unrecorded audit dropping them; and the
 writer refusing a linked `exports` folder and an existing name, and removing a partial file.
-`website/src/test/TrustAppModalHostData.test.tsx` pins the trust prompt box and the app
-page's held entry.
+`website/src/test/TrustAppModalHostData.test.tsx` pins the trust prompt box, the pictures'
+own line and the copies box's lead with them, and the app page's held entry and the
+copies' label with it.
 
 Writers: `apps/host_data_grants.py`, `apps/aws_profiles_sdk.py`,
 `apps/artifact_library_sdk.py`, `apps/host_exports_sdk.py`, `apps/host_export_output.py`,
 `apps/host_export_conversations.py`, `snapshot.py`, `hooks.py`, `apps/context.py`, `apps/point_grants.py`,
 `apps/manifest_sections.py`, `apps/permissions.py`, `apps/official_catalog.py`,
-`apps/manager_lookup.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`.
+`apps/manager_lookup.py`, `scripts/adoption_pin.py`, `apps/app_sdk_level.py`,
+`chat_attachments.py` (`IMAGE_EXTENSIONS`), `security_posture_sinks_gateway.py`.
 
 ## 56. An app deletes only the artifacts it created (no seam level)
 

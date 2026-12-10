@@ -562,9 +562,12 @@ function tabOfRoute(route: string, location: string): string | null {
   if (!PAGE_TAB_RE.test(location)) return null
   return (kind === 'tab' ? url.searchParams.get('tab') === key : url.pathname.replace(/\/+$/, '') === (page === 'tab' ? `/settings/${key}` : `/settings/${key}/${sub}`)) ? key : null
 }
-/** On *route* (or a sub-page) with page tab *tab* open on screen: the URL alone keeps a tab the page does not draw. */
+/** On *route*'s page with page tab *tab* open on screen: the URL alone keeps a tab the page does not draw, and the
+ *  page's own path with no tab in it is the first tab, which a press on that tab writes. */
 export function onPageTab(route: string, tab: string): boolean {
-  return alreadyAt(route, window.location) && registeredCopies('anchor', `open-tab:${tab}`).some(el => el.isConnected)
+  const page = `/${new URL(route, 'http://guide.invalid').pathname.split('/')[1]}`
+  const here = window.location.pathname.replace(/\/+$/, '')
+  return (alreadyAt(route, window.location) || here === page) && registeredCopies('anchor', `open-tab:${tab}`).some(el => el.isConnected)
 }
 function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, guideId: string, actionIndex: number): GuideActionResolution {
   if (Object.keys(params).some(k => !['route', 'label', 'role', 'container', 'caution', 'location_id', 'opener', 'page'].includes(k))) return { ok: false, reason: 'invalid_params' }
@@ -651,7 +654,8 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
           ...(params.caution === true ? { caution: true } : {}),
           target,
           complete: { kind: 'ack' },
-          textKey: 'components.guideLayer.step_ui_show_here',
+          // A row named by `container` (one hook's switch): the panel says which row (`GuideLayer`).
+          textKey: container ? 'components.guideLayer.step_ui_show_here_in' : 'components.guideLayer.step_ui_show_here',
           textVars: { label },
         },
       ],

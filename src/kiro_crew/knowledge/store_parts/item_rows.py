@@ -80,7 +80,15 @@ def add_item(
     embedding=None,
     namespace="default",
     content_hash=None,
+    extraction_failed=False,
 ) -> str:
+    """Insert one chunk; ``extraction_failed`` stamps ``extraction_failed_at``.
+
+    The stamp is written by this INSERT and by nothing after it, so it never
+    moves ``updated_at``: a marked row still has ``created_at == updated_at``,
+    which is how the edit guard (``delete_group_unless_edited``) tells it was
+    never edited.
+    """
     item_id = str(uuid4())
     now = _now_stamp()
     tags_json = json.dumps(tags or [])
@@ -90,8 +98,8 @@ def add_item(
         # are one unit under the same lock.
         self._refuse_live_source(source_id)
         self.db.execute(
-            "INSERT INTO items (id, title, content, item_type, source_id, chunk_index, namespace, summary, tags, embedding, content_hash, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO items (id, title, content, item_type, source_id, chunk_index, namespace, summary, tags, embedding, content_hash, extraction_failed_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item_id,
                 title,
@@ -104,6 +112,7 @@ def add_item(
                 tags_json,
                 embedding,
                 content_hash,
+                now if extraction_failed else None,
                 now,
                 now,
             ),
