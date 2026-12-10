@@ -1448,6 +1448,9 @@ async def _route_message(
 
     # ── !queue / !steer <msg>: this message's mid-turn mode (slack/midturn.py) ──
     _steerable = not (files or from_trusted_bot or _shared_sender or activation == "review")
+    _unaddressed = _unaddressed_reply(
+        text, channel=channel, thread_ts=thread_ts, msg_ts=msg_ts, is_mention=is_mention
+    )
     _mid = await take_mid_override(
         orch,
         channel,
@@ -1457,10 +1460,13 @@ async def _route_message(
         clean_text,
         steerable=_steerable,
         sender_name=_sender_display or "",
+        unaddressed=_unaddressed,
     )
     if _mid is None:
         _cleanup_attachment_temps()
         return
+    # A prefix is a word to the bot: a message queued below keeps that reading too.
+    _unaddressed = _unaddressed and _mid == clean_text
     # The prefix leaves the gate text too: a shared user's refusal judges the text that runs.
     _spool_text = parse_override(_spool_text)[1] if _mid != clean_text else _spool_text
     clean_text = _mid
@@ -1550,6 +1556,7 @@ async def _route_message(
             spool_attachment_names=_spool_attachment_names,
             spool_voice_memos=_spool_voice_memos,
             had_voice_input=_had_voice_input,
+            unaddressed=_unaddressed,
             **_queue_tags(sender_id, channel, shared=_shared_sender),
         )
         if not _queued:
@@ -1574,6 +1581,7 @@ async def _route_message(
                         spool_attachment_names=_spool_attachment_names,
                         spool_voice_memos=_spool_voice_memos,
                         had_voice_input=_had_voice_input,
+                        unaddressed=_unaddressed,
                         **_queue_tags(sender_id, channel, shared=_shared_sender),
                     ),
                 )
@@ -1603,6 +1611,7 @@ async def _route_message(
         spool_attachment_names=_spool_attachment_names,
         spool_voice_memos=_spool_voice_memos,
         had_voice_input=_had_voice_input,
+        unaddressed=_unaddressed,
         **_queue_tags(sender_id, channel, shared=_shared_sender),
     ):
         logger.info("Message %s queued for busy session %s", msg_ts, session_key)
@@ -1636,6 +1645,7 @@ async def _route_message(
                     spool_attachment_names=_spool_attachment_names,
                     spool_voice_memos=_spool_voice_memos,
                     had_voice_input=_had_voice_input,
+                    unaddressed=_unaddressed,
                     **_queue_tags(sender_id, channel, shared=_shared_sender),
                 ),
             )
@@ -1857,6 +1867,7 @@ from kiro_crew.slack.events_inbound import _past_own_mention  # noqa: E402
 from kiro_crew.slack.events_inbound import _post_stop_notice  # noqa: E402
 from kiro_crew.slack.events_inbound import _thread_follow_admits  # noqa: E402
 from kiro_crew.slack.events_inbound import _trusted_bot_turns  # noqa: E402
+from kiro_crew.slack.events_inbound import _unaddressed_reply  # noqa: E402
 from kiro_crew.slack.events_inbound import _wire_slack_code_capability_probe  # noqa: E402
 from kiro_crew.slack.events_inbound import _without_leading_mention  # noqa: E402
 from kiro_crew.slack.events_queue import _CHANNEL  # noqa: E402

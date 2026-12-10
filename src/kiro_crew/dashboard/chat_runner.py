@@ -1073,7 +1073,8 @@ async def _run_chat(
     # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
     # through the queue by the entry's ``promptOnChannel`` meta.
     _prompt_on_channel: bool = False,
-    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``): a linked thread
+    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``), or a Slack thread
+    # reply that names the bot nowhere (``route_linked_thread``): a linked thread
     # or channel gets only the final reply -- no "Thinking…" placeholder, no task
     # stream, and no outcome line for a quiet end.
     _mirror_reply_only: bool = False,

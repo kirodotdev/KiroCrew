@@ -50,7 +50,10 @@ if TYPE_CHECKING:
         _tcid_identity_key,
         _withdraw_read_path_arg,
     )
-    from kiro_crew.dashboard.chat_turn.turn_entry import _directive_producer_is_channel
+    from kiro_crew.dashboard.chat_turn.turn_entry import (
+        _directive_producer_is_channel,
+        _directive_reply_optional,
+    )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _record_terminal_directive,
         _wt_maybe_cadence,
@@ -501,6 +504,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 producer_is_user_facing=_directive_user_origin,
                 producer_is_self_wake=_directive_self_wake,
                 producer_is_channel=_directive_producer_is_channel(turn),
+                producer_reply_optional=_directive_reply_optional(turn),
                 producer_wake_loop_id=_directive_loop_id,
                 producer_turn_actor=_turn_actor,
             )
@@ -723,6 +727,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     producer_is_user_facing=_directive_user_origin,
                     producer_is_self_wake=_directive_self_wake,
                     producer_is_channel=_directive_producer_is_channel(turn),
+                    producer_reply_optional=_directive_reply_optional(turn),
                     producer_wake_loop_id=_directive_loop_id,
                     producer_turn_actor=_turn_actor,
                 )

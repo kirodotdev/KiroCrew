@@ -78,6 +78,20 @@ def _directive_producer_is_channel(turn) -> bool:
     return _directive_channel_origin or getattr(slot, "_turn_channel_narrowed", False) is True
 
 
+def _directive_reply_optional(turn) -> bool:
+    """Nobody is owed this turn's reply, so ``nothing_to_do`` may end it.
+
+    A turn that mirrors only its reply was opened by a Heartbeat wake or by a Slack
+    thread reply that names the bot nowhere (``route_linked_thread``). A message a
+    person steered into it since is one they may be waiting on, so it owes a reply:
+    a channel message from its admission, a dashboard one once the session took it in.
+    """
+    steered = (
+        getattr(turn.slot, "_turn_channel_narrowed", False) is True or turn._person_steered_turn
+    )
+    return bool(turn._mirror_reply_only) and not steered
+
+
 def _stop_pressed(turn) -> bool:
     """The user's Stop signal for this turn, read LIVE at the call site.
 

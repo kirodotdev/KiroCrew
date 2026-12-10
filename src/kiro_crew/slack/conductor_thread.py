@@ -543,8 +543,10 @@ async def start(
         return True, CHANNEL_STARTED_TEXT
     await slack.post_message(channel, STARTED_TEXT, thread_ts)
     if goal.strip():
-        from kiro_crew.slack import handler
+        from kiro_crew.slack import handler, midturn
 
+        # The goal is the thread's first turn: it is for the conductor however it was sent.
+        midturn.mark_addressed()
         routed = await handler.route_linked_thread(
             goal.strip(),
             slot.key,

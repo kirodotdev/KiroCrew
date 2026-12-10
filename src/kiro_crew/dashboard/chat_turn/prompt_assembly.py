@@ -1288,6 +1288,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _slack_user_kwargs: dict[str, Any] = (
             {"user_display_name": _slack_user} if _slack_user else {}
         )
+        # A Slack thread reply that names the bot nowhere and may go unanswered
+        # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
+        if turn._mirror_reply_only and turn._directive_channel_origin:
+            _slack_user_kwargs["judge_reply"] = True
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in

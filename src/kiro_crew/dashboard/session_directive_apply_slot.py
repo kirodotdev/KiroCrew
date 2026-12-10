@@ -847,13 +847,16 @@ def _nothing_to_do(
     producer_is_user_facing: bool,
     producer_is_self_wake: bool,
     producer_is_channel: bool,
+    producer_reply_optional: bool = False,
 ) -> DirectiveOutcome:
     """Record the deliberate quiet end of this turn.
 
     THE ONE GATE IS WHO OPENED THE TURN. A quiet end is for a turn nobody is
-    waiting on: a monitor wake (``producer_is_self_wake``) or a headless
+    waiting on: a monitor wake (``producer_is_self_wake``), a headless
     producer (a cron, a crew runtime, an app or task-runner injection — neither
-    user-facing nor a channel). A turn a PERSON opened owes that person a reply,
+    user-facing nor a channel), or a Slack thread reply that names the bot nowhere
+    (``producer_reply_optional``: the route found it may be people talking to each
+    other, and the model judged it is). A turn a PERSON opened owes that person a reply,
     and the contract says so; enforcing it here rather than in prompt text is
     what keeps a model misfire a VISIBLE failure: the refusal leaves
     ``ends_turn`` False, so the runner's empty-response ladder, the Resume
@@ -871,7 +874,7 @@ def _nothing_to_do(
     card and no continuation for a turn that ends here.
     """
     opened_by_person = producer_is_user_facing or producer_is_channel
-    if opened_by_person and not producer_is_self_wake:
+    if opened_by_person and not (producer_is_self_wake or producer_reply_optional):
         raise _DirectiveDenied(QUIET_END_REFUSED_USER_TURN)
     note = str(args.get("note") or "").strip()
     text = QUIET_END_OUTCOME_PREFIX if not note else f"{QUIET_END_OUTCOME_PREFIX} {note}"

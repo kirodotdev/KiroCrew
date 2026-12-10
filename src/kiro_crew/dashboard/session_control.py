@@ -206,6 +206,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         judge_code_channel,
         note_channel_sender,
         note_thread_conductor_start,
+        others_wrote,
         published_goal,
         published_item_fields,
         published_state,
