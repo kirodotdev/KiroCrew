@@ -179,7 +179,7 @@ import { useScrollMemory } from '../hooks/useScrollMemory'
 import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { overlayCaptionClearancePx } from '../lib/electron'
 import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
-import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
+import { useEscapeLayerAfterHandlers, type AfterHandlersVerdict } from '../hooks/useEscapeLayerAfterHandlers'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 
 /** The full-screen annotation toolbar's rank: just under the full-screen
@@ -1273,7 +1273,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // composer that closes on Escape (the prompt stash list). The panel acts
   // only when no handler stopped the press or claimed it with preventDefault,
   // and then claims it so a later unclaimed-press listener stays out.
-  useEscapeLayerAfterHandlers(active && !crewHidden, e => {
+  const escapeVerdict = (e: KeyboardEvent): AfterHandlersVerdict => {
     if (confirmOpen || e.repeat) return 'yield'
     // The annotation box's layer ranks under this one: pass, so it is asked.
     if (composerOpenRef.current) return 'pass'
@@ -1281,17 +1281,48 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // panel's own full-screen overlay, or a sheet that holds the panel, is not
     // another dialog.
     if (escapeFromAnotherDialog(e, fullscreenRef.current ?? splitRowRef.current?.closest('[role="dialog"]') ?? null)) return 'yield'
-    const path = e.composedPath()
-    const inPanel = [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))
-    if (isEditableTarget(e) && !findOpen && !fullscreen && path.includes(splitRowRef.current!)) return 'yield'
+    if (isEditableTarget(e) && !findOpen && !fullscreen && e.composedPath().includes(splitRowRef.current!)) return 'yield'
     // A press inside the panel is the panel's: no layer under it is asked.
     // Any other press goes on to the layers under it, the composer's above all.
-    return inPanel ? 'act' : 'act-and-pass'
-  }, () => {
+    return escapeInPanel(e) ? 'act' : 'act-and-pass'
+  }
+  const escapeInPanel = (e: KeyboardEvent) => {
+    const path = e.composedPath()
+    return [splitRowRef.current, headerRef.current, fullscreenRef.current].some(el => el != null && path.includes(el))
+  }
+  const escapeAct = () => {
     if (findOpen) closeFind()
     else if (fullscreen) void guardDraft(() => setFullscreen(false))
     else void guardedClose()
-  }, { priority: fullscreen ? ESCAPE_PRIORITY.dialog : undefined })
+  }
+  // The last press the stack asked this layer about. A higher layer can end
+  // the walk before it (one that yields to this panel's own
+  // `data-escape-owner` marker: a composer action popover, a redaction card).
+  const askedRef = useRef<KeyboardEvent | null>(null)
+  useEscapeLayerAfterHandlers(active && !crewHidden, e => {
+    askedRef.current = e
+    return escapeVerdict(e)
+  }, escapeAct, { priority: fullscreen ? ESCAPE_PRIORITY.dialog : undefined })
+  // A press inside the panel that the stack never asked this layer about is
+  // still the panel's, as on the old document listener: answer it on document
+  // bubble, with the same yields, when nothing stopped or claimed it.
+  const escapeVerdictRef = useRef(escapeVerdict)
+  escapeVerdictRef.current = escapeVerdict
+  const escapeInPanelRef = useRef(escapeInPanel)
+  escapeInPanelRef.current = escapeInPanel
+  const escapeActRef = useRef(escapeAct)
+  escapeActRef.current = escapeAct
+  useEffect(() => {
+    if (!active || crewHidden) return
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || askedRef.current === e) return
+      if (!escapeInPanelRef.current(e) || escapeVerdictRef.current(e) !== 'act') return
+      e.preventDefault()
+      escapeActRef.current()
+    }
+    document.addEventListener('keydown', h)
+    return () => document.removeEventListener('keydown', h)
+  }, [active, crewHidden])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

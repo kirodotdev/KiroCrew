@@ -161,6 +161,23 @@ describe('MarkdownPanel — Escape through the Escape stack (#25202)', () => {
     expect(log).toEqual(['composer layer', 'composer', 'panel'])
   })
 
+  it('closes the file on a press in the panel that a higher layer yields to its marker', async () => {
+    // A flyout-priority layer that yields on `[data-escape-owner]` (a composer
+    // action popover, a redaction card) ends the walk before the panel's layer.
+    const log: string[] = []
+    function MarkerYielder() {
+      useEscapeLayer(true, e => {
+        if ((e.target as Element | null)?.closest?.('[data-escape-owner]')) return 'yield'
+        log.push('flyout')
+        return 'take'
+      }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    await mount(log, <MarkerYielder />)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Toggle diff view' }), { key: 'Escape' })
+    expect(log).toEqual(['panel'])
+  })
+
   it('lets a control in the panel answer its own Escape first', async () => {
     // Any control in the panel with its own key handler, not a field: one that
     // stops the press keeps the file open; one that does not still closes it,
