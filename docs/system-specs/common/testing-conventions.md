@@ -5484,8 +5484,10 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   await page.goto('/settings/memory')
   await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
 
-  // RIGHT: only MemoryTab's cards read the store list, so its answer means both
-  // chunks mounted and the picker has its data
+  // RIGHT: on this route only MemoryTab's cards read the store list, so its answer
+  // means both chunks mounted and the picker has its data. Arm it right before a
+  // full `goto`: the bot editor reads the same list, and a wait armed earlier
+  // could take that page's answer instead
   const storeListRead = page.waitForResponse(r =>
     r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/memory/stores',
   { timeout: 20000 })

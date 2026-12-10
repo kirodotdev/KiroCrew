@@ -69,10 +69,11 @@ const storePicker = (page: Page) => page.getByRole('combobox', { name: 'Memory s
  * Opens Settings > Memory in this context and waits for the page's first store
  * list read. A fresh context reaches the tabs only after `load` plus two lazy
  * chunks (`SettingsPage`, then `MemoryTab`), about 140 requests in all, and the
- * store picker fills only when that read answers. Only `MemoryTab`'s own cards
- * send `GET /api/memory/stores`, so its answer means both chunks have mounted and
- * the picker has its data. The wait is armed before `goto` so a fast reply is
- * not missed, and its bound covers the whole cold load: about 1 s on an idle
+ * store picker fills only when that read answers. On this route only
+ * `MemoryTab`'s cards send `GET /api/memory/stores`, so its answer means both
+ * chunks have mounted and the picker has its data. The wait is armed right
+ * before `goto`, a full navigation, so a read the previous page (such as the bot
+ * editor) sent cannot answer it, and a fast reply is not missed. Its bound covers the whole cold load: about 1 s on an idle
  * Linux host, past 10 s with every core busy.
  */
 const COLD_MEMORY_ROUTE_TIMEOUT = 20000
