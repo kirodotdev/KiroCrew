@@ -118,6 +118,7 @@ from kiro_crew.hooks import (
     _normalize_hook_timeout,
 )
 from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+from kiro_crew.shell_audit_record import bundled_audit_hook_ids
 
 if TYPE_CHECKING:
     from kiro_crew.providers.mirrors.base import Concern
@@ -1247,7 +1248,10 @@ def crew_fired_spec_hooks(
     )
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
-    tagged = [dataclasses.replace(h, spec_origin=origin) for h in hooks]
+    bundled = bundled_audit_hook_ids(agent_id, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
+    tagged = [
+        dataclasses.replace(h, spec_origin=origin, bundled_audit=h.id in bundled) for h in hooks
+    ]
     return tagged, lost, unconfirmable
 
 
