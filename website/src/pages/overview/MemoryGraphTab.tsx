@@ -1660,7 +1660,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!row?.ref) return
     pickedFromList.current = id
     openRef.current(row)
-    const to = connectedView(drawn, placeOf(picRef.current.picture, id), viewRef.current, sizeRef.current.width, phone ? 0 : PANEL_PX + 24)
+    // Not drawn: where the picture draws it, its topic's shift included (placeOf is the server's frame, for reads).
+    const pic = picRef.current.picture, placed = pic ? pictureRows(pic).find(r => r.id === id) : undefined
+    const to = connectedView(drawn, placed, viewRef.current, sizeRef.current.width, phone ? 0 : PANEL_PX + 24)
     if (to) flyTo(to)
   }, [flyTo, phone])
   /** A tap whose dot had moved: tried once more when the read it started ends. */

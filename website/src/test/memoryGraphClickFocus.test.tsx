@@ -5,7 +5,7 @@ import { CONNECTED_LIST_PX, ConnectedMemories } from '../pages/overview/memoryPa
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { installInitialResizeObserver } from './initialResizeObserver'
 import { connectedOf, connectedView, isClickedLink, keptIds, mixInto, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
-import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
+import { SELECTION_DIM_SHARE, VEIL } from '../pages/overview/memoryGraph/SelectionDim'
 import { GraphLabels } from '../pages/overview/memoryGraph/GraphLabels'
 
 describe('a clicked memory\'s connected memories', () => {
@@ -37,6 +37,10 @@ describe('a clicked memory\'s connected memories', () => {
     expect(connectedView({ x: 10, y: 20 }, { x: 900, y: -300 }, view, 1400, 0)).toEqual({ cx: 10, cy: 20, k: 4 })
     // Placed nowhere: the view stays.
     expect(connectedView(undefined, null, view, 1400, 0)).toBeNull()
+  })
+
+  it('share one dim with the box selection\'s veil', () => {
+    expect(VEIL).toContain(`var(--bg-elevated)_${Math.round(SELECTION_DIM_SHARE * 100)}%`)
   })
 
   it('dim by the box selection\'s share: a colour drawn under its veil', () => {

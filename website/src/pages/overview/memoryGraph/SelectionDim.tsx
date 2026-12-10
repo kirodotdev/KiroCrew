@@ -10,8 +10,8 @@ export const NO_DIM: DimSink = { mark: () => {}, place: () => {} }
  *  selection lays it as a veil; a clicked memory paints it into the marks and
  *  links outside its kept set (clickFocus), so both dims look the same. */
 export const SELECTION_DIM_SHARE = 0.55
-const VEIL = 'absolute'
-const VEIL_STYLE = { backgroundColor: `color-mix(in srgb, var(--bg-elevated) ${Math.round(SELECTION_DIM_SHARE * 100)}%, transparent)` }
+/** The veil, as a class the build can see: its share is SELECTION_DIM_SHARE, pinned by a test. */
+export const VEIL = 'absolute bg-[color-mix(in_srgb,var(--bg-elevated)_55%,transparent)]'
 
 /**
  * While a box selection stands, everything outside the selected area is dimmed,
@@ -50,9 +50,9 @@ export function SelectionDim({ sink, on, view, size }: {
   useLayoutEffect(() => { place(view.current, size.current) })
   if (!on || !area) return null
   return <div data-testid="memory-graph-selection-dim">
-    <div ref={el => { strips.current[0] = el }} className={`${VEIL} inset-x-0 top-0`} style={VEIL_STYLE} />
-    <div ref={el => { strips.current[1] = el }} className={`${VEIL} inset-x-0 bottom-0`} style={VEIL_STYLE} />
-    <div ref={el => { strips.current[2] = el }} className={`${VEIL} left-0`} style={VEIL_STYLE} />
-    <div ref={el => { strips.current[3] = el }} className={`${VEIL} right-0`} style={VEIL_STYLE} />
+    <div ref={el => { strips.current[0] = el }} className={`${VEIL} inset-x-0 top-0`} />
+    <div ref={el => { strips.current[1] = el }} className={`${VEIL} inset-x-0 bottom-0`} />
+    <div ref={el => { strips.current[2] = el }} className={`${VEIL} left-0`} />
+    <div ref={el => { strips.current[3] = el }} className={`${VEIL} right-0`} />
   </div>
 }
