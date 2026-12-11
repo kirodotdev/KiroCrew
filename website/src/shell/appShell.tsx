@@ -39,6 +39,7 @@ import { useAppRailOrder } from './nav/appRail'
 import { setRailWidth, railWidthFor } from '../hooks/useRailWidth'
 import { useFocusChrome } from './focus/focusChrome'
 import { useNativeNotification } from '../hooks/useNativeNotification'
+import { useNotificationClickRouting } from '../hooks/useNotificationClickRouting'
 import { useAgentInstallLatch } from '../hooks/useAgentInstallLatch'
 import { useNotificationSound } from '../hooks/useNotificationSound'
 import { recordSessionStart } from '../rum'
@@ -1061,6 +1062,8 @@ export function useAppShell() {
 
   // Browser push notification on new notification — see src/hooks/useNativeNotification.ts
   useNativeNotification(botName, avatar)
+  // A click on that banner (or on a push banner) opens the session it is about.
+  useNotificationClickRouting()
 
   // Nav-rail "Report issue" → the shared diagnostics flow. Held at shell level
   // (not in the rail) so the modal is not unmounted when the rail collapses.

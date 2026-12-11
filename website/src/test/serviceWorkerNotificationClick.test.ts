@@ -116,6 +116,61 @@ describe('sw.js notificationclick', () => {
     expect(openWindow).not.toHaveBeenCalled()
   })
 
+  describe('a note about a session (data.slot)', () => {
+    const MESSAGE = { type: 'kc-notification-click', slot: 'cron-ab12cd34', url: '' }
+
+    it('focuses a dashboard tab and tells it the session, without opening a window', async () => {
+      const chat = client(`${ORIGIN}/chat/abc`)
+      const { openWindow } = await click({ url: '/', slot: 'cron-ab12cd34' }, [chat])
+      expect(chat.postMessage).toHaveBeenCalledWith({ ...MESSAGE, url: '/' })
+      expect(chat.focus).toHaveBeenCalledTimes(1)
+      expect(chat.navigate).not.toHaveBeenCalled()
+      expect(openWindow).not.toHaveBeenCalled()
+    })
+
+    it('prefers a visible dashboard tab over the most recently focused hidden one', async () => {
+      const hidden = client(`${ORIGIN}/settings/browser`, 'hidden')
+      const visible = client(`${ORIGIN}/chat/abc`, 'visible')
+      await click({ slot: 'cron-ab12cd34' }, [hidden, visible])
+      expect(visible.postMessage).toHaveBeenCalledWith(MESSAGE)
+      expect(visible.focus).toHaveBeenCalledTimes(1)
+      expect(hidden.postMessage).not.toHaveBeenCalled()
+      expect(hidden.focus).not.toHaveBeenCalled()
+    })
+
+    it('never picks a standalone app window or a popout', async () => {
+      const panel = client(MOCHI_PANEL, 'visible')
+      const popout = client(`${ORIGIN}/popout/chat/abc`, 'visible')
+      const chat = client(`${ORIGIN}/chat/abc`, 'hidden')
+      await click({ slot: 'cron-ab12cd34' }, [panel, popout, chat])
+      expect(panel.postMessage).not.toHaveBeenCalled()
+      expect(popout.postMessage).not.toHaveBeenCalled()
+      expect(chat.postMessage).toHaveBeenCalledWith(MESSAGE)
+    })
+
+    it('still brings the tab forward when the message cannot be posted', async () => {
+      const chat = client(`${ORIGIN}/chat/abc`)
+      chat.postMessage.mockImplementation(() => { throw new Error('detached') })
+      await click({ slot: 'cron-ab12cd34' }, [chat])
+      expect(chat.focus).toHaveBeenCalledTimes(1)
+    })
+
+    it('opens the session address when no dashboard tab is open', async () => {
+      const { openWindow } = await click({ url: '/', slot: 'cron-ab12cd34' }, [client(MOCHI_PANEL, 'visible')])
+      expect(openWindow).toHaveBeenCalledWith('/chat?sid=cron-ab12cd34')
+    })
+
+    it('escapes the slot in the address it opens', async () => {
+      const { openWindow } = await click({ slot: 'a b&c' }, [])
+      expect(openWindow).toHaveBeenCalledWith('/chat?sid=a%20b%26c')
+    })
+
+    it('keeps the note\'s own deep link when there is no open tab', async () => {
+      const { openWindow } = await click({ url: '/apps/x', slot: 'cron-ab12cd34' }, [])
+      expect(openWindow).toHaveBeenCalledWith('/apps/x')
+    })
+  })
+
   it('opens a window when no tab is open', async () => {
     const { openWindow } = await click({ navigate: '/notifications' }, [])
     expect(openWindow).toHaveBeenCalledWith('/notifications')

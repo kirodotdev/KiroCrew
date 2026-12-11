@@ -130,7 +130,7 @@ export function useNativeNotification(botName: string, avatar: string) {
             'kirocrew-notif',
           // The same click target the push banner carries in `data.url`, so
           // whichever of the two same-tag banners is on screen opens the note.
-          data: { url: latestNotif?.url || '/' },
+          data: { url: latestNotif?.url || '/', slot: latestNotif?.slot },
         })
       } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
         // Best-effort only: browsers refuse a prompt with no user gesture

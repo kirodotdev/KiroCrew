@@ -741,7 +741,8 @@ them late.
   message stays under 4096 bytes; a deep link over budget becomes `/`.
 - **One banner.** The tab toast (`useNativeNotification`) and the push banner use
   the stamped `tag`, so a hidden tab plus a push shows one banner, and both carry
-  the note's `url` in `data.url` for `notificationclick`. A keyed note asks for
+  the note's `url` in `data.url` and the session it belongs to in `data.slot` for
+  `notificationclick`. A keyed note asks for
   `renotify`, so a louder replacement alerts again on a closed device. The worker
   keeps that re-alert whenever it shows the OS banner, because a hidden tab cannot
   be trusted to play a sound. A
@@ -755,8 +756,15 @@ them late.
   banner, so a visible tab whose socket was refused never swallows a push.
   `notificationclick` focuses or opens only dashboard windows. A standalone app window (`/app-windows/...`), a popout (`/popout/...`)
   and an embed (`/embed/...`) count as neither: none renders the notification
-  banner or hosts the dashboard's routes, so none is probed or focused. Pinned by
-  `website/src/test/serviceWorkerNotificationClick.test.ts`.
+  banner or hosts the dashboard's routes, so none is probed or focused. A click
+  on a banner with a `slot` focuses a dashboard tab (a visible one first) and
+  posts it `kc-notification-click` with the slot; `lib/notificationClick.ts`
+  receives it and `useNotificationClickRouting` switches to that session, so the
+  page is not reloaded. With no dashboard tab open the click opens
+  `/chat?sid=<slot>`. A banner the page makes itself with `new Notification`
+  has no worker in between, so its `onclick` emits the same request. Pinned by
+  `website/src/test/serviceWorkerNotificationClick.test.ts` and
+  `website/src/lib/notificationClick.test.ts`.
 - **Sender.** `notifications/web_push.py` signs VAPID ES256 and encrypts RFC 8291
   `aes128gcm` with `cryptography`. Its session resolves through
   `PublicAddressResolver`, which drops every address

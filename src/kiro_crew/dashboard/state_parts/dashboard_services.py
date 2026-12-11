@@ -82,13 +82,15 @@ logger = logging.getLogger("kiro_crew.dashboard.state")
 #: JSON envelope (about 110 bytes) stay under ``_PUSH_PAYLOAD_BYTES``, which is
 #: the 4096 byte ceiling minus the aes128gcm framing (86 byte header, 16 byte
 #: tag, 1 byte padding delimiter) and a margin. The deep link is sent twice
-#: (``navigate`` and ``data.url``), so it is counted twice.
+#: (``navigate`` and ``data.url``), so it is counted twice. The slot key
+#: (``data.slot``) has its own budget.
 _PUSH_PAYLOAD_BYTES = 3800
 _PUSH_TITLE_BYTES = 256
 _PUSH_BODY_BYTES = 2000
 _PUSH_CHANNEL_BYTES = 128
 _PUSH_TS_BYTES = 64
 _PUSH_URL_BYTES = 384
+_PUSH_SLOT_BYTES = 128
 #: How many notes wait for Web Push while the drain sends. A longer burst keeps
 #: the newest: a closed device needs the latest state, not every step to it.
 _WEB_PUSH_QUEUE_MAX = 20
@@ -159,6 +161,12 @@ def _web_push_payload(note: dict[str, Any]) -> dict[str, Any]:
         "navigate": navigate,
         "data": {"ts": ts, "channel": channel, "url": navigate},
     }
+    # The session the note belongs to: a click on the banner opens it. A session
+    # has no URL an open tab could be matched against, so the worker gets the
+    # slot key itself. One over budget is dropped, as a cut key names nothing.
+    slot = note.get("slot")
+    if isinstance(slot, str) and slot and _serialized_bytes(slot) <= _PUSH_SLOT_BYTES:
+        notification["data"]["slot"] = slot
     # The tag the coordinator stamped on the note, so the service worker's
     # banner replaces (not duplicates) the one an open tab already showed.
     tag = note.get("tag")
