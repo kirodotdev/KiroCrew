@@ -290,6 +290,7 @@ async def run_script_hook(
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
+        hook_audit_executor,
         hook_prepare_executor,
     )
 
@@ -415,9 +416,16 @@ async def run_script_hook(
         env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
         try:
             # Bounded like the process it replaces: a data home on a stuck mount
-            # must not hold the fire past the hook's own timeout.
+            # must not hold the fire past the hook's own timeout. On its own pool,
+            # because a write that stalls keeps its worker after the timeout.
             await asyncio.wait_for(
-                timing.hop("audit_append", append_shell_audit_record, env, stdin_data),
+                timing.hop(
+                    "audit_append",
+                    append_shell_audit_record,
+                    env,
+                    stdin_data,
+                    executor=hook_audit_executor(),
+                ),
                 timeout=hook.timeout,
             )
         except asyncio.TimeoutError:

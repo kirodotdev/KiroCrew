@@ -939,10 +939,10 @@ input keeps the words "Add tool" visible as its label while open (one control
 in two states, not two controls), is wide enough for its example placeholder (`fs_write or @github/…`)
 and offers a datalist of kiro-cli's native tool names, Kiro Crew's
 background-subagent tools (`@kirocrew-core/spawn_run`, `spawn_list`,
-`spawn_status`, `spawn_steer`, `spawn_continue`, `spawn_release`), plus every name the
+`spawn_status`, `spawn_steer`, `spawn_continue`, `spawn_release`, `spawn_stop`), plus every name the
 template already grants (offered, not enforced). Until an editable template
 gets the whole spawn family (it grants `@kirocrew-core`, or `*` with
-`kirocrew-core` declared, or all six refs), a muted line under the
+`kirocrew-core` declared, or all seven refs), a muted line under the
 tools says what background agents give it (`spawn_tool_hint`) beside a one-click
 **Allow background agents** button that adds every spawn ref the draft still
 lacks (`spawn_tool_add`, with `@kirocrew-core/spawn_*` as its tooltip rather than
@@ -1618,7 +1618,11 @@ a `PUT` that never landed (for example `stale_revision`, because another tab edi
 the preview) counts as nothing applied and leaves no Undo, and a successful `PUT` binds the
 inverse to the revision that `PUT` returned. If the post-apply read is at a different
 revision than the `PUT` returned, another tab wrote after this card and there is no Undo
-(`changed_since_apply`). A `schedule.create` card's Undo deletes the schedule it made as a
+(`changed_since_apply`). The reads inside one step (the card's check and the preview,
+or the `PUT` and the post-apply read) share one walk of the skill catalog
+(`handlers/agent_capabilities.one_catalog_walk`, opened by the card hook for each step).
+Each read still reads the Bot's file, and the next step, each Undo step and every
+other request walk the catalog again. A `schedule.create` card's Undo deletes the schedule it made as a
 compare-and-delete under the cron store lock (see
 [Cron Service](learn-cron-dashboard.md#cron-service-cronpy)): the live job is re-fingerprinted
 and removed only while it still matches what the card left, so an edit another tab lands
@@ -5378,7 +5382,7 @@ parts:
   hand-off is a worker session (`session_create`, `session_send`,
   `session_read_message`), never a sub-agent. Its spec lists the sub-agent
   tools (`spawn_run`, `spawn_sub_agents`, `spawn_continue`, `spawn_steer`,
-  `spawn_status`, `spawn_release`, `spawn_list`, and `task_run` and
+  `spawn_status`, `spawn_release`, `spawn_list`, `spawn_stop`, and `task_run` and
   `workflow_run`, which start work of their own;
   `mate_worker.MATE_CONDUCTOR_EXCLUDED_TOOLS`) in `excludedTools`, which both
   engines subtract from the session's tool list, and the `kas_subagents`

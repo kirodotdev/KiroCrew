@@ -806,19 +806,25 @@ def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
     The tier-authority test for the lessons list (``GET /api/lessons``), looser than
     ``has_any_lesson()`` on purpose: the list shows every row that decodes, marked
     withheld when needed, so it stays deletable. Only undecodable rows are dropped,
-    so a store holding only those leaves the JSONL tier as the authority. Selects
-    only ``value_json`` and stops at the first row that decodes.
+    so a store holding only those leaves the JSONL tier as the authority. Reads
+    every active lesson row's ``value_json`` and decodes until one succeeds. The
+    status paths poll it beside ``count_lessons``, so the answer is kept until a
+    write moves the store's change token (:mod:`count_cache`).
     """
-    rows = store._fetch_all_locked(
-        "SELECT value_json FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
-    for row in rows:
-        try:
-            json.loads(row["value_json"])
-        except (ValueError, TypeError):
-            continue
-        return True
-    return False
+
+    def check() -> bool:
+        rows = store._fetch_all_locked(
+            "SELECT value_json FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        for row in rows:
+            try:
+                json.loads(row["value_json"])
+            except (ValueError, TypeError):
+                continue
+            return True
+        return False
+
+    return _count_cache.cached_count(store, "decodable_lessons", check)
 
 
 def delete_lesson(

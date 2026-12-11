@@ -277,5 +277,8 @@
  * nothing at that level.
  * Level 84 adds the `chat.turn.completed` WebSocket frame, `{slot, turn, result}`, once for
  * each turn that started in a chat the app sees, after the turn's reply is in the chat.
+ * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
+ * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
+ * row whose `content` is not a string or whose `variants` is not an array.
  */
-export const APP_SDK_LEVEL = 84
+export const APP_SDK_LEVEL = 85

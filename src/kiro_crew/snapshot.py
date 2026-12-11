@@ -130,10 +130,12 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _configured_named_workspace_trees,
     _estimate_selected_bytes,
     _fsize,
+    _report_app_data_left_out,
     _report_named_workspaces_left_out,
     _staged_trees,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
+    _APP_DATA_TREES,
     _BOM_TOLERANT_JSON_OBJECTS,
     _BYTES_PARSED_JSON_OBJECTS,
     _CONFIG_SETTINGS_DOCUMENTS,
@@ -152,6 +154,8 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
+    APP_DATA,
+    APPS_DIR,
     COMPONENT_HELP,
     COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
@@ -173,6 +177,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     SecretPolicy,
     UnsafeComponentRoot,
     _facade,
+    _hidden_app_leaves,
     _is_host_local,
     _may_hold_host_local,
     _mc_dir,
@@ -180,6 +185,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _tree_roots_replace_clears,
     _want,
     adopt_archive_crons_name,
+    app_data_trees,
     archive_member_path,
     component_trees,
     is_named_workspace_tree,
@@ -188,6 +194,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     named_workspace_scope,
     resolve_components,
     safe_tree_root,
+    set_app_data_trees,
     set_named_workspace_trees,
 )
 from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
@@ -1514,6 +1521,10 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # in a bundle that declares the component: an older one restores none of them.
             # Extraction already dropped every link, so a directory here is the bundle's own.
             set_named_workspace_trees(tuple(d.name for d in snap.iterdir() if d.is_dir()))
+        if declared is not None and APP_DATA in declared:
+            # Likewise the bundle's own `apps/<name>/data/` folders, less any holding files
+            # this host hides from its agents: the restore leaves those as they are here.
+            set_app_data_trees(app_data_trees(snap))
         if partial_root and declared is None and components is None:
             # A partial root with no component map would fall through to all-components,
             # so replace would displace live components it never held. Only a COMPLETE
@@ -1865,6 +1876,17 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 home_lock.release()
             # However the install ends, name the jobs its pause left switched off.
             _report_script_pauses(held_back, mc)
+        if _want(components, "crons"):
+            # Only a restore that installed the bundle's crons trusts its job ids.
+            from kiro_crew.restored_app_chats import reassign_app_chats
+
+            try:
+                reassigned = reassign_app_chats(snap, mc)
+            except Exception as e:  # noqa: BLE001 - the restore itself has already landed
+                print(f"⚠  Could not give app chats back to their app's schedules: {e}")
+            else:
+                if reassigned:
+                    print(f"  ✅ {reassigned} app chat(s) given back to their app's schedules")
 
     # Integrity check
     if _want(components, "memory") and (mc / "memory.db").is_file():
