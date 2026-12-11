@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 REPO = Path(__file__).parent.parent
 
 
@@ -34,7 +36,7 @@ def _gnu_make() -> str | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=30,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
@@ -63,7 +65,7 @@ def _dev_install_line(allow_source_builds: str | None) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=60,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = [line for line in proc.stdout.splitlines() if '-e ".[dev]"' in line]
