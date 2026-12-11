@@ -182,6 +182,17 @@ ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL: FrozenSet[str] = frozenset({ACP_BAC
 # reads as a built-in and would get the built-in's five-minute bound.
 ACP_BACKENDS_TOOL_SILENCE_TIMER: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 
+# Backends whose ACP stream reports a stubbed ``kirocrew-core`` ``spawn_sub_agents``
+# call the way a relayed mark is confirmed (``kiro_crew.spawn_call_receipts``): the
+# ``tool_call`` frame names the server and tool in ``_meta.kiro.mcpServerName`` and
+# ``_meta.kiro.toolName``, and the terminal ``tool_call_update`` under the same
+# ``toolCallId`` carries the MCP result text in ``rawOutput``
+# (``acp_frames/kiro/spec-servers-off-wire-live.jsonl``). Only a member's parent holds
+# a brokered reply's relayed mark. KAS is not a member: it names the server in
+# ``_meta.kiro.serverName`` and its result frames were not checked. On any other
+# harness a brokered reply's completions are delivered, as before.
+ACP_BACKENDS_SPAWN_CALL_RECEIPTS: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO})
+
 # Backends whose sub-agent calls the direct ``AcpClient`` tells apart from the
 # parent's (``acp.client_permissions._is_child_permission_frame``): a frame under a
 # foreign ``sessionId`` (kiro-cli's sub-agents run in their own session), or a
