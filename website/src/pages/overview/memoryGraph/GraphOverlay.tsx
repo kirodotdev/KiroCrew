@@ -7,7 +7,7 @@ import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { fmtNumber } from '../../../i18n/format'
 import { CopyToMenu } from '../memoryPage/MemoryCopyTo'
-import type { GraphBoxPick } from '../memoryPage/memoryJump'
+import type { GraphPick } from '../memoryPage/memoryJump'
 import type { KindTab } from '../memoryPage/memoryListView'
 import { SelectionChip } from './SelectionChip'
 
@@ -28,11 +28,11 @@ export const KIND_MARKS: Partial<Record<KindTab, ReactNode>> = {
 export function GraphBoxStatus({ store, litTotal, picked, pending, onShow, copying, onCopy, touch, onClear }: {
   store: string
   litTotal: number | null
-  picked: GraphBoxPick | null
+  picked: GraphPick | null
   pending: boolean
-  onShow?: (pick: GraphBoxPick) => void
+  onShow?: (pick: GraphPick) => void
   copying: boolean
-  onCopy: (target: MemoryStoreSummary, pick: GraphBoxPick) => void
+  onCopy: (target: MemoryStoreSummary, pick: GraphPick) => void
   touch: boolean
   onClear: () => void
 }) {
