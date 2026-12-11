@@ -343,6 +343,43 @@ describe('the memory graph reads its store only for a refresh', () => {
     expect(screen.queryByTestId('memory-graph-detail-pending')).toBeNull()
   })
 
+  /** A store of more than a page: bb's tap read at its place waits until `answer` (or `fail`). */
+  const holdTapRead = () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(5000) as never)
+    const dots = NODES.map(({ id, kind, x, y, cluster, weight }) => ({ id, kind, x, y, cluster, weight }))
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
+    const held = { answer: () => {}, fail: () => {} }
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => (box[0] <= 50 && box[2] >= 50 && box[2] - box[0] < 1
+      ? new Promise((r, j) => { held.answer = () => r({ status: 'ready', layout: 'L1', nodes: [NODES[1]], cursor: null }); held.fail = () => j(new TypeError('Failed to fetch')) })
+      : new Promise(() => {}))) as never)
+    return held
+  }
+
+  it('a waiting card the person closes stays closed when the tap read answers', async () => {
+    const held = holdTapRead()
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!([...g.positions].findIndex((v, i) => i % 2 === 0 && v === 50) / 2))
+    const pending = await screen.findByTestId('memory-graph-detail-pending', {}, LAZY_INIT)
+    fireEvent.click(within(pending).getByRole('button', { name: i18nT('components.modal.close') }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail-pending')).toBeNull())
+    await act(async () => { held.answer() })
+    await act(async () => {})
+    expect(screen.queryByTestId('memory-graph-detail')).toBeNull()
+    expect(api.memoryRecords).not.toHaveBeenCalled()
+  })
+
+  it('a tap read that fails closes its waiting card', async () => {
+    const held = holdTapRead()
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!([...g.positions].findIndex((v, i) => i % 2 === 0 && v === 50) / 2))
+    await screen.findByTestId('memory-graph-detail-pending', {}, LAZY_INIT)
+    await act(async () => { held.fail() })
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail-pending')).toBeNull(), LAZY_INIT)
+    expect(screen.queryByTestId('memory-graph-detail')).toBeNull()
+  })
+
   it('a tap on a dot whose title a view read shows that title at once, before the record answers', async () => {
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryRecords).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
