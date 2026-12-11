@@ -470,21 +470,32 @@ def test_a_partial_bootout_still_counts_as_a_stop_that_ran(mac):
     assert fake.loaded == {USER}
 
 
-@pytest.mark.parametrize("verb", ["stop", "uninstall"])
-def test_a_partial_bootout_is_not_reported_as_a_done_teardown(mac, verb):
-    """gui/<uid> refuses its bootout while user/<uid> accepts: stop fails and
-    uninstall names the domain that still holds the gateway."""
+@pytest.mark.parametrize("refusing", [GUI, USER])
+def test_a_partial_bootout_still_counts_as_a_stop(mac, capsys, refusing):
+    """One domain ends the gateway and the other refuses, in either order: stop
+    reports the stop (the caller must not treat a gone gateway as absent and
+    withdraw the user-stop mark) and prints the command for the refusing one."""
     fake = FakeLaunchctl()
     _with_plist(mac)
     fake.loaded = {GUI, USER}
-    fake.pidless = {USER}
-    fake.refuse_bootout_in = {GUI}
+    fake.pidless = {refusing}
+    fake.refuse_bootout_in = {refusing}
     with _run(fake):
-        if verb == "stop":
-            assert mac.stop() is False
-        else:
-            assert mac.uninstall() == GUI
-    assert fake.loaded == {GUI}
+        assert mac.stop() is True
+    assert fake.loaded == {refusing}
+    assert f"launchctl bootout {refusing}/{LAUNCHD_LABEL}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("refusing", [GUI, USER])
+def test_uninstall_names_the_domain_that_refused(mac, refusing):
+    """The domain that refused is named, not the first one a probe finds."""
+    fake = FakeLaunchctl()
+    _with_plist(mac)
+    fake.loaded = {GUI, USER}
+    fake.refuse_bootout_in = {refusing}
+    with _run(fake):
+        assert mac.uninstall() == refusing
+    assert fake.loaded == {refusing}
 
 
 def test_enable_reads_a_running_job_past_a_pid_less_gui_copy(mac):

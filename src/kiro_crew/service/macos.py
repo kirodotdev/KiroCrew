@@ -443,25 +443,19 @@ def _legacy_domains() -> tuple[str, ...]:
     return (_pod_launchd.domain(), f"user/{_uid()}")
 
 
-def _bootout(*, wait: bool) -> bool:
+def _bootout_each(*, wait: bool) -> tuple[list[str], list[str]]:
     """``bootout`` the agent from every domain that holds it.
 
-    Returns True when launchd accepted a bootout and refused none, False when
-    the agent was not loaded in any searched domain or a domain refused (each
-    refusal is logged), so ``stop`` and ``uninstall`` never report a partial
-    teardown as done. With ``wait``, polls until the label has left the domain,
-    because ``bootout`` is asynchronous.
+    Returns ``(domains that accepted, domains that refused)``: a bootout one
+    domain accepted already ended a gateway, whatever another refused. Each
+    refusal is logged. With ``wait``, polls until the label has left the domain,
+    because ``bootout`` is asynchronous. A domain that holds no job is neither.
     """
-    accepted, refused = _bootout_each(wait=wait)
-    return accepted and not refused
-
-
-def _bootout_each(*, wait: bool) -> tuple[bool, bool]:
-    """:func:`_bootout`'s walk: ``(any bootout accepted, any domain refused)``."""
     # Every domain that holds the job, not only the first: after an SSH install
     # and a later desktop login, ``gui/<uid>`` can hold a pid-less copy while
     # ``user/<uid>`` runs the gateway.
-    booted = refused = False
+    booted: list[str] = []
+    refused: list[str] = []
     for domain in _legacy_domains():
         target = f"{domain}/{LAUNCHD_LABEL}"
         res = _launchctl("bootout", target)
@@ -472,7 +466,7 @@ def _bootout_each(*, wait: bool) -> tuple[bool, bool]:
                     if _pod_launchd._service_absent(_launchctl("print", target)):
                         break
                     time.sleep(_BOOTOUT_POLL_SECS)
-            booted = True
+            booted.append(domain)
             continue
         # A missing domain (gui/<uid> with nobody at the desktop) holds no job:
         # move on to the next one rather than calling it a refusal.
@@ -484,7 +478,7 @@ def _bootout_each(*, wait: bool) -> tuple[bool, bool]:
                 "launchctl bootout %s refused (rc=%s): %s",
                 target, res.returncode, (res.stderr or res.stdout).strip(),
             )
-            refused = True
+            refused.append(domain)
     return booted, refused
 
 
@@ -515,7 +509,7 @@ def install(*, headless: bool = False) -> None:
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".
-    _bootout(wait=True)
+    _bootout_each(wait=True)
     _write_plist_atomic(render_plist(headless=headless))
     domain, load_res = _bootstrap()
     if load_res.returncode != 0:
@@ -594,13 +588,14 @@ def _domain_unavailable(res: subprocess.CompletedProcess[str]) -> bool:
 def uninstall() -> str | None:
     """Boot out and remove the plist and the live-gateway launcher. Idempotent.
 
-    Returns the launchd domain that still holds the agent when no bootout was
-    accepted, else None, so the caller can report a teardown that did not stop
+    Returns the launchd domain that still holds the agent when a bootout was
+    refused or none was accepted, else None, so the caller can report a teardown that did not stop
     it. The files are removed either way.
     """
-    accepted = False
+    accepted: list[str] = []
+    refused: list[str] = []
     if PLIST_PATH.exists():
-        accepted = _bootout(wait=False)
+        accepted, refused = _bootout_each(wait=False)
         PLIST_PATH.unlink()
     # Drop the launcher too: leaving it behind would make a later `status` look
     # like a partially installed service.
@@ -611,6 +606,10 @@ def uninstall() -> str | None:
     # An accepted bootout is asynchronous, so probing after it would race the
     # job's exit. Without one (refused, never loaded, or no plist left by an
     # earlier refused run) ask launchd directly.
+    # A domain that refused still holds the job: name it, not whichever domain
+    # a probe finds first (``gui/<uid>`` may be a copy that is still leaving).
+    if refused:
+        return refused[0]
     return None if accepted else _loaded_domain()
 
 
@@ -671,11 +670,21 @@ def stop() -> bool:
     place for the next login. Returns True only when launchd accepted the
     bootout, so no caller reports a stop that was refused. The bootout is
     waited out, so a ``service enable`` right after it bootstraps instead of
-    taking a job that is still leaving for a loaded one.
+    taking a job that is still leaving for a loaded one. A bootout one domain
+    accepted counts as a stop even when another refused it (the gateway is
+    gone, so the caller must not go looking for it); the refusal is printed
+    with the command that finishes the job.
     """
     if not PLIST_PATH.exists():
         return False
-    return _bootout(wait=True)
+    accepted, refused = _bootout_each(wait=True)
+    for domain in refused:
+        print(
+            f"Warning: launchd refused to boot out {domain}/{LAUNCHD_LABEL}. "
+            f"Run: launchctl bootout {domain}/{LAUNCHD_LABEL}",
+            file=sys.stderr,
+        )
+    return bool(accepted)
 
 
 def disable(on_stop: Callable[[], None] | None = None) -> tuple[bool, list[str], bool] | None:
@@ -720,8 +729,8 @@ def disable(on_stop: Callable[[], None] | None = None) -> tuple[bool, list[str],
         # counts as a begun stop. shortcut: also fires for a job that is not
         # loaded, keeping the mark only if that bootout is interrupted.
         on_stop()
-    booted_out, _refused = _bootout_each(wait=True)
-    return not is_loaded(), skipped, booted_out
+    accepted_out, _refused = _bootout_each(wait=True)
+    return not is_loaded(), skipped, bool(accepted_out)
 
 
 def enable() -> tuple[bool, list[str]] | None:

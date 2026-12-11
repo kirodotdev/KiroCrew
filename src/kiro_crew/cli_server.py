@@ -656,24 +656,33 @@ def _service_cmd(args: argparse.Namespace) -> int:
             # That is proven live, by this user's gateway on the port this home
             # records (``port_in_this_home``), never from the environment: sudo,
             # another KIROCREW_HOME and a home set in the unit's overrides file all
-            # fail the proof. A missed mark would let its grants come back. Asked
-            # only while the gateway is up: a crash-looping unit has no listener
-            # to prove, and no live gateway for a missed mark to leave running.
-            # It must also be the process the service runs (its main pid or
+            # fail the proof. A missed mark would let its grants come back. It
+            # must also be the process the service runs (its main pid or
             # launcher), so a foreground gateway of this home cannot vouch for a
             # service that runs on another data home.
-            if service_controller.is_service_up() and not (
-                kept_grants.port_in_this_home(resolve_client_port(None))
-                and kept_grants.port_is_the_service(resolve_client_port(None))
-            ):
-                print(
-                    f"❌ Could not confirm the running service uses this data home "
-                    f"({config_dir()}), so a stop from here would leave its kept YOLO and "
-                    "chat trust on. Run kirocrew service disable as the account the "
-                    "service runs as, without sudo, with the KIROCREW_HOME it uses. "
-                    "Nothing was stopped.",
-                    file=sys.stderr,
-                )
+            # A service that is not up (stopped or crash-looping) has no listener
+            # to prove. Its home is read from the installed definition the
+            # manager will run (unit file, drop-ins, overrides file or plist),
+            # never from this shell's environment; one that cannot be read, or
+            # runs on another home, is refused, so a crash-looping unit can
+            # still be disabled from its own home.
+            if service_controller.is_service_up():
+                refusal = None
+                if not (
+                    kept_grants.port_in_this_home(resolve_client_port(None))
+                    and kept_grants.port_is_the_service(resolve_client_port(None))
+                ):
+                    refusal = (
+                        f"❌ Could not confirm the running service uses this data home "
+                        f"({config_dir()}), so a stop from here would leave its kept YOLO and "
+                        "chat trust on. Run kirocrew service disable as the account the "
+                        "service runs as, without sudo, with the KIROCREW_HOME it uses. "
+                        "Nothing was stopped."
+                    )
+            else:
+                refusal = service_controller.unit_home_refusal(config_dir())
+            if refusal:
+                print(refusal, file=sys.stderr)
                 sel().log_api_access(
                     caller="cli",
                     operation="service_disable",

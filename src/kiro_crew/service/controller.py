@@ -685,6 +685,20 @@ def is_service_up() -> bool:
     return False
 
 
+def unit_home_refusal(caller_home: Path) -> "str | None":
+    """Why ``service disable`` must not run from *caller_home* while the service
+    is not up, or ``None``. Reads the installed definition (``unit_home``), not
+    the caller's environment; no definition installed gives ``None``."""
+    from kiro_crew.service import unit_home
+
+    plat = current_platform()
+    if plat == Platform.SYSTEMD:
+        return unit_home.refusal(unit_home.systemd_homes(), caller_home)
+    if plat == Platform.LAUNCHD:
+        return unit_home.refusal(unit_home.launchd_homes(), caller_home)
+    return None
+
+
 def service_alias_holder() -> "linux.AliasHolder | None":
     """Return the scope whose ``kirocrew.service`` name is an alias of another
     unit, or ``None`` when none is.
