@@ -411,9 +411,9 @@ def parse_and_validate_manifest(
         )
     version = manifest["version"]
     check_release_version(version)
-    if not _SHA256_RE.match(manifest["sha256"]):
+    if not _SHA256_RE.fullmatch(manifest["sha256"]):
         raise WheelUpdateError("manifest sha256 fails validation")
-    if not _PUB_DATE_RE.match(manifest["pub_date"]):
+    if not _PUB_DATE_RE.fullmatch(manifest["pub_date"]):
         raise WheelUpdateError("manifest pub_date fails validation")
     requires = manifest["python_requires"]
     if len(requires) > 128 or any(not (0x20 <= ord(c) <= 0x7E) for c in requires):
