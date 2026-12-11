@@ -70,10 +70,11 @@ pull_request
   |-- code-review.yml   "Code Review"  grep rules, woke, Semgrep
   |-- pr-hygiene.yml    "PR Hygiene"   title, description sections
   |-- issue-gate.yml    "Issue Gate"   PR names a sized issue, blocking once enabled (paused)
-  |-- pr-policy.yml     "PR Policy"    four read-only policies as steps of one job, one check row:
+  |-- pr-policy.yml     "PR Policy"    read-only policies as steps of one job, one check row:
   |                                      PR Size: file count and hours open; owner approval at 80 files (shadow)
   |                                      PR Scope: breadth across areas, advisory
   |                                      Cross-Platform Portability: added-line POSIX-only scan, blocking
+  |                                      Spec Touch: code changed but not its owning spec, advisory
   |                                      Screenshot Evidence: image in the body for a UI diff, blocking,
   |                                        and the one policy PR Readiness holds on
   |-- dependency-review.yml            license allowlist (its own job: it needs a write token)
@@ -3865,15 +3866,15 @@ workflow in
 revert, so re-running green gates on them is left out. Closing and reopening an
 issue is not a label event either, so a reopen re-runs nothing.
 
-## `pr-policy.yml`: four read-only policies, one runner
+## `pr-policy.yml`: read-only policies, one runner
 
-`PR Size`, `PR Scope`, `Cross-Platform Portability` and `Screenshot Evidence` are
-steps of one job, `PR Policy`. Each is a check doing under a minute of work, so as a
-one-job workflow of its own the runner start is the cost, four times per push at
-about 1,450 pushes a day, and two of them again on every `edited`, `labeled` and
-`unlabeled` event. The fold is one runner start per event; the scripts, thresholds
-and waiver labels (`posix-only-approved`, `no-screenshots`) are unchanged, and each
-policy's own section below still describes it.
+`PR Size`, `PR Scope`, `Cross-Platform Portability`, `Spec Touch` and `Screenshot
+Evidence` are steps of one job, `PR Policy`. Each is a check doing under a minute of
+work, so as a one-job workflow of its own the runner start is the cost, once per
+policy per push at about 1,450 pushes a day, and three of them again on every
+`edited`, `labeled` and `unlabeled` event. The fold is one runner start per event;
+the scripts, thresholds and waiver labels (`posix-only-approved`, `no-screenshots`)
+are unchanged, and each policy's own section below still describes it.
 
 Four rules make the sharing safe:
 
@@ -3881,7 +3882,7 @@ Four rules make the sharing safe:
   one token, and that token is `pull-requests: read`. A policy that needs a write
   scope keeps its own workflow: `Dependency License Gate` (`dependency-review.yml`)
   stays separate because `actions/dependency-review-action` posts its failure summary
-  as a PR comment, and folding it in would hand the write scope to the four policies
+  as a PR comment, and folding it in would hand the write scope to the policies
   that only read.
 - **Every policy runs on every event the workflow subscribes to.** The check is one
   row, and a run replaces that row for its head SHA. A step that skipped on `edited`
@@ -3892,12 +3893,12 @@ Four rules make the sharing safe:
   last step reads each outcome, writes one `::error title=<policy>` annotation per
   red one and fails the job. The Checks tab names the policy without opening the log,
   and the step summary lists every outcome so a green run shows what it judged.
-- **PR Size's script is the default branch's.** The job checks out the pull request's
-  merge commit at depth 2 for the three diff policies, and the default branch's
-  `.github/scripts` under `base/` for `pr_size.py`, so a pull request cannot edit the
-  check that judges it.
+- **PR Size's and Spec Touch's scripts are the default branch's.** The job checks out
+  the pull request's merge commit at depth 2 for the diff policies, and the default
+  branch's `.github/scripts` under `base/` for `pr_size.py` and `spec_touch.py`, so a
+  pull request cannot edit the script that judges it.
 
-**Screenshot Evidence is the one `PR Readiness` lane among the four.** Readiness
+**Screenshot Evidence is the one `PR Readiness` lane among them.** Readiness
 lists the file as `pr-policy.yml|Screenshot Evidence`, but the lane is that one
 policy, not the job: a green run passes it, and a red run holds readiness only when
 the job's last step, `Report Screenshot Evidence to PR Readiness`, is red. PR Size,
@@ -3946,7 +3947,7 @@ days of reading that list. To enforce, set the constant to `True`, delete the
 bootstrap guard in the step (a test requires that), and decide how the red reaches
 the one required status: readiness reads this job only through Screenshot Evidence's
 report step, so PR Size needs a report step and a readiness reader of its own, the
-same way (see [`pr-policy.yml`](#pr-policyyml-four-read-only-policies-one-runner)).
+same way (see [`pr-policy.yml`](#pr-policyyml-read-only-policies-one-runner)).
 An unreadable pull request is a warning in shadow and a red check when enforced.
 
 **The owner override.** A comment whose first line is
@@ -3973,6 +3974,23 @@ stays advisory and judges whether changes are related; this one counts files. It
 no labels or comments of its own. The measure is one `GET pulls/<n>` per run, and one
 comment listing only at the stop level. The script it runs is the default branch's,
 never the pull request's copy.
+
+## `Spec Touch` (a `pr-policy.yml` step): code changed, owning spec did not (ADVISORY)
+
+`AGENTS.md` asks for the owning spec to change in the same commit as the code it
+documents, and its "Read before you touch" table names that spec for each area. This
+step reads the table from the pull request's merge commit: a row's code paths are
+its backticked tokens ending in `/` or `.py`, relative to `src/kiro_crew/`, and its
+docs are the links in its right-hand column. When the diff changes a row's code and
+none of its docs, the step prints one warning naming those docs.
+
+It never fails the check: a refactor or a fix often changes nothing a spec
+documents. The `spec-not-affected` label, or a `**Spec not affected:** <reason>` line
+in the PR description, silences it, and the `edited` and label events re-run it. The
+script is `.github/scripts/spec_touch.py` from the default branch, and
+`test/test_spec_touch.py` runs it against the real table. A moved file counts under
+its old path too (`--no-renames`), and a script that cannot run prints a warning
+instead of failing the step.
 
 ## `code-review.yml`: the deterministic pre-gate
 
@@ -5589,7 +5607,7 @@ status plus one `readiness:` label**.
   `PR Policy` job, so a green run passes it, and a red run counts only when the job's
   `Report Screenshot Evidence to PR Readiness` step is red: a run red for PR Size, PR
   Scope or Cross-Platform Portability alone still passes this lane (see
-  [`pr-policy.yml`](#pr-policyyml-four-read-only-policies-one-runner)). The waivers
+  [`pr-policy.yml`](#pr-policyyml-read-only-policies-one-runner)). The waivers
   pass it too, the `no-screenshots` label and the `<!-- no-visual-delta -->` marker
   with its justification line, because they pass the evidence step. The job runs on
   `edited`, so a body edit that adds the screenshot re-runs it, and readiness waits
