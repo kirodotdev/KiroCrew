@@ -452,7 +452,8 @@ export function linkAlpha(zoom: number, sim: number, focus: 'lit' | 'dim' | 'non
   return focus === 'dim' ? a * LINK_DIM_SHARE : a
 }
 
-/** A drawn link: point indices `a < b`, its cosine, and the cluster its colour
+/** A drawn link: point indices `a < b` (a clicked memory's own lines start at it,
+ *  clickFocus.withClickedLinks, added after every step that reads the order), its cosine, and the cluster its colour
  *  comes from. `hub` marks a link between two topics (topicLinks), its `sim`
  *  then the share of the busiest such link it carries. */
 export type DrawnLink = { a: number; b: number; sim: number; cluster: number; hub?: boolean }

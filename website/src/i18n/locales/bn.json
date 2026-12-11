@@ -21397,6 +21397,7 @@
     "field_created": "তৈরি",
     "field_updated": "হালনাগাদ",
     "field_topic": "বিষয়",
+    "connected_memories": "সংযুক্ত মেমরি",
     "topic_memories_one": "{{formatted}} টি মেমরি",
     "topic_memories_other": "{{formatted}} টি মেমরি",
     "filters": "ফিল্টার",
