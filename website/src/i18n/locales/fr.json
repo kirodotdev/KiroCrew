@@ -15599,7 +15599,7 @@
         "model_error_path": "{{message}} Chemin : {{path}}",
         "model_error_path_pointer": "Le fichier du modèle d'embedding au chemin configuré est inutilisable ; la mémoire utilise la recherche par mots-clés en attendant.",
         "repair_unknown": "Certains magasins de mémoire n’ont pas pu être vérifiés, la reconstruction n’est donc pas confirmée pour tous. La vérification est relancée automatiquement tant que cette page est ouverte, et un magasin fermé est reconstruit à sa prochaine ouverture. Si ce message persiste, consulte le journal du gateway.",
-        "repair_pending": "La reconstruction après le changement de modèle est toujours en cours dans tous les magasins de mémoire: {{items}}.",
+        "repair_pending": "La reconstruction des vecteurs de mémoire est toujours en cours dans tous les magasins de mémoire : {{items}}.",
         "repair_vectors_one": "{{count}} souvenir attend encore un nouveau vecteur",
         "repair_vectors_other": "{{count}} souvenirs attendent encore un nouveau vecteur",
         "repair_vectors_many": "{{count}} souvenirs attendent encore un nouveau vecteur",

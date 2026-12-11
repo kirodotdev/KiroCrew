@@ -5727,14 +5727,23 @@ as a claim that the model is known. The setup status inside the same card
 localized step label, the download's megabytes and percent, and Retry; it
 never guesses "model loading". `repair` names its `open_stores` scope, pending invalidations,
 remaining live NULL vectors, deferred closed/unavailable stores and unknown scope.
-It does not open closed stores or claim they are repaired. Public re-embed status
+It does not open closed stores. A store with no open handle
+(`_unopened_store_rebuilt`) is passed through its memory-startup readiness
+gate and admitted, then its own file is read read-only through the store's SQLite
+library, never created: it counts as rebuilt only when its `memory_meta` records
+the current `embedding_rebuild_generation` and the active embedding space
+signature (none recorded reads as the bundled model's) and no live row lacks a
+vector. After a restart, a store the apply already rebuilt therefore reads done
+before anything opens it; any other state, or an error, keeps it deferred, so it
+is never claimed repaired on less than that record. Public re-embed status
 is `deferred` rather than `done` while that scope is incomplete. Progress counts
 cover open-store work, not a promise of whole-install completion. The dashboard
 renders the standing rebuild ONCE, on the Embedding Model card (the card that
 owns Apply), in user vocabulary with the three counts kept apart:
 `pending_vectors` is memory entries still waiting for a vector,
 `pending_invalidation` is open STORES still holding old vectors, and
-`deferred_stores` is closed or unavailable stores rebuilt when next opened. They
+`deferred_stores` is closed or unavailable stores whose own file does not show
+this rebuild done, rebuilt when next opened. They
 are never summed, and a state where only the invalidation count is non-zero is
 still shown as pending. Only the non-zero units are named: the sentence
 (`repair_pending`) takes one `{{items}}` slot filled by the surviving clauses
@@ -5742,7 +5751,8 @@ joined through the `fmtList` seam (`Intl.ListFormat` for the UI language), so an
 omitted unit never leaves a `0 …` clause or a dangling separator, and each
 clause still selects its own localized plural form. The sentence names its
 scope (`across all memory stores`): the counts cover every active store (open
-ones inspected, closed ones deferred) while the Memory page's counts cover
+ones inspected, closed ones read from their own file and otherwise deferred)
+while the Memory page's counts cover
 only the store shown, so without the scope the two sets of numbers cannot be
 reconciled on the page. All three zero renders
 nothing; `unknown_scope` wins over any counts. `unknown_scope` copy names what actually happens (the

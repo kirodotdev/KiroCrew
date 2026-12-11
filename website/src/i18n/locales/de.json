@@ -15204,7 +15204,7 @@
         "model_error_path": "{{message}} Pfad: {{path}}",
         "model_error_path_pointer": "Die Embedding-Modelldatei unter dem konfigurierten Pfad kann nicht verwendet werden, daher nutzt der Speicher währenddessen die Stichwortsuche.",
         "repair_unknown": "Einige Speicher konnten nicht geprüft werden, daher ist die Neuerstellung nicht für alle bestätigt. Solange diese Seite offen ist, wird die Prüfung automatisch wiederholt, und ein geschlossener Speicher wird beim nächsten Öffnen neu erstellt. Bleibt diese Meldung bestehen, sieh im Gateway-Log nach.",
-        "repair_pending": "Die Neuerstellung nach dem Modellwechsel läuft noch in allen Speichern: {{items}}.",
+        "repair_pending": "Die Neuerstellung der Speichervektoren läuft noch in allen Speichern: {{items}}.",
         "repair_vectors_one": "{{count}} Erinnerung braucht noch einen neuen Vektor",
         "repair_vectors_other": "{{count}} Erinnerungen brauchen noch einen neuen Vektor",
         "repair_invalidation_one": "{{count}} offener Speicher enthält noch alte Vektoren zum Löschen",

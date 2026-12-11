@@ -8396,7 +8396,7 @@
         "model_error_path": "{{message}} Path: {{path}}",
         "model_error_path_pointer": "The embedding model file at the configured path cannot be used, so memory uses keyword search meanwhile.",
         "repair_unknown": "Some memory stores could not be checked, so the rebuild is not confirmed for all of them. The check retries automatically while this page is open, and a closed store is rebuilt when it next opens. If this keeps showing, check the gateway log.",
-        "repair_pending": "The rebuild after the model change is still in progress across all memory stores: {{items}}.",
+        "repair_pending": "The memory vector rebuild is still in progress across all memory stores: {{items}}.",
         "repair_vectors_one": "{{count}} memory still needs a new vector",
         "repair_vectors_other": "{{count}} memories still need a new vector",
         "repair_invalidation_one": "{{count}} open store still holds old vectors to clear",
