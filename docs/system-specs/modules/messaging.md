@@ -2303,7 +2303,8 @@ can hold a markdown link, so the frame ends at the `]` that balances its own `[`
 or at the first `]` when the summary's brackets never balance
 (`messaging/steer_ack.py`). The stream filter, `strip_steering_markers`, the
 Discord and Telegram renderers and the sidebar preview all take the frame's end
-from there. The stream filter holds a frame whose first `]` has arrived but whose
+from there. The dashboard's `extractSteeringAcks` (`app-sdk/protocol/steering.ts`)
+reads the same grammar: a `steer-<hex>` id in any case, then `]` at once, or blanks and a `:`. The stream filter holds a frame whose first `]` has arrived but whose
 balancing one has not, and ends it at that first `]` at flush or past
 `_MAX_STEER_MARKER_CHARS`. Every reader of the stream filter flushes it: `TurnDriver`
 at the turn's end, and the native Slack turn (`_AnswerStream.release_quoted_hold`) at
