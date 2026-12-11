@@ -95,7 +95,7 @@ class TestCopied:
         )
         (copied,) = _copies(home)  # one path named three times: one copy
         text, link, resource = _content(out)
-        assert text["text"] == f"see file://{copied}"
+        assert text["text"] == f"see {copied.as_uri()}"
         assert link["uri"] == copied.as_uri() and link["name"] == "shot"
         assert resource["resource"] == {"uri": copied.as_uri(), "mimeType": "image/png"}
 
@@ -344,6 +344,68 @@ class TestLeftAlone:
         (temp_dir / "a.txt").write_text("x", encoding="utf-8")
         line = _line(_text(f"saved to {temp_dir}\\a.txt"))
         assert _run(line, temp_dir) == line
+
+
+@posix_only
+class TestPathFallback:
+    """The path-joined branch Windows takes (no ``dir_fd`` there), run here on POSIX."""
+
+    @pytest.fixture(autouse=True)
+    def _path_branch(self, monkeypatch):
+        monkeypatch.setattr(copy, "_WINDOWS", True)
+
+    def test_a_file_and_a_folder_are_copied(self, home, temp_dir):
+        (temp_dir / "a.txt").write_text("a", encoding="utf-8")
+        (temp_dir / "doc").mkdir()
+        (temp_dir / "doc" / "n.md").write_text("n", encoding="utf-8")
+        (temp_dir / "doc" / "sub").mkdir()
+        out = _run(_line(_text(f"saved to {temp_dir}/a.txt and {temp_dir}/doc")), temp_dir)
+        file_copy, folder_copy = sorted(_copies(home), key=lambda p: p.is_dir())
+        assert file_copy.read_text(encoding="utf-8") == "a"
+        assert [p.name for p in folder_copy.iterdir()] == ["n.md"]
+        text, note = _content(out)
+        assert text["text"] == f"saved to {file_copy} and {folder_copy}"
+        assert "1 entry that are not plain files" in note["text"]
+
+    def test_a_link_on_the_way_and_outside_paths_are_refused(self, home, temp_dir, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("s", encoding="utf-8")
+        os.symlink(outside, temp_dir / "sub")
+        for named in (f"{temp_dir}/sub/secret.txt", f"{temp_dir}/sub"):
+            line = _line(_text(f"saved to {named}"))
+            assert _run(line, temp_dir) == line
+        assert _copies(home) == []
+
+    def test_a_linked_spill_folder_is_refused(self, home, temp_dir, tmp_path):
+        (temp_dir / "a.txt").write_text("x", encoding="utf-8")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        home.mkdir(exist_ok=True)
+        os.symlink(elsewhere, home / spill._SPILL_DIR_NAME)
+        line = _line(_text(f"saved to {temp_dir}/a.txt"))
+        assert _run(line, temp_dir) == line
+        assert list(elsewhere.iterdir()) == []
+
+    def test_the_copied_folder_cleanup(self, home):
+        spill_dir = home / spill._SPILL_DIR_NAME
+        old = spill_dir / "browser-copy-00000000-doc"
+        fresh = spill_dir / "browser-copy-11111111-doc"
+        for folder in (old, fresh):
+            folder.mkdir(parents=True)
+        day_ago = time.time() - 2 * 24 * 3600
+        os.utime(old, (day_ago, day_ago))
+        assert copy.cleanup_spill_copy_folders() == 1
+        assert not old.exists() and fresh.exists()
+
+
+@posix_only
+def test_a_spill_folder_owned_by_another_account_is_refused(home, temp_dir, monkeypatch):
+    (temp_dir / "a.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(copy.platform_compat, "effective_uid", lambda: -1)
+    line = _line(_text(f"saved to {temp_dir}/a.txt"))
+    assert _run(line, temp_dir) == line
+    assert [p for p in _copies(home)] == []
 
 
 def test_two_chats_on_one_shared_backend_at_once(home, temp_dir):

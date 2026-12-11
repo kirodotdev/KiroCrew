@@ -393,8 +393,12 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
                 continue
             copied = copier.copy(parts)
             if copied is not None:
-                if "\\\\" in match.group("root"):
+                root = match.group("root")
+                if "\\\\" in root:
                     copied = copied.replace("\\", "\\\\")
+                elif _WINDOWS and "\\" not in root:
+                    # Named with forward slashes (a file URI in text): answer alike.
+                    copied = copied.replace("\\", "/")
                 return copied + rest[len(candidate) :]
         return match.group(0)
 
