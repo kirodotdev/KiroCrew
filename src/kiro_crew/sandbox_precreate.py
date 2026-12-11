@@ -695,6 +695,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The kept-grant records and the user-stop mark, for the same reason: created on
     # the first grant or stop, and a record is what the next boot restores.
     "kept-grants",
+    # The decision-card store, for the same reason: created on the first card, and a
+    # card's answer becomes a turn in its Bot's chat.
+    "decision-cards",
     # Append-only per-unit crew logs, and the hazard is the sharpest here: the
     # record is the AUTHORITY a reader trusts instead of re-deriving, and the
     # store creates this root on its first write. A sandbox spawned before that

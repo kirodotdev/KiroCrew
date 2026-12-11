@@ -144,6 +144,9 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 _TOOL_NAMES = frozenset(MCP_MATE_SCHEMAS)
+#: The decision card tools: their module is imported only for one of these names
+#: (``test_decision_cards_bot_tools.py`` pins them equal to its ``NAMES``).
+_DECISION_CARD_TOOLS = frozenset({"decision_card", "decision_card_withdraw", "decision_card_list"})
 
 #: Tool -> the gateway's request name for a card-backed ask.
 _PROPOSALS = {
@@ -213,6 +216,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         "save_goal_report",
     ):
         return _goal_call(name, args, sk)
+
+    if name in _DECISION_CARD_TOOLS:
+        # Loaded only for a call: with the preview off the tools are not even listed.
+        from kiro_crew import mcp_mate_decision_cards
+
+        return redact(mcp_mate_decision_cards.call(name, args, sk, _post, _off_dashboard))
 
     if name == "save_notes":
         d = _post("/api/member/self/notes", {"text": args.get("text", "")}, session_key=sk)

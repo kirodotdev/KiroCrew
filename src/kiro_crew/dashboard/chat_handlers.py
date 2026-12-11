@@ -629,7 +629,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    DECISION_CARD_ID_META_KEY,
+    MENTION_TYPED_WORDS_META_KEY,
+)
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -902,6 +905,9 @@ _SESSION_RELOAD_NOTICE = (
 #: caller-supplied one would show a message as another session's.
 #: ``CARD_ORIGIN_META_KEY`` marks a row a dashboard card sent (``card_send``), so a
 #: caller-supplied one would label typed text as a page's, or the reverse.
+#: ``DECISION_CARD_ID_META_KEY`` names the decision card a row answered
+#: (``decision_cards``); a caller-supplied one would settle a card as answered
+#: after a restart when its answer never landed.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
@@ -934,6 +940,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteId",
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
+        DECISION_CARD_ID_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,

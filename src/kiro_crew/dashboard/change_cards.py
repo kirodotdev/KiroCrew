@@ -28,7 +28,9 @@ data home after each change (off the event loop, behind a file lock), so cards
 survive a gateway restart. Finished cards are pruned after seven days.
 
 That file is a ``VISIBLE`` crew-home leaf: the agent can write it. So nothing
-read back from it is trusted as written:
+read back from it is trusted as written (the size-capped read, the locked write and
+the record MAC are :mod:`kiro_crew.dashboard.signed_json_store`'s, shared with the
+decision-card store):
 
 * every record carries a keyed MAC under a vault subkey (the vault is ``HIDDEN``
   in every sandbox mode), so a record the gateway did not write -- or one it
@@ -54,12 +56,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
-import hmac
 import importlib as _importlib
 import json
 import logging
-import os
 import secrets
 import sys as _sys
 import time
@@ -69,10 +68,9 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard import signed_json_store
 from kiro_crew.dashboard.change_cards_records import (
     _INTERRUPTED_MESSAGE,
-    _MAC_FIELD,
-    _MAC_RE,
     _MESSAGE_MAX,
     _PRIVATE_KEYS,
     CARD_RECORD_MAX,
@@ -99,7 +97,6 @@ from kiro_crew.dashboard.change_cards_records import (
     STORE_MAC_PURPOSE,
     CardError,
     _jsonable,
-    canonical,
     derived_fields,
     rebuild_record,
     valid_card_id,
@@ -121,9 +118,7 @@ def _store_unavailable() -> "CardError":
 
 
 def _read_store(path: Path) -> str:
-    if path.stat().st_size > STORE_FILE_MAX:
-        raise OSError("change cards store exceeds its size limit")
-    return path.read_text(encoding="utf-8")
+    return signed_json_store.read_capped(path, STORE_FILE_MAX, "change cards")
 
 
 def _proposal(kind: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -159,21 +154,15 @@ class CardStore:
     def _store_key(self) -> bytes:
         """The MAC key for the persisted records (a vault subkey). Raises on failure."""
         if self._mac_key is None:
-            if self._key_source is not None:
-                key = self._key_source()
-            else:
-                from kiro_crew.secrets import SecretVault
-
-                assert self._path is not None
-                key = SecretVault(self._path.parent).derive_subkey(STORE_MAC_PURPOSE)
-            if not isinstance(key, bytes) or len(key) < 16:
-                raise ValueError("change card store key unavailable")
-            self._mac_key = key
+            vault_dir = self._path.parent if self._path is not None else None
+            self._mac_key = signed_json_store.derive_key(
+                self._key_source, vault_dir, STORE_MAC_PURPOSE, "change card"
+            )
         return self._mac_key
 
     @staticmethod
     def _mac(key: bytes, rec: dict[str, Any]) -> str:
-        return hmac.new(key, canonical(rec).encode("utf-8"), hashlib.sha256).hexdigest()
+        return signed_json_store.record_mac(key, rec)
 
     def _ensure_loaded(self) -> None:
         """Load the persisted cards once; ``503 store_unavailable`` while it cannot.
@@ -265,16 +254,10 @@ class CardStore:
         """*item* as the gateway wrote it with its derived fields rebuilt, or ``None``."""
         if not isinstance(item, dict) or not valid_card_id(item.get("id")):
             return None
-        rec = dict(item)
-        mac = rec.pop(_MAC_FIELD, None)
-        # Only a lowercase hex SHA-256 digest can be a MAC this store wrote;
-        # anything else (a non-ASCII string makes ``compare_digest`` raise) is
-        # one unverifiable record, never a reason to stop loading the rest.
-        if not isinstance(mac, str) or not _MAC_RE.fullmatch(mac):
+        rec = signed_json_store.verified(key, item)
+        if rec is None:
             return None
         try:
-            if not hmac.compare_digest(mac, self._mac(key, rec)):
-                return None
             return rebuild_record(rec)
         except Exception:
             logger.debug("change card record could not be verified", exc_info=True)
@@ -295,7 +278,10 @@ class CardStore:
         """The store as written to disk: every record carries its MAC."""
         self._ensure_loaded()
         key = key if key is not None else self._store_key()
-        signed = [{**rec, _MAC_FIELD: self._mac(key, rec)} for rec in self._cards.values()]
+        signed = [
+            {**rec, signed_json_store.MAC_FIELD: self._mac(key, rec)}
+            for rec in self._cards.values()
+        ]
         return json.dumps({"version": 1, "cards": signed}, ensure_ascii=False)
 
     async def flush(self, *, strict: bool = False) -> None:
@@ -1184,17 +1170,8 @@ def _coerce_int(value: object) -> object:
 
 
 def _write_locked(path: Path, payload: str) -> None:
-    from kiro_crew.atomic_write import atomic_write
-    from kiro_crew.platform_compat import file_lock, open_create_or_existing
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(path.name + ".lock")
-    fd = open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
-    try:
-        with file_lock(fd, exclusive=True):
-            atomic_write(path, payload, restrict_to_owner=True)
-    finally:
-        os.close(fd)
+    # The patch seam tests and the facade name; the write itself is the shared one.
+    signed_json_store.write_locked(path, payload)
 
 
 def card_store_for(state: Any) -> CardStore:
@@ -1340,6 +1317,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.change_card_mcp_server import KIND_MCP_SERVER  # noqa: F401
     from kiro_crew.config.schema import requires_restart  # noqa: F401
+    from kiro_crew.dashboard.signed_json_store import canonical  # noqa: F401
     from kiro_crew.update_deferral import with_skip_list  # noqa: F401
 
 # This module is the facade of the change cards: every name is reached through it as

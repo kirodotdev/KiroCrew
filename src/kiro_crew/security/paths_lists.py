@@ -547,6 +547,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     "released-sessions",
     # Kept-grant records and the user-stop mark (``kept_grants``); also masked.
     "kept-grants",
+    # A Bot's open decision cards (``decision_cards``); also masked.
+    "decision-cards",
     # The operator's OAuth consent-endpoint extension
     # ({additional_authorization_endpoints: [{host, path}]}). Each entry widens
     # the banner-only OAuth entropy carve-out (_OAUTH_AUTHORIZATION_ENDPOINTS),

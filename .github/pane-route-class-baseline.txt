@@ -292,6 +292,11 @@ PATCH /v1/crew/owner/grants/{grant_id}
 POST /api/agent-ask/open
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
+GET /api/decision-cards
+GET /api/decision-cards/{card_id}/frame
+POST /api/agent-decision/open
+POST /api/agent-decision/{card_id}/withdraw
+POST /api/agent-decision/list
 POST /api/agent-panel/dashboard/apply
 POST /api/agent-panel/dashboard/preview
 POST /api/agent-panel/dashboard/record

@@ -293,6 +293,13 @@ POST /api/ask-question/{ask_id}/answer api_ask_question_answer
 POST /api/agent-ask/open api_agent_ask_open
 POST /api/agent-ask/{ask_id}/wait api_agent_ask_wait
 POST /api/agent-ask/{ask_id}/withdraw api_agent_ask_withdraw
+HEAD /api/decision-cards api_decision_cards_list
+GET /api/decision-cards api_decision_cards_list
+HEAD /api/decision-cards/{card_id}/frame api_decision_card_frame
+GET /api/decision-cards/{card_id}/frame api_decision_card_frame
+POST /api/agent-decision/open api_agent_decision_open
+POST /api/agent-decision/{card_id}/withdraw api_agent_decision_withdraw
+POST /api/agent-decision/list api_agent_decision_list
 HEAD /api/artifacts api_artifacts_list
 GET /api/artifacts api_artifacts_list
 POST /api/workflows/author api_workflow_author

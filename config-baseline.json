@@ -12184,6 +12184,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.decision_cards",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: decision_cards",
+      "help": "Turn on the 'decision_cards' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.explore",
       "kind": "core",
       "type": "boolean",

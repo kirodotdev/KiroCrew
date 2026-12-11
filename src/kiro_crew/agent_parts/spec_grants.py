@@ -75,6 +75,11 @@ _MATE_AUTO_GRANTS = (
     f"@{_MATE_SERVER}/save_notes",
     f"@{_MATE_SERVER}/memory_list",
     f"@{_MATE_SERVER}/propose_memory_changes",
+    # A decision card asks the person nothing by itself and spends nothing: the card is
+    # the question, and its answer only arrives later as a message in this chat.
+    f"@{_MATE_SERVER}/decision_card",
+    f"@{_MATE_SERVER}/decision_card_withdraw",
+    f"@{_MATE_SERVER}/decision_card_list",
 )
 
 

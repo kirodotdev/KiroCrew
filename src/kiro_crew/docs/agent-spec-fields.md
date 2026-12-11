@@ -1592,7 +1592,10 @@ read and write the calling
 Bot's own goal record directly; `save_notes`, which replaces its own
 briefing; `memory_list`, which reads one page of its own facts, experiences or lessons;
 `propose_memory_changes`, which only offers a card of deletes and edits to
-them). An existing spec gains
+them; `decision_card`, `decision_card_withdraw` and `decision_card_list`, which open,
+take back and list the Bot's own decision cards, listed only while the
+`decision_cards` Feature Preview is on: a card asks the person nothing by itself and
+spends nothing, and its answer arrives later as a message in the Bot's chat). An existing spec gains
 the ref and those grants once
 (`mate_platform_granted.json`). Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template

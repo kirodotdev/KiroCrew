@@ -5264,6 +5264,191 @@ Stopping, interrupting, or deleting a slot unblocks its pending blocking questio
 
 Bounds (`validation_parts/ask_question_card.py`, single source of truth): ≤ `_ASK_MAX_QUESTIONS` (4) questions, ≤ `_ASK_MAX_OPTIONS` (6) options each, question 500 / header 50 / label 200 / description 500 chars; answers are bounded by `_ASK_MAX_ANSWER_LEN`, which is derived (not hand-set) so that the header plus four max-length question/answer lines fits `MAX_TOOL_RESULT_CHARS` — any input within the per-field limits is accepted, and the rendered-result cap above is only the backstop for JSON escaping or redaction growing the text. The frontend's custom-answer `maxLength` (`ASK_MAX_ANSWER_LEN`, `utils/askQuestionTool.ts`) mirrors it and `askQuestionTool.test.ts` recomputes the derivation from the Python source.
 
+### Decision cards (`dashboard/decision_cards.py`, `handlers/decision_cards.py`)
+
+A decision card is a Bot's question for the person, with one to four answers, kept by the
+gateway until it is answered. Unlike an `ask_question` card it blocks nothing: the Bot
+opens it and stops, and the answer arrives later as one turn in the Bot's own thread.
+The Bot's tools and the `decision-cards` skill ship with the gateway side; the dashboard
+tray that shows the cards comes next.
+
+**The Bot's tools.** `kirocrew-mate` carries `decision_card` (open), `decision_card_withdraw`
+and `decision_card_list` (`mcp_mate_decision_cards.py`), listed in its `tools/list` only
+while the preview is on; a call made after the switch went off gets the gateway's
+`decision_cards_preview_off` with the step to ask in chat instead. They are in
+`_MATE_AUTO_GRANTS`: a card asks the person nothing by itself and spends nothing. The engine
+reads a server's tool list when a chat's runtime starts, so turning the switch on reaches a
+Bot whose runtime is already running only after that runtime starts again (a gateway
+restart). The open tool makes the `card_id`, so its one retry after a transport error is the
+same card. `POST /api/agent-decision/list` (strict, the caller's attested Bot thread) answers
+the caller's own cards, open or being answered, with `card_id`, `title`, `kind`, `status`,
+`age_secs`, `created_at` and `expires_at`, so a Bot finds them again after a compaction or a
+restart. Each refusal a Bot can act on carries its step (`decision_card_limit`: withdraw one
+or shrink `body_html`; `invalid_card`: fix the named field; `checkpoint_failed`: open again).
+
+**Behind a Feature Preview.** The whole feature is the `decision_cards` Feature Preview
+(Settings > Developer > Feature previews, `dashboard.feature_previews.decision_cards`),
+off by default and off in an LTS build (`decision_cards.enabled`, through
+`edition_locks.preview_on`). Off, every route below answers
+`404 decision_cards_preview_off` before the store is loaded, a `POST /api/chat` with
+`origin: "decision_card"` is refused with the same code before the store is touched (any
+other send passes as before), `schedule_settle` arms nothing (so startup and the
+deferred-thread retry schedule no task), and a settle or publish timer armed before the
+switch went off reads and writes nothing. So `decision_cards.json` (in the `decision-cards` directory) is neither created nor
+read while it is off. Cards stored before it went off stay in the file untouched and are
+listed again once it is back on. Tests: `test_decision_cards_preview.py`.
+
+**Opening and withdrawing.** `POST /api/agent-decision/open` and
+`POST /api/agent-decision/{card_id}/withdraw` are strict internal paths
+(`server_internal_paths`). The caller is the session the transport attests, and it
+must be a Bot's own DM thread (`member_identity_for_session`, the slot's agent equal to
+the binding's member); anything else gets `403 not_a_bot_thread`. A card names no
+target: it goes to the caller's own thread. Body: `kind` (`choose`, `go`, `value`,
+`confirm`), `look` (`paper`, `ledger`, `letter`), `title` (≤ 120), `subtitle` (≤ 240),
+`answers` (1 to 4 of `{id, label ≤ 24, send ≤ 600, recommended?}`, at most one
+recommended, `later` reserved), `later_send`, and `body_html` (≤ 128 KiB, checked by
+`dashboard_frame.validate_page`). Every string, the page included, is redacted
+(credential shapes and exfiltration URLs) before it is stored, so no tab is shown a
+secret a Bot quoted. There is no limit on how many cards a chat or the gateway holds
+(expected real use is up to about 100 open cards); the file limit under Persistence bounds
+their total size. An optional 32-hex `card_id` makes a retried open idempotent. The card is written to disk
+before the Bot is told it is open, and no list, page or answer sees it until that write
+succeeds: a write that fails takes the card back and answers `503 checkpoint_failed`.
+A withdrawal that cannot be saved is undone the same way, and the open cards are sent
+to the owner's tabs again, so a tab that listed them meanwhile shows the card again.
+
+Every change carries a number, and one rule (`DecisionCardStore.in_file`) says whether it
+is in the file: its number is not above that of the last successful write. A write takes
+that number right before it serialises, with no await between. Each failure path (open,
+answer, withdraw) asks the rule before it rolls memory back: a change a successful write
+already carried, this one or one that ran while it waited, is kept and the call answers
+success; only a change no write carried is undone, and not when a later change to the same
+card replaced it. Open, answer and withdraw run under one lock (`open_lock`), so none undoes
+over another's failed write. A list, a page and a publish show a card only once its latest change is
+in the file (or the file never held it). Settling and expiry write without `strict` and
+roll nothing back: their change stays pending for the next write.
+
+**Who opened it.** Each card records its chat (`slot`) and its owner as `owner_kind`
+and `owner_name`. The only kind today is `bot` with the Bot's member name; the open
+route admits nothing else. The tray draws the owner from the roster row whose
+`slot_key` is the card's `slot`, so a rename shows without touching the card.
+
+**Reading.** `GET /api/decision-cards` lists every open card, oldest first, and
+`GET /api/decision-cards/{card_id}/frame` returns the body half of the card's own page
+(`dashboard_frame.compose_body`), which the host wraps in the same sandboxed frame and
+`FRAME_CSP` (`connect-src 'none'`) a Dashboard page gets. Both are the owner's
+dashboard only (`is_owner_dashboard_request`, so a Shared Crew teammate passes);
+app tokens get `403 app_token_forbidden`. The list never carries the page or the session
+key. It holds every open card, also one whose Bot's tab is not open in the gateway (after
+a restart a tab comes back only when someone opens it); the answer opens the tab first
+with `POST /api/members/{slug}/thread`, since an answer for a thread the gateway does not
+hold gets `403 card_target_invalid`. Every change is pushed to the owner sockets as `decision_cards_changed`
+(`broadcast_ws_owners`), with the whole list.
+
+**Answering.** The answer is `POST /api/chat` with `origin: "decision_card"` and
+`decision: {card_id, answer_id}`. The text is the card's own `send` (or `later_send`
+for `answer_id: "later"`); the body's `message` is ignored. The card's thread must be the
+slot the body names (`403 card_target_invalid` otherwise). Then the Dashboard card
+checks run (`card_send.card_send_refusal`): the owner's dashboard, an existing crewmate
+thread, the text rules, an idle thread, NO open approval, permission prompt or question
+(`409 card_send_pending_decision`), the rate limit. The one check skipped is the
+crewmate's `dashboard_card_send` switch (`require_opt_in=False`), which governs buttons
+a Bot draws in its own page; a decision card's buttons are drawn by the host from the
+card's answers. The turn opens with `[Decision card: <title>] ` (square brackets in the
+title become round) and carries the card-origin row mark, so it is never a person's turn,
+never an approval and gets no person's directive authority: the title and the text are the
+Bot's own words coming back, never the person's wording. The list and the
+`decision_cards_changed` socket event carry every answer's `send` with its `label`, so the
+owner can see exactly what a press will send before pressing. Before the answer is
+reserved, the card's thread is read for a row carrying its id (the read `settle_sending`
+uses): a card an old copy of the store brought back open after it was answered is finished
+there and the answer gets `409 decision_card_answered`, so an answer reaches the chat once.
+The card itself still shows again until then, which is accepted, as for `change_cards.json`.
+The card is reserved while the send runs, so a second tab's answer gets
+`409 decision_card_answering` or, once it is gone, `404 decision_card_not_found`. The
+reservation is written to disk as `sending` before the send runs; a write that fails
+opens the card again, sends the open cards to the owner's tabs, and answers
+`503 checkpoint_failed`. The user row the answer writes
+carries the card id under the reserved row-meta key `decisionCardId`
+(`RESERVED_ROW_META_KEYS`, so a caller's own `meta` cannot write it, and a typed
+`[Decision card]` text settles nothing).
+
+**Leaving `sending`, only on evidence.** The send handler marks the request just
+before it appends the answer's user row (`decision_cards.note_committed`). Then:
+
+1. The card is open again only when chat admission refused the answer before that
+   mark (every refusal code, and an exception raised before it). A `stopped` receipt
+   (a Stop or Pause all held the turn) comes after the row was written (under Pause all
+   a Resume still delivers it), so it keeps the card `sending` like any receipt after the mark.
+2. The card is finished only when the user row carrying its `decisionCardId` is in the
+   thread's transcript on disk (`decision_cards.settle_sending`, which reads the
+   transcript newest first back to the card's creation). The HTTP receipt, a `202`, an
+   SSE stream that broke after the row was written, or a reset connection finish nothing.
+3. Anything else keeps the card `sending`: not listed and not answerable.
+
+A restart never reopens a card it left `sending`, even when its transcript holds no
+answer row: with Shared Crew on, the accepted send is in the admission store before the
+row is appended (`admit_chat_turn` with `row_meta`), and the restart note writes that row
+later with its `decisionCardId` (`shared_crew.host_hooks._deliver`). Reopening it could
+take a second answer. The Bot still sees the card as `sending` in `decision_card_list` and
+can withdraw it; otherwise it leaves at its expiry.
+
+`settle_sending` runs six seconds after an answer's row was written (one dirty-slot
+flush and a margin), then again at doubling intervals up to five minutes while a card is
+still `sending`. It also runs at startup once the restore has put the tabs back, and when
+a crewmate thread the startup deferred is built (`member_slot_retry`), and when the
+preview is turned on, from any writer (`decision_cards.on_preview_change`, a
+`dashboard.feature_previews` applier in `config_watch`). A thread whose tab
+is not built is read from disk under the card's session key. A thread that is absent,
+deferred or unreadable leaves the card `sending` for the next read.
+
+**Leaving the list.** A card leaves when it is answered on the card, when its Bot
+withdraws it, or after seven days. A message the person types into the thread leaves
+every card open: the Bot reads that message and withdraws a card the message settles.
+A card answered on the card leaves the list as soon as it
+is `sending` and leaves the store once its row is on disk; a refused answer writes the
+card back as `open`. Every card expires at its TTL, a `sending` one included, so a card
+whose thread never shows its answer does not stay; the expiry timer therefore only ever
+waits for a card the sweep can drop. The startup read arms that timer for the cards it
+reads back, even when it changes none of them. Expired cards are dropped on the write path
+(`publish`), never by a read. A later change whose write fails stays pending and is written again five seconds later. An open card does not count as an open decision for `has_open_decision`, so
+it never blocks a Dashboard card's send or an `ask_question` card.
+
+**Persistence.** `decision_cards.json` in the `decision-cards` directory under the data home, written off the
+loop after each change. At the operator's request the `decision-cards` directory is hidden
+from sandboxed agent code in every mode (`sandbox_leaves._CREW_HIDDEN_LEAVES`, precreated,
+no alias, refused by the file tools); only the gateway reads and writes it, and a Bot
+reaches its cards through its tools and the `/api/agent-decision` routes. Records are still
+not trusted as written: each carries an HMAC under a vault subkey (`decision-cards-store-v1`)
+of the data home's own vault. A copy of the file the gateway itself wrote earlier, put back
+by a process outside the sandbox, loads as written (records carry no generation); that is
+outside what the store defends.
+The signed-file mechanics are one module that `change_cards.json` uses too
+(`dashboard/signed_json_store.py`: the canonical JSON the MAC covers, the read bounded by
+the size cap it checks, the locked atomic write, the key, and the per-record check); each store keeps its
+own MAC purpose, size limit and in-flight policy. A record the gateway did not write is
+dropped on load, and so is one whose MAC is not 64 lowercase hex characters or whose text
+cannot be encoded (a lone surrogate): the rest still load, so a tampered file never
+breaks a person's send into the thread. Every record in the file is loaded. The file a
+restart reads back is at most 24 MiB, so an open that would make the written file larger
+is refused
+(`409 decision_card_limit`, withdraw a card or shrink `body_html`). The open measures the
+file as if every open card were already `sending` (an answer writes that longer status with
+no check of its own), and a withdrawal holds the open lock until its write settled, since a
+failed one puts the card back. Those are early refusals; the guarantee is the one writer
+(`decision_cards._write_locked`): a payload over 24 MiB is refused before the file is
+touched, as a failed write, so a strict flush answers `503 checkpoint_failed` and its caller
+rolls back, and any other change stays pending for the next write. A file over the limit
+found at startup (one the gateway did not write) makes every route answer
+`503 store_unavailable` and the store is not replaced. A card still
+`sending` when the gateway stopped loads as `sending` and is settled by `settle_sending`
+as above; until then an answer for it gets `409 decision_card_answering`. The two
+`GET` routes write nothing: they load the file (`decision_cards.ready`) and read.
+
+The text limits are checked on the text as stored, after redaction, so a `send` that a
+redaction makes longer than 600 characters is refused at open (`400 invalid_card`)
+instead of becoming a card no answer can send.
+
 ### Tasks & capacity (`handlers/tasks.py`, `pages/system/TasksCapacityCard.tsx`)
 
 The durable task queue's read surface and the one dashboard panel that renders

@@ -98,6 +98,15 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         schedule_member_slot_retry(state)
         await drain_restored_parked_sends(state)
 
+        from kiro_crew.dashboard import decision_cards_gate
+
+        # A decision card the last run left ``sending`` is settled from its thread on disk.
+        # The store module loads only with the preview on.
+        if decision_cards_gate.enabled():
+            from kiro_crew.dashboard import decision_cards
+
+            decision_cards.schedule_settle(state, 0.0)
+
         if state._dynamic_cards is not None:
             state._dynamic_cards.seed_open_sessions()
 
