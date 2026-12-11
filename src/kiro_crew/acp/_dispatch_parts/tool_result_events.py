@@ -86,6 +86,26 @@ def _mcp_content_text(payload: dict[str, Any]) -> str | None:
     return "\n".join(parts)
 
 
+def _image_only_envelope(payload: Any) -> bool:
+    """True for an MCP tool-result envelope whose every block is an image.
+
+    :func:`_mcp_content_text` skips an image beside text, so the row shows the
+    text. Images ALONE leave no text, and the envelope is not a structured
+    payload either: serialising it would hand the base64 to the redactor, the
+    digest and the row. It shows no output, as an image-only ``content`` block
+    already does. A ``structuredContent`` beside the images is data, so that
+    envelope is still serialised.
+    """
+    if not isinstance(payload, dict) or payload.get("structuredContent") is not None:
+        return False
+    blocks = payload.get("content")
+    return (
+        isinstance(blocks, list)
+        and bool(blocks)
+        and all(isinstance(b, dict) and b.get("type") == "image" for b in blocks)
+    )
+
+
 # ACP tool-call ``content`` entry types this parser understands: ``content``
 # wraps a ContentBlock, ``diff`` becomes a unified diff in the tool_call
 # builder (``_build_tool_call_event``), ``terminal`` is a live-terminal handle
@@ -379,7 +399,7 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                             _mcp_text = _mcp_content_text(j)
                             if _mcp_text is not None:
                                 output_parts.append(_mcp_text)
-                            else:
+                            elif not _image_only_envelope(j):
                                 output_parts.append(_dumps_degraded(j, default=str))
             # Path 3: an object that is not that envelope at all. ``rawOutput``
             # is unstructured passthrough, so ``items[]`` is ONE producer's
@@ -403,14 +423,13 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                 # Codex returns the MCP response inside result/error. Preserve
                 # its text framing; attribution still comes from the call.
                 mcp_result = raw_output.get("result")
-                mcp_text = (
-                    _mcp_content_text(mcp_result)
-                    if isinstance(mcp_result, dict) and raw_output.get("error") is None
-                    else None
-                )
-                output_parts.append(
-                    mcp_text if mcp_text is not None else _dumps_degraded(raw_output, default=str)
-                )
+                if not isinstance(mcp_result, dict) or raw_output.get("error") is not None:
+                    mcp_result = None
+                mcp_text = _mcp_content_text(mcp_result) if mcp_result is not None else None
+                if mcp_text is not None:
+                    output_parts.append(mcp_text)
+                elif not _image_only_envelope(mcp_result):
+                    output_parts.append(_dumps_degraded(raw_output, default=str))
     tool_status = str(update.get("status") or "")
     # KAS names an app on the terminal update; only a completed call renders one.
     mcp_app = kas_mcp_apps.parse_mcp_app(update) if tool_status == "completed" else None
