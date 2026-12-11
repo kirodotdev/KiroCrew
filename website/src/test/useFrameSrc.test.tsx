@@ -64,6 +64,7 @@ describe('sandbox-doc frames', () => {
 
   it('finds the callers this list was written against', () => {
     expect(callers).toEqual([
+      'apps/mochi/src/renderer/WidgetFrame.tsx',
       'components/ArtifactBody.tsx',
       'components/McpAppFrame.tsx',
       'components/WidgetFrame.tsx',
@@ -84,6 +85,7 @@ describe('sandbox-doc frames', () => {
   // reloads a moved frame onto its spent url. A frame that can render in one
   // remounts on a move instead and mints a new url (keptHostFrames.test.tsx).
   const OUTSIDE_KEPT_HOSTS: Record<string, string> = {
+    'apps/mochi/src/renderer/WidgetFrame.tsx': "Mochi's own windows only",
     'components/library/ArtifactThumbs.tsx': 'the artifact library pages only',
     'pages/RemoteArtifactDetailPage.tsx': 'a page of its own',
     'pages/chat/command-center/SessionStatusFrame.tsx': 'the session dashboards page only',
