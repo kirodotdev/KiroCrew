@@ -19,6 +19,7 @@ import { GuideTrustRootRegion } from '../../guide/trustRoot'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
@@ -170,6 +171,18 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     autocompact_pct: member.autocompact_pct ? String(member.autocompact_pct) : '',
   }
   const value = (k: Setting) => draft[k] ?? stored[k]
+  // A pick is held as a draft only until the stored value moves. Then the
+  // record speaks again, so a pick made elsewhere (this bot's editor and its
+  // Profile card are both mounted on the Bots page) shows here too.
+  const storedRef = useRef(stored)
+  const storedKey = JSON.stringify(stored)
+  useEffect(() => {
+    const prev = storedRef.current
+    const next = JSON.parse(storedKey) as typeof stored
+    storedRef.current = next
+    const moved = (Object.keys(next) as Setting[]).filter((k) => prev[k] !== next[k])
+    if (moved.length) setDraft((d) => (moved.some((k) => k in d) ? Object.fromEntries(Object.entries(d).filter(([k]) => !moved.includes(k as Setting))) : d))
+  }, [storedKey])
   const mode = value('approval_mode')
   // Scoped to the crewmate, not one chat: the profile pick covers every thread.
   const name = crewDisplayName(member)
@@ -662,7 +675,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // In place (no card to push onto), the row that opened a page takes focus
   // back when the page closes, and the page's back control takes it on open.
   const groupRef = useRef<HTMLElement>(null)
+  const inlineRef = useRef<HTMLDivElement>(null)
   const inlineBackRef = useRef<HTMLButtonElement>(null)
+  // In place, Escape steps back to the group, as the card's own bar does, and
+  // never reaches the dialog around it. Ranked as an overlay so it answers
+  // before the dialog's own Escape.
+  useEscapeLayer(!push && !!page, (e) => {
+    const target = e.target
+    if (!(target instanceof Node) || !inlineRef.current?.contains(target) || e.isComposing) return 'pass'
+    setPage(null)
+    return 'take'
+  }, ESCAPE_PRIORITY.overlay)
   const returnTo = useRef<Setting | null>(null)
   useEffect(() => {
     if (push) return
@@ -922,7 +945,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   if (!push) {
     if (!pagePicker) return groupBody
     return (
-      <div className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings-inline-page">
+      <div ref={inlineRef} className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings-inline-page">
         <div className="flex items-center gap-1">
           <button
             type="button"

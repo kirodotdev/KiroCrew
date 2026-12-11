@@ -569,7 +569,9 @@ export default function CrewEditorNextDialog({
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
     // The same word, and the same settings, as the Profile tab's Settings.
-    { key: 'settings', label: i18nT('pages.membersPage.profile_settings') },
+    // A bot the roster leaves out (a name no chat can carry) has no Profile
+    // settings to draw, so it has no such section.
+    ...(rosterQuery.isSuccess && !settingsMember ? [] : [{ key: 'settings' as NextSection, label: i18nT('pages.membersPage.profile_settings') }]),
     { key: 'soul', label: i18nT('crewEditorNext.section_soul') },
     { key: 'builtFrom', label: i18nT('crewEditorNext.section_capabilities') },
     { key: 'approvals', label: i18nT('crewEditorNext.tab_approvals') },
@@ -1000,6 +1002,7 @@ export default function CrewEditorNextDialog({
                     // Save sends none of these fields. Model and effort stay on
                     // General, where the footer saves them.
                     <CrewProfileSettings
+                      key={editing}
                       member={settingsMember}
                       slotKey={settingsSlotKey}
                       ownModelElsewhere

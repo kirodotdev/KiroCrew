@@ -310,6 +310,16 @@ describe('CrewProfileSettings auto-compact', () => {
 })
 
 describe('CrewProfileSettings permission', () => {
+  it('shows a pick made elsewhere once the record moves, over its own earlier pick', async () => {
+    const { rerender } = setup(member({ approval_mode: 'trust' }))
+    pick('approval_mode', /^Normal/)
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(1))
+    // The bot's editor saved Trust again; the roster hands the card the record.
+    rerender(member({ approval_mode: 'normal' }))
+    rerender(member({ approval_mode: 'trust' }))
+    await waitFor(() => expect(checked('approval_mode')).toHaveAccessibleName(/^Trust/))
+  })
+
   it('reads Trust when the mate never chose a permission', () => {
     setup(member())
     expect(rowValue('approval_mode')).toHaveTextContent('Trust')

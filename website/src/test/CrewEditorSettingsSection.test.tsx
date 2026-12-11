@@ -194,6 +194,15 @@ describe('the bot editor\'s Settings section', () => {
     await waitFor(() => expect(row).toHaveTextContent(modeLabel('normal')))
   })
 
+  it('steps back to the group on Escape, leaving the editor open', async () => {
+    const dialog = await openSettings()
+    fireEvent.click(within(dialog).getByTestId('crew-profile-setting-max_workers'))
+    fireEvent.keyDown(within(dialog).getByTestId('crew-profile-settings-inline-back'), { key: 'Escape' })
+    expect(within(dialog).queryByTestId('crew-profile-settings-inline-page')).toBeNull()
+    expect(within(dialog).getByTestId('crew-profile-setting-max_workers')).toHaveFocus()
+    expect(screen.getByTestId('crew-editor-next-dialog')).toBeInTheDocument()
+  })
+
   it('keeps a pick made here when the footer Save writes General\'s fields', async () => {
     const dialog = await openSettings()
     fireEvent.click(within(dialog).getByTestId('crew-profile-setting-approval_mode'))
