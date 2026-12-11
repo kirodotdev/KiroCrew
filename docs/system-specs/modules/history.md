@@ -1299,7 +1299,12 @@ daemon child, `kirocrew-session-index`, alive. A child that dies restarts with a
 backoff that doubles from 1 s to 60 s; the backoff and the rapid-restart count reset
 after `_HEALTHY_UPTIME_SECS` (300 s) of healthy uptime, and after
 `_MAX_RAPID_RESTARTS` (5) rapid restarts the next rapid death makes the supervisor give up and search falls back
-to scanning the transcripts. The child retires itself when its parent is gone. The
+to scanning the transcripts. The child retires itself when its parent is gone. Every
+`INDEX_OPTIMIZE_EVERY_PASSES` (60) passes the child runs `SessionSearchIndex.optimize`
+(FTS merge, `VACUUM`, WAL truncate) through `optimize_if_written`, which skips it while
+no connection has committed (`PRAGMA data_version` and the connection's
+`total_changes`) since the last optimize that completed: an index no connection wrote
+holds nothing to merge or reclaim. The
 gateway migrates the index schema before it starts the child, and deletion stays in
 the gateway: `delete_session` removes the index row before unlinking the transcript.
 Once the child is started, the supervisor (`_kick_session_search_index`, which both
