@@ -25,7 +25,7 @@ import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
   FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, drawnLabel,
-  morphStart, toScreen, visibleBox, zoomAt, zoomTo, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
+  morphStart, toScreen, visibleBox, DOT_ALPHA, zoomAt, zoomTo, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
 import { NodeCache, neededTiles, sameBuild, type Tile } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
@@ -47,7 +47,7 @@ import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { GraphBoxStatus } from './memoryGraph/GraphOverlay'
 import { GraphNotices, NOTICES_MIN_PX, Over } from './memoryGraph/GraphNotices'
-import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, SELECT_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
+import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, SELECT_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -612,7 +612,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const g = cosmosRef.current
     if (!g) return
     const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current)
-    // Each topic's dots ink a fixed share of its round on screen: light where they pile up, solid once zoomed in.
+    // Each topic's dots ink a fixed share of its round on screen: light where they pile up, full once zoomed in; it scales DOT_ALPHA.
     const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k, viewRef.current.k / zoomFromFit(viewRef.current, sizeRef.current, boundsRef.current), colorsRef.current?.dark ?? false)
     if (activityRef.current) activityRef.current.uniforms.ink = ink
     const opacity = patchedRef.current ? 1 : ink
@@ -634,10 +634,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     shown.items.forEach((node, i) => {
       shapes[i] = KIND_SHAPE[node.kind]
       const rgb = topic.get(node.cluster) ?? colors.unclustered
-      // An experience fades with recall's weight for it; facts and lessons do
-      // not. The zoom's ink multiplies this in the shader (scaleMarks).
-      const alpha = node.kind === 'episode' ? Math.max(MIN_ALPHA, Math.min(1, node.weight)) : 1
-      mixInto(rgba, i * 4, rgb, colors.backgroundRgb, kept && !kept.has(node.id) ? SELECTION_DIM_SHARE : 0); rgba[i * 4 + 3] = alpha
+      // One opacity for every kind; the zoom's ink multiplies it in the shader (scaleMarks).
+      mixInto(rgba, i * 4, rgb, colors.backgroundRgb, kept && !kept.has(node.id) ? SELECTION_DIM_SHARE : 0); rgba[i * 4 + 3] = DOT_ALPHA
     })
     g.setPointColors(rgba)
     g.setPointSizes(markSizes())
