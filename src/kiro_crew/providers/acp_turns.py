@@ -542,7 +542,8 @@ async def wait_for_compaction(
     delegates to the client's queue wait (async-after-end_turn case).
     On a cached ``completed``, still grace-drains the inner client for
     kiro's post-compaction metadata so the mid-turn path reports real
-    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction``.
+    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction`` — except
+    on a ``compacts_inline`` backend, which sends no such metadata.
     A refused :func:`compact` is answered first, with its ``failed`` result.
     """
     refusal = stale_compaction.take_provider_compaction_refusal(self)
@@ -551,7 +552,10 @@ async def wait_for_compaction(
     cached = getattr(self, "_compact_result", None)
     if cached is not None:
         self._compact_result = None
-        if cached.get("type") == "completed":
+        # An inline harness's compaction ended inside the turn that reported it,
+        # and that turn already carried the post-compaction reading; it sends no
+        # kiro-cli metadata after it, so a drain would only spend its whole grace.
+        if cached.get("type") == "completed" and not self.capabilities.compacts_inline:
             drain = getattr(self._client, "_drain_post_compaction_metadata", None)
             if drain is not None:
                 await drain()
