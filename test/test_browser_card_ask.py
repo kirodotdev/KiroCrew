@@ -318,5 +318,8 @@ def test_the_tool_hands_the_agent_the_typed_words_not_a_deny(
 
     monkeypatch.setattr(tool, "_post_command", _command)
     text = _drive(tool.browser("browser", {"op": "upload", "args": {"path": "/x/a.png"}}))
-    assert posts == [("upload", {"path": "/x/a.png"}, ""), ("upload", {"path": "/x/a.png"}, "a" * 32)]
+    assert posts == [
+        ("upload", {"path": "/x/a.png"}, ""),
+        ("upload", {"path": "/x/a.png"}, "a" * 32),
+    ]
     assert "was not run" in text and json.dumps(_WORDS) in text and "Error" not in text
