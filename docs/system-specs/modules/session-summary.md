@@ -198,7 +198,9 @@ to 50; a long list stops being read. Durable cross-session preferences belong in
   message twice and call the turn that ran it a resend.
 - **Tool and error rows are dropped.** The assistant has already distilled them.
 - **User messages capped at 4 000 characters (head kept), assistant messages
-  excerpted** head-and-tail at `assistant_excerpt_chars` (default 400). Intent lives in the user's messages,
+  excerpted** head-and-tail at `assistant_excerpt_chars` (default 400). A cut user
+  message is labelled `[first N characters of a longer message]`, as a cut
+  assistant one is `ASSISTANT [excerpt]`. Intent lives in the user's messages,
   which are small; progress lives in the assistant's, which are not.
 
 Measured against three real sessions, this reads roughly 1% of a transcript's
@@ -229,13 +231,15 @@ prompt:
   These are flagged `injected`, excluded from the user-turn count, and rendered
   as `[automation, not the user]`. Counting one invents a goal the person never
   had.
-- **A verbatim resend** of the previous user message is marked `repeat_of`. A
+- **A verbatim resend** of the previous user message is marked `repeat_of`. The
+  whole message is compared, not its capped head. A
   resend looks identical to insistence, and reading it as insistence produces
   "the user asked repeatedly, so it was ignored" for a request that already
   succeeded.
 
 An oversized user paste (a stack trace, a log dump) is capped so one paste cannot
-crowd out the session; intent survives truncation.
+crowd out the session. Its label says it was cut, so the model does not read the
+kept head as the whole request.
 
 ## Generation
 

@@ -199,7 +199,9 @@ def extract_turns(
             repeat_of = None
             if not injected:
                 user_count += 1
-                normalized = " ".join(text.split())
+                # The whole message, not the capped head: a long prompt sent again
+                # with a new ending is a new request, not a resend.
+                normalized = " ".join(content.split())
                 if last_user_text is not None and normalized == last_user_text:
                     repeat_of = last_user_index
                 last_user_text = normalized
@@ -286,6 +288,10 @@ def render_input(turns: list[TranscriptTurn]) -> str:
                 lines.append(turn.text)
             else:
                 label = f"USER (turn {turn.user_turn})"
+                if turn.truncated:
+                    # Say the cap cut it, as ASSISTANT [excerpt] does: a log pasted
+                    # before its question otherwise reads as a message that asked nothing.
+                    label += f" [first {len(turn.text)} characters of a longer message]"
                 if turn.repeat_of is not None:
                     label += f" [resend of turn {turn.repeat_of}, not a new request]"
                 if turn.ts:
