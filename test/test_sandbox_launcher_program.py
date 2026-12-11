@@ -1114,6 +1114,46 @@ def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: P
     assert libc.calls[0].target == b"/" and libc.calls[0].flags == (1 << 18) | 16384
 
 
+@pytest.mark.parametrize("nondumpable", [True, False])
+def test_lookups_denied_once_nondumpable_refuse_with_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nondumpable: bool
+) -> None:
+    # A seccomp supervisor that cannot read a non-dumpable caller's path denies every
+    # lookup. The launcher names that cause instead of failing later on a mask pin.
+    real_open = os.open
+
+    def _denying_open(path, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if path == "/":
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_open(path, *args, **kwargs)
+
+    libc = RecordingLibc()
+    if not nondumpable:
+        libc.prctl = None
+    run = launch(tmp_path, libc=libc)
+    c2p_r, c2p_w = os.pipe()
+    p2c_r, p2c_w = os.pipe()
+    os.write(p2c_w, b"x")
+    monkeypatch.setattr(program.os, "open", _denying_open)
+    try:
+        message = refusal(program.enter_namespaces, run, c2p_w, p2c_r)
+    finally:
+        monkeypatch.undo()
+        for fd in (c2p_r, c2p_w, p2c_r, p2c_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if nondumpable:
+        assert message is not None
+        assert message.startswith("sandbox: BLOCKED -- every path lookup is denied")
+        assert "seccomp supervisor" in message
+        assert libc.unshared == [program._CLONE_NEWUSER]
+    else:
+        assert message is None
+        assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
+
+
 @pytest.mark.parametrize("step, expected", [(0, "unshare(NEWUSER)"), (1, "unshare(NEWNS)")])
 def test_a_failed_unshare_refuses(tmp_path: Path, step: int, expected: str) -> None:
     class _Refusing(RecordingLibc):
