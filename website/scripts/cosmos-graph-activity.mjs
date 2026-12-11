@@ -217,6 +217,31 @@ export const SET_LINK_COLORS_NOW = `  setLinkColorsNow(colors) {
   }
 `
 
+/**
+ * A clicked memory's lines growing out of it (kcGrow: the clicked point's texel
+ * x and y in the positions texture, the share of the curve drawn, and the index
+ * of its first own line). A line at that index or after whose first end is that
+ * point is drawn from it to `share` of its curve, so a topic link the memory is
+ * the hub of, drawn before its own lines, keeps still:
+ * the curve's own parameter is scaled, so the drawn part lies on the full
+ * line's bow. At share 0 it is not drawn at all. The tab keeps the clicked
+ * memory each line's first end (clickFocus.ts withClickedLinks) and sends the
+ * share each frame (memoryGraph/linkGrow.ts); every other line reads 1.
+ * shortcut: the fragment shader's `pos.x` stays unscaled, so a dash, an arrowhead
+ * or an endpoint gradient would not follow a growing line; scale `pos.x` too if
+ * the memory graph ever draws one.
+ */
+export const LINK_GROW_GLSL = `
+  float kcG = linkIndices >= kcGrow.w && all(equal(pointA, kcGrow.xy)) ? kcGrow.z : 1.0;
+  if (kcG <= 0.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  float t = position.x * kcG;
+`
+/** The tab's growth (config `kcGrow`) as the uniform, for a store `s`: no growth when it has none. */
+const growRead = (config, store) => `kcGrow: ${config}.kcGrow ? ${config}.kcGrow.uniform(${store}.pointsTextureSize) : [-1, -1, 1, 0]`
+
 /** cosmos.gl's pointerenter, rewritten: a finger is no hover pointer, and its entry clears the stored hover. */
 export const TOUCH_ENTER = 'this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, i.pointerType === "touch" && (this.currentEvent = i, this.processHoverResult(null, null)), this.requestRender()'
 /** cosmos.gl's pointermove, rewritten: a finger is no hover pointer. */
@@ -252,6 +277,20 @@ const REWRITES = [
   ['          animateStrokeWidths: "f32"\n', '          animateStrokeWidths: "f32",\n' + UNIFORM_TYPES + '\n'],
   ['          animateStrokeWidths: 0\n', '          animateStrokeWidths: 0,\n' + UNIFORM_DEFAULTS + '\n'],
   ['      animateStrokeWidths: this.shouldAnimateStrokeWidths ? 1 : 0\n', '      animateStrokeWidths: this.shouldAnimateStrokeWidths ? 1 : 0,\n' + UNIFORM_READS + '\n'],
+  // The line shader: kcGrow in its block, its define and its plain uniform, then the growth.
+  ['  float pixelRatio;\n} drawLine;', '  float pixelRatio;\n  vec4 kcGrow;\n} drawLine;'],
+  ['#define pixelRatio drawLine.pixelRatio\n', '#define pixelRatio drawLine.pixelRatio\n#define kcGrow drawLine.kcGrow\n'],
+  ['uniform float pixelRatio;\n#endif\n\nout vec4 rgbaColor;', 'uniform float pixelRatio;\nuniform vec4 kcGrow;\n#endif\n\nout vec4 rgbaColor;'],
+  ['  float t = position.x;\n  float w = curvedWeight;\n', LINK_GROW_GLSL + '  float w = curvedWeight;\n'],
+  ['          linkBlending: "f32",\n          pixelRatio: "f32"\n        },\n        defaultUniforms: {\n          transformationMatrix: i.transformationMatrix4x4,\n          widthScale: t.linkWidthScale,',
+    '          linkBlending: "f32",\n          pixelRatio: "f32",\n          kcGrow: "vec4<f32>"\n        },\n        defaultUniforms: {\n          transformationMatrix: i.transformationMatrix4x4,\n          widthScale: t.linkWidthScale,'],
+  ['          linkBlending: t.linkBlending ? 1 : 0,\n          pixelRatio: t.pixelRatio\n        }\n      },\n      drawLineFragmentUniforms',
+    `          linkBlending: t.linkBlending ? 1 : 0,\n          pixelRatio: t.pixelRatio,\n          ${growRead('t', 'i')}\n        }\n      },\n      drawLineFragmentUniforms`],
+  // The picking pass and the drawn pass. The memory graph sets no link handler, so its picking pass never runs.
+  ['        pixelRatio: e.pixelRatio\n      },\n      drawLineFragmentUniforms: {\n        renderMode: 1,\n',
+    `        pixelRatio: e.pixelRatio,\n        ${growRead('e', 'i')}\n      },\n      drawLineFragmentUniforms: {\n        renderMode: 1,\n`],
+  ['        pixelRatio: e.pixelRatio\n      },\n      drawLineFragmentUniforms: {\n        renderMode: 0,\n',
+    `        pixelRatio: e.pixelRatio,\n        ${growRead('e', 't')}\n      },\n      drawLineFragmentUniforms: {\n        renderMode: 0,\n`],
 ]
 
 /** Refuse an upstream shader change instead of silently dropping animation. */
