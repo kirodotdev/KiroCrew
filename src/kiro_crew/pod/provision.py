@@ -766,6 +766,8 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # one open.
         for pump in pumps:
             pump.join(timeout=_STEPERR_DRAIN_S)
+        if any(pump.is_alive() for pump in pumps):
+            _say(f"  step pid={proc.pid} exited rc={rc}, output pipe still held")
     except BaseException:
         # An interrupt (Ctrl-C on a long pip/npm step, a shutdown signal)
         # unwinds this frame; without this the step keeps mutating the
@@ -774,6 +776,7 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         # callers, kept here because the relay took over its spawn.
         proc.kill()
         proc.wait()
+        _say(f"  step pid={proc.pid} killed on interrupt")
         raise
     if rc != 0:
         _last_failed_step = (idx, list(tail))

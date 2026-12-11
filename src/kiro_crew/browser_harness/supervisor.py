@@ -1270,11 +1270,23 @@ class HarnessSupervisor:
         if isinstance(reply, dict) and reply.get("pong") is True:
             pid = reply.get("pid")
             await self._ipc_shutdown()
-            deadline = time.monotonic() + _STOP_GRACE_SECS
-            while time.monotonic() < deadline and (
-                await self._ipc_ping() or (isinstance(pid, int) and platform_compat.pid_exists(pid))
-            ):
+            started = time.monotonic()
+            deadline = started + _STOP_GRACE_SECS
+            running = True
+            while running:
+                running = await self._ipc_ping() or (
+                    isinstance(pid, int) and platform_compat.pid_exists(pid)
+                )
+                if not running or time.monotonic() >= deadline:
+                    break
                 await asyncio.sleep(_POLL_SECS)
+            logger.log(
+                logging.WARNING if running else logging.DEBUG,
+                "child stop: what=browser_daemon pid=%s outcome=%s waited=%.1fs",
+                pid if isinstance(pid, int) else None,
+                "still_running" if running else "exited",
+                time.monotonic() - started,
+            )
         for name in (_SOCK_FILE, _PORT_FILE):
             try:
                 (runtime / name).unlink(missing_ok=True)
@@ -1462,10 +1474,21 @@ async def _stop_process(proc: asyncio.subprocess.Process | None) -> None:
             proc.stdin.close()
         except Exception:  # noqa: BLE001 - the pipe may already be gone
             pass
+    started = time.monotonic()
+    outcome = ""
     try:
         await platform_compat.terminate_and_reap(proc, grace=_STOP_GRACE_SECS)
-    except Exception:  # noqa: BLE001 - a child that will not die is logged, not raised
+    except Exception as exc:  # noqa: BLE001 - a child that will not die is logged, not raised
+        outcome = f"error:{type(exc).__name__}"
         logger.debug("browser harness child did not stop cleanly", exc_info=True)
+    outcome = outcome or ("exited" if proc.returncode is not None else "still_running")
+    logger.log(
+        logging.WARNING if outcome == "still_running" else logging.DEBUG,
+        "child stop: what=browser_child pid=%s outcome=%s waited=%.1fs",
+        getattr(proc, "pid", None),
+        outcome,
+        time.monotonic() - started,
+    )
 
 
 async def _close_browser_first(proc: asyncio.subprocess.Process | None, profile: Path) -> None:

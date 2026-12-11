@@ -1909,7 +1909,10 @@ cosmetic leak into a wedged Pull+Build, so late lines are dropped instead. What
 that costs is precise: everything the STEP ITSELF wrote is relayed, since its
 bytes are in the pipe by the time `wait()` returns; what can be dropped is output
 written after the cutoff by something that outlived the step, which is the
-survivor this bound exists for.
+survivor this bound exists for. A pump still alive after that join writes
+`step pid=<n> exited rc=<rc>, output pipe still held`, and an interrupt that kills
+and reaps the step writes `step pid=<n> killed on interrupt`, so a leftover can be
+matched to its step. Neither line carries the command or its output.
 
 **This runner is the SOLE writer to its stdout pipe, and that is what makes the
 byte bound real.** Capping our own writes bounds nothing while a step also owns
