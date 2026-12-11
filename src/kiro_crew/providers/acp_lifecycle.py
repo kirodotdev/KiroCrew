@@ -172,10 +172,10 @@ async def shutdown(self: AcpProvider) -> None:
             finally:
                 try:
                     if self.is_kas_backend:
-                        # The ``_client.shutdown()`` above already ended a non-persistent
-                        # session with ``_kiro/session/delete`` (the handle's ``destroy``),
-                        # so a second delete would only leave a ``released_sessions``
-                        # entry for a record the engine does not hold.
+                        # The ``_client.shutdown()`` above already deleted a non-persistent
+                        # session's record or left its delete to ``released_sessions``
+                        # (``AcpSessionProvider._shutdown_session``), so a second delete
+                        # would only send the same verb again.
                         pass
                     elif self.memory_mode != "persistent" and session_id:
                         await self.cleanup_session(session_id)
