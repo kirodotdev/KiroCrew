@@ -481,8 +481,10 @@ Found while building the implementation PR (#51114), on `origin/main` `ec7179bc7
 - **Stated limits.** Each lasts until the chat's process next starts (a new chat, a
   gateway restart, or the idle reset after `session.timeout_secs`, one hour by
   default): an edit mid-chat that drops the loader in `excludedTools`, adds a
-  sub-agent, or turns a server into a Connection (signing in to it through Crew
-  included) leaves the deferred tools behind a loader that session may not reach.
+  sub-agent, or turns a server into a Connection leaves the deferred tools behind a
+  loader that session may not reach. A server that a sign-in through Crew could
+  bridge (the sign-in preview on, a bridged backend, the entry passing the bridge's
+  own checks) pins at spawn, so signing in mid-chat is not one of these.
   With the `chat_runtime_sharing` preview on, each chat of a deferring agent runs its
   own process.
 - **Ask to the engine owners.** The engine reads `toolSearch` once, at `initialize`,
@@ -491,3 +493,43 @@ Found while building the implementation PR (#51114), on `origin/main` `ec7179bc7
   spec, lift every limit above, and let a deferring process be shared again.
 - **3.B, capability denies.** Not run against the engine. The build takes the RFC's
   fallback: a spec whose `permissions` deny `mcp` or `all` keeps today's pinning.
+
+## 11. Measurements
+
+From the implementation PR (#51114). The spec in every run: `tools: ["read", "shell",
+"@server-01" … "@server-44", "@server-03/tool_01", "@server-11/tool_02"]`, 44 stdio
+stub servers with 476 tools and 474,350 bytes of tool definitions (4 to 20 tools per
+server, 300 to 2,000 bytes per definition), no `tool_search`, Tool Search on.
+
+In-process, each commit's own `_handshake_client_capabilities` (engine version
+0.66.157, a dashboard chat's key; catalogue entries at an estimated 160 bytes):
+
+| | main | the build, no Connection server | the build, one Connection server |
+|---|---:|---:|---:|
+| spawn defers | no | yes | no (the Connection row pins) |
+| MCP tools on `neverDefer` | 476 | 2 | 476 |
+| MCP bytes in the first request | 474,350 | about 76,940 | 474,350 |
+| MCP tools the agent can call | 476 | 476 | 476 |
+
+The engine's own filter (the test of section 4) on 0.66.117 for the same spec: main
+loads 476 and lists 0 in the catalogue; a short `neverDefer` loads 18 and lists 458;
+476 of 476 are callable either way.
+
+Live, on an isolated signed-in test gateway (KAS bundle route, engine 0.66.127), the
+servers in the user `mcp.json` and the agent with `includeMcpJson: true`, one new
+dashboard chat per column, Before and After on the same tree:
+
+| | Before (main's code) | After (the build) | After, a row that pins |
+|---|---:|---:|---:|
+| handshake | `never-defer ids=480` | `engine loader=True, never-defer ids=6` | `row no_sub_agents pins`, `never-defer ids=480` |
+| context meter after "hello" | 44.8% | 3.0% | 24.6% |
+| context meter after a second message | 45.1% | 3.2% | 45.2% |
+| server tools callable directly (the model's count) | about 477 | 2 | 476 |
+| loader catalogue entries (the model's count) | 95 | 569 | 95 |
+
+In the After setup the agent loaded `tool::server-20::tool_04` through the loader and
+called it. The meter after "hello" varies between chats of one setup; the
+second-message figure is steady.
+
+Not measured: the reporter's own agent and servers, macOS, Windows, and the relay
+route (kiro-cli's own engine).
