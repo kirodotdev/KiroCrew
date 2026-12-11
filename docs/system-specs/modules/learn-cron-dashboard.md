@@ -7835,9 +7835,11 @@ sha is never the MR's: it counts as the current head's pipeline only when its re
 this MR's `refs/merge-requests/<iid>/merge` and one read of that commit
 (`repository/commits/<sha>`) lists the MR's sha among its `parent_ids`; a failed or
 malformed read leaves it uncounted. A missing or mismatched head pipeline is
-incomplete check evidence, never review-ready. Discussion reads retain at most two 100-item pages and perform one
-bounded third-page sentinel read, so exactly 200 discussions are complete while a
-real overflow remains incomplete. Unresolved GitLab evidence is counted once per
+incomplete check evidence, never review-ready. Discussion reads share the notes
+read's ten 100-item page budget, because GitLab lists every system note as a
+discussion of its own, and perform one bounded sentinel read past it, so a long MR
+of mostly system notes is complete while a real overflow remains incomplete.
+Unresolved GitLab evidence is counted once per
 discussion, not once per reply note. GitLab mergeability uses
 `detailed_merge_status` when present.
 The legacy `merge_status` can still prove a conflict on older self-managed instances,

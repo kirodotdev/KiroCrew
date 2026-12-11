@@ -38,10 +38,15 @@ _PAGE_SIZE = 100
 _MAX_PROVIDER_ITEMS = _PAGE_SIZE * 2
 # The notes read gets its own, larger page budget, matching the GitHub and Bitbucket
 # comment reads (10 pages). GitLab writes a system note for every push, approval and
-# label change, so a long-running MR passes the two-page discussions budget with few
-# real comments; on that budget its digest would stay empty (fail-closed) for good.
+# label change, so a long-running MR passes two 100-item pages with few real
+# comments; on that budget its digest would stay empty (fail-closed) for good.
 _COMMENT_MAX_PAGES = 10
 _MAX_COMMENT_ITEMS = _PAGE_SIZE * _COMMENT_MAX_PAGES
+# The discussions read lists those same system notes, one discussion each, oldest
+# first, so it gets the notes' budget: on two pages a long MR would read incomplete
+# for good (never ready), with its newest review threads left unread.
+_DISCUSSION_MAX_PAGES = _COMMENT_MAX_PAGES
+_MAX_DISCUSSION_ITEMS = _PAGE_SIZE * _DISCUSSION_MAX_PAGES
 # The fetch resource for one commit, by sha: ``commit:<sha>``.
 _COMMIT_RESOURCE_PREFIX = "commit:"
 _CANONICAL_STATES = {"opened": "open", "merged": "merged", "closed": "closed"}
@@ -191,20 +196,22 @@ class GitLabMergeRequestProvider:
         elif resource == "comments":
             # MR notes are the surface a review bot's verdict comment lives on,
             # the GitLab analogue of GitHub's PR-level issue comments. Same page
-            # size as discussions, with the comment reads' own page budget.
+            # size as discussions, with the comment reads' page budget.
             return GitLabMergeRequestProvider._fetch_collection_pages(
                 target, f"{root}/notes", max_pages=_COMMENT_MAX_PAGES
             )
         else:
             raise ValueError("unsupported GitLab monitor resource")
-        return GitLabMergeRequestProvider._fetch_collection_pages(target, collection)
+        return GitLabMergeRequestProvider._fetch_collection_pages(
+            target, collection, max_pages=_DISCUSSION_MAX_PAGES
+        )
 
     @staticmethod
     def _fetch_collection_pages(
         target: GitLabMergeRequestTarget,
         collection: str,
         *,
-        max_pages: int = 2,
+        max_pages: int,
     ) -> _Collection:
         """Walk one list endpoint under the shared page size and *max_pages*.
 
@@ -333,7 +340,7 @@ def _facts(
     else:
         review_decision = "none"
     unresolved = 0
-    for discussion_raw in discussions[:_MAX_PROVIDER_ITEMS]:
+    for discussion_raw in discussions[:_MAX_DISCUSSION_ITEMS]:
         discussion = _object(discussion_raw)
         discussion_notes = _list(discussion.get("notes", []))
         if any(
