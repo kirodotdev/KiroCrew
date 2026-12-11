@@ -38,6 +38,10 @@ Guards (each is pinned by `test/test_ci_main_red_skip.py`):
    come from the watcher's own `parse_state`. Each must also match
    ``_NODEID`` (a path under test/ or src/ ending .py, then ::name, with an
    optional `@group`). An id that does not match is not deselected; it runs.
+   A watcher issue closed as completed after the run's base was committed
+   adds its ids too when the base descends from its record's first red commit
+   and is in the history of its last one: an approved fork run, or a re-run,
+   tests the main of its push, which still carries that red.
 2. Only exact node ids are deselected, never a file, directory or shard. More
    than ``MAX_DESELECT`` ids deselects nothing.
 3. Only a `pull_request` run whose base is `main` reads the issue. A push,
@@ -71,6 +75,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -179,6 +184,45 @@ def as_watcher_rows(issues: list[Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _timestamp(value: Any) -> float | None:
+    """Seconds since the epoch for a REST ``...Z`` time, or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def closed_rows(
+    issues: list[Any], base_time: float, base_carries: Callable[[str, str], bool]
+) -> list[dict[str, Any]]:
+    """Watcher-shaped rows of the closed `main-red` issues the run's base still carries.
+
+    An approved fork run, or a re-run, tests the main of its push: an issue
+    closed since then names tests red on that base. Kept: closed as completed,
+    after the base was committed, and ``base_carries(last_sha, last_sha)`` of
+    its record: the base is its last red commit. The record keeps only that
+    commit's failures, so an earlier base of the streak may have had others.
+    """
+    rows = []
+    for item in issues:
+        if not isinstance(item, dict) or item.get("state") != "closed":
+            continue
+        if item.get("state_reason") != "completed":
+            continue
+        closed_at = _timestamp(item.get("closed_at"))
+        if closed_at is None or closed_at <= base_time:
+            continue
+        row = as_watcher_rows([{**item, "state": "open"}])
+        if not row:
+            continue
+        state = _watch_module().parse_state(str(row[0].get("body") or ""))
+        if state is not None and base_carries(state["last_sha"], state["last_sha"]):
+            rows.append(row[0])
+    return rows
+
+
 def body_names_issue(body: str, repo: str, number: int) -> bool:
     """True when a PR body links issue ``number`` (``#N`` or its URL)."""
     if re.search(rf"(?<![\w/#])#{number}(?!\d)", body):
@@ -197,11 +241,14 @@ def decide(
     repo: str,
     issues: list[Any],
     changed_files: set[str] | None,
+    closed: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """``(plan, reason)``. ``plan`` is None for "run everything".
 
     ``issues`` is the open-issue list the API returned. ``changed_files`` is the
-    set of paths the PR changes, or None when it could not be read.
+    set of paths the PR changes, or None when it could not be read. ``closed``
+    holds the `closed_rows` of the run's base: their node ids are added to the
+    open issue's, under the same checks and the one cap.
     """
     if event != "pull_request":
         return None, f"{event} run: full suite (the main-red watcher needs it)."
@@ -210,16 +257,32 @@ def decide(
     if FULL_RUN_LABEL in labels:
         return None, f"`{FULL_RUN_LABEL}` label: full suite."
     watch = _watch_module()
-    issue = watch.pick_issue(as_watcher_rows(issues))
-    if issue is None:
+    picked = [watch.pick_issue(as_watcher_rows(issues))]
+    picked = [issue for issue in picked if issue is not None]
+    seen = {int(issue["number"]) for issue in picked}
+    source = "red on main"
+    for row in closed or []:
+        if watch.pick_issue([row]) is not None and int(row["number"]) not in seen:
+            seen.add(int(row["number"]))
+            picked.append(row)
+            source = "red on this run's base (closed since)"
+    if not picked:
         return None, "No open main-red issue filed by the watcher: full suite."
-    number = int(issue["number"])
-    link = issue_url(repo, number)
+    number = int(picked[0]["number"])
+    link = ", ".join(issue_url(repo, int(issue["number"])) for issue in picked)
     if FIX_LABEL in labels:
         return None, f"`{FIX_LABEL}` label: full suite, so the fix for {link} proves itself."
-    if body_names_issue(pr_body, repo, number):
-        return None, f"The PR body names {link}: full suite, so the fix proves itself."
-    nodeids = list(watch.parse_state(str(issue.get("body") or ""))["failures"])
+    for issue in picked:
+        if body_names_issue(pr_body, repo, int(issue["number"])):
+            named = issue_url(repo, int(issue["number"]))
+            return None, f"The PR body names {named}: full suite, so the fix proves itself."
+    nodeids = list(
+        dict.fromkeys(
+            nodeid
+            for issue in picked
+            for nodeid in watch.parse_state(str(issue.get("body") or ""))["failures"]
+        )
+    )
     if len(nodeids) > MAX_DESELECT:
         return None, (
             f"{link} names {len(nodeids)} tests, over the cap of {MAX_DESELECT}: full suite."
@@ -240,7 +303,7 @@ def decide(
     if not kept:
         return None, f"{link} leaves nothing to deselect for this PR: full suite.{note}"
     plan = {"issue": number, "nodeids": kept}
-    return plan, f"Deselecting {len(kept)} test(s) red on main, from {link}.{note}"
+    return plan, f"Deselecting {len(kept)} test(s) {source}, from {link}.{note}"
 
 
 API_URL = "https://api.github.com"
@@ -340,6 +403,8 @@ def fetch_open_issues(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print,
+    since: str = "",
+    budget: int = MAX_WAIT_SECONDS,
 ) -> list[Any]:
     """The open `main-red` issues, or an exception: the caller then runs everything.
 
@@ -347,14 +412,18 @@ def fetch_open_issues(
     When that refuses the read, one read without the token is tried first: it
     draws on the runner address's own small limit and costs no wait. Only then
     does this sleep for the token's reset, when that is inside what is left of
-    ``MAX_WAIT_SECONDS``.
+    ``budget``. A ``since`` time reads the closed issues updated since then
+    instead; more than one page of them raises, so the caller adds none.
     """
     if _REPO.fullmatch(repo) is None:
         raise ValueError("REPO has an unexpected shape")
     if not token:
         raise IssueReadError("GH_TOKEN is empty")
     send = send or _send
-    query = urllib.parse.urlencode({"state": "open", "labels": LABEL, "per_page": "100"})
+    params = {"state": "open", "labels": LABEL, "per_page": "100"}
+    if since:
+        params.update(state="closed", since=since)
+    query = urllib.parse.urlencode(params)
     url = f"{API_URL}/repos/{repo}/issues?{query}"
     waited = 0
     anonymous = ""
@@ -380,10 +449,10 @@ def fetch_open_issues(
             raise RateLimited(f"{kind} rate limit with no readable reset time{anonymous}")
         if read == MAX_TOKEN_READS:
             raise RateLimited(f"{kind} rate limit still set after {read} reads and {waited}s")
-        if waited + delay > MAX_WAIT_SECONDS:
+        if waited + delay > budget:
             raise RateLimited(
                 f"{kind} rate limit resets in {delay}s, past what is left of the "
-                f"{MAX_WAIT_SECONDS}s wait budget ({waited}s used){anonymous}"
+                f"{budget}s wait budget ({waited}s used){anonymous}"
             )
         log(f"::notice::Main-red skip: {kind} rate limit; waiting {delay}s, then reading again.")
         sleep(delay)
@@ -394,17 +463,59 @@ def fetch_open_issues(
 def changed_paths(base_sha: str) -> set[str] | None:
     if _SHA.fullmatch(base_sha) is None:
         return None
-    done = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", base_sha, "HEAD"],
+    done = _git("diff", "--name-only", "--no-renames", base_sha, "HEAD")
+    if done.returncode != 0:
+        return None
+    return {line for line in done.stdout.splitlines() if line}
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=60,
         check=False,
     )
-    if done.returncode != 0:
+
+
+def commit_time(sha: str) -> float | None:
+    """The committer time of ``sha``, or None when it is not a SHA or not read."""
+    if _SHA.fullmatch(sha) is None:
         return None
-    return {line for line in done.stdout.splitlines() if line}
+    done = _git("show", "-s", "--format=%ct", sha)
+    text = done.stdout.strip()
+    return float(text) if done.returncode == 0 and _WHOLE.fullmatch(text) else None
+
+
+def is_ancestor(older: str, newer: str) -> bool:
+    """True when commit ``older`` is in ``newer``'s history (either may be a short SHA)."""
+    if not all(re.fullmatch(r"[0-9a-f]{7,40}", sha) for sha in (older, newer)):
+        return False
+    return _git("merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def read_closed(repo: str, token: str, base_sha: str) -> list[dict[str, Any]]:
+    """`closed_rows` for the run's base, whether or not another issue is open now.
+
+    A rate limit on this read is not waited for: the open read may already
+    have spent the wait budget. A failed read adds nothing, so those tests run.
+    """
+    base_time = commit_time(base_sha)
+    if base_time is None:
+        return []
+    since = datetime.fromtimestamp(base_time, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        closed = fetch_open_issues(repo, token, since=since, budget=0)
+    except (IssueReadError, ValueError, OSError) as exc:
+        print(f"::notice::Main-red skip: closed issues not read ({type(exc).__name__}).")
+        return []
+
+    def carries(first: str, last: str) -> bool:
+        return is_ancestor(first, base_sha) and is_ancestor(base_sha, last)
+
+    return closed_rows(closed, base_time, carries)
 
 
 def _append(path: str | None, text: str) -> None:
@@ -423,11 +534,13 @@ def cmd_decide(env: dict[str, str]) -> int:
         if not isinstance(labels, list):
             raise ValueError("LABELS is not a JSON list")
         labels = [str(name) for name in labels]
+        closed: list[dict[str, Any]] = []
         if event != "pull_request" or base_ref != "main" or FULL_RUN_LABEL in labels:
             issues: list[Any] = []
         else:
             issues = fetch_open_issues(repo, env.get("GH_TOKEN", ""))
-        changed = changed_paths(env.get("BASE_SHA", "")) if issues else set()
+            closed = read_closed(repo, env.get("GH_TOKEN", ""), env.get("BASE_SHA", ""))
+        changed = changed_paths(env.get("BASE_SHA", "")) if issues or closed else set()
         plan, reason = decide(
             event=event,
             base_ref=base_ref,
@@ -436,6 +549,7 @@ def cmd_decide(env: dict[str, str]) -> int:
             repo=repo,
             issues=issues,
             changed_files=changed,
+            closed=closed,
         )
     except Exception as exc:  # noqa: BLE001 - every failure runs the full suite
         plan = None
