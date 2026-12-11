@@ -149,6 +149,12 @@ stays the conductor's move. The decision is the message redacted through
 `safe_work_fields`, clipped to `MAX_DECISION_CHARS` with a marker, and recorded
 through the same `decide` pipeline as `work_ledger_record`. The stamp is
 best-effort: a skip or failure never fails a delivered send.
+`session_broadcast` makes the same hand-back for each target: read right before
+that target's delivery and stamped only after it succeeded, so a fleet relay after
+`done` lets each worker's next `done` wake the conductor as a `session_send` does.
+Each waits at most one per-target allowance inside the delivery budget below: a
+read leaves the delivery its whole allowance, and a stamp still writing when its
+wait ends finishes in the background.
 
 `session_broadcast` is not a second delivery path. It resolves an audience and
 then calls `send_to_target` once per target, so every bound above holds per
@@ -400,7 +406,11 @@ admitted, which waits for its turn's clean end, and a peer's kiro-cli or KAS
 steer its turn has not read yet. A steer still in its RPC is skipped, because it
 answers unavailable and its sender queues it. With the key off a hard stop drops
 every pending steer without a notice. Best-effort here too: the discard was
-already decided by the person or the stop.
+already decided by the person or the stop. An Edit of an earlier message
+(`api_chat_slot_rewind`) discards the queue with the suffix it cuts, and its
+commit reports each entry it takes off the queue with `SEND_DISCARD_QUEUE_CANCEL`,
+the card's own cause; an entry queued after the rewind began is kept and not
+reported.
 
 **The stamp names a session, not a key, and does not survive a restart.** It
 carries the sender's `_tab_id` beside its slot key and is omitted unless both are
@@ -1040,7 +1050,9 @@ the gate's: `spawn_run(backend=...)` > this pick > the Bot's own harness pin
 `spawn_run` from such a session with no `backend` of its own, and not selecting
 another Bot with `crew`, takes the pick as its own `backend` at admission, so a
 queued run replayed after a restart and a `spawn_continue` keep it. The pick is
-set only at creation; there is no verb that changes it later.
+set only at creation; there is no verb that changes it later. A fork inherits
+it: `_shape_fork_child` copies the parent's pick onto the child and publishes
+it, and `_withdraw_fork_child` takes it out of the table when the fork fails.
 
 The choice is behind the `session_harness` feature preview
 (`dashboard.feature_previews.session_harness`, default off,
@@ -1049,8 +1061,8 @@ from `session_create` and `work_dispatch`, both tools refuse a non-empty one
 before any write (`work_dispatch` before it creates the item), and the HTTP
 route refuses a body carrying one with `session_harness_preview_off` (403)
 before any other check, so nothing is created. Only creation is gated: a slot
-already carrying a pick keeps running on it and hands it to its spawns, and
-`spawn_run(backend=...)` and a Bot's own harness pin work either way.
+already carrying a pick keeps running on it and hands it to its spawns and
+forks, and `spawn_run(backend=...)` and a Bot's own harness pin work either way.
 
 `session_create` and `work_dispatch` also take an optional `skills`: up to 32
 skill keys whose triggers may fire in the new worker
@@ -1108,7 +1120,8 @@ pending-rewrite flush being the fork's own save; then the rotated-archive rebuil
 through the child's mint, message copy, save and the deleted-source rollback. The
 session-control verb calls the same two, so what an agent's fork copies and what
 it inherits — agent, model, memory store and mode bound at birth, project,
-folder, tags, sidebar color, `forked_from` — is by construction what a person's
+folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`) —
+is by construction what a person's
 fork copies and inherits, except the sidebar pin (last table row) and the folder of a
 conductor mode caller's child, which is cleared (§ `session_create`'s conductor mode
 filing rule). The human route's behaviour is unchanged by the split; the core
@@ -1337,8 +1350,10 @@ create already in flight. Revoking mid-call yields an untrusted child.
 
 Nothing about trust is persisted at birth. The birth metadata carries
 `tab_id`, `origin`, `created_at`, `workspace`, `agent`, `project`, `title`,
-`memory_mode`, and `folder_id` / `created_by` / `model` / `reasoning_effort` when
-set — no trust field — so a restart returns the child to interactive along with
+`memory_mode`, `model` (`""` when none was pinned, as every save writes it: a
+line with no `model` key restores as a legacy line, pinned to the agent spec's
+model), and `folder_id` / `created_by` / `reasoning_effort` when set — no trust
+field — so a restart returns the child to interactive along with
 its creator. A Bot's conductor chat and its workers are the exception: they
 are seeded again from the Bot's record at the start of their next turn
 (see crew-mode.md, "Conductor and worker").
@@ -2409,7 +2424,9 @@ facts, and any it cannot establish answers **false**.
    `unified` bucket names no peer; the legacy two-segment Slack shape does not
    parse; a surface outside the set fails closed by construction.
 2. The channel's **live** transport names exactly one owner and it is that peer:
-   `messaging.transport.sole_direct_target(transport.configured_targets())`, the
+   `messaging.transport.owner_direct_target(transport, transport.configured_targets())`,
+   which takes a channel's explicit owner setting (Discord's `discord.owner_id`)
+   when it has one and otherwise infers with `sole_direct_target`, the
    same one-identity rule `/sessions` and the proactive owner DM apply, shared with
    `_owner_dm_target` so the two surfaces name the same human. An allow-list is a
    list of people permitted to talk to the agent, not a claim that any of them is
@@ -2515,7 +2532,8 @@ facts, and any it cannot establish answers **false**.
    DM whose pairing a gateway restart dropped, until the DM is re-opened or its
    peer writes into it. That is `MIRROR_PEER_NOT_ON_RECORD`, the counterpart of
    `ORIGIN_NOT_ON_RECORD`: it names both causes and states the remedy for the DM
-   it may be and for nothing else. With exactly one allow-listed user, the gateway
+   it may be and for nothing else. When Discord names an owner (`discord.owner_id`,
+   else exactly one allow-listed user), the gateway
    re-opens that user's DM once Discord is READY (`discord.gateway._reopen_owner_dm`,
    the `create_dm_channel` call the connect row makes), so a restart drops the
    owner's pairing only until then and a conductor whose tab or Bot thread mirrors
@@ -2526,6 +2544,60 @@ facts, and any it cannot establish answers **false**.
 4. No Slack thread is bound beside the mirror row, read through `get_slack_link`
    on the slot's own effective key, for the reason clause 3 of the channel-born
    shape gives: `get_mirror_link` answers the `mirror` row alone when one exists.
+
+**A Slack thread the gateway opened in the owner's DM.** Slack has no
+`configured_targets` / `direct_peer_of` surface, so Slack stays out of
+`OWNER_DM_CONDUCTOR_SURFACES`. A dashboard-born tab whose mirror is its Slack
+thread is judged instead by `slack_owner_dm_clause.slack_owner_dm_refusal`, on the
+link row as it is at that call: the store's mirror row must be that thread (any
+other row beside it is a second audience), the tab's session key must be its
+transcript key (an unbound channel-origin slot is never exempt), a configured owner
+must be readable, and the row must carry the gateway's mark (`owner_dm_mark`, an
+HMAC under a purpose key derived from `token_signing.key`, over the session key,
+the channel, the thread and the owner). An owner that cannot be read refuses that
+call only; nothing on the row changes. The mark is minted in ONE place, the branch
+of `chat_slack.link_slot_to_slack` that posts a NEW anchor to `open_dm(owner_id)`
+(the `slack.auto_link_sessions` first-message hook and the default Connect to
+Slack), and it is stored in the same `set_slack_link` write as the link
+(`owner_dm_mark=`), so the link is never seen unmarked. Every other Slack write
+drops it, the rival eviction included:
+
+| Way a link is made, changed, restored or removed | Where | Mark |
+|---|---|---|
+| New anchor posted to the owner's DM (auto-link, Connect with no channel or `dm`) | `dashboard/chat_slack.py` `link_slot_to_slack` | set |
+| Connect to a named channel | same, `channel` given | none |
+| Link to an existing thread (the challenge redirect) | same, `existing_thread` given | none |
+| Already linked | same, early return | unchanged, no write |
+| `!link-to-dashboard` thread import | `slack/interactions_options.py` `ds.link_slack` | none |
+| `!sessions` resume | `slack/interactions.py` `set_slack_link` / `link_slack` | none |
+| `!bot` join | `slack/bot_chat.py` `link_slack` | none |
+| Channel Bot / Channel Conductor claim and rollback | `slack/channel_handler.py` `_link_slack_persisted` | none |
+| Code-channel binding | `slack/code_channels/binding.py` `_link_slack_persisted` | none |
+| Slack inbound thread registry, turn entry | `slack/handler_runtime/inbound.py`, `turn.py`, `slack/transport_dispatch.py`, `dashboard/chat_turn/turn_entry.py` `set_slack_link` | same thread: kept; another: dropped |
+| Thread handed to another session | `dashboard/state_parts/slot_directory.py` `_link_slack_persisted` | old row: dropped; new row: none |
+| An app links its own thread to its own chat (`ctx.slack.link_thread`) | `dashboard/state_parts/slot_directory.py` `alink_slack`, `session_map_links.stage_slack_link` / `commit_slack_link` | none; it only links a row that holds no link |
+| Unlink, compare-and-clear unlink | `dashboard/chat_slack.py`, `slack/channel_handler.py`, `slack/code_channels/binding.py`, `session_map_links.clear_slack_link(_if)` | dropped |
+| Restore after restart, slot hydration | `dashboard/state_parts/slot_directory.py` (reads only) | kept only if the row carries it |
+| Legacy key migration at load | `session_map_store.py` | none |
+
+The gates read the row on every call (`target_authorization.py` `create_session`'s
+and the caller gate's `judge_owner_dm`), so a turn that started exempt and is
+relinked anywhere else is refused at its next create. The row is writable by
+in-sandbox code, so a planted, moved or edited mark does not verify; the residual
+is the one `mirror_admission` states: a mark copied while the link stood can be
+written back by code that can write the map file. An owner change invalidates every
+mark. After an upgrade, a tab linked before this change carries no mark and is not
+exempt: start a new chat, or reconnect it in the owner's DM. The Slack code-channel
+exemption (`code_channel_exemption.judge_code_channel`) is a separate rule that the
+creator gate consults after this predicate; the mark does not change it.
+
+**Known limits, shared with every dashboard chat.** The predicate decides which
+conversation's words may DRIVE a create, judged on the current link. It does not
+track text the chat already took in: text a chat read through a tool (a Slack read,
+a fetched page), a worker's report that quotes such text, memory or lessons
+extracted from channel conversations, and text a chat received while it was linked
+somewhere else stay in its context after it is relinked to the owner's DM, exactly
+as they stay in any chat that is unlinked today, which is a plain dashboard tab.
 
 There is no origin clause for this shape because there is no origin: the slot was
 born in the dashboard, and the dashboard is where its words come from. The retarget
@@ -2578,7 +2650,7 @@ reach away for the price of linking a tab to their phone, including the
 member's worker), while a tab an agent created stays fenced by its `_created_by`
 mark whether or not it mirrors. Group and thread sessions on every channel stay
 refused by all three gates; every channel outside the set stays refused; every
-other mirror — a guild channel or thread, a Slack thread, a group, a DM with anyone
+other mirror — a guild channel or thread, a Slack thread the gateway did not open in the owner's DM, a group, a DM with anyone
 but the sole owner, a DM the transport cannot place — stays refused with today's
 codes; `channel.CHANNEL_AGENT_BLOCKED_TOOLS` (the multi-agent Channel feature's
 permission-request block) is untouched; the target-side refusals are untouched, so
@@ -2594,7 +2666,9 @@ peer as `user:{peer}` from configured state alone (Weixin and WeCom fold learned
 identities in, which is why `constants.CHANNEL_OWNER_DM_NAMESPACES` excludes them
 and this set is a subset of it), and the transport attests a DM conversation's peer
 from its own state (`direct_peer_of`: Discord from the pairing its client records,
-Telegram from the identity a positive-integer private `chat_id` carries). Slack, Webex, Teams,
+Telegram from the identity a positive-integer private `chat_id` carries). Slack has one
+dashboard-born exception, a tab whose one link is a thread the gateway opened in the owner's
+DM ("A Slack thread the gateway opened in the owner's DM" above). Slack, Webex, Teams,
 WhatsApp, iMessage, Feishu, WeCom, Weixin and `unified`-scope DMs: no relaxation —
 they read as contained exactly as before, in both shapes, and a mirror onto any of
 them fails the surface clause before a transport is consulted. A channel graduates
@@ -2633,7 +2707,10 @@ fail-closed edge of the shape (no transport, an unreadable roster, an unavailabl
 owner, a peer lookup that raises, an unreadable store); that the admitted tab keeps
 its reach while an agent-created child mirrored to the same DM stays fenced; gate
 agreement over a mirrored slot; that every surface in the set overrides
-`direct_peer_of`; and the two real transports' answers. The audience record: a
+`direct_peer_of`; and the two real transports' answers. The Slack mark is pinned by
+`test/test_session_control_slack_owner_dm_mark.py`: one test per row of the table above, a
+relink mid-turn, a restored row without the mark, and an owner lookup that misses. The
+audience record: a
 read under the owner-DM mirror is withheld from a retargeted or widened mirror at
 publication and published to an unchanged one; the same record for a plain tab
 that gains a mirror; every admission gate writing it, not only the transcript
@@ -2897,6 +2974,19 @@ flush would shrink the list back under it, and the next `since=next_since` read 
 skip the finished reply permanently. A read taken mid-reply therefore reports
 `streaming: true`, so an empty window while the target is composing is
 distinguishable from an empty window because nothing is happening.
+
+A Stop pressed mid-reply puts its stop card inside that tail: the card is a
+durable `system` row, but `_flush_segment` lands the finished reply before every
+stop card in the open segment (its chunk, tool-group and stop rows), so the card
+moves one place down when the segment flushes. The flush runs inside the turn,
+and a reply's text can reach it with no chunk row, so the cursor stops at the
+first stop card in that segment while the turn still runs or the segment holds a
+chunk. The card and the reply are served once the turn is over. Known limit: a
+card served after its turn ended still moves if a later turn starts with no user
+row (an agent-started turn) and streams straight after it; a `since` read that
+lands while that reply streams is refused with `cursor_unavailable`, and
+otherwise the card is served again and the reply skipped, as before. Pinned by
+`test_session_read_stop_card_cursor.py`.
 
 A stale cursor is refused, not clamped. A compacted or rewound transcript shrinks,
 so a `since` past the end answers 409 `cursor_unavailable` and the caller falls
@@ -3427,6 +3517,8 @@ goes to its owner, and the owners import each other lowest layer first, in this 
 - `src/kiro_crew/dashboard/session_control_parts/delivery_containment.py`: the
   channel-mirror probes, the containment stamps a queued entry carries, the drop and
   discard notices, and the audience-admission record.
+- `src/kiro_crew/dashboard/session_control_parts/slack_owner_dm_clause.py`: the owner-DM
+  predicate's Slack clause, the gateway's mark on a thread it opened in the owner's DM.
 - `src/kiro_crew/dashboard/session_control_parts/target_authorization.py`: the owner-DM
   judgement, a creator's eligibility, slot resolution, the refusal factories and
   `authorize_target`.

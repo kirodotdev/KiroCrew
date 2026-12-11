@@ -488,8 +488,8 @@ TYPES: tuple[EntryType, ...] = (
                 JSON_BOOL,
                 note=(
                     "True on the worker's own copy of a report whose board copy landed. "
-                    "The work and worktree folds skip it (the board copy is the record); "
-                    "the workers fold reads it as the worker's own report."
+                    "The work, worktree and workstreams folds skip it (the board copy is "
+                    "the record); the workers fold reads it as the worker's own report."
                 ),
             ),
             Field(

@@ -106,6 +106,11 @@ class _Watchdog:
     def beat(self) -> None:
         self.calls.append(("beat", threading.current_thread().name))
 
+    def take_reasons_pending(self) -> bool:
+        # The first beat follows a held silence: its reasons are pending once.
+        self.reasons_taken = getattr(self, "reasons_taken", 0) + 1
+        return self.reasons_taken == 1
+
     def log_lag_enrichment(self, lag: float) -> None:
         self.calls.append(("log", threading.current_thread().name))
 
@@ -128,6 +133,9 @@ async def test_the_heartbeat_claims_the_capture_before_it_beats_and_logs_off_the
         await intervals.acquire()
 
     monkeypatch.setattr(asyncio, "sleep", _sleep)
+    # The beat after a held silence hands the watchdog's reasons to delivery once.
+    spawned: list[object] = []
+    monkeypatch.setattr(server, "_spawn_watchdog_reasons", spawned.append)
     state = MagicMock()
     state.resource_pressure_notifier.maybe_sample = AsyncMock()
     trimmer = MagicMock()
@@ -148,6 +156,7 @@ async def test_the_heartbeat_claims_the_capture_before_it_beats_and_logs_off_the
     assert [thread for name, thread in watchdog.calls if name == "log"] != [main]
     assert all(thread == main for name, thread in watchdog.calls if name != "log")
     assert ticks and set(ticks) == {5.0}
+    assert spawned == [state]
     source = inspect.getsource(server._start_loop_heartbeat)
     assert "await asyncio.wait_for(asyncio.shield(capture), 2.0)" in source
     assert "None, _loop_watchdog.log_lag_enrichment, lag" in source
@@ -499,13 +508,24 @@ async def test_the_watchdog_budget_falls_back_to_the_managed_service_grace(
     monkeypatch.setattr(server, "resolve_loop_stall_exit_after", lambda *, environ: 40)
     watchdog = MagicMock()
     monkeypatch.setattr(server, "LoopStallWatchdog", watchdog)
+    monkeypatch.setattr(server, "hosted_by_desktop", lambda: False)
     assert await server._open_loop_watchdog({"KIROCREW_MANAGED": "1"}) is watchdog.return_value
     assert steps == ["sweep", "rotate"]
-    expected: dict[str, Any] = {"dump_file": "dump.txt", "exit_after": 40.0}
+    expected: dict[str, Any] = {
+        "dump_file": "dump.txt",
+        "exit_after": 40.0,
+        "desktop_hosted": False,
+        "host_stalled": server.host_memory_stalled,
+    }
     if is_macos:
         expected["loop_major_faults"] = server.read_loop_pageins_under_pressure
         expected["paging_grace_max"] = server.PAGING_GRACE_MAX_SECS_MACOS
-    watchdog.assert_called_once_with(**expected)
+    watchdog.assert_called_once()
+    kwargs = dict(watchdog.call_args.kwargs)
+    # The guard hold's step and the reason writer (test_loop_stall_guard_hold.py).
+    assert isinstance(kwargs.pop("tree_hold"), server.TreeHold)
+    assert callable(kwargs.pop("reasons"))
+    assert kwargs == expected
 
 
 @pytest.mark.asyncio

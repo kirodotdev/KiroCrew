@@ -17,13 +17,18 @@ Scheduler. `<wt>` is a worktree name
 | `kirocrew pod up <wt>` | Bring up an isolated pod (auto-builds venv; fails if dist missing) |
 | `kirocrew pod up <wt> --provision` | Provision (venv + dist build) then bring up |
 | `kirocrew pod up <wt> --json` | Bring up and print `{base_url, token, port}` as JSON |
+| `kirocrew pod up <wt> --checkout PATH` | Boot PATH (resolved once to its real path) instead of the resolved worktree; refuses if the pod is pinned to another checkout |
 | `kirocrew pod ls` | List running pods |
+| `kirocrew pod ls --json --orphans` | Print `{pods, orphans}`: the usual rows plus every pod HOME left behind, with `age` (seconds) and `unused` |
+| `kirocrew pod ls --json --usage` | Add `usage` to each row: the unit's `memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id` on Linux, `null` elsewhere; every row also names `provisioned` (`{venv, dist}` or `null`) |
 | `kirocrew pod status <wt>` | Up/down + health for one pod |
 | `kirocrew pod token <wt>` | (Re)mint a dashboard token for a running pod |
 | `kirocrew pod url <wt>` | Print the pod's base URL |
 | `kirocrew pod logs <wt> -n N` | Tail the pod's journal |
 | `kirocrew pod down <wt>` | Evict the pod and delete its isolated HOME |
 | `kirocrew pod down <wt> --expect-checkout PATH` | Stop and reclaim only if the pod is pinned to that checkout; any other pin, none, or an unreadable one refuses and stops nothing |
+| `kirocrew pod down <wt> --expect-checkout PATH --expect-missing` | Also refuse while anything (a link included) is still at PATH |
+| `kirocrew pod down <wt> --json` | Print `{name, outcome, pin, checkout, was_up, had_home, refused, error}`; `outcome` is `stopped`, `reclaimed`, `handed_over` or `failed`, and only the first two exit 0 |
 | `kirocrew pod restart <wt>` | Restart a pod in place, keeping its home; `--memory` and `--cpu` apply new ceilings (`--json`, `--wait-secs`) |
 | `kirocrew pod prune` | Bulk-reclaim orphaned pod HOMEs (`--older-than 3d` by default, `--all`, `--dry-run`, `--json`) |
 | `kirocrew pod scenarios` | List the seed scenarios `pod up --seed <scenario>` accepts (`--json`) |
@@ -61,7 +66,7 @@ public `http(s)` URLs only, plus loopback origins the user listed under
 | `paste {ref?, text, html?}` | Put rich content (a table, headings, lists) into the field as a clipboard paste would, without touching the user's clipboard; refused where `type` is |
 | `upload {ref \| x,y, path, via?}` | Give the page local files: `path` is one absolute path or a list of up to 10, each a file, a folder or a glob (at most 100 files, 25 MiB in all). `via`: `input` (default) for a file field the snapshot marks `[file]`, `chooser` for the file picker a button opens, `drop` for a drop zone; a folder goes into a folder field or onto a drop zone. It asks on a card unless YOLO, trust all tools or an act grant on that site covers it; a file in a folder the strict sandbox hides always asks |
 | `screenshot` | Write a PNG, return its absolute path; show it with `![..](path)` |
-| `tabs {action: list\|switch\|new}` | The tabs the agent opened, and only those |
+| `tabs {action: list\|switch\|new\|close}` | The tabs the agent opened, and only those |
 
 **Browsing workflow:** load the `web-browse`, `web-verify`, or `browser-auth`
 skill for the task. A sign-in, CAPTCHA or 2FA is the user's step: use the `ask`

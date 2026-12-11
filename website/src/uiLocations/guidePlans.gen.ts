@@ -3,7 +3,7 @@
 import type { UiGuidePlan } from './types'
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:546858e6d57632862a0a925e4c3c23a52efe25a94a49aaeb3620d0a029881530"
+export const GUIDE_BUILD_DIGEST = "sha256:1bea337209f11a7d4d9572b370adb41f46790bbfcc1c8a2f64e12f8166d16364"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -3436,7 +3436,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "sessions.row-menu.rename": {
     "version": 2,
-    "label_key": "components.sessionActionsMenu.rename",
+    "label_key": "components.sessionActionsMenu.title_menu",
     "placements": [
       {
         "id": "desktop",
@@ -3474,7 +3474,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "desktop:sessions.row-menu.rename",
             "location": "sessions.row-menu.rename",
-            "label_key": "components.sessionActionsMenu.rename"
+            "label_key": "components.sessionActionsMenu.title_menu"
           }
         ]
       }

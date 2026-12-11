@@ -38,7 +38,10 @@ the same pull request. The judge brief's `targets` list is read first, because
 `autonudge_judge.parse_targets` reads it first and asks about nothing else once it is
 present. A brief naming exactly one public GitHub pull request supplies the subject
 when the instruction names none, which is what makes a loop armed as "Babysit PR
-13936" with the URL in its brief watchable at all. Otherwise the INSTRUCTION decides:
+13936" with the URL in its brief watchable at all. When the instruction names that
+same pull request by number alone (`PR #13936`) and the session transcript does not
+resolve it to one repository, the brief's entry supplies the repository, with no host
+pinned as for any bare number. Otherwise the INSTRUCTION decides:
 when it names its own pull request the watch stays on that one even if the brief names
 a different one, since a brief naming a blocker is an evidence scope and not a subject
 declaration. A brief naming two or more pull requests leaves the instruction deciding,
@@ -51,10 +54,11 @@ pull request by number alone (`PR 14361`, `PR #14361`, `pull request 14361`) and
 nothing else takes the REPOSITORY from the loop's own session transcript, through
 `probes.targets.resolve_bare`. The transcript must name that exact number as a pull
 request -- a full `/pull/` URL or `owner/name#<number>` -- in exactly one repository;
-no repository, two repositories, or two numbers in the instruction leave the loop on
-its plain interval. Nothing is inferred from the project's git remote, and no host is
-pinned because the instruction named none. The transcript is read through the guarded
-`derive_messages` and only when the subject is decided (arm and retarget), by
+no repository, two repositories, or two numbers in the instruction resolve nothing
+from the transcript; the brief rules above still apply. Nothing is inferred from the
+project's git remote, and no host is pinned because the instruction named none. The
+transcript is read through the guarded `derive_messages` and only when the subject is
+decided (arm and retarget), by
 `subject.read_session_texts`, which the async arm and retarget paths run with
 `asyncio.to_thread` before taking the service lock and pass in as `session_texts`.
 The `monitor_start` handler reads it to shape its ack in the MCP server, but skips the

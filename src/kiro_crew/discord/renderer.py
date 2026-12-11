@@ -324,6 +324,8 @@ class DiscordRenderer(Renderer):
         self._pending_chip = ""
         # User's own mid-turn steer texts (in order), recorded via note_steer.
         self._steer_texts: list[str] = []
+        # A person's steered follow-up sits below the live bubble; set by note_steer.
+        self._message_below = False
 
     async def on_steer_consumed(self, summary: str = "") -> None:
         """Seal the pre-steer segment at the driver's structured boundary."""
@@ -356,7 +358,18 @@ class DiscordRenderer(Renderer):
         self._buf = []
         self._segment_uploads_safe = True
         self._delivery_text = None
-        if sealed:
+        # A bubble that sealed nothing is left only when the person's follow-up was posted
+        # below it; a host's own steer posts nothing, so its answer stays in that bubble.
+        if sealed or self._message_below:
+            mid = self._stream_mid
+            if not sealed and mid is not None and self._shown.endswith("…"):
+                # The tool line stays above the follow-up as the call's record, so its
+                # live "…" goes, and the Stop with it.
+                settled = self._seam_against(self._bubble_above, self._shown[:-1])
+                if await self._client.edit_message(self._channel_id, mid, settled, components=[]):
+                    self._record_sent(settled)
+                    if self._stop_mid == mid:
+                        self._stop_mid = None
             self._open_new_message()
 
     async def _rotate_on_length(self) -> None:
@@ -891,7 +904,7 @@ class DiscordRenderer(Renderer):
 
         A bubble still showing Stop is cleared before a new one gets it, so at most
         one message carries the button: that bubble's seal edit failed and its text
-        went out as a fresh send instead.
+        went out as a fresh send instead, or settling its tool line at a steer failed.
         """
         if self._finalized or self._context_source is None or not self._session_key:
             return None
@@ -907,9 +920,9 @@ class DiscordRenderer(Renderer):
     async def _clear_stop_button(self) -> None:
         """Best-effort: take the Stop button off the message still showing it.
 
-        Only reached for a bubble whose seal or finalize edit did not land, since a
-        landed one replaced the button. Harmless when it fails too: the nonce is
-        retired at turn end, so a press on a leftover button stops nothing.
+        Only reached for a bubble whose seal, finalize or steer-settle edit did not
+        land, since a landed one replaced the button. Harmless when it fails too: the
+        nonce is retired at turn end, so a press on a leftover button stops nothing.
         """
         mid, self._stop_mid = self._stop_mid, None
         if mid is None:
@@ -1210,6 +1223,7 @@ class DiscordRenderer(Renderer):
         # And ``_buf`` is discarded ONLY when the seal actually LANDED: ``_seal_current``
         # swallows a failed send, so an unconditional clear would drop a segment the
         # reader never saw with no retry and no ``delivery_failed``.
+        tool_line_mid: str | None = None
         if (
             not from_on_done
             and self._stream_mid is not None
@@ -1220,9 +1234,22 @@ class DiscordRenderer(Renderer):
                 self._buf = []
                 self._delivery_text = None
                 self._open_new_message()
+            elif not self._segment_text().strip():
+                # Nothing sealed because the bubble shows only the tool line: the note
+                # replaces that line, and once that edit lands the answer opens below it.
+                tool_line_mid = self._stream_mid
         note = _as_subtext(f"💭 {body}")
         try:
-            posted = await self._client.send_message(self._channel_id, note)
+            posted: str | None = None
+            if tool_line_mid is not None and await self._client.edit_message(
+                self._channel_id, tool_line_mid, note, components=[]
+            ):
+                posted = tool_line_mid
+                self._open_new_message()
+                if self._stop_mid == tool_line_mid:
+                    self._stop_mid = None
+            if posted is None:
+                posted = await self._client.send_message(self._channel_id, note)
         except Exception:
             logger.debug("discord: thinking note send failed", exc_info=True)
             return
@@ -1239,7 +1266,7 @@ class DiscordRenderer(Renderer):
         # characters across two messages, is the leak this record guards.
         #
         # But when ``_stream_mid`` is STILL set -- the ``from_on_done`` path skips
-        # the seal, and a mid-turn seal that declined to fire leaves it too -- the
+        # the seal, and a declined seal or a failed tool-line edit leaves it too -- the
         # next thing shown is an EDIT of the bubble ABOVE the note, not a message
         # below it. Recording the note as that edit's predecessor would grade the
         # older bubble's own text against the note and, when the two join into a

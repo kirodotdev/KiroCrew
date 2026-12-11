@@ -423,6 +423,17 @@ class WeixinConfig:
             tags=["weixin"],
         ),
     )
+    owner_user_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner User ID",
+            "Your own Weixin user id. A /dashboard link you request from it then "
+            "opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. The id must also be in "
+            "Allowed User IDs. Empty = no owner here.",
+            tags=["weixin"],
+        ),
+    )
     soft_threshold_pct: int = field(
         default=80,
         metadata=_meta(
@@ -622,6 +633,17 @@ class DiscordConfig:
             "Allowed User IDs",
             "Discord user IDs (snowflakes) permitted to message the bot. Empty = "
             "deny all (fail closed).",
+            tags=["discord"],
+        ),
+    )
+    owner_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner ID",
+            "Discord user ID (snowflake) of the Crew's owner, the one allowed user "
+            "who may run owner-only commands such as !sessions and !bot. It must "
+            "also be in allowed_user_ids: this setting admits nobody. Empty = the "
+            "only allowed user when exactly one is listed, otherwise nobody.",
             tags=["discord"],
         ),
     )

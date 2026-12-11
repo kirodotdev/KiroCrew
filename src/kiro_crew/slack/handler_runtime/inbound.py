@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         config_path,
         crew_bots,
         is_allowed_user,
+        is_owner,
         is_sensitive_path,
         is_shared_listed,
         is_shared_user,
@@ -1267,7 +1268,26 @@ async def _route_linked_thread(
     from kiro_crew.slack.handler_runtime.access import slack_cfg
 
     _inbound = midturn.take_inbound()
-    if turn_context is None and interpret_commands and not crew_pause.holds_slot(_linked_slot):
+    # Who wrote this message, for the agent to read (``slack.sender_label``): stamped on
+    # the row and on a queued entry, so the turn that runs the text names its own
+    # sender. Built from the id this route authorized, never from a caller's meta.
+    from kiro_crew.slack.sender_label import SENDER_META_KEY, label_of, sender_label
+
+    _sender = sender_label(
+        user_id,
+        _inbound.sender_name if _inbound is not None and _inbound.sender_id == user_id else "",
+        owner=is_owner(user_id),
+    )
+    user_meta = {**(user_meta or {}), SENDER_META_KEY: _sender}
+    # A steer carries no line of its own. It joins the running turn only when that
+    # turn's own message is this sender's or names nobody; into another person's
+    # turn it does not steer: it queues and runs as its own turn, under its own line.
+    if (
+        turn_context is None
+        and interpret_commands
+        and not crew_pause.holds_slot(_linked_slot)
+        and label_of(getattr(_linked_slot, "_turn_row", None)) in ("", _sender)
+    ):
         _steered = await midturn.steer_linked(
             _dashboard_state,
             _linked_slot,

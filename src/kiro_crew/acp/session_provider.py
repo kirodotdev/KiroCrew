@@ -32,6 +32,7 @@ from kiro_crew.acp import session_provider_mcp_consent as _sp_mcp_consent
 from kiro_crew.acp import session_provider_mcp_reinject as _sp_mcp_reinject
 from kiro_crew.acp import session_provider_native_children as _sp_children
 from kiro_crew.acp import session_provider_new_conversation as _sp_new_conversation
+from kiro_crew.acp import session_provider_observe as _sp_observe
 from kiro_crew.acp import session_provider_permissions as _sp_permissions
 from kiro_crew.acp import session_provider_shared as _sp_shared
 from kiro_crew.acp import session_provider_untracked as _sp_untracked
@@ -630,10 +631,6 @@ class AcpSessionProvider(LLMProvider):
     # teardown that leaves the process (``acp/session_provider_shared.py``).
     _shutdown_shared = _sp_shared.shutdown_shared
 
-    @property
-    def turn_survives_disconnect(self) -> bool:
-        return self._runtime.is_cloud_sandbox is True
-
     async def shutdown(self) -> None:
         """Destroy the session and optionally kill the runtime.
 
@@ -684,7 +681,21 @@ class AcpSessionProvider(LLMProvider):
             await self.release_runtime_lease()
             killed = False
             try:
-                if self.memory_mode != "persistent":
+                if self.memory_mode != "persistent" and (
+                    await _handle_lifecycle.leave_record_to_sweep(
+                        self._runtime, getattr(self._handle, "session_id", None)
+                    )
+                ):
+                    # The record's delete is stored for the sweep, so the runtime is
+                    # killed first rather than cutting a delete off mid-scan; the
+                    # destroy then sends nothing to the dead runtime.
+                    try:
+                        await self._runtime.kill(
+                            expected=True, reason="provider shutdown (non-persistent)"
+                        )
+                    finally:
+                        await self._handle.destroy()
+                elif self.memory_mode != "persistent":
                     try:
                         await self._handle.destroy()
                     finally:
@@ -741,7 +752,7 @@ class AcpSessionProvider(LLMProvider):
             self._runtime.subagent_departed = True
             try:
                 try:
-                    if self._handle.is_turn_active and not self.turn_survives_disconnect:
+                    if self._handle.is_turn_active:
                         try:
                             await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
                         except Exception:
@@ -1002,20 +1013,10 @@ class AcpSessionProvider(LLMProvider):
         turn = self._open_turn_count
         return self._prompts_written + (_prompts_since(turn) if turn is not None else 0)
 
-    async def discard_unanswered_prompt(self) -> bool:
-        """Forward to the session handle: rewind KAS history to before the last prompt."""
-        discard = getattr(self._handle, "discard_unanswered_prompt", None)
-        if discard is None:
-            return False
-        return await self._guarded(discard()) is True
-
-    async def kas_command_call(self, command: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        """Forward to the session handle: one of KAS's ``/context``, ``/knowledge``
-        or ``/code`` verbs for this session, or None when it cannot be sent."""
-        call = getattr(self._handle, "kas_command_call", None)
-        if call is None:
-            return None
-        return await self._guarded(call(command, params))
+    # KAS-only session verbs: ``kiro_crew.acp.session_provider_observe``.
+    stream_observe = _sp_observe.stream_observe
+    discard_unanswered_prompt = _sp_observe.discard_unanswered_prompt
+    kas_command_call = _sp_observe.kas_command_call
 
     async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Forward a mid-turn steer, and who wrote it, to the session handle (kiro _session/steer).
@@ -1269,6 +1270,11 @@ class AcpSessionProvider(LLMProvider):
     def session_activity_at(self) -> float | None:
         """See AcpSessionHandle.session_activity_at."""
         return self._handle.session_activity_at
+
+    @property
+    def runtime(self) -> AcpRuntime:
+        """The shared process this session lives on (the KAS workflow launcher sends on it)."""
+        return self._runtime
 
     def is_alive(self) -> bool:
         """True if the underlying runtime is still alive.

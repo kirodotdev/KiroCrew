@@ -276,7 +276,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
     async def _drain(_stream, *, label: str):
         rec.stderr_label = label
 
-    def _finish(_process, _pid, *, label: str) -> bool:
+    def _finish(_process, _pid, *, label: str, before_resume: Any = None) -> bool:
         rec.spawn_label = label
         return True
 
@@ -419,6 +419,8 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
                     search_path=_SEARCH_PATH,
                 ),
             ),
+            # One golden for all platforms: the Linux argv, which adds ``--uid=``.
+            patch.object(antigravity_mod, "ANTIGRAVITY_LAUNCH_ARGS", ("--uid=",)),
             patch.object(pi_mod, "_resolve_pi_acp_bin", return_value=(_PI_ACP_ARGV, _SEARCH_PATH)),
             patch.object(pi_mod, "_resolve_pi_bin", return_value=(_PI_BIN, _SEARCH_PATH)),
             patch.object(pi_mod, "_pi_node_choice", return_value=pi_mod.PiNodeChoice()),

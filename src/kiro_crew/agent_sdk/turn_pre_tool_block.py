@@ -1,0 +1,60 @@
+"""The PreToolUse hooks one turn of an agent fires, run on one permission request.
+
+A turn on a backend whose harness runs no hooks itself (KAS) fires, before any
+approval path, the Hooks page's saved hooks, the agent's own spec hooks (a
+turned-on folder agent's included) and the user's ``~/.kiro/hooks`` files
+(:func:`~kiro_crew.agent_sdk.spec_hooks.turn_spec_hooks`). :func:`turn_pre_tool_block`
+builds that set and the hooks' arguments from the session, the agent and the call,
+so a caller that holds only those, such as a workflow step's gate
+(``kas_workflows.policy.step_gate``), keeps no argument list of its own.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: Why a call is refused when the agent it runs under is not known.
+_NO_AGENT_REFUSAL = "no agent is known for this call, so its PreToolUse hooks cannot be read"
+
+
+async def turn_pre_tool_block(
+    provider: Any, agent_id: str, event: Any, *, session_key: str, acp_session_id: str
+) -> str | None:
+    """Why the PreToolUse hooks a turn of *agent_id* on *provider* fires block *event*, or None.
+
+    *provider* is the session whose backend, folder and session key choose the
+    hook set; *event* is the call's permission event, whose structured arguments
+    (``raw_tool_params``) the hooks read; *session_key* is the key the hooks'
+    governance and scope are judged under; *acp_session_id* is the ACP session the
+    call runs in, which the spec hooks get as their session (``""`` for none). On
+    a backend Crew fires no spec hooks for, *provider* None included, only the
+    Hooks page's hooks fire. Fails closed where spec hooks gate: an empty
+    *agent_id* (whose hooks apply is unknown), a spec or saved hooks that cannot be
+    read and a fire that raises all block.
+    """
+    # Deferred: kiro_crew.hooks and tool_permission import this package at load time.
+    from kiro_crew import hooks as hooks_mod
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+    from kiro_crew.agent_sdk.spec_hooks import turn_spec_hooks
+
+    if not agent_id and capabilities_of(provider).crew_fires_spec_hooks:
+        # turn_spec_hooks would read the session's own agent in its place.
+        return _NO_AGENT_REFUSAL
+    spec = await turn_spec_hooks(provider, agent_id)
+    if spec.unreadable:
+        from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
+
+        return SPEC_HOOKS_UNREADABLE
+    return await hooks_mod.permission_pre_tool_block(
+        None,
+        spec.hooks,
+        spec.cwd,
+        str(getattr(event, "title", "") or ""),
+        getattr(event, "tool_input", None),
+        tool_identity=str(getattr(event, "tool_name", "") or ""),
+        mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
+        harness_tool_id=str(getattr(event, "harness_tool_id", "") or ""),
+        session_key=session_key or None,
+        acp_session_id=acp_session_id if spec.hooks and acp_session_id else None,
+        raw_tool_params=getattr(event, "raw_tool_params", None),
+    )

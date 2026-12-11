@@ -474,6 +474,12 @@ class SubagentInfo:
     credits: float = 0.0
     # The run's summed dollar cost, from the same attempts; zero on a credit-billed harness.
     cost_usd: float = 0.0
+    # The run's summed token counts, from the same attempts; zero on a harness
+    # that reports none (kiro-cli).
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
     # Shared with terminal reporters so a reap need not wait for a cancelled
     # consumer's state-write drain before settling the active attempt.
     _credit_accounting: _RunCreditAccounting | None = field(default=None, repr=False, compare=False)
@@ -967,6 +973,23 @@ class SubagentInfo:
         return (
             not is_unpinned_pick(self.requested_model) and not (self.resolved_model or "").strip()
         )
+
+    @property
+    def served_model_downgrade(self) -> str:
+        """``model <served> (asked for <requested>)`` when they are different models, else ``""``.
+
+        Decided by :func:`kiro_crew.model_registry.is_model_downgrade`, the rule the
+        dashboard card's downgrade chip uses. The ids are NOT redacted here: the
+        requested one comes from the caller, so each egress that shows this text
+        (``subagent_report`` and ``run_views``) redacts it, as it does the served id.
+        """
+        from kiro_crew.model_registry import is_model_downgrade
+
+        requested = self.requested_model or self.model or ""
+        served = self.resolved_model or ""
+        if not is_model_downgrade(requested, served):
+            return ""
+        return f"model {served.strip()} (asked for {requested.strip()})"
 
     @property
     def ending(self) -> SubagentEnding:

@@ -903,8 +903,10 @@ SandboxUnavailableError.__module__ = "kiro_crew.sandbox"
 #: Crew code that writes a line shaped this way to a child's stderr, and it
 #: exits right after, so a refused child's captured output carries exactly one
 #: of these. Public because
-#: it is the ONE definition every consumer keys on — :func:`launcher_refusal`
-#: here and the clone probe's exit classifier in
+#: it is the ONE definition every consumer keys on — :func:`launcher_exit_line`
+#: (which :func:`launcher_refusal`, ``kiro_cli``'s probes and the sandboxed hook
+#: scan's runner in ``git_config_hooks.py`` read it through) and the clone
+#: probe's exit classifier in
 #: ``apps/builtins/auto_improvement/backend/clone_setup.py`` — and each prefix
 #: is pinned against the generated launcher by a round-trip test so the tuple
 #: cannot drift from the script that emits it. ``sandbox: WARNING`` is
@@ -927,6 +929,22 @@ _LAUNCHER_REFUSAL_RE = re.compile(
 #: words. The dash is any one token: the launcher inherits the gateway's locale, and
 #: where stderr is not UTF-8 the dash arrives as the escape for U+2014.
 LAUNCHER_EXEC_FAILURE_RE = re.compile(r"^sandbox: FATAL \S+ cannot exec ")
+
+
+def launcher_exit_line(output: str) -> str | None:
+    """The first line of *output* that begins with a :data:`LAUNCHER_EXIT_PREFIXES` prefix.
+
+    Stripped, or ``None`` when no line does. Only a line's start counts, so a path or a
+    message that merely contains a prefix is not one. It says the launcher's exit line is
+    there, not what it means (:func:`launcher_refusal` classifies it), and it is untrusted
+    like every such line: a child the launcher did start can print one, which only makes
+    that child's own answer unknown.
+    """
+    for raw in output.splitlines():
+        line = raw.strip()
+        if line.startswith(LAUNCHER_EXIT_PREFIXES):
+            return line
+    return None
 
 
 def launcher_refusal(output: str) -> tuple[str, str, str] | None:
@@ -979,33 +997,29 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
       is the caller's defect, ``None`` for the same reason. Advisory
       ``sandbox: WARNING`` lines never match: the launcher continued past them.
     """
-    for raw in output.splitlines():
-        line = raw.strip()
-        if not line.startswith(LAUNCHER_EXIT_PREFIXES):
-            continue
-        if line.startswith("sandbox_launcher:"):
+    line = launcher_exit_line(output)
+    if line is None or line.startswith("sandbox_launcher:"):
+        return None
+    if line.startswith("sandbox: FATAL"):
+        # A failed exec's line carries the command's own path, which can hold any
+        # words, the handshake's among them, so that line is matched first.
+        if LAUNCHER_EXEC_FAILURE_RE.match(line):
             return None
-        if line.startswith("sandbox: FATAL"):
-            # A failed exec's line carries the command's own path, which can hold any
-            # words, the handshake's among them, so that line is matched first.
-            if LAUNCHER_EXEC_FAILURE_RE.match(line):
-                return None
-            return ("transient", line, "") if "did not publish" in line else None
-        if "hardlink" in line:
-            return None
-        match = _LAUNCHER_REFUSAL_RE.match(line)
-        if match is None:
-            return ("no_backend", line, "")
-        what = match.group("what")
-        err = int(match.group("errno"))
-        if what.startswith("unshare(NEWUSER)"):
-            step = _PROBE_STEP_NEWUSER
-        elif what.startswith("unshare(NEWNS)"):
-            step = _PROBE_STEP_NEWNS
-        else:
-            step = _PROBE_STEP_MOUNT_PRIVATE
-        return ("no_backend", line, _remedy_for_step(step, err))
-    return None
+        return ("transient", line, "") if "did not publish" in line else None
+    if "hardlink" in line:
+        return None
+    match = _LAUNCHER_REFUSAL_RE.match(line)
+    if match is None:
+        return ("no_backend", line, "")
+    what = match.group("what")
+    err = int(match.group("errno"))
+    if what.startswith("unshare(NEWUSER)"):
+        step = _PROBE_STEP_NEWUSER
+    elif what.startswith("unshare(NEWNS)"):
+        step = _PROBE_STEP_NEWNS
+    else:
+        step = _PROBE_STEP_MOUNT_PRIVATE
+    return ("no_backend", line, _remedy_for_step(step, err))
 
 
 #: Wall-clock ceiling for the trusted corroboration run. The child is ``true``,

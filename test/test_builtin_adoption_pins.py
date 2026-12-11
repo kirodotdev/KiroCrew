@@ -716,6 +716,15 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"slack": True}}, {}, {"app.json permissions.slack": 50}),
         ({"permissions": {"slack": "true"}}, {}, {}),
         ({}, {"backend/_host.py": "def f(ctx):\n    return ctx.slack\n"}, {"ctx.slack": 50}),
+        ({"permissions": {"pods": True}}, {}, {"app.json permissions.pods": 79}),
+        ({"permissions": {"pods": "true"}}, {}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": "async def f(ctx):\n    return await ctx.pods.api('w', 'GET', '/')\n"
+            },
+            {"ctx.pods": 79},
+        ),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
@@ -931,6 +940,28 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"ctx.audit.record_or_raise": 17},
         ),
         ({}, {"tests/fakehost.py": "ctx.audit.record_or_raise('git', 'invoked')\n"}, {}),
+        (
+            {},
+            {
+                "backend/grant.py": (
+                    "async def f(ctx, request):\n"
+                    "    return await ctx.lifecycle.request_host_exec_grant(\n"
+                    "        request, text='t', purpose='p'\n"
+                    "    )\n"
+                )
+            },
+            {"ctx.lifecycle": 2, "ctx.lifecycle.request_host_exec_grant": 74},
+        ),
+        (
+            {},
+            {
+                "backend/grant.py": (
+                    "def f(ctx):\n"
+                    "    return getattr(ctx.lifecycle, 'request_host_exec_grant', None)\n"
+                )
+            },
+            {"ctx.lifecycle": 2, "ctx.lifecycle.request_host_exec_grant": 74},
+        ),
         (
             {},
             {"tests/fakehost.py": "from kiro_crew.apps.backend_sdk import canonical_file_path\n"},

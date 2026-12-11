@@ -509,7 +509,6 @@ async def api_file_search(request: web.Request) -> web.Response:
         )
     )
 
-    # Strip internal scoring field before response
     trimmed = [{k: v for k, v in r.items() if k != "_score"} for r in results[:max_results]]
 
     _sel().log_api_access(

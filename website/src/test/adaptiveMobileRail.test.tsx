@@ -50,4 +50,19 @@ describe('AdaptiveMobileRail', () => {
     setOverflow(0)
     expect(scroller.className).not.toContain(mask)
   })
+
+  it('scrolls only up and down, and puts a sideways offset back to 0', () => {
+    renderRail()
+    const scroller = screen.getByTestId('mobile-nav-rail-scroller')
+    expect(scroller).toHaveClass('touch-pan-y')
+    expectScrollLeftReset(scroller)
+  })
 })
+
+/** Moves `scroller` 4px sideways, as WebKit did under a finger, and expects its scroll handler to undo it. */
+function expectScrollLeftReset(scroller: HTMLElement) {
+  let left = 4
+  Object.defineProperty(scroller, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => { left = v } })
+  act(() => { scroller.dispatchEvent(new Event('scroll')) })
+  expect(scroller.scrollLeft).toBe(0)
+}

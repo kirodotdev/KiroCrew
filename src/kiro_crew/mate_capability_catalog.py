@@ -197,14 +197,22 @@ def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
 
 #: How a server Kiro Crew withheld from the session is named, by the report's reason
 #: code (``McpSessionReport.withheld``), and where the person fixes it
-#: (:func:`fix_link`): ``"mcp"`` is the dashboard's MCP Servers page.
+#: (:func:`fix_link`): ``"mcp"`` is the dashboard's MCP Servers page, ``"setting"``
+#: the Settings row that opens the server's ``spec_gate``.
 _REGISTRY_HOW = "kept out by your MCP registry"
+_FEATURE_OFF_HOW = "its feature is off"
 _WITHHELD_HOW = {
     "registry": _REGISTRY_HOW,
     "switched_off": "switched off in an MCP config",
     "insecure_url": "its url is not https",
     "stub_withdrawn": "removed by the worker's latest settings",
-    "feature_off": "its feature is off",
+    "feature_off": _FEATURE_OFF_HOW,
+    "no_transport": "it has no command or url",
+    "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
+    "settings_ungoverned": (
+        "the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; "
+        "a new session in another folder gets it"
+    ),
 }
 #: The ``states`` of a report that the host or the owner decided, and how each is named.
 _STATE_HOW = (
@@ -221,33 +229,54 @@ _FIX_AT = {
     "its url is not https": "mcp",
     "removed by the worker's latest settings": "mcp",
     "switched off": "mcp",
+    "it has no command or url": "mcp",
+    "one of its tools is switched off, and this harness cannot switch off one tool": "mcp",
+    _FEATURE_OFF_HOW: "setting",
 }
 
 
-def fix_link(how: str) -> str:
-    """Where a person fixes a server named *how* (:func:`session_unusable`), or ``""``.
+def _gate_setting_route(server: str) -> str:
+    """The Settings route of the row that opens managed *server*'s ``spec_gate``, or ``""``.
 
-    The governance guide for a registry withhold, the dashboard's MCP Servers page
-    for a switch or a url (``""`` when no dashboard origin is configured), nothing
-    for a closed feature gate, which no Settings row names yet. Blocking (the
-    origin is read from config).
+    The managed entry names the row by its settings-registry id (``spec_gate_setting``,
+    the id ``find_setting`` returns), and the route is that registry row's own.
+    """
+    from kiro_crew import agent
+    from kiro_crew.dashboard import change_cards
+
+    setting = (agent._MANAGED_MCP_SERVERS.get(server) or {}).get("spec_gate_setting")
+    for entry in change_cards.settings_registry():
+        if entry["id"] == setting and isinstance(entry.get("route"), str):
+            return entry["route"]
+    return ""
+
+
+def fix_link(how: str, server: str = "") -> str:
+    """Where a person fixes *server*, named *how* (:func:`session_unusable`), or ``""``.
+
+    The governance guide for a registry withhold; on the dashboard, the MCP Servers
+    page for a switch or a url, and for a closed feature gate the Settings row that
+    opens *server*'s gate (:func:`_gate_setting_route`). ``""`` when no dashboard
+    origin is configured or *server* names no such row. Blocking (the origin is read
+    from config).
     """
     at = _FIX_AT.get(how)
     if at == "guide":
         return GOVERNANCE_GUIDE_URL
-    if at != "mcp":
+    if at not in ("mcp", "setting"):
         return ""
     try:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.dashboard.urls import dashboard_origin
 
+        path = "/mcp" if at == "mcp" else _gate_setting_route(server)
         # The one normaliser every outbound dashboard link uses: a bare
         # ``host:port`` gets its scheme, so the link opens.
         origin = dashboard_origin(str(KiroCrewConfig.load().dashboard.url or ""))
     except Exception:  # noqa: BLE001 - no origin is no link
-        logger.debug("no dashboard origin for the MCP page link", exc_info=True)
+        logger.debug("no dashboard origin for the fix link", exc_info=True)
         return ""
-    return f"{origin}/mcp" if origin else ""
+    return f"{origin}{path}" if origin and path else ""
 
 
 #: The key :func:`worker_unusable` files a server under when the worker's spec decides
@@ -256,24 +285,29 @@ SPEC_KEY = "worker kit"
 
 
 def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
-    """``{server: how}`` for each server a KAS worker session of *member* on *spec* will not get.
+    """``{server: how}`` for each server a worker session of *member* on *spec* will not get.
 
-    Decided from the spec before any session starts, by the KAS start's own rule
-    (``kas_spec_projection.spec_withheld``), so the hand-off line, ``find_capabilities``
-    and ``request_capabilities`` say it on a worker that has not run yet, between its
-    turns and after it closed. Empty unless *member*'s workers run on KAS
-    (``mate_worker.crewmate_worker_backend``): another harness mounts by its own rule.
-    A live session's report adds what only a start learns (:func:`session_unusable`).
+    Decided from the spec before any session starts, by the start's own rule for the
+    harness *member*'s workers run on (``mate_worker.crewmate_worker_backend``): KAS
+    (``kas_spec_projection.spec_withheld``), or claude and codex, which are handed a
+    session array (``session_mcp_withheld.spec_withheld``). So the hand-off line,
+    ``find_capabilities`` and ``request_capabilities`` say it on a worker that has not
+    run yet, between its turns and after it closed. Empty on any other harness. A live
+    session's report adds what only a start learns (:func:`session_unusable`).
     Blocking (reads the config and the MCP config scopes).
     """
+    from kiro_crew.agent_sdk.array_withheld import array_spec_withheld
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk.kas_withheld import spec_withheld
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.mate_worker import MATE_WORKER_AGENT, crewmate_worker_backend
 
     try:
-        on_kas = crewmate_worker_backend(KiroCrewConfig.load(), member) == ACP_BACKEND_KAS
-        held = spec_withheld(MATE_WORKER_AGENT, spec) if on_kas else ()
+        backend = crewmate_worker_backend(KiroCrewConfig.load(), member)
+        if backend == ACP_BACKEND_KAS:
+            held = spec_withheld(MATE_WORKER_AGENT, spec)
+        else:
+            held = array_spec_withheld(MATE_WORKER_AGENT, spec, backend)
     except Exception:  # noqa: BLE001 - an unreadable config leaves the live reports to say it
         logger.warning("could not read what the worker spec withholds", exc_info=True)
         return {}
@@ -326,9 +360,10 @@ def joined_how(sessions: dict[str, str]) -> str:
     return "; ".join(dict.fromkeys(sessions[key] for key in sorted(sessions)))
 
 
-def fix_links(sessions: dict[str, str]) -> str:
-    """Every distinct place (:func:`fix_link`) that fixes the ways *sessions* name, one per line."""
-    links = (fix_link(sessions[key]) for key in sorted(sessions))
+def fix_links(sessions: dict[str, str], server: str = "") -> str:
+    """Every distinct place (:func:`fix_link`) that fixes the ways *sessions* name
+    *server*, one per line."""
+    links = (fix_link(sessions[key], server) for key in sorted(sessions))
     return "\n".join(dict.fromkeys(link for link in links if link))
 
 

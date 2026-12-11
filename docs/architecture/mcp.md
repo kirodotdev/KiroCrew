@@ -423,6 +423,13 @@ below.
 same registry gate (`cli_doctor._spec_gate_closed`) so a gated-off server's
 absence reads as informational rather than as a missing entry, so doctor never
 demands what emission deliberately omits.
+
+A gated entry also names, in `spec_gate_setting`, the settings-registry id of the
+Settings row that opens its gate (`computer-use.enable-computer-use`), the id
+`find_setting` returns. When the gate withholds the server from a Bot's worker,
+`find_capabilities` and `request_capabilities` link that row
+(`mate_capability_catalog.fix_link`).
+
 **The `@server` refs in `tools` / `allowedTools` are left exactly as they are.**
 Withholding the entry is the whole control: a `@server` ref resolves against the
 agent's own `mcpServers` plus the global `mcp.json`, so with no entry in either
@@ -1295,8 +1302,11 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card; no trust tier answers it, and a session
-with no person reachable declines. The wire shapes, the fail-closed parse, the
+KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
+tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
+of the agent's own it approved on a turn the owner sent;
+every other ask waits for a person, and a session with no person reachable
+declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
 [acp-client.md, *MCP elicitation*](../system-specs/modules/acp-client.md#mcp-elicitation-acpelicitationpy).
 This is distinct from everything else in this document, which is about the MCP
@@ -1722,10 +1732,24 @@ turn waits for the next one. The load runs inside
 activation refusal, a stale spec, a timed-out `set_mode`) ends the session
 through `terminate_session`, whose KAS verb `_kiro/session/delete` removes the
 stored record -- the conversation the apply exists to keep -- and inside the
-scope that call is the record-keeping `evict_session` instead. A failed load
-restores the mark and refuses that turn with the restart remedy, so the next
-boundary retries; a close of an id the host does not hold is an error the evict
-ignores, which is what makes a half-done apply converge. The close drops the
+scope that call is the record-keeping `evict_session` instead. A load that KAS answers `A close is in progress` (the close's
+own 5 s request budget can end before the close does) is sent again, but only
+after this apply sent the close (`_load_after_the_close`). That retry has the
+start path's bound for a held session lock: `_RESUME_MAX_ATTEMPTS` (4) tries
+with a doubling backoff from `_RESUME_BACKOFF_BASE_S` (1 s), and
+`providers/acp_runtime_start.py` lists the same text as a transient lock marker.
+A load that still fails takes one of two arms. When nothing was closed yet (the
+compose raised before the close), the new set is not known, so nothing shows
+the change only adds servers: the mark is restored and the turn is refused with
+the restart remedy, so the next boundary retries. Running the turn on the old
+set could call a server or tool the change turned off. When
+the session was already closed, the mark is not set again, and an `AcpError`
+marked `session_unknown` hands the chat to the turn's lost-session recovery,
+which starts it again from the spec. A load that timed out there is recorded
+(`take_load_timed_out`): the chat's next start on KAS
+(`_load_session_with_retry`) skips the native load and opens a fresh session
+with Kiro Crew history replay. A close of an id the host does not hold is an
+error the evict ignores, which is what makes a half-done apply converge. The close drops the
 engine's last hold on each of the session's MCP connections, so every server the
 session has restarts, and most marks change nothing the session carries (an app
 update that rewrites an identical entry, a server toggled on another agent). So
@@ -1780,9 +1804,14 @@ added server's tool offered and called, the earlier turns kept) and
 The launch clears the mark right before it reads the spec, so a client still
 starting needs no second relaunch, and a mark set after that read survives. A
 failed relaunch, or one whose replacement opened a different session, refuses
-that turn with a plain message and leaves the load owed: every later turn is
-refused until a replacement serves the same session id, so no turn runs in a
-conversation the chat never had.
+that turn and leaves the load owed on that client, so no turn runs in a
+conversation the chat never had. A spawn refusal that names its own remedy, or a
+process that died, reaches the turn unchanged. Any other refusal is marked
+`session_unknown`, so the turn's lost-session recovery (`llm_helpers.acp_error_is_session_not_found`)
+starts the chat again on a fresh client, as a KAS reload that fails after its
+close does: the fresh process reads the MCP set as it is now and loads the saved
+id, and when that load fails too it opens a new session and the turn carries the
+chat's history.
 
 The skip is inferred from that declaration, not observed: kiro-cli's
 `_kiro.dev/mcp/server_initialized` notification is the signal that a reconcile
@@ -3398,7 +3427,8 @@ check-ins whenever its work calls for it.
 The workspace, memory store, member id, key and template are not the
 Bot's to change or to ask for.
 Its guide and card tools, and every `kirocrew-mate` tool, work only for a turn
-the user sent from the dashboard. The gateway's admission
+running in a dashboard slot, and all but `guide_start` only for a turn the user
+sent there. The gateway's admission
 (`dashboard.handlers.guide._resolve_agent_caller`, shared by the card and member
 routes) first requires the session key the call names to be attested by
 the transport (`member_memory_auth.session_key_is_attested`: the socket peer, or the
@@ -3408,14 +3438,48 @@ the provenance the turn runner recorded: the slot must be executing a turn now
 (`turn_running`), and that turn must not have been opened by a messaging channel
 (`_turn_channel_origin`, set from `_run_chat`'s `_directive_channel_origin` at the
 turn's start and cleared at its end) nor have taken a channel steer since
-(`_turn_channel_narrowed`). Starting something on screen (`guide_start`,
-`propose_change`), changing the calling Bot's own record (`update_self`,
-its card-backed asks), or taking
+(`_turn_channel_narrowed`). Proposing a card (`propose_change`), changing the
+calling Bot's own record (`update_self`, its card-backed asks), or taking
 `find_ui`'s live observation (`guide.observe`) also needs
 the turn to be one the person sent (`_turn_user_sent`, set from
 `_directive_user_origin` the same way): a loop wake, a cron or app injection, a
 `session_send`, a subagent completion and a Bot's hidden first-welcome
-kickoff are refused with 403 `not_user_turn`, while their reads still answer. A Slack or Discord conversation is mirrored into a
+kickoff are refused with 403 `not_user_turn`, while their reads still answer.
+`guide_start` does not need the person's own turn: its offer is a card that does
+nothing until they press Start, and nothing a guide carries takes effect without
+another press of theirs (`crewmate.create` only opens the New Bot form with the
+fields filled in, its step says the assistant filled them, and the Bot is created
+by the person's own Create through `POST /api/agents`), so any turn in the live
+slot may offer one. A turn the person did not send may replace only a guide that
+is still an offer, never one they started, even after its tab's lease lapsed
+(409 `guide_in_progress`, `GuideStore.start_superseding(replace_started=False)`),
+and its `guide_cancel` refuses a started guide the same way
+(`GuideStore.cancel_by_caller(user_sent=False)`). Whether the turn is the person's
+is read once, at admission (`REQ_USER_SENT`). In an app's session `find_ui` drops
+every guide_ref whose action that session may not start.
+An app's own session (its live slot carries the app's name, `slot._app`,
+and the app the transport derived from the calling session matches it) may use
+`guide_start`, `guide_status`, `guide_cancel`, `guide_list_actions` and the
+language read; it may start only `ui.show`, `ui.find` and `app.show` for its own
+app (`guide_app_show.check_app_session_actions`; any other action is 403
+`app_scoped_caller`, another app's `app.show` 403 `foreign_app`). The same label
+and page refusals apply to it as to every caller: no `ui.find` of a control whose
+name widens what the agent may do, and no trust-root page. The `app.show` action
+points at a control an app declares in its manifest (`contributes.guideTargets`),
+checked against the named app's own declarations (an undeclared one, or one app's
+target named through another app's name, is `unknown_target`; a label that widens
+what the agent may do `sensitive_label`). The person's own dashboard session may
+start it for any enabled app. The language read
+(`GET /api/guide/agent/language`) and the observe answer carry the declared
+targets the caller may be offered (`app_targets`): an app session's own app's,
+the person's every enabled app's (at most 200, and `app_targets_truncated` says
+the cap cut them). `find_ui` puts an app session's matching ones first and
+the person's after the dashboard's own results (none when the search names a
+`surface`: an app's page is not one), each with an `app.show` guide_ref unless the
+catalog would refuse its label; such a row carries its label and page only,
+and its `next` tells the agent to answer in words. With no dashboard matches,
+matching controls from distinct apps are tied, so the agent asks which app the person means.
+A Slack or Discord conversation is mirrored into a
 dashboard slot, so a live slot alone is not enough: a message from the channel,
 whether the gateway runs it on the mirrored slot or on the channel's own session,
 is refused, while the user typing into that same slot in the dashboard is
@@ -4752,6 +4816,24 @@ There is one listing path, for every launch mode:
   called never load their configuration, platform or handlers. A client that
   ends its stream before it asks for anything boots nothing: the entry returns
   `mcp_entry._ended`, which exits cleanly.
+  On Linux the wait runs in a fresh interpreter (`mcp_listing_relay.wait_lightly`):
+  the server `exec`s its own command line again (`sys.orig_argv`), keeping its
+  pid, pipes, command line, tree lock and inherited signal ignores, with
+  `KIROCREW_MCP_LIGHT_WAIT` naming what it has done and its own pid. The
+  package's `__init__` sees it before any other import and waits there
+  (`mcp_light_wait.run_from_package`), holding only `os`, `sys` and `json`
+  (about 11 MB, against about 28.5 MB for the process that relayed). It answers
+  a `ping` and carries a notification only when the whole frame is in stdin's
+  buffer and plainly one of the two; any other frame stays unread there. Then the
+  start-up runs as it was launched, and `relay_before_boot` finds the attempt
+  already made (`mcp_listing_relay.resume_after_light_wait`) and waits as above.
+  It does not `exec` off Linux (Windows reads stdin through a pump thread, and
+  macOS is not yet measured or tested; it waits in place there), for a
+  request already read, for a launch other than `python -m kiro_crew` or the
+  `kirocrew` script, or when stdin's buffer holds a byte; the server then waits
+  in place. Because the command line is the declared launch, readers of
+  `/proc/<pid>/cmdline` (the MCP page's footprint, the ACP liveness oracle) still
+  find the server. `test/test_mcp_light_wait.py`.
 - **A handler that cannot load ends the process, as before.** The import runs
   where it always ran, so a missing dependency still heals and retries
   (`_bootstrap._load_healing`; the retry answers nothing twice), and any other
@@ -6644,8 +6726,8 @@ The ONE exception is not a transport failure: a dial that was **refused**
 (`_post` returns `refused=True` — no gateway is listening, so nothing was
 executed and nothing can be replayed) from a process with NO gateway-injected
 caller whose resolved session key is POSITIVELY the attended CLI's own
-(`validation.infer_use_case(key) == "cli"`, the `cli_chat` key `kirocrew chat`
-presents everywhere it is identified) dispatches to the direct host store, which
+(`validation.infer_use_case(key) == "cli"`: the `cli_chat` key `kirocrew chat`
+presents everywhere it is identified, or a member run's own `cli_chat:<id>`) dispatches to the direct host store, which
 is the behaviour that runtime always had before the transport was required. The
 absence of an injected caller alone is not enough: the non-pooled stdio gateway
 topology also has none, and a gateway-minted key (`dashboard:`, a channel, a

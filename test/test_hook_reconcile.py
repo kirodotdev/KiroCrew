@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 import pytest
@@ -1146,6 +1147,34 @@ def test_signature_ignores_installed_json_and_matches_on_hook_identity():
     # orthogonal axis the reconciler checks separately, so it must NOT change the
     # signature (otherwise a disabled-copy record churns the next poll).
     assert hi.hook_signature(a) == hi.hook_signature(_app_info("watchtower", enabled=False))
+
+
+def test_signature_changes_when_a_module_the_hook_imports_changes():
+    """An update that changes only ``backend/jobs.py`` (imported by the hook file)
+    must still reload the hooks, as must one in a subpackage; a non-code file or
+    a vendored tree must not."""
+    root = hi.app_dir("watchtower")
+    (root / "backend" / "lib").mkdir(parents=True)
+    (root / "backend" / "hooks.py").write_text("from .jobs import value\n", encoding="utf-8")
+    jobs = root / "backend" / "jobs.py"
+    nested = root / "backend" / "lib" / "util.py"
+    for path in (jobs, nested):
+        path.write_text("value = 1\n", encoding="utf-8")
+        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+    info = _app_info("watchtower")
+    before = hi.hook_signature(info)
+
+    (root / "README.md").write_text("docs\n", encoding="utf-8")
+    vendored = root / "backend" / "site-packages" / "dep.py"
+    vendored.parent.mkdir()
+    vendored.write_text("x = 1\n", encoding="utf-8")
+    assert hi.hook_signature(info) == before
+
+    for path in (jobs, nested):
+        path.write_text("value = 2\n", encoding="utf-8")
+        os.utime(path, ns=(2_000_000_000, 2_000_000_000))
+        assert hi.hook_signature(info) != before
+        before = hi.hook_signature(info)
 
 
 @pytest.mark.asyncio

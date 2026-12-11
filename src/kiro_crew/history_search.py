@@ -110,6 +110,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     CJK_SEGMENT_MAX_RUN_CHARS,
     CJK_SEGMENT_MAX_RUNS,
     SEARCH_MAX_TOKENS,
+    BoundedSpelling,
     CjkSegmenter,
     QueryOperators,
     SearchNeedle,
@@ -137,6 +138,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     _valid_words,
     count_needle,
     exclusion_needles,
+    find_spelling,
     is_han_run,
     logger,
     needles_match_text,
@@ -163,6 +165,7 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.search_shown_text import on_shown_title, shown_text, shown_title_folded
 
 if TYPE_CHECKING:
@@ -663,6 +666,7 @@ class SessionCatalogProjection:
         snippets: bool = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
         """Return session metadata for files whose message content matches *query*.
 
@@ -676,7 +680,8 @@ class SessionCatalogProjection:
         reorders or crowds its rows. *meaning_accept* is a caller's own filter on the
         window rows it will keep: the meaning leg fills its ``SEMANTIC_MAX_ROWS`` from those
         alone, so a hit the caller would keep is never cut for ones it drops. It does
-        not filter keyword rows.
+        not filter keyword rows. *folders* narrows the search to one folder subtree;
+        see :meth:`_search_sessions`.
 
         Unrestricted callers asking the same *query* and *limit* while one such
         search is running wait for it and get its rows, rather than each paying
@@ -684,8 +689,10 @@ class SessionCatalogProjection:
         has landed in this process since the running search began, so a search
         that starts after a write never returns rows computed before it.
         """
-        if keys is not None or meaning_accept is not None or not query or limit <= 0:
-            # A filter is a callable, so two calls cannot be told to ask the same thing.
+        restricted = keys is not None or meaning_accept is not None or folders is not None
+        if restricted or not query or limit <= 0:
+            # A filtered call never shares a flight: its slot key would have to
+            # carry the filter, and a callable filter cannot be compared.
             return self._search_sessions(
                 query,
                 limit,
@@ -693,6 +700,7 @@ class SessionCatalogProjection:
                 snippets=snippets,
                 by_meaning=by_meaning,
                 meaning_accept=meaning_accept,
+                folders=folders,
             )
         slot = (str(self._log._dir), query, limit, snippets, by_meaning)
         epoch = self._log._dir_write_epoch()
@@ -742,6 +750,7 @@ class SessionCatalogProjection:
         snippets: bool = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
         """Return session metadata for files whose message content matches *query*.
 
@@ -845,6 +854,13 @@ class SessionCatalogProjection:
         scan window like any other title-scoped query, and the ones whose title or
         content holds an excluded term are dropped, newest first. A bare
         ``title:`` names no title yet and matches nothing.
+
+        *folders*, when given, keeps only the sessions filed in one of its folders
+        (:class:`~kiro_crew.search_folder_scope.FolderScope`), and it is applied
+        BEFORE the scan window is taken: the window then counts that folder's
+        sessions alone, so an old session in the folder is still scored however
+        many newer sessions other folders hold. A session with no folder never
+        matches a scoped search.
         """
         if not query or limit <= 0 or not self._log._dir.exists():
             return []
@@ -855,7 +871,7 @@ class SessionCatalogProjection:
                 return []
             title_filter = on_shown_title(scope.title_filter())
             if not scope.rest:
-                return self._search_titles(title_filter, limit, keys)
+                return self._search_titles(title_filter, limit, keys, folders)
             # The rest is the query from here on: it is what the content gate
             # and the snippet look for, and the term only narrows the window.
             query = scope.rest
@@ -896,10 +912,15 @@ class SessionCatalogProjection:
                 snippets=snippets,
                 by_meaning=by_meaning,
                 meaning_accept=meaning_accept,
+                folders=folders,
             )
 
     def _search_titles(
-        self, title_filter: Callable[[str], bool], limit: int, keys: Container[str] | None
+        self,
+        title_filter: Callable[[str], bool],
+        limit: int,
+        keys: Container[str] | None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
         """A ``title:`` query with nothing after its term: match on titles alone.
 
@@ -909,15 +930,19 @@ class SessionCatalogProjection:
         window, so a known chat older than the newest ``_SEARCH_SCAN_WINDOW``
         sessions is still found by its name. Rows keep ``list_sessions`` order,
         newest first, and carry no snippet. *keys* restricts the rows exactly as
-        in :meth:`_search_parsed`, re-judged under the lock for each output row.
+        in :meth:`_search_parsed`, re-judged under the lock for each output row,
+        and *folders* narrows them to one folder subtree.
         """
+        # An app caller's *keys* keep the direct scan, as app-scoped listings do.
+        # Stateless cron runs are left out, as every other search leaves them.
+        sessions = _searchable(
+            (self._log.list_sessions if keys is not None else self._log.list_sessions_indexed)()
+        )
+        if folders is not None:
+            sessions = folders.narrow(sessions, self._log._canonical_key)
         picked = [
             (meta, False)
-            # An app caller's *keys* keep the direct scan, as app-scoped listings do.
-            # Stateless cron runs are left out, as every other search leaves them.
-            for meta in _searchable(
-                (self._log.list_sessions if keys is not None else self._log.list_sessions_indexed)()
-            )
+            for meta in sessions
             # The title first: it is a string test, while an app caller's *keys*
             # judges ownership per key.
             if title_filter(meta.get("title") or "") and (keys is None or meta["key"] in keys)
@@ -938,6 +963,7 @@ class SessionCatalogProjection:
         snippets: bool = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
         """The scoring and snippet half of :meth:`_search_sessions`.
 
@@ -963,7 +989,15 @@ class SessionCatalogProjection:
         sessions = _searchable(lister())
         scan_window = _facade_search_scan_window()
         window = sessions[:scan_window]
-        self._log._prune_search_memos({m["key"] for m in window})
+        # The unscoped window's keys: the window the chunk pass indexes, so meaning
+        # coverage is judged over it.
+        indexable = {m["key"] for m in window}
+        self._log._prune_search_memos(indexable)
+        if folders is not None:
+            # After the prune, which must see the unscoped window, and before the
+            # window is cut, so the window counts this folder's sessions alone.
+            sessions = folders.narrow(sessions, self._log._canonical_key)
+            window = sessions[:scan_window]
         # How much of the store the query could reach, for the results' note.
         # Unknown (0) for *keys* alone: judging ownership past the window is the
         # very read the window exists to bound. The counts leave out incognito
@@ -992,9 +1026,9 @@ class SessionCatalogProjection:
         searched = min(eligible, scan_window)
         allowed, rowids, postings = self._index_shortlist(window, needles)
         self._release_vouched_texts(rowids)
-        if keys is None and title_filter is None:
+        if keys is None and title_filter is None and folders is None:
             # Only an unrestricted search sees every live session's row; one
-            # restricted by *keys* or by a title would prune entries other
+            # restricted by *keys*, a title or a folder would prune entries other
             # callers still reach.
             self._prune_content_memos(rowids)
         needle_keys = gate.needle_keys
@@ -1137,7 +1171,15 @@ class SessionCatalogProjection:
             from kiro_crew.history_vectors_search import meaning_route
 
             meaning = meaning_route(
-                self, query, needles, window, scored, limit, meaning_accept, rowids
+                self,
+                query,
+                needles,
+                window,
+                scored,
+                limit,
+                meaning_accept,
+                rowids,
+                indexable=indexable,
             )
             if meaning is not None:
                 routed, semantic = meaning
@@ -1562,10 +1604,11 @@ class SessionCatalogProjection:
 
         Only runs for a memo that is currently refusing admissions, so an
         uncontended cache never pays the scan. Entries outside *live_keys* are
-        unreachable by any future search (it walks only the
+        unreachable by any future unrestricted search (it walks only the
         ``_SEARCH_SCAN_WINDOW`` most recent sessions), so dropping them cannot
-        cost a hit — which is what makes this safe where an LRU eviction would
-        not be.
+        cost it a hit — which is what makes this safe where an LRU eviction would
+        not be. A ``title:`` or folder-scoped search reaches past that window; the
+        entries it adds there go on the next prune, by design.
 
         Called before the walk, so a refusal raised *during* a walk is released
         on the NEXT query rather than that one: the prune needs the scan window,

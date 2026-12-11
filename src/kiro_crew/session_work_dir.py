@@ -273,7 +273,7 @@ def is_subagent_work_dir(path: str | Path) -> bool:
     return marker is not None and marker.home == data_home_id()
 
 
-def conversation_run_dir(cwd: str, conversation_key: str) -> str:
+def conversation_run_dir(cwd: str, conversation_key: str, first_key: str | None = None) -> str:
     """*cwd* resolved, when it is the run directory derived for *conversation_key*; else "".
 
     A sub-agent conversation that names no cwd runs in
@@ -282,12 +282,17 @@ def conversation_run_dir(cwd: str, conversation_key: str) -> str:
     directory allowlist names it. The answer is the resolved path, for the caller
     to start the run in: the path that was compared is the path that is used.
 
-    The directory is derived from the key alone. *cwd* must resolve to exactly
-    ``<resolved workspace root>/<derived name>`` and be a directory. A resolved
-    path has no link left in it, so a link planted at that name, a path that
-    climbs out with ``..``, a directory inside the run directory and a neighbour
-    that only shares its prefix all differ from it. A key that is not a sub-agent
-    conversation's has no run directory.
+    The directory is derived from a key, never read from *cwd*: the key itself,
+    or the key of the run that started the conversation (``first_run_key``),
+    since a follow-up continued by its own id runs on its own key in the first
+    run's directory. That key is read from run records on disk, so an event-loop
+    caller reads it off the loop and passes it as *first_key*; None reads it
+    here. *cwd* must resolve to exactly ``<resolved workspace
+    root>/<derived name>`` and be a directory. A resolved path has no link left
+    in it, so a link planted at that name, a path that climbs out with ``..``, a
+    directory inside the run directory and a neighbour that only shares its
+    prefix all differ from it. A key that is not a sub-agent conversation's has
+    no run directory.
     """
     from kiro_crew.config.loader_locations import workspace_root
     from kiro_crew.config.paths import _safe_dir_name
@@ -303,7 +308,41 @@ def conversation_run_dir(cwd: str, conversation_key: str) -> str:
     except (OSError, ValueError):
         return ""
     own = os.path.join(root, _safe_dir_name(conversation_key))
+    if resolved != own and os.path.dirname(resolved) == root:
+        first = first_run_key(conversation_key) if first_key is None else first_key
+        own = os.path.join(root, _safe_dir_name(first)) if first else own
     return resolved if resolved == own and os.path.isdir(resolved) else ""
+
+
+def first_run_key(conversation_key: str) -> str:
+    """The key of the run that started *conversation_key*'s conversation; else "".
+
+    Each gateway-written run record's ``conversation_key`` is followed back to the
+    run that started the conversation, as ``turn_session._founding_session`` does.
+    Every run on the way must record the requested run's session id, so a record
+    whose key names a run of another conversation leads nowhere.
+    """
+    from kiro_crew.subagent_persistence import read_state
+
+    if not conversation_key.startswith("subagent:"):
+        return ""
+    run_id, seen = conversation_key.removeprefix("subagent:"), set[str]()
+    sid = ""
+    while run_id not in seen:
+        seen.add(run_id)
+        try:
+            state = read_state(run_id) or {}
+        except (OSError, ValueError):
+            return ""
+        run_sid = str(state.get("session_id") or "")
+        if not run_sid or run_sid != (sid or run_sid):
+            return ""
+        sid = run_sid
+        earlier = str(state.get("conversation_key") or "").removeprefix("subagent:")
+        if not earlier or earlier == run_id:
+            return f"subagent:{run_id}"
+        run_id = earlier
+    return ""
 
 
 def _is_disposable_dir_name(name: str) -> bool:

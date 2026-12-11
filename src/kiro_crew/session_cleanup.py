@@ -36,6 +36,7 @@ from kiro_crew.runtime_reconcile import build_reconciler
 from kiro_crew.session_background_hold import background_hold_secs, hold_expired_reason
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
+from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
 from kiro_crew.session_rss_rebound import (
     RssFootprint,
     RssHold,
@@ -319,6 +320,7 @@ class CleanupDeps:
     provider_background_launch: Callable[[LLMProvider], tuple[float, str] | None] = (
         _no_background_launch
     )
+    idle_held_keys: Callable[[], frozenset[str]] = frozenset  # SessionManager.set_idle_hold
 
 
 class SessionCleanup:
@@ -1086,18 +1088,22 @@ class SessionCleanup:
                 for key, session in self._owner._sessions.items():
                     if not session.semaphore.locked():
                         continue
-                    handle = getattr(session.provider, "_handle", None)
+                    handle = _watchdog_handle_of(session.provider)
                     if handle is None:
                         continue
                     parked_for = getattr(handle, "parked_for_secs", None)
                     if not callable(parked_for):
                         continue
                     parked = float(parked_for())
+                    since_attr = "parked_since"
+                    if parked <= self._deps.get_stuck_turn_report_secs():  # time the first event
+                        parked = float(getattr(handle, "first_event_wait_secs", lambda: 0.0)())
+                        since_attr = "first_event_due_since"
                     if parked <= self._deps.get_stuck_turn_report_secs():
                         continue
                     if getattr(handle, "awaiting_permission", False):
                         continue
-                    began = getattr(handle, "parked_since", None)
+                    began = getattr(handle, since_attr, None)
                     ident = float(began) if isinstance(began, (int, float)) else parked
                     live_parks[key] = ident
                     if self.state.stuck_reported.get(key) == ident:
@@ -1110,7 +1116,7 @@ class SessionCleanup:
             for key, parked in stuck:
                 self._deps.logger.warning(
                     "Turn on session %s has not been pulled for %.0fs — its "
-                    "consumer is parked, so the in-band watchdog cannot run",
+                    "consumer is parked or no first event came, so the in-band watchdog cannot run",
                     key,
                     parked,
                 )
@@ -1673,13 +1679,13 @@ class SessionCleanup:
         return key.startswith("dashboard:") or key in self.state.slot_owned_keys
 
     def _idle_exempt_keys(self) -> frozenset[str]:
-        """The keys ``session.idle_exempt_keys`` takes off the idle clock.
+        """The keys ``session.idle_exempt_keys`` lists and the idle hold names, off the idle clock.
 
         Read at every sweep, so a config write applies at the next one. Only the
         idle axis asks: a listed session whose slot has closed is still reaped as
         orphaned, and the RSS recycle never consults the list.
         """
-        return frozenset(self._owner._cfg.session.idle_exempt_keys)
+        return frozenset(self._owner._cfg.session.idle_exempt_keys) | self._deps.idle_held_keys()
 
     async def _expire_idle(self, timeout_secs: int) -> None:
         now = self._deps.monotonic()
@@ -1821,12 +1827,16 @@ class SessionCleanup:
                     launch[1],
                 )
                 continue
-            # Then the clock, on the idle axis only. A turn that started AND
-            # finished inside the await released the semaphore again but bumped
-            # ``last_used`` on its way in, so the session is not idle now.
-            # The orphan axis ignores the clock and re-asks the live set below.
+            # Then the clock and the exemption, on the idle axis only. A turn that
+            # started AND finished inside the await released the semaphore again but
+            # bumped ``last_used`` on its way in, so the session is not idle now, and
+            # the idle hold may name the key by now. The orphan axis ignores both and
+            # re-asks the live set below.
             limit = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
-            if not is_orphan and self._deps.monotonic() - _last_activity(scanned, limit) <= limit:
+            if not is_orphan and (
+                key in self._idle_exempt_keys()
+                or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
+            ):
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
                     key,

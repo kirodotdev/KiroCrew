@@ -481,11 +481,14 @@ def _live_cap_figure() -> str:
     # Lazy import: kiro_crew.subagent imports this module, so a
     # top-level import would cycle.
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.subagent import (  # circular import: subagent -> context
             resolve_max_subagents,
         )
 
-        ceiling = resolve_max_subagents(ctx.KiroCrewConfig.load())
+        ceiling = resolve_max_subagents(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        )
     except Exception:
         ceiling = 0
     return f"{ceiling} (configured ceiling)" if ceiling > 0 else "several"
@@ -574,7 +577,10 @@ def _session_reading(
                 memo[key] = memo.pop(key)
                 return cached
         reading = live()
-        if key not in memo and len(memo) >= self._CAP_FIGURE_SESSIONS:
+        # A session start on a held key is the newest use: dropping the old entry
+        # first puts the replacement at the end, where eviction reaches it last.
+        memo.pop(key, None)
+        if len(memo) >= self._CAP_FIGURE_SESSIONS:
             memo.pop(next(iter(memo)), None)
         memo[key] = reading
         return reading
@@ -719,7 +725,9 @@ def _resolve_prompt_templates(
     if _sections.SUBAGENTS_BEGIN in prompt or _sections.SUBAGENTS_END in prompt:
         prompt = _sections.subagent_section(prompt, conductor=False)
 
-    cfg = ctx.KiroCrewConfig.load()
+    from kiro_crew.config import load_memo
+
+    cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # A copied agent spec may still carry the retired
     # ``{{VERBOSITY_BLOCK}}`` token (it lived in every shipped prompt until

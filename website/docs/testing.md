@@ -506,7 +506,9 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   needs such state sets it up in its own `beforeEach` or body, never in `beforeAll`.
   `src/lib/moduleStateReset.test.ts` fails when a seam in `src/` is not registered; a
   seam that undoes what the module sets up at load is listed there instead, and only
-  the tests that need it call it.
+  the tests that need it call it. A request whose answer writes module state is wrapped
+  in `settleInThisTest` before anything is chained on it, so an answer that arrives
+  after the next test's reset settles nothing.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.
@@ -522,7 +524,9 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   - Before fixing a spec that passed only on a retry, read its `Received` value and
     name who wrote it. It is usually the page, after the action: a replace navigation
     from a stale render, a read applied after the spec's API write, or a real layout
-    miss. A longer wait or a looser assertion hides those. Worked cases are in
+    miss. A longer wait or a looser assertion hides those. When Received is nothing
+    at all on the first assertion after `goto`, check whether the route was still
+    loading its lazy chunks; then wait for the first request only that route sends. Worked cases are in
     `docs/system-specs/common/testing-conventions.md` § A Playwright spec that passed
     only on a retry.
   - A spec that changes a slot after `goto('/chat')` and then asserts the page shows

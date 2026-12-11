@@ -198,6 +198,8 @@ the one per-caller hook on the forward path):
   holds from the moment a confinable server asks for its roots: the answer
   waits on the tool list, and a call arriving first (two chats starting at once)
   would otherwise resolve against another chat's folder.
+  An absolute value, a `~` value and a value holding `://` (a URL or a file
+  URI) are left as they are (`folder_scope._absolute`).
   Nothing is refused: an absolute path into another chat's folder, or through a
   symlink, reads that file. All chats belong to one local user, so a shared
   folder server can read any attached chat's folder.
@@ -582,7 +584,11 @@ review dialog or folder question for such a server.
   files that declare a routed server moved and its launch did not
   (`auto_share.edited_launch_names` names no routed server), the daemon already
   holds the launch, so the watch rewrites the agent overlays in place
-  (`_refresh_mcp_overlays`) and resets no chat. New chats of the agent that
+  (`_refresh_mcp_overlays`) and resets no chat. A reserved `kirocrew-*` name
+  is keyed by the managed invocation the rewriter launches in place of its
+  declared `command` and `args`, and by only the `env` keys its ownership rule
+  lets through (`folder_use._launch_digest`), so a spec that
+  hand-writes `kirocrew-core` takes this path too. New chats of the agent that
   gained the server get its stub, and an open chat whose backend applies an MCP
   change at its next turn is marked for it (`mark_sessions_for_mcp_change`), as
   after an MCP Servers write. A refresh that did not rewrite the overlays (it

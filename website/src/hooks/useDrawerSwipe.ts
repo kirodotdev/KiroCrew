@@ -5,6 +5,7 @@ import { deepActiveElement } from '../utils/editableTarget'
 import { haptic } from '../lib/haptic'
 import { isModalLayer } from './modalLayer'
 import { pinchZoomed } from './useVisualViewport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Finger-tracking open/close gesture for a mobile edge panel — the sessions
@@ -290,6 +291,7 @@ function settleFor(to: number, distance?: number): { ease: Bezier; secs: number 
 
 let safeLeftPx: number | null = null
 let safeLeftBound = false
+registerModuleStateReset(() => { safeLeftPx = null })
 
 /**
  * `env(safe-area-inset-left)` in px.

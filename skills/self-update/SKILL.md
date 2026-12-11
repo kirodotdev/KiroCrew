@@ -83,7 +83,7 @@ A completed check is `check_status="succeeded"`; only then does
 `update_available=false` mean “up to date.” A failed, deferred, or unchecked
 comparison is not a negative verdict.
 
-For automatic application, use the product's existing `auto_update`/policy and
+For automatic application, use the product's existing `overnight_update`/policy and
 channel controls rather than scheduling a lifecycle command in a cron. The
 update path already owns checkout safety, memory snapshotting, install-layout
 dispatch, drain, and restart behavior.
@@ -115,5 +115,5 @@ dispatch, drain, and restart behavior.
 
 1. Inspect the install's update capability and current `check_status`.
 2. Explain which component owns updates for this layout (git/wheel, desktop OTA, container, or policy provider).
-3. Use the existing Kiro Crew `auto_update`/channel/policy controls where available; do not create a second update cron.
+3. Use the existing Kiro Crew `overnight_update`/channel/policy controls where available (`auto_update` is retired and read by nothing); do not create a second update cron.
 4. For externally managed or container installs, give the capability's own remediation instead of claiming Kiro Crew can self-update.

@@ -76,9 +76,56 @@ export const SEARCH_GLSL = `
   }
 `
 
+/**
+ * A recalled memory's lit colour keeps its OKLab lightness and hue, but its
+ * OKLCH chroma stops at RECALL_CHROMA_GAIN times the resting dot's: a
+ * full-saturation hue would glow against the muted topic colours. Only the recall
+ * light reads this; a search hit, a hover and a focus keep their own colours.
+ */
+export const RECALL_CHROMA_GAIN = 1.6
+
+/** OKLab's matrices (Björn Ottosson), rows: linear sRGB to LMS, cube-rooted LMS to
+ *  Lab, and back. The shader and `capRecallChroma` read the same numbers. */
+const TO_LMS = [0.4122214708, 0.5363325363, 0.0514459929, 0.2119034982, 0.6806995451, 0.1073969566, 0.0883024619, 0.2817188376, 0.6299787005]
+const TO_LAB = [0.2104542553, 0.793617785, -0.0040720468, 1.9779984951, -2.428592205, 0.4505937099, 0.0259040371, 0.7827717662, -0.808675766]
+const FROM_LAB = [1, 0.3963377774, 0.2158037573, 1, -0.1055613458, -0.0638541728, 1, -0.0894841775, -1.291485548]
+const FROM_LMS = [4.0767416621, -3.3077115913, 0.2309699292, -1.2684380046, 2.6097574011, -0.3413193965, -0.0041960863, -0.7034186147, 1.707614701]
+// `v * mat3(rows)` in GLSL is the row-major product, as `rows x v` below.
+const mat = m => `mat3(${m.map(f).join(', ')})`
+const times = (m, v) => [0, 1, 2].map(r => m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2])
+
+/** sRGB to OKLab and back, as GLSL expression macros over a vec3. */
+const OKLAB_GLSL = `
+#define KC_LIN(c) mix((c) / 12.92, pow(((c) + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), (c)))
+#define KC_LAB(c) (pow(max(KC_LIN(c) * ${mat(TO_LMS)}, vec3(0.0)), vec3(1.0 / 3.0)) * ${mat(TO_LAB)})
+#define KC_CUBE(v) (sign(v) * pow(abs(v), vec3(3.0)))
+#define KC_SRGB(lin) mix((lin) * 12.92, 1.055 * pow(max(lin, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), (lin)))
+#define KC_RGB(lab) clamp(KC_SRGB(KC_CUBE((lab) * ${mat(FROM_LAB)}) * ${mat(FROM_LMS)}), 0.0, 1.0)
+`
+
+const toLab = rgb => times(TO_LAB, times(TO_LMS, rgb.map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))).map(x => Math.cbrt(Math.max(0, x))))
+const fromLab = lab => times(FROM_LMS, times(FROM_LAB, lab).map(x => x ** 3))
+  .map(x => Math.min(1, Math.max(0, x <= 0.0031308 ? x * 12.92 : 1.055 * Math.max(0, x) ** (1 / 2.4) - 0.055)))
+
+/** The shader's chroma cap in JS, for tests: `lit` (sRGB 0-1) with its OKLab
+ *  chroma at most RECALL_CHROMA_GAIN times that of `rest`. */
+export function capRecallChroma(rest, lit, gain = RECALL_CHROMA_GAIN) {
+  const cap = Math.hypot(...toLab(rest).slice(1)) * gain, lab = toLab(lit), c = Math.hypot(lab[1], lab[2])
+  return c > cap ? fromLab([lab[0], lab[1] * (cap / c), lab[2] * (cap / c)]) : lit
+}
+
+/** GLSL that caps the chroma of the colour `v` at `kcCap`, keeping its OKLab lightness and hue. */
+const capChroma = v => `
+    {
+      vec3 kcLab = KC_LAB(${v});
+      float kcC = length(kcLab.yz);
+      if (kcC > kcCap) ${v} = KC_RGB(vec3(kcLab.x, kcLab.yz * (kcCap / kcC)));
+    }`
+
 export const ACTIVITY_GLSL = `
-  ${MARKER}
+  ${MARKER}${OKLAB_GLSL}
   if (imageIndex >= 0.0 && kcLight.z > 0.0 && kcSearch.y < 0.5) {
+    float kcCap = length(KC_LAB(pointColor.rgb).yz) * ${f(RECALL_CHROMA_GAIN)};
     float age = kcClock.x - imageIndex;
     // Negative packed hold identifies the compact seed, fully lit on first draw.
     float hold = floor(abs(imageSize));
@@ -96,7 +143,7 @@ export const ACTIVITY_GLSL = `
     vec3 lightLit = vec3(lightness) + chroma * (hue - 0.5);
     vec3 darkLit = mix(vec3(0.03), vec3(1.0), hue);
     vec3 lit = mix(lightLit, darkLit, kcLight.w);
-    if (high - low < 0.01) lit = pointColor.rgb;
+    if (high - low < 0.01) lit = pointColor.rgb;${capChroma('lit')}
     float flashAge = age - riseMs - hold + 320.0;
     float flash;
     if (flashAge < 0.0) flash = 0.0;
@@ -115,6 +162,8 @@ export const ACTIVITY_GLSL = `
     pointColor.rgb = mix(pointColor.rgb, lit, kcA);
     float flashL = 0.73;
     vec3 flashLit = vec3(flashL) + (1.0 - abs(2.0 * flashL - 1.0)) * 0.98 * (hue - 0.5);
+    // The flash shows on dark only (kcLight.w): on light it is mixed in at no weight.
+    if (kcLight.w > 0.0) ${capChroma('flashLit').trim()}
     pointColor.rgb = mix(pointColor.rgb, flashLit, min(1.0, flash) * kcLight.w);
     pointColor.a = mix(pointColor.a, 1.0, min(1.0, flash * 0.45));
     float sizeFlash = flashAge >= 60.0 ? tail : flash;

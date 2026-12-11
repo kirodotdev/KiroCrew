@@ -146,7 +146,7 @@ import MemoryGraphTab, { MOTION_MS, SEARCH_DEBOUNCE_MS, dropKeptTiles } from '..
 import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
-import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { DOT_ALPHA, dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, topicColors } from '../pages/overview/memoryGraph/graphColors'
 import { SELECT_GIVE_UP_MS } from '../pages/overview/memoryGraph/graphTabConfig'
 /** A mouse draws a box only with the select switch on: press it unless it is on already. */
@@ -904,14 +904,16 @@ describe('the memory graph over every memory', () => {
     await waitFor(() => expect([...g.links]).toEqual([0, 2]))
   })
 
-  it('fades an experience by its recall weight and keeps facts and lessons solid', async () => {
+  it('draws every kind at one opacity, whatever its recall weight', async () => {
+    // cc is an experience of weight 0.1; dd one of weight 1.
+    const nodes = [...NODES, node('dd', 'episode', 0, -40, 1)]
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes, cursor: null } as never)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(4), totals: { fact: 1, lesson: 1, episode: 2 } } as never)
     renderTab()
-    const g = await drawn()
-    const solid = alphaOf(g, 'aa')
-    expect(solid).toBeGreaterThan(0.5)
-    expect(alphaOf(g, 'bb')).toBe(solid)
-    expect(alphaOf(g, 'cc')).toBeLessThan(solid)
-    expect(alphaOf(g, 'cc')).toBeGreaterThan(0.1)
+    const g = await drawn(nodes.length)
+    const alpha = (id: string) => g.colors[nodes.findIndex(n => n.id === id) * 4 + 3]
+    expect(alpha('cc')).toBe(alpha('dd'))
+    expect(['aa', 'bb', 'cc', 'dd'].map(alpha)).toEqual(Array(4).fill(Math.fround(DOT_ALPHA)))
   })
 
   it('draws the stored picture at once on a return to the tab, and reads nothing', async () => {
@@ -1217,12 +1219,14 @@ describe('the memory graph over every memory', () => {
     renderTab()
     const g = await drawn()
     const clock = cameraClock()
+    // Another store's read lights nothing here.
     read({ store: 'other-store', kind: 'session_start', ids: ['aa'], ts: 1 })
+    await clock.frame(50)
+    expect(g.imageIndices[indexOf('aa')] ?? -1).toBe(-1)
+    // This store's read lights its memory, with its topic.
     read({ store: 'member-a', kind: 'session_start', ids: ['bb'], ts: 1 })
     await clock.frame(50)
-    // Only this store's memory lights, on its own dot.
     expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0)
-    expect(g.imageIndices[indexOf('aa')]).toBe(-1)
   })
 
   it('counts a box selection on the server and hands the box itself to the Memories tab', async () => {
@@ -1861,8 +1865,9 @@ describe('the dots and links follow the camera in the frame it moves', () => {
   const INKED = { id: 0, x: 0, y: 0, r: Math.sqrt(0.75), count: 3, label: 'topic' }
   /** The dot size and ink at camera scale `k`, on the test canvas (800 by 420) over overview()'s bounds. */
   const scaleAt = (k: number) => {
-    const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60]))
-    return { px, ink: viewInk([INKED], px, k) }
+    const zoom = zoomFromFit({ cx: 0, cy: 0, k }, { width: 800, height: 420 }, [-60, -60, 60, 60])
+    const px = dotPxAt(zoom)
+    return { px, ink: viewInk([INKED], px, k, k / zoom) }
   }
 
   it.each(['Zoom in', 'Zoom out'])('sizes and inks the dots for the new zoom in the frame one %s press jumps the camera, under reduced motion', async button => {
@@ -1871,6 +1876,8 @@ describe('the dots and links follow the camera in the frame it moves', () => {
     renderTab()
     const g = await drawn() // all three memories (six coordinates), not the cluster drawn before the tile read
     const clock = cameraClock()
+    // The fit view zooms out no further: Zoom out starts two steps in.
+    if (button === 'Zoom out') { for (let i = 0; i < 2; i++) fireEvent.click(screen.getByRole('button', { name: 'Zoom in' })); await clock.frame(16) }
     const k0 = g.view.k, colours = g.colorUploads, sizes = g.sizeUploads
     fireEvent.click(screen.getByRole('button', { name: button }))
     await clock.frame(16)
@@ -1899,9 +1906,9 @@ describe('the dots and links follow the camera in the frame it moves', () => {
       if (button === 'Zoom in') expect(inkOf(g)).toBeGreaterThan(start)
     }
     expect([g.colorUploads, g.sizeUploads]).toEqual([colours, sizes])
-    // The buffers hold the per-kind size factor and the per-memory alpha only.
+    // The buffers hold the per-kind size factor and the one dot alpha only.
     NODES.forEach((n, i) => expect(g.sizes[i]).toBeCloseTo(KIND_SIZE[n.kind], 6))
-    expect(alphaOf(g, 'aa')).toBe(1)
+    expect(alphaOf(g, 'aa')).toBe(Math.fround(DOT_ALPHA))
   })
 
   it('repaints the marks for a theme switch and a kind filter', async () => {

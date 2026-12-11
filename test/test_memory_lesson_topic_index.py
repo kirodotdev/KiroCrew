@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 import struct
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -246,6 +246,12 @@ def test_the_report_scores_a_same_session_recall_of_an_indexed_rule(
     day = date(2026, 11, 2)
     at = datetime(day.year, day.month, day.day, 9, tzinfo=timezone.utc)
     later = datetime(day.year, day.month, day.day, 11, tzinfo=timezone.utc)
+    # The trace version's first outcome line, the day before, opens the window.
+    ir.write_line(
+        ir.build_outcome_line(
+            ir.RECALL, session_key="opener", store="", ids=["project.x"], now=at - timedelta(days=1)
+        )
+    )
     with ir.collect() as sink:
         ir.record(ir.LESSONS, [{"key": f"lesson.kept{i}"} for i in range(40)])
         ir.record_stage(

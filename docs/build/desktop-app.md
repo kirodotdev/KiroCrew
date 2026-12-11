@@ -1774,7 +1774,11 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The local-token mint in `token-sources.js`
+two failed runs still give `null`. The Windows owner probe
+(`probeGatewayPortOwner`) reads the listener the same way
+(`winListenPidsRetrying`), because the restart hand-over's successor check and
+the host-capability IPC gate refuse when it answers `unknown`; two failed runs
+still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
 of 5 s, which reject with how the last one failed, and on macOS and Linux it is
 this snapshot.
@@ -2137,7 +2141,7 @@ carries **no** network rules, so the sandbox does not block sockets — but whet
 TCC's responsible-process attribution still lands on the app bundle across that
 `exec` has to be confirmed on a real macOS 15 host rather than reasoned about.
 
-## Updates: two updaters, two switches
+## Updates: two updaters, one switch
 
 The desktop app's updater replaces the whole bundle, embedded gateway included.
 A gateway the app spawns carries a desktop distribution stamp and defers its
@@ -2147,20 +2151,24 @@ before the deferral (on Windows those commands never run; see
 [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only)). A gateway the app reuses defers the same
 way when it runs the app's own bundled backend. A separately installed one (from
 the CLI, as a service, or reached over an SSH tunnel) follows its own
-`auto_update` ([where to set it](../../src/kiro_crew/docs/configuration.md#turning-it-off-and-updating-by-hand)). A
+`overnight_update` ([Update overnight](../../src/kiro_crew/docs/configuration.md#update-overnight)). A
 container defers to its image.
 
-Settings → About renders the app's update section in the desktop app's own
-window and the gateway's in a browser. A desktop window also draws the gateway's
-**Update the gateway automatically** switch when that gateway installs updates itself
-(`update_auto_effect` is `install` or `mandatory`): a gateway the app attaches to
-rather than bundles follows its own switch. The What's-new modal and the
-settings searches offer the same switches under the same rule,
-`website/src/utils/updateSwitches.ts`. Where `config.local.json` sets
-`auto_update`, the switch says so (the note appears once a save, a refusal or a
-check reports the pin) and stays usable, since a click is how a removed
-override is noticed. The app's switch, its default
-and install-on-quit are owned by
+Settings → About shows one automatic-update switch, **Update overnight**
+(`overnight_update`), in the desktop app's window and in a browser. Where the
+app's own updater owns the install, the app reads the same key (and downloads
+nothing by itself until it has read it from the gateway it runs, or for two
+minutes after start when that gateway does not answer:
+`overnight.createPreferenceGate`), so the row is
+drawn in the app's update section and is never held by the gateway's
+`update_auto_effect`; a gateway the app attaches to rather than bundles shows the
+gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
+local gateway the app did not start is never read back, so the value set in the
+window is the app's own (`overnight.savePreference`); a remote crew's switch
+never reaches the app. Where
+`config.local.json` sets `overnight_update`, the switch says so (the note appears
+once a save, a refusal or a check reports the pin) and stays usable, since a
+click is how a removed override is noticed. The app's install-on-quit is owned by
 [release.md → Client auto-update](release.md#client-auto-update); the policy
 floor by [governance.md → Update pins](../system-specs/modules/governance.md#update-pins-updates--policy-only). The user-facing summary is
 [configuration.md → Updates](../../src/kiro_crew/docs/configuration.md#updates).

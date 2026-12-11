@@ -33,6 +33,7 @@ import {
   type PointType,
 } from 'lexical'
 import { parseInlineMarkdown, type InlineSegment } from './composerInlineMarkdown'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Inline style on marker characters (`**`, `_`, `~~`, backticks): still
  *  visible and selectable, just quieter than the text they format. The theme's
@@ -172,6 +173,11 @@ function $rewriteRun(run: TextNode[], segments: InlineSegment[]): void {
  *  keeps one keystroke at one parse, however many nodes the run has. The
  *  parser is pure, so a hit returns exactly what a fresh parse would. */
 let lastParse: { text: string; segments: InlineSegment[] } | null = null
+/** Test seam: no parse kept, as at load. */
+function __resetLastParseForTests(): void {
+  lastParse = null
+}
+registerModuleStateReset(__resetLastParseForTests)
 
 function parseRunText(text: string): InlineSegment[] {
   if (lastParse?.text !== text) lastParse = { text, segments: parseInlineMarkdown(text) }

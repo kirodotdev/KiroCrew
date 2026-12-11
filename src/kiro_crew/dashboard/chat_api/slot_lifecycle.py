@@ -1645,10 +1645,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
             rows_before = removed.total_messages
             handover_attempted = False
             try:
-                # Order is unchanged and load-bearing: the cancel above, then the
-                # flush, then the save. What the guard adds is failure handling, and
-                # the flush shares the save's ``except`` arm rather than logging and
-                # falling through. ``_deferred_notes`` has a durable copy in the
+                # Order is load-bearing: the cancel above, then the flush, then
+                # the save. The flush shares the save's ``except`` arm rather than
+                # logging and falling through. ``_deferred_notes`` has a durable copy in the
                 # slot's metadata line, so a note put back by a partial flush is
                 # not held ONLY by this popped object — a restart replays the
                 # persisted hold. The restore below still
@@ -1658,8 +1657,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                 # restart and reported as success. Sharing the arm restores the
                 # slot with its notes still held and reports the key in ``failed``
                 # instead.
-                # Gated on the hold, because that is the condition the sync load it
-                # replaced sat behind: ``flush_deferred_notes`` returns 0 on an
+                # Gated on the hold: ``flush_deferred_notes`` returns 0 on an
                 # empty hold before it loads anything. An empty hold has nothing to
                 # flush, so loading would read a whole idle restored tab's
                 # transcript for no delivery, and a read that raises would land in

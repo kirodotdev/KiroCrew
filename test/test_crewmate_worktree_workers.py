@@ -478,7 +478,9 @@ async def test_deleting_a_bot_names_the_open_workers_and_the_cli_names_none(monk
     named: list[object] = []
     monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
     monkeypatch.setattr(
-        cw, "remove_for_member", lambda _name, _cfg, live: named.append(live) or ([], [])
+        cw,
+        "remove_for_member",
+        lambda _name, _cfg, live, keep_shared=(): named.append(live) or ([], []),
     )
     state = SimpleNamespace(_slots={"w1": object()}, _worker_starts={"w3": set()})
 
@@ -1125,16 +1127,23 @@ def test_a_gateway_stopped_during_prepare_leaves_a_worktree_the_next_lookup_make
     _assert_made_again_after_a_restart(repo, ws, worker, edition_runtime)
 
 
+@pytest.mark.parametrize("git_version", ["", "2.32.7"], ids=["this-git", "git-2.32"])
 @pytest.mark.parametrize("worker", ["", "w1"], ids=["shared", "per-worker"])
 def test_a_gateway_stopped_right_after_the_add_leaves_a_worktree_the_next_lookup_makes_again(
-    repo, tmp_path, monkeypatch, edition_runtime, worker
+    repo, tmp_path, monkeypatch, edition_runtime, worker, git_version
 ):
-    """The add itself writes the unprepared lock, so no stop leaves the tree unmarked."""
+    """The add itself writes the unprepared lock, so no stop leaves the tree unmarked.
+
+    A git older than 2.33 takes no ``--reason`` on the add; its own ``added with
+    --lock`` reason is the mark there.
+    """
     from kiro_crew.dashboard.handlers import worktree as wt
 
     real_run_git = wt._run_git
 
     def stopped_after_add(args, cwd, **kw):
+        if git_version and (answer := _git_version_answer(args, git_version)):
+            return answer
         proc = real_run_git(args, cwd, **kw)
         if args[:2] == ["worktree", "add"] and proc.returncode == 0:
             raise KeyboardInterrupt  # not an Exception: nothing in the gateway unwinds it
@@ -1188,6 +1197,13 @@ def _failing_git(monkeypatch, fails):
         return real_run_git(args, cwd, **kw) if failed is None else failed
 
     monkeypatch.setattr(wt, "_run_git", run_git)
+
+
+def _git_version_answer(args, version: str) -> subprocess.CompletedProcess | None:
+    """``git version`` answered as *version*; every other call runs as it is."""
+    if args != ["version"]:
+        return None
+    return subprocess.CompletedProcess(["git", *args], 0, f"git version {version}\n", "")
 
 
 def _refused(args) -> subprocess.CompletedProcess:
@@ -1249,19 +1265,14 @@ def test_a_failed_listing_after_prepare_still_unlocks_the_worktree(
 
 
 @pytest.mark.parametrize("failure", ["exit", "timeout"])
-@pytest.mark.parametrize("command", ["lock", "unlock"])
-def test_a_lock_or_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it(
-    repo, tmp_path, monkeypatch, edition_runtime, command, failure
+def test_an_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it(
+    repo, tmp_path, monkeypatch, edition_runtime, failure
 ):
-    """A tree is never handed to a worker unmarked during prepare, or still marked after it.
-
-    The separate lock runs only below git 2.33, so that case answers as git 2.32.
-    """
+    """A tree is never handed to a worker still marked unprepared after its prepare."""
     pending = [True]
+    command = "unlock"
 
     def fails_once(args):
-        if command == "lock" and args == ["version"]:
-            return subprocess.CompletedProcess(["git", *args], 0, "git version 2.32.7\n", "")
         if args[:2] != ["worktree", command] or not pending:
             return None
         pending.clear()
@@ -1284,16 +1295,20 @@ def test_a_lock_or_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it
     assert "locked" not in _git(repo, "worktree", "list", "--porcelain")
 
 
+@pytest.mark.parametrize("git_version", ["", "2.32.7"], ids=["this-git", "git-2.32"])
 @pytest.mark.parametrize("bot_deletion", [False, True], ids=["close", "bot-deletion"])
 def test_removal_removes_a_worktree_whose_prepare_never_finished(
-    repo, tmp_path, edition_runtime, bot_deletion
+    repo, tmp_path, monkeypatch, edition_runtime, bot_deletion, git_version
 ):
     """Its lock is the gateway's own and no worker ever had it, so nothing keeps it."""
     edition_runtime(_StoppedDuringPrepare())
     ws = str(tmp_path / "ws-atlas")
     dest = _place(ws, repo, "w1")
-    with pytest.raises(KeyboardInterrupt):
-        cw.ensure("atlas", ws, repo, worker="w1")
+    with monkeypatch.context() as patch:
+        if git_version:
+            _failing_git(patch, lambda args: _git_version_answer(args, git_version))
+        with pytest.raises(KeyboardInterrupt):
+            cw.ensure("atlas", ws, repo, worker="w1")
 
     assert _remove_workers_worktrees(ws, bot_deletion) == ([dest], [])
     assert dest not in _git(repo, "worktree", "list")

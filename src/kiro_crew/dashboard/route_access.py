@@ -79,6 +79,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Owner or the session itself.
+    ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -135,6 +137,24 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
+    # Owner gate (handlers_instances_gate._guard); mints a pane-relay capability
+    # (instance_pane_relay), refused while instances.pane_relay is off and unless
+    # the forward is up. RFC rfc-remote-crew-pane-relay, Phase 1a.
+    ("POST", "/api/instances/{id}/pane-relay"): RouteAccess("instances.pane_relay.mint", UNSTABLE),
+    # Same owner gate and setting as the mint; renews a LIVE capability, carrying
+    # its original one-hour hard deadline forward so renewal cannot extend relay
+    # authority past it. RFC rfc-remote-crew-pane-relay, Phase 1a.
+    ("POST", "/api/instances/{id}/pane-relay/renew"): RouteAccess(
+        "instances.pane_relay.mint", UNSTABLE
+    ),
+    # No hub credential; the capability in the path is the only proof (the auth
+    # middleware exempts the exact "/instance-pane/" prefix). Relays to one
+    # instance's forward; a capability that does not validate gets a plain 404.
+    # RFC rfc-remote-crew-pane-relay, Phase 1a.
+    ("*", "/instance-pane/{tail}"): RouteAccess("instances.pane_relay.serve", UNSTABLE),
+    # One model-written document of a relayed pane, under a per-document
+    # capability bound to that exact path (the same prefix exemption applies).
+    ("GET", "/instance-doc/{tail}"): RouteAccess("instances.pane_relay.serve", UNSTABLE),
     # Internal secret plus session_status's caller gates (handlers/worker_capabilities.py);
     # reads the server names of the worker that caller would dispatch, writes nothing.
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
@@ -414,7 +434,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "gateway.live_target.cutover", UNSTABLE
     ),
     # Only an app token whose app holds the route's exact permissions.api entry
-    # (handlers/gateway_cutover.py). Reads the pointer state; writes nothing.
+    # (handlers/gateway_cutover.py). Reads the pointer state and the gateway's service
+    # facts; writes nothing.
     ("GET", "/api/gateway/live-target"): RouteAccess("gateway.live_target.read", UNSTABLE),
     # The same gate: take, renew and release a removal lease, which holds a cutover off
     # while it lives.

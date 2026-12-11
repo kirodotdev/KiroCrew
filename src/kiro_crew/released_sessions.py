@@ -57,19 +57,30 @@ _RELEASED_SESSIONS_LEAF = "released-sessions"
 #: the path.
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
-#: How many records one sweep deletes. Each delete's response wait uses the teardown
-#: timeout, and the sweep shares its cleanup tick with the other hooks, so a backlog
+#: How many records one sweep deletes. Each delete waits for its answer, and the sweep shares its cleanup tick with the other hooks, so a backlog
 #: drains over several ticks instead of holding one.
 _SWEEP_BATCH = 50
 
 #: Seconds of deletes after which one sweep starts no further delete; the rest wait
 #: for the next tick. The hooks after this one in the cleanup tick wait for it, so an
-#: engine that stops answering costs a tick about this budget, not one teardown timeout
-#: per record.
+#: engine that stops answering costs a tick about this budget plus one
+#: ``_DELETE_TIMEOUT_SECS``, not one delete timeout per record.
 #: The check runs before each delete, once the background session is acquired, so the
 #: delete in flight and that session's own setup and teardown come on top. A delete
 #: the engine answers with an error does not stop the rest of the batch.
 _SWEEP_BUDGET_SECS = 15.0
+
+#: How long the sweep waits for one delete's answer. Longer than the teardown
+#: timeout because nobody waits on the sweep, and an engine with a large store
+#: scans all of it on each delete (13-20 s measured on about 22,600 sessions): at
+#: the teardown timeout no delete is confirmed, and each resend starts another scan.
+_DELETE_TIMEOUT_SECS = 30.0
+
+#: How long an entry whose delete failed waits before the sweep sends it again.
+#: Moving its due time puts it behind the entries that have not been tried, so
+#: one record the engine cannot delete in time does not hold the rest back on
+#: every tick.
+_RETRY_AFTER_SECS = 600.0
 
 #: How long past its due time an entry released on a backend that is not selected
 #: waits before the sweep warns about it. A short switch away and back deletes it
@@ -207,6 +218,30 @@ def forget(session_id: str, *, delete_at: float | None = None) -> None:
         )
 
 
+def postpone(session_id: str, *, delete_at: float, retry_at: float) -> None:
+    """Move a session's due time to *retry_at*, after its delete failed.
+
+    Only while the entry still records *delete_at*, as :func:`forget` checks: an
+    entry written again since the sweep read it keeps its own due time.
+    """
+    try:
+        path = _record_path(session_id)
+    except ValueError:
+        return
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(entry, dict) or entry.get("delete_at") != delete_at:
+            return
+        entry["delete_at"] = retry_at
+        _write_entry(path, entry)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        logger.warning(
+            "released sessions: could not postpone the entry of %s", session_id, exc_info=True
+        )
+
+
 def pending() -> bool:
     """Whether any entry is waiting, so a new process starts the loop that sweeps them."""
     try:
@@ -262,8 +297,9 @@ async def sweep(sessions: Any, backend: str) -> int:
     time it is selected rather than sending one host's verb to another, and the
     first sweep to find one more than ``_STRANDED_GRACE_SECS`` past due says so in
     the log. No further delete starts once ``_SWEEP_BUDGET_SECS`` of deletes have
-    passed, and the rest wait for the next tick. Returns how many records were
-    deleted.
+    passed, and the rest wait for the next tick. Each delete waits up to
+    ``_DELETE_TIMEOUT_SECS``; one that fails is due again ``_RETRY_AFTER_SECS``
+    later. Returns how many records were deleted.
     """
     found = await asyncio.to_thread(due)
     _warn_if_stranded(found, backend)
@@ -281,9 +317,18 @@ async def sweep(sessions: Any, backend: str) -> int:
         for entry in entries:
             if _monotonic() - started >= _SWEEP_BUDGET_SECS:
                 break
-            if await runtime.delete_session_record(entry.session_id):
+            if await runtime.delete_session_record(entry.session_id, timeout=_DELETE_TIMEOUT_SECS):
                 await asyncio.to_thread(forget, entry.session_id, delete_at=entry.delete_at)
                 deleted += 1
+            elif getattr(runtime, "_dead", False):
+                break  # nothing was sent: the rest wait for the next tick unchanged
+            else:
+                await asyncio.to_thread(
+                    postpone,
+                    entry.session_id,
+                    delete_at=entry.delete_at,
+                    retry_at=time.time() + _RETRY_AFTER_SECS,
+                )
     finally:
         await handle.destroy()
     if deleted:

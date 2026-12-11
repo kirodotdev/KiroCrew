@@ -75,8 +75,13 @@ after activity. A plain 5xx or a dropped connection after activity keeps the one
 continue and then fails. On the dashboard each continue is its own turn, so a
 continue that fails before its first token takes the zero-activity ladder above;
 the swap after activity covers a continue that streamed and then failed. The
-sub-agent counts activity across the whole run, so its continue always takes the
-post-activity branch. `stream_and_collect` does not swap after activity: its
+sub-agent counts activity across the whole run, so its continue takes the
+post-activity branch. One case is sent again instead: on a run that applied no
+candidate, a continue that a throttle or capacity error refused before any event,
+with no candidate taking the error, waits on the dependency scope and is sent
+again when the coordinator holds the run, at most `TRANSIENT_RETRIES` times
+([subagent.md](subagent.md)).
+`stream_and_collect` does not swap after activity: its
 retry replays the original prompt, which could repeat a tool's side effect.
 
 `llm_helpers.advance_fallback_candidate` owns candidate selection for all three
@@ -124,7 +129,28 @@ and each error surface must receive the same safe text.
 - `llm_helpers.stream_and_collect` accepts a caller-supplied fallback chain.
   The Slack gateway passes `configured_fallback_chain()` for its cron and
   heartbeat work, then `annotate_model_fallback` prefixes a delivered result
-  while the provider marker remains active.
+  while the provider marker remains active. That walk runs only before any text
+  or tool call, because its retry replays the original prompt.
+- A cron agent turn's post-token resume (`_cron_stream_with_posttoken_resume`,
+  `slack/gateway_runtime/cron_dispatch.py`) covers the turn after that point.
+  It gives the model one CONTINUE re-prompt on the live session after a
+  transient error that lands once text has streamed. When that continue fails
+  on a capacity or throttle error, the function moves the live session through
+  `llm_helpers.advance_fallback_after_activity` (the sub-agent's helper, with
+  `surface="cron"`) and the candidate gets its own continue, never the task
+  again; each candidate the chain reaches gets exactly one. The chain is the
+  caller's `fallback_models`, the one `stream_and_collect` walks before any text,
+  and the walk starts past the candidate the provider's sticky marker names
+  (`_posttoken_fallback_state`), so a candidate the pre-token walk or an earlier
+  turn already left is not revisited. The continuation calls pass
+  `probe_restore=False`, so `stream_and_collect`'s start-of-call restore probe
+  does not hand the continuation back to the primary the session just left. A
+  spent chain attaches the exhaustion story and raises the last continue's
+  error, tagged `TOOL_ACTIVITY_ATTR` so no caller replays the task; a plain 5xx,
+  a dropped connection, Kiro's per-user rate limit and an empty chain raise after
+  the one continue, as before. The call sites in `cron_turn.py` already prefix
+  the result through `annotate_model_fallback` and bill the usage row to the
+  model the marker names; `carried_credits` sums every interrupted prompt.
 - `dashboard/chat_runner.py` swaps through `_fallback_swap_for_turn`
   (`dashboard/chat_turn/model_fallback.py`, which owns the dashboard's four swap and restore
   helpers named below) after its pre-activity transient branch; `_on_acp_transient_exhausted`
@@ -643,11 +669,14 @@ as `agent.fallback_model`.
 
 ## Non-goals
 
-- Swapping models after activity has begun in `stream_and_collect` (it replays the
-  prompt; a swap there needs a continue-in-session design first), on a plain 5xx or
-  connection error, or in a nested dashboard prompt. (The refusal fallback
+- Swapping models after activity has begun inside `stream_and_collect` itself (it
+  replays the prompt; the surfaces that continue in session, the dashboard, the
+  sub-agent ladder and cron's post-token resume, each own that swap), on a plain
+  5xx or connection error, or in a nested dashboard prompt. (The refusal fallback
   above is a distinct trigger: it replays the whole message when no tool ran
   and continues from the completed work when one did.)
+- A heartbeat or other `stream_and_collect` caller without a continue-in-session
+  step of its own.
 - Per-crew, per-cron, or per-role fallback chains.
 - A dedicated per-turn model field on the ACP wire.
 - kiro-cli changes. The engine-side fallback above is read, never driven.
@@ -665,6 +694,10 @@ rejected-model replay guards through `stream_and_collect`.
 selection, retry state, story handling, and unattended restore. `test/test_dashboard_chat.py`
 covers dashboard fallback and slot restore. `test/test_subagent_turn_resilience_retry.py`
 and `test/test_cron_gateway_integration_llm.py` cover sub-agent and gateway wiring.
+`test/test_cron_posttoken_fallback.py` drives cron's post-token resume through the
+real `stream_and_collect` with a scripted session: the swap and the candidate's own
+continue, the walk over several candidates, the spent chain's story, and the errors
+that never walk.
 `test/test_config_loader_agent_section.py`, `test/test_role_models.py`, and
 `test/test_dashboard_handlers_core_coverage_agent_settings.py` cover configuration
 loading and PATCH validation.

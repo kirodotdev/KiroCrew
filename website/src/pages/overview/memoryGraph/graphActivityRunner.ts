@@ -1,11 +1,13 @@
 /** Mark activation lives entirely in the point shader, without another canvas. */
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import type { GraphNodeRow } from '../../../api/client/memory'
-import { HitQueue, byCluster, flash, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
+import { byCluster, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
 import type { LitMatch } from './graphLight'
+import { PHI } from './graphView'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, sameMatches, type SearchPlan } from './graphSearchLight'
 export const LIT_GROWTH = 0.12
-export const LINK_BOW = 0.15
+/** How far a link bows, as a share of its length (cosmos.gl `curvedLinkControlPointDistance`): PHI to the minus fourth, 0.146. */
+export const LINK_BOW = PHI ** -4
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
 /** Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs);
  *  `ink` is the dots' opacity for the zoom, which the tab sets with the camera. */
@@ -18,6 +20,10 @@ export type RunnerDeps = {
   /** Draws what was staged; the tab's own never ends a running motion. */
   draw?: () => void
 }
+/** Marks one step starts at most: lighting costs about a microsecond a mark, so a read
+ *  that touches every cluster of a large store starts over a few frames, never in one
+ *  long frame. The clusters left wait for the next step; none is dropped. */
+export const STEP_MARKS = 6000
 /** How many frames a refused activity upload is sent again (the new marks land on the next draw). */
 const UPLOAD_TRIES = 3
 
@@ -29,7 +35,8 @@ export class ActivityRunner {
   /** The matches the search plan was made from. */
   private searchMatches: readonly LitMatch[] | null = null
   private searchEnd = 0
-  private readonly queue = new HitQueue()
+  /** One waiting origin per cluster, by memory id: a read lights every cluster it touches. */
+  private readonly queue = new Map<number, string>()
   private lights = new Map<number, Light>()
   private end = 0
   private frame: number | null = null
@@ -111,9 +118,16 @@ export class ActivityRunner {
     // A lit search is the focus: recall lights nothing while it holds.
     if (!this.on || this.search || !Array.isArray(frame.ids)) return
     // Ids are salted per layout file, the same across placements, so a frame
-    // lights its memories by id whatever placement it was read at.
-    this.queue.push(frame.ids.filter(i => typeof i === 'string'), frame.kind, this.now())
-    this.schedule()
+    // lights its memories by id whatever placement it was read at. Each cluster
+    // keeps its first origin; an id the drawn picture lacks lights nothing.
+    const shown = this.indexed()
+    for (const id of frame.ids) {
+      const hit = typeof id === 'string' ? this.index.get(id) : undefined
+      if (hit === undefined) continue
+      const cluster = shown.items[hit].cluster
+      if (!this.queue.has(cluster)) this.queue.set(cluster, id)
+    }
+    if (this.queue.size) this.schedule()
   }
   reset() { this.items = null; this.queue.clear(); this.clearLights() }
   /** Upload what is lit again once the canvas holds the shown marks' positions:
@@ -152,19 +166,18 @@ export class ActivityRunner {
     return shown
   }
   private lightHits(now: number) {
-    const hits = this.queue.take(now)
-    if (!hits.length) return false
+    if (!this.queue.size) return false
     const shown = this.indexed()
     for (const [i, l] of this.lights) if (lightEnd(l) <= now) this.lights.delete(i)
-    const litClusters = new Set<number>()
-    for (const { id, kind } of hits) {
+    // Waiting clusters light in arrival order, whatever kind of read named them.
+    let marks = 0
+    for (const [cluster, id] of this.queue) {
+      if (marks >= STEP_MARKS) break
+      this.queue.delete(cluster)
       const hit = this.index.get(id)
       if (hit === undefined) continue
-      const cluster = shown.items[hit].cluster
-      // One origin per cluster per batch, even if recall returns many matches.
-      if (kind === 'recall' && litClusters.has(cluster)) continue
-      if (kind === 'recall') litClusters.add(cluster)
-      const s = kind === 'recall' ? spread({ hit, now, items: shown.items as GraphNodeRow[], members: this.members }) : flash(hit, now)
+      const s = spread({ hit, now, items: shown.items as GraphNodeRow[], members: this.members })
+      marks += s.lights.size
       for (const [i, l] of s.lights) this.lights.set(i, l)
       this.end = Math.max(this.end, s.end)
     }

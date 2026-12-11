@@ -17,7 +17,7 @@ import functools
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from aiohttp import web
 
@@ -1053,8 +1053,8 @@ async def release_on_handoff(
     worker = session_ledger.ledger_key(worker_key)
     item_id, kept = "", ""
 
-    async def _kept() -> str:
-        # Why the item stays open: "gone" (not this worker's open item), "person", or "".
+    async def _kept() -> Literal["gone", "person", ""]:
+        # Why the item stays open; "gone" means it is not this worker's open item.
         from kiro_crew.dashboard.handlers.work_ledger_board import names_person
 
         item = await asyncio.to_thread(work_ledger.read_work_item, conductor_key, item_id)

@@ -367,7 +367,6 @@ async def handle_app_api_proxy(
             status=403,
         )
 
-    # Resolve backend URL
     backend_url = _resolve_app_backend_url(name)
     if not backend_url:
         return web.json_response(

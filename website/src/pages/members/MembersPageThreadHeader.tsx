@@ -114,7 +114,7 @@ export function MembersPageThreadHeader({
   navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener } = layout
+  const { rosterPinned, switcherSlotRef, setRosterPin, keepRosterOpen, turnOnKeepRosterOpen, panelVisible, showOpener } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
   const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
@@ -200,6 +200,7 @@ export function MembersPageThreadHeader({
           onCreate={createHeld ? undefined : openQuick}
           canImport={!importHeld}
           onShowRoster={() => setRosterPin(true)}
+          onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
           onToggleStar={toggleStar}
           starPending={starPending}
           openRequest={switcherOpenRequest}
@@ -407,8 +408,8 @@ export function MembersPageThreadHeader({
             (#18325): there a bare icon sat on scrolled text. Bare in the
             shell bar, like the bell beside it and the Sessions bar. */}
         {/* A Bot chat has no session menu, so its channel link's pause,
-            unlink and connect live here, beside the opener (a link to the
-            channel settings while nothing can be connected). Only on
+            unlink and connect live here, beside the opener, while it has a
+            link or a channel it can connect to. Only on
             the CONFIRMED slot: these rows write, and a cached or roster key
             can name a session the thread endpoint refused. */}
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel

@@ -32,6 +32,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _deep_merge,
     drop_extra_section_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
@@ -593,7 +594,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # Both destinations take the key check, BEFORE the split: the
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
-            # (kirodotdev/KiroCrew#9909: `config set --local memory.enabled false`).
+            # (e.g. `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
             model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
@@ -612,11 +613,13 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # lock hold: the mutate callback receives {} and writes the
                 # single key from scratch. No second critical section needed.
                 dropped: list[str] = []
+                local_before: list[object] = []
 
                 def _mutate_local_overlay(_existing: dict) -> dict:
                     # Read under the same lock as the write, so the keys named
                     # are the ones this write really removed.
                     dropped[:] = _overlay_keys_dropped(_dict_get(_existing, key), parsed, key)
+                    local_before[:] = [_dict_get(_existing, key)]
                     _dict_set_create(_existing, key, parsed)
                     ack_explicit_write_tree(key, parsed)
                     return _existing
@@ -644,6 +647,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
+                _print_restart_hint(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
@@ -651,6 +655,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 _warn_unapproved_share_names(key, parsed)
                 _warn_if_not_finite(key, parsed)
             else:
+                base_before: list[object] = []
 
                 def _mutate_base(existing: dict) -> dict:
                     # Apply the set on the freshly-locked raw data.
@@ -659,6 +664,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     # their intermediate keys created.
                     # *existing* is config.json as stored, which holds no overlay
                     # values to keep out, so every other key is left as it is.
+                    base_before[:] = [_dict_get(existing, key)]
                     _dict_set_create(existing, key, parsed)
                     ack_explicit_write_tree(key, parsed)
                     return existing
@@ -687,6 +693,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 shadowed = _overlay_shadowing_keys(_written_leaf_paths(key, parsed))
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
+                _print_restart_hint(key, base_before[0], parsed, base=True)
                 bot_name = ("agent", "bot_name")
                 if not any(bot_name[: len(s)] == s for s in shadowed):
                     # A shadowed name never loads, so its sanitized spelling
@@ -1203,6 +1210,74 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
             f"`kirocrew config set --local {key} <value>` changes it.",
             file=sys.stderr,
         )
+
+
+def _print_restart_hint(
+    key: str,
+    before: object,
+    after: object,
+    base: bool = False,
+) -> None:
+    """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
+
+    The config watcher reloads such a key but no applier adopts it, so each leaf the
+    write set or dropped whose value moved and that the overlay does not shadow (a
+    shadowed one never loads) is checked on its own, as ``config defaults --adopt``
+    does per key. A leaf dropped from the overlay counts too: the base value it
+    uncovers may differ. *base* marks a ``config.json`` write, whose leaves the
+    overlay may shadow; each leaf, set or dropped, is checked against it on its own.
+    """
+    # Imported here: the schema builds the full registry at import time, which
+    # the other config actions never need.
+    from kiro_crew.config.schema import requires_restart
+
+    depth = len(key.split("."))
+    keys: list[str] = []
+    # Both sides: replacing an object can drop a leaf the write never names.
+    leaves = _written_leaf_paths(key, after)
+    if before is not _MISSING:
+        leaves += [leaf for leaf in _written_leaf_paths(key, before) if leaf not in leaves]
+    for leaf in leaves:
+        if base and _overlay_shadowing_keys([leaf]):
+            continue
+        if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+            continue
+        dotted = _addressable_key(leaf)
+        if requires_restart(dotted) and dotted not in keys:
+            keys.append(dotted)
+    if keys:
+        print(
+            "Restart the gateway for a running instance to pick up: "
+            + ", ".join(keys)
+            + " (kirocrew restart)"
+        )
+
+
+def _loaded_at(key: str, overlay_value: object) -> object:
+    """The value that loads at *key* when the overlay holds *overlay_value* there.
+
+    Merged over ``config.json`` as the loader merges, so a ``--local`` write that
+    leaves the loaded value as it was asks for no restart.
+    """
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError):
+        raw = {}
+    base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
+    if overlay_value is _MISSING:
+        return base_value
+    if isinstance(base_value, dict) and isinstance(overlay_value, dict):
+        return _deep_merge(base_value, overlay_value)
+    return overlay_value
+
+
+def _leaf_at(value: object, parts: tuple[str, ...]) -> object:
+    """The value at segment path *parts* under *value*, or ``_MISSING``."""
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return _MISSING
+        value = value[part]
+    return value
 
 
 def _dict_get(d: dict, key: str) -> object:

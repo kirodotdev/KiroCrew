@@ -233,7 +233,7 @@ provider.
 | `goose` | goose | Uses goose's native ACP server. Each session runs on a separate goose home Kiro Crew builds, so your own `permission.yaml` approves nothing there. That home is built on macOS and Linux only: on Windows a goose session is refused; run goose under WSL. |
 | `deepseek` | DeepSeek Harness | Runs `dsh --profile acp` with Kiro Crew's gate plugin; provider keys come from `agent.deepseek_env`. |
 | `copilot` | GitHub Copilot CLI | Runs `copilot --acp --stdio`; signs in with its own login. A project carrying Copilot CLI's own hooks, settings or MCP config is refused. |
-| `antigravity` | Google Antigravity | Runs the standalone ACP Registry runtime (`agy_acp_server` plus `localharness_external`). Signs in with its own Google/API-key configuration and runs in `default` permission mode; `auto_edit` and `yolo` are refused. Kiro Crew verifies Antigravity ACP 1.4.4 only and refuses other versions, including the newer release the ACP Registry serves; install the 1.4.4 archive the backend card names. |
+| `antigravity` | Google Antigravity | Runs the standalone ACP Registry runtime (`agy_acp_server` plus `localharness_external`). Signs in with its own Google/API-key configuration and runs in `default` permission mode; `auto_edit` and `yolo` are refused. Kiro Crew verifies Antigravity ACP 1.4.4 and 1.5.2 only and refuses other versions, including any newer release the ACP Registry serves; install the 1.5.2 archive the backend card names. |
 
 Codex runs with the credential stores Kiro Crew's agent may never read hidden
 on purpose, apart from Codex's own sign-in file. They include `~/.aws`,
@@ -341,8 +341,8 @@ To use Gemini models with your Google AI Pro or Ultra subscription, without a
 separate API key, select the `antigravity` backend. The Antigravity runtime signs
 in with your Google account itself:
 
-1. Install the Google Antigravity ACP 1.4.4 archive the backend card names. Kiro
-   Crew refuses other versions.
+1. Install the Google Antigravity ACP 1.5.2 archive the backend card names. Kiro
+   Crew also accepts 1.4.4 and refuses other versions.
 2. Set `agent.acp_backend` to `antigravity`.
 3. In a terminal on the gateway host, set `auth.type` to `oauth-personal` in
    `~/.gemini/antigravity-acp/settings.json` (under `$GEMINI_HOME` when that is
@@ -432,7 +432,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
     "folder_ingest_chunk_budget": 300,
     "dedup_every_n_sweeps": 12
   },
-  "auto_update": true,
+  "overnight_update": true,
   "timezone": ""
 }
 ```
@@ -596,7 +596,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `dashboard.recent_tint_count` | Number of most-recently-active sessions to highlight in the sidebar with a graded accent stripe (0-10; 0 = off). | `0` |
 | `dashboard.warm_task_brief_away_minutes` | Minutes a crewmate thread or Crew Mode chat must be off screen before coming back to it posts a "Since you left" brief (30-1440: the floor is the 30-minute minimum `docs/request-for-change/rfc-delayed-task-brief.md` accepts; a value outside is raised or lowered to the nearest bound, and a non-number reads as 30). A shorter absence posts nothing. Takes effect on the next return; no gateway restart. Set in `config.json`, with `kirocrew config set`, or on the Advanced page | `30` |
 | `dashboard.show_unread_dot` | Show the unread dot on a sidebar session card when the agent finished and you have not read the result. Folder and aggregate unread counts are not affected. | `true` |
-| `dashboard.update_reminders` | Show update reminders: the update popup, the desktop app's system notification and the update button in the top bar (Settings → About → Remind me about updates). `false` hides all three; the About page still shows the update, and a required update is shown either way. See [Turning off update reminders](#turning-off-update-reminders). | `true` |
+| `dashboard.update_reminders` | Show the update button in the top bar (Settings → About → Remind me about updates). `false` hides it; the About page still shows the update, and a required update shows the button either way. See [Hiding the update button](#hiding-the-update-button). | `true` |
 | `dashboard.translucent_panels` | Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them (the Liquid Glass primitive): 'on', or 'off' for solid cards. Empty = never chosen on this workspace (the browser's own stored choice holds, as before the setting was server-backed). Stored here like the theme mode, not only in the browser, so the choice follows the user across ports, browsers and the desktop app; the browser keeps a copy only so the first paint already matches. | `""` |
 | `dashboard.folder_suggestions_enabled` | Offer to file a newly-titled, unfiled chat session into a matching folder. | `true` |
 | `dashboard.folder_suggestions_auto_apply` | While folder suggestions are on, file the session into the suggested folder instead of asking first; the card then says where it went, with an undo. Ignored while folder suggestions are off. | `false` |
@@ -913,6 +913,7 @@ them, so there is no enable switch here: only knobs for *which* model runs.
 | `memory.writes_enabled` | Read-only memory. Off: the same automatic writers `memory.persistence_enabled` stops are stopped (`learn_add`, `kirocrew learn add`, history consolidation, task-runner lesson extraction, app-owned projections), while stored memory and lessons are still injected into new sessions and `memory_recall` still answers. Incognito and temporary sessions behave as before. Explicit dashboard edits/deletions stay available | `true` |
 | `memory.lesson_extraction_enabled` | Off: history consolidation and the task runner save no extracted lessons. The rest of each consolidation pass (history, preferences, semantic and episodic memory) still runs, and `learn_add` still saves lessons | `true` |
 | `memory.kind_routing` | What history consolidation does with the `kind` it tags each `project.*` fact with: `fact`, `event` (something that happened) or `state` (the status of tracked work that the system tracking it already holds: a code change under review by any name, a ticket, a CI run or a branch, plus a next step, a count or a worktree path, and an item mixing a lesson with such a status). The consolidation prompt is the same under every mode. `enforce` (default) makes one small extra model call per pass, before the writes, that tags the routed `project.*` facts (key and value only, no chat text), then skips a state item and writes facts and events as before; a failed call writes nothing and the pass is retried, and its last attempt writes the pass without those `project.*` facts. `off` makes no extra call and writes every fact. A stored `shadow`, a mode this setting no longer has, reads as `enforce`. Stored facts are never changed. `pref.*`, `user.*`, lessons and facts you state yourself are never routed | `"enforce"` |
+| `memory.pref_kind_routing` | Whether history consolidation's `pref.*` and `user.*` facts get the same `state` check as `project.*` ones under `memory.kind_routing`, so the status of tracked work is not stored as a fact about you. `off` (default) keeps today's prompt and writes. `shadow` (opt-in) writes every fact as before and, in one small extra model call after the writes, only counts which ones would be skipped, inside the same caps as kind routing (one counter row a day; keys only, at most 150 a day, for the first 14 days). `enforce` adds one line to the consolidation prompt saying `pref.*` and `user.*` are only for your own preferences and who you are, and skips a `state` item. Facts you save yourself, the preferences file and stored facts are never changed. `kirocrew memory shadow report --stage pref_kind_routing` shows the shadow results. |
 | `memory.extraction_instructions` | Free text, in your own words, that steers what history consolidation extracts: what to keep (`keep build commands`) and what never to store (`never store customer names`). Empty keeps today's prompt unchanged. The text is added to the consolidation prompt as one fenced block after the fixed rules, so it cannot change the answer format or the limits. It guides the model; it is not a filter, so check the Memory page if a topic must never appear. Stored memory and facts you save yourself are not touched. Text past 2,000 characters is ignored, and a value that is not text reads as empty | `""` |
 | `memory.lesson_origin_gate` | Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. `enforce` (default) stores such a lesson as an `on_topic` finding, never dropping it, and saves a `learn_add` that such a turn triggered as `on_topic` under its own source rather than as yours. `off` lets such a lesson keep the tier it was given. A stored `shadow`, a mode this setting no longer has, reads as `enforce`. A span with any message from you keeps its tiers; judging each lesson by your own words is `memory.lesson_tier_policy`. Stored lessons are never changed. Whether a `kirocrew learn add` run counts as an agent's is decided by a best-effort check, not a boundary; on Windows that check reads only the environment Kiro Crew gives an agent's processes | `"enforce"` |
 | `memory.fact_origin_gate` | Whether facts about you (`pref.*` and `user.*` keys, and the preferences file) may be learned from history consolidation of turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run). `off` keeps today's prompt and writes. `shadow` (opt-in) writes every fact as before and only counts what the gate would hold back, inside fixed caps (one counter row a day; fact keys only, at most 150 a day, for the first 14 days). `enforce` does not write or delete such facts, and leaves the preferences file as it is, when no message from you is in the span. A span with any message from you is unchanged. `project.*` facts, episodes and stored facts are never changed | `"off"` |
@@ -994,6 +995,7 @@ edited on Settings → Browser and applies without a restart.
 | `browser.choice` | `auto` picks your Chrome (with your logins, once remote debugging is allowed in it), then Edge on Windows, then Kiro's own Chromium without a window where there is no display or Chrome's policy forbids remote debugging. `user_chrome` and `kiro_chromium` pin one of those; `headless` runs Kiro's Chromium without a window even on a desktop. Any other stored value reads as `auto` with one warning | `"auto"` |
 | `browser.isolation` | `shared` lets every chat use the browser's own sign-ins. `per_session` gives each chat its own in-memory cookies and site storage, empty at the start (on Kiro's own Chromium, filled from `browser.credentials`) and thrown away when the chat ends, so two chats can be signed in to different accounts of one site at once. Read at each browser step; any other value reads as `shared` with one warning | `"shared"` |
 | `browser.report_changes` | After a click, a typed entry or a choice in a list, the browser's answer also says what the page did (`changes`): a new address or title, a dialog that opened or closed, new alert or status text, the names of fields that failed validation, and the controls that appeared or went away, so the agent needs fewer page reads between steps. Each step waits a fraction of a second longer; frames are not compared. Off by default | `false` |
+| `browser.local_network_access` | Kiro's Chromium lets every page send requests to private-network addresses this machine reaches (10.x, 172.16/12, 192.168.x), which some internal sites need to load. Loopback (127.0.0.1, localhost) and the cloud metadata services (such as 169.254.169.254) stay blocked either way. Your own Chrome or Edge is not changed. Applies at the next browser start. Switch: Settings > Security > Browser | `true` |
 | `browser.live.enabled` | Show a live card of the page in the chat turn while the agent browses; click it to take over. Off hides the card, the agent still browses | `true` |
 | `browser.live.quality` | `auto` adapts frame rate and picture quality to your link (frame rate first, picture only when the lowest frame rate does not fit; a still page gets one sharp frame); `high`, `medium` or `low` pins the picture and leaves only the frame rate adaptive | `"auto"` |
 | `browser.live.max_fps` | Frame-rate ceiling of the live view: `15`, `30` or `60`. No frames are sent while the card is off screen | `60` |
@@ -1216,6 +1218,12 @@ See [Task Runner](task-runner.md) for how a step is verified.
 |-----|-------------|---------|
 | `taskrunner.test_command` | Argument list run after each step, no shell (e.g. ["python", "-m", "pytest", "-q"]). Exit 0 verifies the step. Empty = not configured. | empty |
 
+### Cron
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `cron.sign_in_notice` | Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. A change applies without a restart, the next time a job starts waiting; it does not change a wait that has already started. Only an edition whose tools sign in with the host's credential holds a run. | `true` |
+
 ### Cron history
 
 Caps on what each cron run keeps in its history record (`kirocrew cron history`).
@@ -1336,6 +1344,7 @@ See [Discord](discord-integration.md).
 | Key | Description | Default |
 |-----|-------------|---------|
 | `discord.enabled` | Enable the Discord channel (Gateway WebSocket, DMs plus optional allow-listed server threads). Requires DISCORD_BOT_TOKEN (env/.env) or discord.bot_token. | false |
+| `discord.owner_id` | Discord user ID of the Crew's owner, the one allowed user who may run owner-only commands such as `!sessions` and `!bot`. It must also be in `discord.allowed_user_ids`. Empty = the only allowed user when exactly one is listed, otherwise nobody. | empty |
 | `discord.allowed_thread_ids` | Discord server thread IDs where approved users may run the agent. Empty = DMs only. A server channel is denied unless it is listed in allowed_channel_ids, and a turn there still runs in a thread. | empty |
 | `discord.allowed_channel_ids` | Discord server channels where approved users may start a new agent thread. A forum or media channel listed here answers each post an approved user opens in it, in that post. Requires auto_thread=true: with auto_thread off, messages in these channels are ignored. | empty |
 | `discord.soft_threshold_pct` | Prompt the user to !compact or !new when context passes this percentage. | 80 |
@@ -1394,6 +1403,7 @@ See [Weixin](weixin-integration.md).
 | `weixin.enabled` | Enable the Weixin (iLink personal WeChat) channel (long-polling). Requires a bot token + account id from the Settings QR flow. | false |
 | `weixin.account_id` | iLink bot account id captured during QR login. | empty |
 | `weixin.base_url` | iLink API base URL (per-account, returned by QR login). | "https://ilinkai.weixin.qq.com" |
+| `weixin.owner_user_id` | Your own Weixin user id. A `/dashboard` link you request from it then opens your own dashboard session, chat included; every other allow-listed user's link stays theirs. The id must also be in `allowed_user_ids`. Empty = no owner here. | empty |
 | `weixin.session_folder` | Optional sidebar folder for sessions that start on this channel. Empty (the default) leaves them unfiled; any other value is the folder name, created when these settings are saved and marked with the channel's brand mark. A configured folder that no longer exists leaves conversations unfiled until the next save recreates it. | empty |
 
 #### iMessage
@@ -1421,7 +1431,8 @@ See [iMessage](imessage-integration.md).
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `auto_update` | Where the install can build a new version beside the running one, `true` prepares it and leaves it for the next restart you choose; `false` only notifies. The gateway never restarts itself for an update. Only the `cli.sh` managed venv prepares an update by itself; a checkout, pip and pipx only notify, and Update (or `kirocrew update`) applies them. A policy minimum version prepares an update on the managed venv regardless. A hand-edited recognized boolean spelling (such as `"false"`) is honoured; any other non-boolean value reads as off; an absent key stays on. See [Updates](#updates) | `true` |
+| `overnight_update` | Update overnight: on the `cli.sh` managed venv, prepare a new release of the channel beside the running install and restart onto it shortly after midnight in your time zone (`timezone`, else the computer's), at most once a night, even while work runs; the chats it cut resume after the restart. `false` prepares nothing and restarts nothing. A checkout, pip and pipx only show the update. A recognized boolean spelling (such as `"false"`) is honoured; any other non-boolean value reads as off; an absent key stays on. See [Update overnight](#update-overnight) | `true` |
+| `auto_update` | Retired: replaced by `overnight_update` and read by nothing. An old `false` does not turn the overnight update off. | `true` |
 | `timezone` | IANA timezone name, e.g. `"America/Los_Angeles"`, or `"local"` to follow this computer's time zone wherever it travels. The default zone for cron jobs that name none, and for the agent's "now" | `""` (same as `"local"`) |
 | `snapshot_dir` | Where `kirocrew snapshot` writes tarballs | `""` (`~/.kiro/crew/snapshots`) |
 | `connections_ui` | Show the Connections services gallery (set false to hide it). | `true` |
@@ -1499,32 +1510,64 @@ A per-job `timezone` on a cron job wins over this global value.
 ### When the gateway checks
 
 The gateway checks for a newer release when it starts (its own restarts
-included) and every 12 hours, and again every five minutes after a preparation
-that was interrupted. Depending on the install, the check is a `git fetch` or a
-release-feed fetch. Docker and the desktop app's bundled gateway skip it (see
-below); everywhere else it runs whatever `auto_update` is set to.
+included), every 12 hours, and once each night just after midnight; again every
+five minutes after a preparation that was interrupted. Depending on the install,
+the check is a `git fetch` or a release-feed fetch. Docker and the desktop app's
+bundled gateway skip it (see below).
 
-**The gateway never updates or restarts itself while it is running.** (The one
-exception is not an update: when a central policy stops permitting the address the
-gateway listens on, the gateway restarts once nothing is running, so the narrowed
-address applies.) What
-`auto_update` decides is what happens to an update the check finds. With `true`
-(the default), the `cli.sh` managed venv builds the new version beside the live
-install while turns keep running, and nothing the running gateway loads from is
-changed. The dashboard then says an update is ready ("Update ready" on the top
-bar, "Restart to update" in the update dialog), and the new version starts the
-next time you stop or restart the gateway, or start it fresh. Every other
-install, and `auto_update` set to `false`, only notifies.
+Nothing about an update opens by itself: no dialog, no overlay, no notification.
+An available update shows as the update button on the top bar, the dot on the
+Settings > About tab, and the update section on the About page.
 
-A checkout, a policy update command, pip and pipx replace the tree the running
-gateway serves from, so they are never applied while it runs. **Update** ("Update
-when I restart") only sets the update to apply: nothing installs and nothing
-restarts now, and the gateway applies it at its next start, before it serves
-anything. If that apply fails, the old version starts and the dashboard shows why.
-You can also run `kirocrew update` and restart yourself. Clicking **Restart**
-while work is running (a turn, a background job, a queued message, an approval
-card, or a chat you typed into within 15 minutes) shows what is running and asks
-before it restarts anyway; declining just cancels.
+### Update overnight
+
+**Update overnight** (`overnight_update`, on by default) brings a waiting update
+in for you at night:
+
+- With it on, the `cli.sh` managed venv builds a new release of its channel
+  beside the live install while turns keep running; nothing the running gateway
+  loads from is changed.
+- Shortly after 00:00 in your time zone, the gateway restarts onto that build.
+  Your time zone is the `timezone` setting, or the computer's when that is not
+  set or does not name a zone. Each computer waits a few minutes past midnight of
+  its own (up to 20), so they do not all check at once.
+- It restarts even while work is running. Running work first gets up to a minute
+  to settle (a tool call or a settings save finishing), then the restart cuts what
+  is still running and records it. After the restart, every chat that had a
+  running turn picks up where it stopped, in the order those turns started; one
+  that was waiting on an approval asks again. YOLO and chat trust come back on
+  every chat, and every other open chat reopens with its history. A turn in a
+  Slack or other channel thread that you have not opened in the dashboard cannot
+  be picked up again, and neither can a sub-agent still waiting for you to
+  approve its start, so the restart waits for those (until 06:00, then it tries
+  the next night).
+- It restarts onto an update at most once a night. A gateway started by a
+  service or the `kirocrew` launcher may restart once before that, on the same
+  version, so the update can be prepared. If a restart came back on the old version,
+  that version is not tried again overnight, and one note in the bell says so;
+  restart yourself or update from Settings > About.
+- A computer asleep through the whole night skips that night.
+
+Turn it off with the **Update overnight** switch on the About page,
+`kirocrew config set overnight_update false`, or **Developer → Config**. Off, a
+build is not prepared and nothing restarts; updates wait for your own restart.
+Your choice is kept across restarts and updates.
+
+The setting replaced `auto_update`. An old `auto_update: false` does not turn the
+overnight update off: every install starts with it on, and only `overnight_update`
+set to `false` turns it off. `auto_update` is still read without error, and does
+nothing.
+
+Only an update of the same channel from the official update source is brought in
+overnight. A checkout, a policy update command, pip and pipx replace the tree the
+running gateway serves from, so they are never applied while it runs, overnight
+included. **Update** ("Update when I restart") sets the update to apply at the
+next start, before the gateway serves anything; if that apply fails, the old
+version starts and the dashboard shows why. You can also run `kirocrew update`
+and restart yourself. Clicking **Restart** while work is running (a turn, a
+background job, a queued message, an approval card, or a chat you typed into
+within 15 minutes) shows what is running and asks before it restarts anyway;
+declining just cancels.
 
 On a Linux host where the `kirocrew-userns` AppArmor profile is attached to one
 version's launcher only, the gateway does not prepare an update by itself: it
@@ -1537,10 +1580,7 @@ own.
 If an update removes the dashboard bundle from under the running gateway (a
 terminal-run installer, for example), the gateway keeps serving on its loaded
 code. The dashboard then serves its fallback page, the log carries a CRITICAL
-line, and the same "Update ready" notice asks you to restart. Setting
-`KIROCREW_AUTO_RESTART=0` (or an `auto-restart.disabled` file in the edition's
-state directory) turns off automatic restarts for an edition that has them; the
-gateway itself restarts nothing. See the
+line, and the update button says to restart. See the
 [stale-asset watchdog](../../../docs/system-specs/modules/slack-gateway.md) in the
 gateway spec.
 
@@ -1553,36 +1593,27 @@ Windows, where they never run and the gateway does not update itself. See the
 
 A security policy can also turn unattended installs off with
 `"unattended_apply": false` in its `updates` block. The gateway then never
-prepares an update by itself, whatever `auto_update` says: it still checks and
-shows the update badge, and Update sets the update to apply at the next start. A
-policy minimum version still prepares a mandatory update, and never restarts for it.
+prepares an update by itself, whatever `overnight_update` says: it still checks
+and shows the update button, and Update sets the update to apply at the next
+start. A policy minimum version still prepares a mandatory update.
 
-| Install | With `auto_update` on |
+| Install | With `overnight_update` on |
 |---|---|
-| Git or source checkout (any OS) | Notifies. **Update** applies it at the next start |
-| The `cli.sh` managed venv (macOS, Linux) | Prepares it beside the running install; the next restart uses it |
-| pipx (what `cli.sh` uses when pipx is on `PATH`) or plain `pip` | Notifies only |
+| Git or source checkout (any OS) | Shows the update. **Update** applies it at the next start |
+| The `cli.sh` managed venv (macOS, Linux) | Prepares it beside the running install and restarts onto it overnight |
+| pipx (what `cli.sh` uses when pipx is on `PATH`) or plain `pip` | Shows the update only |
 | Docker | Neither checks nor prepares. The About page says to pull a newer image |
-| The gateway bundled in the desktop app | Neither. The app's own updater owns it |
-
-Of the non-checkout installs, the gateway prepares an update itself only on the
-`cli.sh` managed venv, so pip and pipx only notify.
+| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (its installer shows a progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
 
 **Update** on a checkout applies, at the next start, when the tip of its branch
 carries a newer `__version__` than the running code, and then hard-resets to that
 tip. It does not apply over local changes, local commits or untracked files
 the update would overwrite. Below a policy minimum version, a primary-branch
-checkout shows the update badge and the required-update prompt; it is not reset
-by itself. When the floor is pinned above the newest available build, or the
-checkout has diverged (local commits a reset would discard), the gateway
-refreshes the update badge instead.
+checkout shows the update button; it is not reset by itself. When the floor is
+pinned above the newest available build, or the checkout has diverged (local
+commits a reset would discard), the gateway refreshes the update button instead.
 
-### Turning it off and updating by hand
-
-Set `auto_update` with `kirocrew config set auto_update false`, from
-**Developer → Config → Auto Update** in the dashboard, or with **Update the gateway
-automatically** on the About page. The About switch appears in a browser, and in the
-desktop app when the gateway it connects to installs updates itself.
+### Updating by hand
 
 Updating by hand never restarts a running gateway, so finish with
 `kirocrew restart`:
@@ -1602,47 +1633,26 @@ Updating by hand never restarts a running gateway, so finish with
 `kirocrew --version` prints the version installed on disk. The About page shows
 the version the running gateway serves.
 
-### Turning off update reminders
+### Hiding the update button
 
 **Remind me about updates** on the About page (`dashboard.update_reminders`, on
-by default) decides whether the dashboard and the desktop app tell you about an
-update. It does not change whether one is installed; that is `auto_update` and
-the desktop app's own switch. With it off:
+by default) decides whether the top bar (and, on a phone, the chat page's menu)
+shows the update button. It does not change whether an update is installed;
+that is `overnight_update`. The About page still shows that an update exists,
+with every update action, and its tab keeps its dot. An update the install
+requires (it is below the minimum version) shows the button whatever the switch
+says. Set it with `kirocrew config set dashboard.update_reminders false` too.
 
-- the update popup does not open, and neither does the desktop app's "Update
-  ready" dialog;
-- the desktop app raises no system notification for a new version;
-- the update button leaves the top bar (and, on a phone, the chat page's menu).
-
-The About page still shows that an update exists, with every update action, and
-its tab keeps its dot. An update the install requires (it is below the minimum
-version) is shown everywhere, whatever the switch says. The setting is kept in
-the gateway's `config.json`, so it holds in every browser and in the desktop
-app; set it there with `kirocrew config set dashboard.update_reminders false`
-too. The desktop app picks a change up the next time its window reads the
-setting.
-
-### What can still update a host with `auto_update` off
+### What can still update a host with `overnight_update` off
 
 - **A policy minimum version.** An administrator can set `min_version` in the
   `updates` block of `security_policy.json`. On an install whose gateway prepares
   updates itself (the managed venv), a gateway below that version prepares the
-  update even with `auto_update` off, and the prompt to restart cannot be
-  dismissed; the gateway still does not restart itself. The
-  scope per install is in the
+  update even with `overnight_update` off; it does not restart for it. The scope
+  per install is in the
   [governance spec](../../../docs/system-specs/modules/governance.md#update-pins-updates--policy-only).
-- **The desktop app's own updater.** On a desktop install, **Install app
-  updates automatically** on the About page is the switch that stops automatic
-  updates. It updates the app and the gateway bundled in it. The **Update the gateway
-  automatically** switch that can appear beside it sets only the attached gateway's
-  `auto_update`. `auto_update` matters there only if a
-  policy names update commands, or if the app is attached to a separately
-  installed gateway (from the CLI, as a service, or reached over an SSH tunnel),
-  which follows its own `auto_update` per the table above. The app
-  keeps its switch in its own settings file (**Open Config File** in the tray
-  menu or the **Connection** menu), not in the gateway's
-  `~/.kiro/crew/config.json`. How the app's updater downloads and installs is in
-  [release.md](../../../docs/build/release.md#client-auto-update).
+- **Your own Update or restart.** Update and Restart on the About page, and
+  `kirocrew update`, work whatever the switch says.
 
 An edition can hand updates to a package manager, through policy
 `check_command` / `apply_command` or a packaged app marker's `checkCommand` /

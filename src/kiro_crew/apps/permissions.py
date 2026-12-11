@@ -412,6 +412,10 @@ _HOST_DATA_WORDS: dict[str, str] = {
         "copies your chat sessions, and kiro-cli's session files on request, redacted,"
         " into its folder"
     ),
+    host_data_grants.EXPORT_SESSIONS_ATTACHMENTS: (
+        "adds the pictures shared in those chats to that copy; credentials are removed"
+        " from text, not from images"
+    ),
     host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
 }
 
@@ -503,6 +507,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Slack:     posts and edits its own messages in the Slack channels you set")
         lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
         lines.append("             a thread it started; never another message or channel")
+    if perms.pods:
+        lines.append("  Pods:      calls a running pod's API, and gives you a pod's sign-in link")
+        lines.append("             when you open it, only for a pod running the checkout it")
+        lines.append("             names; never another clone's pod")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

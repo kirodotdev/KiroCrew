@@ -184,8 +184,7 @@ engine itself was never told, or never answered. `cancel` therefore does not ans
 answer (`AcpRuntime.session_prompt_unanswered`). The runtime keeps a prompt's
 routed request id until the engine's answer arrives, and the reader pops it before
 it queues that answer, so the reading turns False at a real terminal whatever the
-consumer is still doing, and stays True through every synthetic one. A Kiro Cloud
-turn (`turn_survives_disconnect`) never counts: it runs off this process. When the
+consumer is still doing, and stays True through every synthetic one. When the
 engine owes an answer, the session's `session/cancel` goes out and the engine has
 the Stop budget (`agent.soft_stop_budget_secs`) to answer: `"acked"` when it does,
 so `stop_turn` settles a soft stop; `"timeout"` when it is still running, so

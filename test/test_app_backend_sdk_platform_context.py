@@ -237,6 +237,7 @@ def _never(*_args, **_kwargs):
             lambda: sdk.publish_denied_reason(object(), "probe-destination"),
             id="publish_denied_reason",
         ),
+        pytest.param(lambda: sdk.run_git_isolated(["status"], "."), id="run_git_isolated"),
     ],
 )
 def test_every_name_that_reaches_the_context_resolves_it_before_its_control(
@@ -251,6 +252,9 @@ def test_every_name_that_reaches_the_context_resolves_it_before_its_control(
         (scrub_sdk.ScrubSDK, "outbound"),
         (sandbox, "effective_sandbox_mode"),
         (worktree, "_checkout_filter"),
+        (worktree, "_run_git"),
+        (sandbox, "enclosing_sandbox_tier"),
+        (sandbox, "credential_mask_applies"),
         (publish_governance, "publish_denied_reason"),
     ):
         monkeypatch.setattr(owner, name, _never)

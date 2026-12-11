@@ -5,7 +5,11 @@ is driving from the dashboard, the turn puts up an approval card instead of the
 flat refusal: Allow once, Allow for this session, or Deny. Only the owner's own
 dashboard click can send the two allow decisions (:data:`DENY_OVERRIDE_ACTIONS`,
 checked by the slot approve route); any other answer to the card, including a
-trust or YOLO sweep, is read as a refusal (:func:`override_decision`).
+later trust or YOLO sweep, is read as a refusal (:func:`override_decision`). The
+one other way past the rule is the turn's own: when a live YOLO or the chat's
+"Trust all tools" covers the turn and the rule is not held for a person, no card
+is drawn and the call is allowed once (``grant_answers.override_answered_by``,
+``chat_turn/grant_override.py``).
 
 An allow does not approve the call by itself. The turn judges it again with the
 rule's key waived (``HookManager.on_tool_call(..., deny_waivers=...)``), and the
@@ -355,8 +359,8 @@ def override_decision(outcome: str) -> tuple[str, str]:
     Only :data:`DENY_OVERRIDE_ACTIONS` approve, with scope ``"once"`` or
     ``"session"``. ``rejected_once`` keeps its meaning. Everything else,
     a plain ``approved`` included (a trust or YOLO sweep, another surface's
-    one-shot approve), is a refusal: no path but the owner's own click grants an
-    override.
+    one-shot approve), is a refusal: only the owner's own click, or the turn's
+    grant answering Allow once (``grant_answers``), grants an override.
     """
     if outcome == DENY_OVERRIDE_ONCE:
         return "approved", "once"

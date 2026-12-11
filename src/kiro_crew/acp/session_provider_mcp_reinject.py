@@ -42,7 +42,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.acp import kas_client_secret
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
@@ -82,21 +83,7 @@ def mark_mcp_config_changed(self: AcpSessionProvider) -> None:
         # left set here would make the first turn on it attempt a verb the host
         # was never measured to take.
         return
-    if _mcp_independent(self):
-        return
     self._mcp_reinject_pending = True
-
-
-def _mcp_independent(self: AcpSessionProvider) -> bool:
-    """Whether a local MCP config change has nothing to change in this session.
-
-    A Kiro Cloud session (``AcpRuntime.set_cloud_sandbox``) sends no MCP
-    servers, so the writer's change is already applied to it: there is no
-    projection to re-send. Re-loading it anyway would also run outside the
-    cloud start's ``hold_cloud_resume``, and the approvals KAS replays on that
-    load would be rejected as unroutable instead of reaching the user's card.
-    """
-    return self._runtime.is_cloud_sandbox is True
 
 
 async def _keep_resident_session(
@@ -130,6 +117,83 @@ async def _keep_resident_session(
     )
 
 
+#: What KAS answers a ``session/load`` of an id whose ``session/close`` it is still
+#: running. The close's own request budget (5 s) can end first, so the load is sent
+#: into it. Lower-case, as the start path's lock markers are matched.
+CLOSE_IN_PROGRESS_MARKER = "a close is in progress"
+
+#: Session ids whose re-inject load timed out: their next start skips the native
+#: load and opens a fresh session with the chat's history (:func:`take_load_timed_out`).
+#: An id leaves when that start takes it, so the set holds only chats whose
+#: re-inject failed and that have not started since.
+_LOAD_TIMED_OUT_SIDS: set[str] = set()
+
+
+def take_load_timed_out(session_id: str) -> bool:
+    """Whether *session_id*'s re-inject load timed out; forgets it once asked.
+
+    Read by the provider's start (``providers.acp_runtime_start``) before it tries
+    the native load: one that just ran past its whole budget would run past it again
+    and only delay the fresh session the start falls back to.
+    """
+    if session_id in _LOAD_TIMED_OUT_SIDS:
+        _LOAD_TIMED_OUT_SIDS.discard(session_id)
+        return True
+    return False
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """Whether *exc* is the ``session/load`` request itself running past its budget.
+
+    ``load_session`` raises that timeout marked ``session_start_failed``
+    (``runtime_session_load``, ``_session_start_stalled``). A timeout of a later step
+    (the mode activation) is not marked, and its native load may well work.
+    """
+    from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
+
+    return (
+        isinstance(exc, AcpRequestTimeout) and getattr(exc, "session_start_failed", False) is True
+    )
+
+
+async def _load_after_the_close(
+    runtime: Any, sid: str, closed: Callable[[], bool], **kwargs: Any
+) -> Any:
+    """``runtime.load_session`` of *sid*, sent again while a close of it is in progress.
+
+    Only after this apply sent the close (*closed*), and only for
+    :data:`CLOSE_IN_PROGRESS_MARKER`; any other error is raised at once. The bound
+    is the start path's own retry of a held session lock (its attempts and its
+    doubling backoff, ``providers.acp_runtime_start``): it guards a close that never
+    ends, and the load then fails like any other.
+    """
+    from kiro_crew.providers.acp_runtime_start import (  # the provider layer sits above
+        _RESUME_BACKOFF_BASE_S,
+        _RESUME_MAX_ATTEMPTS,
+    )
+
+    for attempt in range(_RESUME_MAX_ATTEMPTS):
+        try:
+            return await runtime.load_session("", sid, **kwargs)
+        except McpProjectionUnchanged:
+            raise
+        except Exception as exc:
+            if (
+                not closed()
+                or CLOSE_IN_PROGRESS_MARKER not in str(exc).lower()
+                or attempt + 1 >= _RESUME_MAX_ATTEMPTS
+            ):
+                raise
+            backoff = _RESUME_BACKOFF_BASE_S * (2**attempt)
+            logger.info(
+                "session %s: its close is still in progress; loading again in %.1f s",
+                sid,
+                backoff,
+            )
+            await asyncio.sleep(backoff)
+    raise AssertionError("unreachable: the last attempt raises or returns")
+
+
 async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     """Re-send this session's projection if a config change is pending.
 
@@ -153,12 +217,19 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     The mark is CONSUMED before the first await and never cleared after one: a
     write landing while the load runs marks the provider again, and that mark
     survives this apply, so the next boundary re-loads from the spec as it is
-    then. On failure the consumed mark is restored, so the load is retried at
-    the next boundary (a ``session/close`` of an id the host does not hold is
-    answered as an error this path ignores, so a half-done apply converges), and
-    the turn that found the failure is refused with an ``AcpError`` naming the
-    one recovery -- a session restart -- rather than run on a session the engine
-    may have already dropped.
+    then. A load the engine answers ``A close is in progress`` is sent again after
+    the close it waits on, with the start path's lock backoff
+    (``providers.acp_runtime_start``). When the load still fails:
+
+    * nothing was closed yet (the compose raised before the close, so the new set
+      is not known): the mark is set again and the turn is refused. The resident
+      session must not run the old set, because the change may have taken access
+      away (a server removed or muted, a tool turned off, a credential changed);
+    * the session was closed: the mark is not set again, and an ``AcpError`` marked ``session_unknown`` is
+      raised, so the turn's lost-session recovery starts this chat again
+      (``llm_helpers.acp_error_is_session_not_found``) -- on a fresh session with
+      the chat's history when the native load fails there too. A load that timed
+      out here is not tried natively again (:func:`take_load_timed_out`).
 
     The load runs inside ``AcpRuntime.keep_record_on_teardown``: its failure arms
     (an activation refusal, a stale spec, a timed-out ``set_mode``) end the
@@ -167,11 +238,6 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     teardown is the record-keeping eviction instead.
     """
     if not getattr(self, "_mcp_reinject_pending", False):
-        return
-    if _mcp_independent(self):
-        # Nothing to re-send (see ``_mcp_independent``); a mark that reached it
-        # some other way is dropped rather than turned into a reload.
-        self._mcp_reinject_pending = False
         return
     old = self._handle
     sid = old.session_id
@@ -191,6 +257,10 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
     person = getattr(old, "kas_folder_hooks_projected", False) is True
+    # Whether this apply sent ``session/close``: after it the engine holds nothing
+    # of the session, so a failed load cannot fall back to the resident copy.
+    closed = False
+    started = time.monotonic()
     try:
         # The same rule as the provider layer's ``_member_session_key``: a member
         # DM, or a Bot worker that conducts, on a dispatch-capable backend re-mounts
@@ -219,7 +289,6 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         comparable = isinstance(recorded, str) and bool(recorded)
         compare: dict[str, Any] = {}
         if comparable:
-            closed = False
 
             async def _send_if_changed(fingerprint: str) -> bool:
                 nonlocal closed
@@ -241,11 +310,13 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
             compare["before_send"] = _send_if_changed
         with runtime.keep_record_on_teardown(sid), person_turn_claim(person):
             if not comparable:
+                closed = True
                 await runtime.evict_session(sid)
             try:
-                new_handle = await runtime.load_session(
-                    "",
+                new_handle = await _load_after_the_close(
+                    runtime,
                     sid,
+                    lambda: closed,
                     cwd=old._bound_cwd or None,
                     agent=agent,
                     crew_agent=old._crew_agent,
@@ -260,20 +331,38 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 await _keep_resident_session(self, old, unchanged)
                 return
     except BaseException as exc:
-        # Restored on EVERY exit that is not a loaded session, a cancel included,
-        # so the change is applied at the next boundary rather than lost.
-        self._mcp_reinject_pending = True
         if not isinstance(exc, Exception):
+            # A cancel is no verdict on the change: it is applied at the next boundary.
+            self._mcp_reinject_pending = True
             raise
+        timed_out = _timed_out(exc)
         logger.warning(
-            "session %s: re-sending its projection failed; the change stays pending",
+            "session %s: re-sending its projection failed after %.1f s (%s); %s",
             sid,
+            time.monotonic() - started,
+            "load timed out" if timed_out else type(exc).__name__,
+            "the chat reconnects on a new session" if closed else "the change stays pending",
             exc_info=True,
         )
-        raise AcpError(
-            "The MCP change could not be applied to this chat yet; "
-            "send again, or restart the session to apply it."
-        ) from exc
+        if not closed:
+            # The new set was never composed, so nothing shows the change only adds:
+            # running the turn on the old set could call a server or tool the person
+            # just turned off. Refused, and owed to the next turn.
+            self._mcp_reinject_pending = True
+            raise AcpError(
+                "The MCP change could not be applied to this chat yet; "
+                "send again, or restart the session to apply it."
+            ) from exc
+        # Not set again: after the close, a failure that repeated on every turn would
+        # refuse them all; the lost-session recovery starts the chat from the spec.
+        if timed_out:
+            _LOAD_TIMED_OUT_SIDS.add(sid)
+        lost = AcpError(
+            "The MCP change could not be loaded into this chat, and its session was "
+            "already closed for it; the chat reconnects on a new session."
+        )
+        lost.session_unknown = True
+        raise lost from exc
     # The handle is swapped BEFORE anything else is awaited: the old one's queue is
     # unregistered, so a cancel landing between here and the model re-apply would
     # otherwise leave the provider prompting a session whose replies route to a

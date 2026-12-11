@@ -434,6 +434,10 @@ def summarize_rows(
         if role in ("user", "assistant") and not notice:
             text = message.get("content") or ""
             if text:
+                # What the bubble draws: a reply's inline ``<thinking>`` blocks are
+                # hidden there, and its chips are read from the rest.
+                if role == "assistant":
+                    text = _strip_inline_thinking(text)
                 if not found_conv:
                     found_conv = True
                     last_conv_role = role

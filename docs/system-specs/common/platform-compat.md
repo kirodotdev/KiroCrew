@@ -52,8 +52,8 @@ is defined in an owner module beside it. Import and patch every one as
     leader, its process group, whether this process has a supervisor's child's
     shape, and its thread count, answered without a signal that acts on it;
   - `platform_compat_identity`: who a process is: its parent, image, command line and
-    argv match, start identity and start time, owning user, Linux namespaces and
-    cgroups, and macOS sandbox;
+    argv match, start identity and start time, owning user, the user at the other end
+    of a unix socket, Linux namespaces and cgroups, and macOS sandbox;
   - `platform_compat_ports`: which process is behind a TCP endpoint: the peer of a
     loopback connection and the listeners on a port;
   - `platform_compat_descendants`: a process's descendants, walked from one snapshot of
@@ -147,6 +147,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Compare process cgroups | `process_cgroups_match(pid, reference_pid)`; compares stable unified cgroup v2 membership and returns `None` off Linux, on cgroup v1, on unreadable/changing membership, or when identity is otherwise inconclusive. Fixture tests may pass `proc_root=`. | comparing one `/proc/<pid>/cgroup` read without stability rechecks |
 | Process start time (PID-reuse guard) | `process_start_time(pid)` | `/proc/<pid>/stat` / `ps -o lstart=` (both answer `None` on Windows, so the guard silently never confirms) |
 | This process's effective uid, to derive a per-user path from (`/run/user/<uid>/bus`) | `effective_uid()`: `os.geteuid()` on POSIX, `None` on Windows, which has no uid; a caller reads `None` as "no such path on this platform" (`github_runner._user_bus_socket_candidates` then offers no uid-derived candidate and the provider CLI child gets no `DBUS_SESSION_BUS_ADDRESS` at all; `unchanged_file.already_holds` compares it with a file's owner and reads `None` as "not this user's file", so the write goes ahead) | `os.geteuid()` / `os.getuid()` reached directly (neither exists on Windows, so the import-time or call-time `AttributeError` takes the whole builder down); formatting a guessed uid into the path |
+| The uid at the other end of a connected unix socket, before anything is sent to a socket whose name any local user could have bound (an abstract name) | `unix_socket_peer_uid(sock)`: the effective uid `SO_PEERCRED` reports on Linux, recorded by the kernel when the peer connected or listened; `None` on every other platform and on a read that fails or comes back short. The caller decides what `None` means: `dbus_client.connect` keeps an abstract listener it cannot read | `getsockopt(SOL_SOCKET, SO_PEERCRED)` unpacked at a new call site (OpenBSD defines `SO_PEERCRED` with another struct layout, so the option existing does not make the layout Linux's). `mcp_gateway.socketsec` keeps its own read: the gateway's admission also needs the peer pid and macOS's `LOCAL_PEERCRED` |
 | Is this pid a PROCESS rather than a thread | `is_thread_group_leader(pid)` for one pid; `live_thread_group_leaders()` once for a whole sweep | `pid_exists(pid)` alone (Linux numbers threads from the pid space and POSIX permits signalling a tid, so a pid recycled as a THREAD of an unrelated process reads as alive forever). Both answer `None`, never `False`, when unknowable — treat `None` as "retain", never as licence to act |
 | Signals | `platform_compat.SIGKILL` / `SIGTERM` | `signal.SIGKILL` (undefined on Windows) |
 | Spawn isolation | `start_new_session=IS_POSIX` + `creationflags=CREATE_NEW_PROCESS_GROUP` | bare `start_new_session=True` |
@@ -655,9 +656,12 @@ their queued writes. The path resolver's `SubprocessPoolExecutor`
 its `submit` runs on the `-inline` pool (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
-waits on it. Its `shutdown()` shuts both down. Other stdlib pools outside
-`kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is checked for
-a loop-thread submit.
+waits on it. Its `shutdown()` shuts both down. The loop also submits to an in-process app's own
+pool: the backend SDK's `blocking_pool` (App Kit seam level 68,
+[app-kit-platform](../modules/app-kit-platform.md) §40) builds a new one of the class
+below on each call, which the app owns and shuts down. Other stdlib
+pools outside `kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is
+checked for a loop-thread submit.
 
 All of them are `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor`
 (`configure_default_executor` installs it as the default executor). Its `submit` takes
@@ -729,7 +733,9 @@ once; a dropped pool's threads stop; at a normal interpreter exit a running call
 queued call on a live pool, and a running call on a pool shut down without `wait` and
 dropped, all finish, a pool built while the hook runs and a `join_at_exit=False` pool
 both refuse their submit, and the process still exits while that pool holds a call
-that never returns; one child interpreter checks all of it).
+that never returns; one child interpreter checks all of it), and
+`test/test_app_backend_sdk_blocking_pool.py` (an app pool's `submit` returns while
+another thread holds the stdlib's lock, and starts no thread on the submitting thread).
 
 ## Windows session-tree teardown
 

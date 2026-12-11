@@ -111,6 +111,31 @@ long C call starves the daemon thread too, so it ends at the backstop.  A
 desktop budget keeps the exact alarm: a later backstop would let the desktop
 app's liveness kill land before the stack dump.
 
+**A host-wide memory stall is a pause too, whatever the budget.**  A swapless
+host running out of memory stops running user processes for a minute or more
+before the kernel's OOM killer acts, and an alarm armed before that fires the
+moment the host resumes, ending a gateway the host had stopped, not one that
+wedged (rfc-host-memory-guard.md §2.3).  So on Linux every poll reads
+the host's memory PSI (``/proc/pressure/memory`` ``full avg10``);
+while it reads at or over :data:`HOST_STALL_PSI_FULL_AVG10`, each beat and that
+poll arm the kernel alarm :data:`HOST_STALL_GRACE_MAX_SECS` past the budget, and the
+daemon thread makes the budget's exit itself, net of the time it could not run,
+as on a managed budget.  A loop that wedges while the daemon thread runs still
+exits on the budget; one that holds the GIL in a C call meanwhile exits at the
+backstop.  Off for a gateway the desktop app hosts (``KIROCREW_DESKTOP_GATEWAY``):
+its liveness probe ends a silent gateway about a minute in regardless, so a later
+alarm there only loses the stack dump.
+
+**Through a memory stall the watchdog exits only once the guard has nothing left
+to stop.**  The memory guard runs on the loop, so it cannot act while the loop is
+silent.  When such a silence reaches its budget the daemon thread asks the guard's
+off-loop step (``tree_hold``, :class:`kiro_crew.session_memory_guard_hold.TreeHold`)
+to stop the one tree the guard would pick, and holds while it stops one and for
+:data:`HOST_STALL_SETTLE_SECS` after the last; it exits once nothing is left, or at
+the outer bound three polls before the held alarm.  Every hold and every exit this
+thread makes first writes a reason record (``reasons``,
+:mod:`kiro_crew.dashboard.watchdog_reasons`).
+
 **A wedged default executor is a stall too.**  Every ``asyncio.to_thread``
 call waits in the loop's default executor, so when its workers are all
 blocked no turn runs while the loop keeps beating.  The heartbeat beats only
@@ -144,6 +169,12 @@ from kiro_crew.dashboard.crash_dump_store import (
     record_alarm_due,
 )
 from kiro_crew.dashboard.stall_enrichment import collect_stall_enrichment, describe_loop_thread
+from kiro_crew.dashboard.watchdog_reasons import (
+    WHY_NOTHING_LEFT,
+    WHY_OUTER_BOUND,
+    WHY_STOPPING,
+    WHY_WEDGE,
+)
 from kiro_crew.diag.threads import _parse_stat, _read_text, _task_dir
 from kiro_crew.platform_compat import (
     MEMORY_PRESSURE_WARN,
@@ -154,6 +185,10 @@ from kiro_crew.platform_compat import (
     proc_pageins_for_pid,
     process_alarm_available,
 )
+from kiro_crew.platform_compat_metrics import linux_memory_psi_full_avg10
+
+if typing.TYPE_CHECKING:
+    from kiro_crew.session_memory_guard_hold import TreeHold
 
 logger = logging.getLogger("kiro_crew.dashboard.loop_watchdog")
 
@@ -174,6 +209,48 @@ PAGING_GRACE_MAX_SECS: float = 600.0
 #: other thread in the process is paging".  A shorter cap bounds how long a
 #: genuinely wedged loop can be kept alive by an unrelated thread's paging.
 PAGING_GRACE_MAX_SECS_MACOS: float = 120.0
+
+#: Memory PSI ``full avg10`` at or above which the host reads as stalling on memory
+#: (the same bar the memory guard's ``psi`` trigger uses).
+HOST_STALL_PSI_FULL_AVG10: float = 10.0
+
+#: How far past the exit budget the kernel alarm is armed while the host stalls
+#: on memory. The daemon thread still exits on the budget when it can run, so only
+#: a loop holding the GIL through a host stall waits this long.
+HOST_STALL_GRACE_MAX_SECS: float = 300.0
+
+
+#: How long a silent loop is held after the guard's last stop before the watchdog
+#: may exit: the stopped tree's memory is free at once, but the loop thread must
+#: fault its own pages back in and PSI ``avg10`` takes about ten seconds to fall.
+HOST_STALL_SETTLE_SECS: float = 10.0
+
+
+#: Which signal the last :func:`host_memory_stalled` that read a stall saw, for the
+#: watchdog's log line. One string store, read on the same daemon thread.
+#: What the stall log says when no reading named a signal yet.
+DEFAULT_STALL_SIGNAL = "a host memory stall"
+_last_stall_signal: str = DEFAULT_STALL_SIGNAL
+
+
+def host_memory_stalled() -> bool:
+    """Whether the host reads a memory stall: PSI ``full avg10`` at or over
+    :data:`HOST_STALL_PSI_FULL_AVG10`, or free memory under the notifier's tight line
+    (the guard's posture, tight or critical). False with neither reading."""
+    global _last_stall_signal
+    reading = linux_memory_psi_full_avg10()
+    if reading is not None and reading >= HOST_STALL_PSI_FULL_AVG10:
+        _last_stall_signal = f"memory PSI full avg10 {reading:.0f}"
+        return True
+    from kiro_crew.session_memory_guard_hold import posture_low
+
+    if posture_low():
+        _last_stall_signal = "free memory under the guard's tight line, " + (
+            "no PSI reading" if reading is None else f"PSI full avg10 {reading:.0f}"
+        )
+        return True
+    return False
+
 
 #: Longest a no-op may wait in the loop's default executor before the heartbeat
 #: stops beating (:meth:`LoopStallWatchdog.default_executor_live`).  Every
@@ -536,6 +613,10 @@ class LoopStallWatchdog:
         log: logging.Logger | None = None,
         exit_now: Callable[[], None] | None = None,
         wall: Callable[[], float] = time.time,
+        host_stalled: Callable[[], bool] | None = None,
+        desktop_hosted: bool = False,
+        tree_hold: "TreeHold | None" = None,
+        reasons: Callable[[dict[str, typing.Any]], object] | None = None,
     ) -> None:
         self._stall_after = stall_after
         self._exit_after = exit_after
@@ -598,6 +679,33 @@ class LoopStallWatchdog:
             if self._decides_exit and exit_after is not None
             else 0.0
         )
+        # The host-stall hold (see the module docstring): the reader, whether it is
+        # allowed (an exit budget, not desktop-hosted), whether the last poll read a
+        # stall, and the beat generation whose silence the daemon thread then owns
+        # the exit of.
+        self._host_stalled = host_stalled
+        self._host_hold_on = (
+            host_stalled is not None and exit_after is not None and not desktop_hosted
+        )
+        self._host_stalling = False
+        self._held_generation: int | None = None
+        # The guard hold (see the module docstring): the memory guard's off-loop step,
+        # the reason-record writer, and per silence (beat generation) on the daemon
+        # thread only: whether it read a stall, the trees the guard stopped or could
+        # not end, the last step's leftovers and idle reason, and the silence until
+        # which the hold settles after a stop.
+        self._tree_hold = tree_hold
+        self._reasons = reasons
+        self._reasons_pending = False
+        self._hold_generation: int | None = None
+        self._stalled_in_silence = False
+        self._hold_stopped: list[typing.Any] = []
+        self._hold_failed: list[typing.Any] = []
+        self._hold_left: tuple[typing.Any, ...] = ()
+        self._hold_idle: str | None = None
+        # Whether a step this silence found the guard's own trigger held.
+        self._guard_triggered = False
+        self._settle_until: float | None = None
         # Per silence (beat generation), on the daemon thread only: the seconds
         # it could not run, the silence net of those at which it exits, and
         # whether it has started that exit.
@@ -661,7 +769,13 @@ class LoopStallWatchdog:
             self._loop_native_thread_id = threading.get_native_id()
             self._beat_generation += 1
         if self._later_active and self._exit_after is not None:
-            self._rearm_alarm(self._exit_after + self._backstop_slack)
+            if self._host_stalling:
+                # Armed under the lock in ``_rearm_alarm``; the generation this beat
+                # opened is the silence the daemon thread owns the exit of.
+                self._held_generation = self._beat_generation
+                self._rearm_alarm(self._exit_after + HOST_STALL_GRACE_MAX_SECS)
+            else:
+                self._rearm_alarm(self._exit_after + self._backstop_slack)
 
     def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
         """Probe *loop*'s default executor; ``False`` once a probe has waited too long.
@@ -814,6 +928,7 @@ class LoopStallWatchdog:
         self._note_own_pause(mono, silence, generation)
         self._note_sustained_lag()
         self._defer_exit_while_paging(silence)
+        self._hold_while_host_stalls(silence, generation)
         self._decide_exit(silence, generation)
         if silence >= self._enrich_after and not self._enriched:
             self._enriched = True
@@ -1032,6 +1147,58 @@ class LoopStallWatchdog:
                 exit_after + self._paging_grace_max,
             )
 
+    def _hold_while_host_stalls(self, silence: float, generation: int) -> None:
+        """Move the kernel alarm past the budget while the host stalls on memory.
+
+        Evidence: the host's memory PSI (:func:`host_memory_stalled`). While it
+        holds, every beat arms the alarm
+        :data:`HOST_STALL_GRACE_MAX_SECS` past the budget (:meth:`beat`), and this
+        poll re-arms it now for the silence under way, so an alarm armed before a
+        stall cannot fire into its resume. The daemon thread then owns that
+        silence's exit (:meth:`_decide_exit`), at the budget net of its own pauses.
+        """
+        reader = self._host_stalled
+        if (
+            reader is None
+            or not self._host_hold_on
+            or not self._later_active
+            or self._exit_after is None
+        ):
+            return
+        try:
+            stalled = bool(reader())
+        except Exception:  # noqa: BLE001 - a reading must never stop the watchdog
+            stalled = False
+        was, self._host_stalling = self._host_stalling, stalled
+        if stalled:
+            self._open_hold(generation)
+            self._stalled_in_silence = True
+        if not stalled:
+            if was:
+                self._log.info("host memory stall over; the stall alarm is back on its budget")
+            return
+        # Re-asserted on every stalled poll: a paging deferral in this same poll may
+        # have armed the alarm earlier than the hold's deadline.
+        remaining = self._exit_after + HOST_STALL_GRACE_MAX_SECS - silence
+        due = self._alarm_due_at
+        if remaining > 0 and (due is None or due < self._now() + remaining - 0.5):
+            if not self._rearm_alarm(remaining, unless_beat_since=generation):
+                return
+        # Under the lock, and only for the silence still under way: a beat since this
+        # poll sampled owns a newer generation, which a stale poll must not replace.
+        with self._alarm_lock:
+            if generation == self._beat_generation:
+                self._held_generation = generation
+        if not was:
+            self._log.warning(
+                "host is stalling on memory (%s): the stall exit "
+                "stays at %.0fs of silence the watchdog could see, and the "
+                "kernel alarm moves to %.0fs so a host pause cannot fire it",
+                _last_stall_signal,
+                self._exit_after,
+                self._exit_after + HOST_STALL_GRACE_MAX_SECS,
+            )
+
     def _note_own_pause(self, mono: float, silence: float, generation: int) -> None:
         """Add this poll's own lateness to the time this thread could not run.
 
@@ -1069,25 +1236,230 @@ class LoopStallWatchdog:
         Never shorten the backstop: a pause before the next poll must still
         leave time to account for it. Serialize the final clock and generation
         check with beat/stop so a recovered loop cannot lose to a stale poll.
+        Through a host memory stall the guard hold (:meth:`_hold_for_guard`) may
+        keep the gateway up past the budget; an exit writes its reason record
+        first (:meth:`_write_reason`).
         """
-        if not self._decides_exit or not self._later_active or self._exit_started:
+        owns = self._decides_exit or self._held_generation == generation
+        if not owns or not self._later_active or self._exit_started:
             return
         if silence - self._paused < self._exit_due:
+            # A paging deferral moves the exit, not the guard's turn: once a stalled
+            # silence passes its own budget the guard steps, and the outer bound holds.
+            if not self._guard_turn(silence, generation):
+                return
+            if silence < self._outer_bound():
+                self._hold_for_guard(silence, generation)
+                return
+            why: str | None = WHY_OUTER_BOUND
+        else:
+            why = self._hold_for_guard(silence, generation)
+        if why is None:
             return
+        forced = why == WHY_OUTER_BOUND
         # The fatal dump marks this watchdog as Current thread, so preserve
         # the loop's identity even when exit precedes the enrichment capture.
         if self._loop_stack_offset is None:
             self._write_loop_stack(silence)
+        if generation != self._beat_generation:
+            return
+        # Gathered here (the survey reads /proc), written only once the exit commits.
+        record = self._reason_record("exit", why, silence, survey=True)
         with self._alarm_lock:
             if not self._later_active or generation != self._beat_generation:
                 return
             mono = self._now()
             silence = mono - self._last_beat
             self._note_own_pause(mono, silence, generation)
-            if silence - self._paused < self._exit_due:
+            if not forced and silence - self._paused < self._exit_due:
                 return
             self._exit_started = True
+            self._emit_reason(record)
             self._exit_now()
+
+    def _open_hold(self, generation: int) -> None:
+        """Start the guard hold's per-silence state for *generation*, once."""
+        if self._hold_generation == generation:
+            return
+        self._hold_generation = generation
+        self._stalled_in_silence = False
+        self._hold_stopped, self._hold_failed = [], []
+        self._hold_left, self._hold_idle, self._settle_until = (), None, None
+        self._guard_triggered = False
+        if self._tree_hold is not None:
+            self._tree_hold.reset()
+
+    def _guard_turn(self, silence: float, generation: int) -> bool:
+        """Whether a silence whose exit a paging deferral moved still gets the hold:
+        it read a stall, a step is wired, and it is past its own budget."""
+        return (
+            self._host_hold_on
+            and self._tree_hold is not None
+            and self._hold_generation == generation
+            and self._stalled_in_silence
+            and silence - self._paused >= (self._exit_after or 0.0)
+        )
+
+    def _outer_bound(self) -> float:
+        """The silence past which the hold never keeps the gateway: three polls before
+        the kernel alarm actually armed, so this thread writes the reason and stack
+        first. That alarm is at least the held one (budget plus
+        :data:`HOST_STALL_GRACE_MAX_SECS`), and later while a paging deferral moved it,
+        so the hold never ends a paging gateway sooner than main's deferral would."""
+        held = (self._exit_after or 0.0) + HOST_STALL_GRACE_MAX_SECS
+        due = self._alarm_due_at
+        armed = held if due is None else max(held, due - self._last_beat)
+        return armed - 3 * self._poll_interval
+
+    def _hold_for_guard(self, silence: float, generation: int) -> str | None:
+        """Hold a silent loop while the memory guard still has a tree to stop.
+
+        Returns None to hold, else the exit's reason. Holds only in a silence that
+        read a host memory stall (:meth:`_hold_while_host_stalls`), with a guard
+        step wired: each poll the step stops the one tree the guard would pick,
+        and after a stop, or a tree that would not end, the hold settles for
+        :data:`HOST_STALL_SETTLE_SECS`. It exits once no tree is left and the
+        settle is over, or at :meth:`_outer_bound` whatever is left.
+        """
+        self._open_hold(generation)
+        if not self._host_hold_on or not self._stalled_in_silence:
+            return WHY_WEDGE
+        if self._tree_hold is None:
+            return WHY_NOTHING_LEFT
+        if silence >= self._outer_bound():
+            return WHY_OUTER_BOUND
+        settling = self._settle_until is not None and silence < self._settle_until
+        if not self._host_stalling:
+            # The stall is over and the loop is still silent: past the last stop's
+            # settle, that is a wedge the guard cannot help.
+            return None if settling else self._why_nothing_left()
+        mono_before = self._now()
+        try:
+            step = self._tree_hold.step()
+        except Exception:  # noqa: BLE001 - a step that raises stops nothing
+            self._log.warning("loop watchdog: memory guard step raised", exc_info=True)
+            step = None
+        # The step's own scan and stop are this thread's work, not a host pause.
+        self._last_check_mono = self._now()
+        if step is not None:
+            self._hold_idle = step.idle
+            self._hold_left = step.left
+            if step.idle != "guard trigger not held":
+                self._guard_triggered = True
+        if step is not None and (step.stopped or step.failed):
+            # Recorded first, whatever happens next: freeing the memory is what lets
+            # the loop beat again, and a tree stopped then must still be told.
+            self._hold_stopped.extend(step.stopped)
+            self._hold_failed.extend(step.failed)
+            now_silence = silence + (self._now() - mono_before)
+            self._settle_until = now_silence + HOST_STALL_SETTLE_SECS
+            self._write_reason(
+                "hold", WHY_STOPPING, now_silence, stopped=step.stopped, failed=step.failed
+            )
+            self._reasons_pending = True
+        if generation != self._beat_generation:
+            return None  # the loop beat meanwhile: nothing to exit
+        if step is None:
+            return None if settling else self._why_nothing_left()
+        if step.stopped or step.failed:
+            return None
+        if step.left or settling:
+            return None
+        return self._why_nothing_left()
+
+    def _why_nothing_left(self) -> str:
+        """Why a held silence with nothing left to stop ends.
+
+        ``wedge`` when no step this silence found the guard's trigger held and nothing
+        was stopped: the stall reading came from tight free memory alone, so memory
+        is no cause the record can name and no chat is told. Otherwise
+        ``memory_stall_nothing_left``.
+        """
+        if not self._guard_triggered and not self._hold_stopped and not self._hold_failed:
+            return WHY_WEDGE
+        return WHY_NOTHING_LEFT
+
+    def take_reasons_pending(self) -> bool:
+        """Whether a hold wrote a reason since the last call; clears it. Loop thread.
+
+        The heartbeat asks after each beat, so True means the loop recovered from a
+        held silence and its records can be told now
+        (:func:`kiro_crew.dashboard.watchdog_reasons.deliver`).
+        """
+        pending, self._reasons_pending = self._reasons_pending, False
+        return pending
+
+    def _write_reason(
+        self,
+        event: str,
+        why: str,
+        silence: float,
+        *,
+        stopped: tuple[typing.Any, ...] | None = None,
+        failed: tuple[typing.Any, ...] | None = None,
+        survey: bool = False,
+    ) -> None:
+        """Append the reason record for a hold or an exit. Never raises."""
+        self._emit_reason(
+            self._reason_record(event, why, silence, stopped=stopped, failed=failed, survey=survey)
+        )
+
+    def _emit_reason(self, record: dict[str, typing.Any] | None) -> None:
+        """Hand *record* to the writer. Never raises."""
+        if record is None or self._reasons is None:
+            return
+        try:
+            self._reasons(record)
+        except Exception:  # noqa: BLE001 - a record must never stop an exit
+            self._log.debug("loop watchdog reason record failed", exc_info=True)
+
+    def _reason_record(
+        self,
+        event: str,
+        why: str,
+        silence: float,
+        *,
+        stopped: tuple[typing.Any, ...] | None = None,
+        failed: tuple[typing.Any, ...] | None = None,
+        survey: bool = False,
+    ) -> dict[str, typing.Any] | None:
+        """The reason record for a hold or an exit, or None with no writer. Never raises."""
+        if self._reasons is None:
+            return None
+        try:
+            hold = self._tree_hold
+            if hold is not None and (hold.last_psi is not None or hold.last_free_gb is not None):
+                reading = hold.reading()
+            else:
+                reading = {"psi_full_avg10": linux_memory_psi_full_avg10(), "free_gb": None}
+            heaviest: tuple[typing.Any, ...] = ()
+            if survey and hold is not None:
+                try:
+                    heaviest = hold.survey()[:5]
+                except Exception:  # noqa: BLE001 - a survey must never stop an exit
+                    self._log.debug("loop watchdog: tree survey failed", exc_info=True)
+            stopped = tuple(self._hold_stopped) if stopped is None else stopped
+            failed = tuple(self._hold_failed) if failed is None else failed
+            return {
+                "event": event,
+                "why": why,
+                "pid": os.getpid(),
+                # One silence's hold and exit records are told as one.
+                "silence": f"{os.getpid()}-{self._hold_generation}",
+                "budget_secs": self._exit_after,
+                "silence_secs": round(silence, 1),
+                "paused_secs": round(self._paused, 1),
+                **reading,
+                "guard": self._hold_idle,
+                "stopped": [t.as_record() for t in stopped],
+                "failed": [t.as_record() for t in failed],
+                "left": [t.as_record() for t in self._hold_left],
+                "heaviest": [t.as_record() for t in heaviest],
+                "threads": threading.active_count(),
+            }
+        except Exception:  # noqa: BLE001 - a record must never stop an exit
+            self._log.debug("loop watchdog reason record failed", exc_info=True)
+            return None
 
     def claim_lag_enrichment(self, lag: float) -> bool:
         """Return ``True`` at most once per episode of heartbeat lag.

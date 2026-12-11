@@ -61,6 +61,7 @@ import { i18nT } from '../i18n/t'
 import { postToHost } from '../lib/hostRelay'
 import { CrewAddButton, CrewMenuActions, type CrewAction } from './crewSwitcherActions'
 import { fmtDuration as fmtDurationParts, fmtUnit, fmtNumber } from '../i18n/format'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /**
  * Crews that get a switcher entry: sticky connect intent (`was_connected`,
  * cleared only on an explicit disconnect) OR currently connected OR warm --
@@ -386,6 +387,13 @@ function readStableOrder(): boolean {
 let stableOrderState: boolean = readStableOrder()
 
 const stableOrderListeners = new Set<() => void>()
+
+/** Test seam: read both preferences from storage again, as at load. */
+function __resetCrewSwitcherPrefsForTests(): void {
+  pinnedState = readPinned()
+  stableOrderState = readStableOrder()
+}
+registerModuleStateReset(__resetCrewSwitcherPrefsForTests)
 
 /** Set the stable-order preference and broadcast to every bar in this realm. */
 export function setStableOrder(on: boolean) {

@@ -502,14 +502,14 @@ class TestReadFailuresAreMarked:
 
     def test_an_unreadable_index_is_reported_and_lists_nothing(self, tmp_path, monkeypatch):
         install(tmp_path, "p")
-        real = Path.read_text
+        real = Path.open
 
-        def read_text(self, *args, **kwargs):
+        def opening(self, *args, **kwargs):
             if self.name == "installed.json":
                 raise _denied(self)
             return real(self, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", read_text)
+        monkeypatch.setattr(Path, "open", opening)
         found = discovery.discover(tmp_path)
         assert found.plugins == ()
         assert found.index_error == "installed.json could not be read: PermissionError"

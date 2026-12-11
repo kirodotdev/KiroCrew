@@ -683,6 +683,39 @@ class TestMcpOutput:
             "mcpServers": {"a": {"type": "streamable-http", "url": "https://a.test"}},
         }
 
+    @pytest.mark.parametrize(
+        "files",
+        [
+            {"hooks.json": {"hooks": {"PreToolUse": []}}},
+            {"hooks.json/inner.json": {"x": 1}},
+        ],
+    )
+    def test_a_root_hooks_json_is_left_out_and_noted(self, tmp_path, files):
+        src = _write(
+            tmp_path / "src",
+            {
+                ".codex-plugin/plugin.json": {"name": "p", "hooks": "./hooks.json"},
+                "hooks/hooks.json": {"hooks": {}},
+                **files,
+            },
+        )
+        before = _tree_digest(src)
+        report = convert_plugin(src, tmp_path / "out")
+        assert not os.path.lexists(tmp_path / "out/hooks.json")
+        # Only the root name is taken; a hooks.json elsewhere is the client's own file.
+        assert (tmp_path / "out/hooks/hooks.json").is_file()
+        assert (
+            "the package's own hooks.json was left out: a 1.0.0 plugin cannot carry one"
+            in report.notes
+        )
+        assert "hooks" in report.not_converted
+        assert _tree_digest(src) == before
+
+    def test_no_root_hooks_json_adds_no_note(self, tmp_path):
+        src = _write(tmp_path / "src", {".claude-plugin/plugin.json": {"name": "p"}})
+        report = convert_plugin(src, tmp_path / "out")
+        assert not any("hooks.json" in n for n in report.notes)
+
     def test_server_the_loader_rejects_is_reported_and_not_written(self, tmp_path):
         src = _write(
             tmp_path / "src",

@@ -66,7 +66,7 @@ const BrowserPanel = lazy(() =>
   import('./settings/BrowserPanel').then(m => ({ default: m.BrowserPanel })),
 )
 /**
- * Lazy: the Session Environments card (Coder, Sprites, boxd and Kiro Cloud editors)
+ * Lazy: the Session Environments card (Coder, Sprites and boxd editors)
  * mounts only behind its feature preview, so most Settings visits never need it.
  */
 const SessionEnvironmentsCard = lazy(() =>
@@ -91,7 +91,7 @@ import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useConfigPendingCount } from './settings/configPendingQuery'
 import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
-import { isOverviewDrillView } from './overviewDrillViews'
+import { USAGE_PAGE_DRILL_VIEW } from './overviewDrillViews'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
 // whenever this string changes), so they are resolved inside `buildTabs()` —
 // which runs per render — rather than at module load. Translating them at module
@@ -112,7 +112,7 @@ function buildTabs() {
   const GROUP_PREFERENCES = i18nT('settings.groups.preferences')
   const GROUP_SYSTEM = i18nT('settings.groups.system')
   return [
-    // OverviewPage's drill-in (`?view=usage`, `?view=wakatime`).
+    // The usage report, plus OverviewPage's WakaTime drill-in (`?view=wakatime`).
     // Its own entry: inside Overview it was too hard to find. `?store=` picks a bot.
     // Kiro sign-in, on its own tab: the agent harness is one of several things
     // that run as this account (Team Crews and Shared Crews do too), so it is
@@ -314,11 +314,12 @@ export default function SettingsPage() {
         : t
   ))
 
-  // An Overview drill-in (Usage, WakaTime) draws its own back row and
-  // title, so the tab's "Overview" title and the mobile back bar step aside.
+  // The WakaTime drill-in draws its own back row and title, so the tab's
+  // "Usage" title and the mobile back bar step aside. `?view=usage` is the
+  // Usage page itself and keeps them.
   const memorySelection = new URLSearchParams(search)
   const overviewDrillIn = /^\/settings\/usage$/.test(pathname.replace(/\/$/, ''))
-    && isOverviewDrillView(memorySelection.get('view'))
+    && memorySelection.get('view') === USAGE_PAGE_DRILL_VIEW
 
   // The release notes used to be a Releases tab of their own and now sit at the
   // foot of About, so its old addresses (`/settings/releases`,
