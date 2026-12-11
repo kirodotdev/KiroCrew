@@ -238,12 +238,17 @@ def _name_refusal(
         )
     if command is None:
         command = str(getattr(hook, "command", "") or "")
-    if not command.strip():
-        # A hook with no command (a skills-only hook, or one whose command is
-        # blank) runs nothing, so the commands list has nothing to judge.
+    if not command.strip(_SHELL_BLANKS):
+        # A hook with no command (a skills-only hook, or one made only of the
+        # blanks ``/bin/sh`` skips) runs nothing, so the list has nothing to
+        # judge. Any other character, a Unicode space included, is a word the
+        # shell would run, so that command is judged.
         return None
     return _command_refusal(command, name, ask)
 
+
+#: The characters ``/bin/sh`` splits words on and never runs.
+_SHELL_BLANKS = " \t\n"
 
 #: Where a policy or profile names the commands a hook may run.
 COMMANDS_LIST = f"{SCRIPT_HOOKS_SCOPE}.scopes.commands"

@@ -2810,7 +2810,8 @@ read-your-writes should add it deliberately, with its own tests.
   (`matching._home`): item and pattern match as written, or with that `~` read
   as the home folder on both sides, so `~/a` in either meets `<home>/a` in the
   other; on Windows, where `cmd /c` expands no `~`, the item is never read that
-  way and the pattern is joined natively. `~user`, `$HOME`, `%VAR%` and a quoted
+  way, and the pattern's program path (its first word) is spelled with `\`
+  and joined natively onto the home folder, its arguments left as written. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
@@ -2819,8 +2820,11 @@ read-your-writes should add it deliberately, with its own tests.
   (`_audit_command_decision`): `commands:<hook name>`, the hook's event, the
   outcome and the rule and layer that decided, never the command, which can
   carry a secret. An unnamed list permits every command, and a hook with no
-  command (a skills-only hook, or a blank command) is not asked, as it runs
-  nothing; a hook with a command is asked whatever else it carries. In
+  command (a skills-only hook, or a command made only of the spaces, tabs and
+  newlines `/bin/sh` skips) is not asked, as it runs nothing; any other
+  character, a Unicode space or a carriage return included, is a word the shell
+  would run, so that command is asked, and so is a hook with a command
+  whatever else it carries. In
   `deny` mode the list refuses only the exact strings it names, so it is an
   allow list in practice; it names a command from any hook source on any event,
   so an `events` list beside it keeps it to the events meant. Stated limits: the list

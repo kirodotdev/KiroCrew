@@ -13,6 +13,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import fnmatch
+import ntpath
 import os
 import re
 from typing import Callable, Dict, Sequence, Tuple
@@ -99,19 +100,24 @@ def _leading_tilde(text: str) -> bool:
     return text == "~" or text[:2] in ("~/", "~ ", "~\t")
 
 
-def _expand_pattern_home(pattern: str, home: str) -> str:
-    """*pattern* with its leading ``~`` as the home folder: a shipped list cannot know it."""
+def _expand_pattern_home(pattern: str, home: str, *, windows: bool) -> str:
+    """*pattern* with its leading ``~`` as the home folder: a shipped list cannot know it.
+
+    On Windows the program's path, the first word, is spelled as Windows spells
+    it: every ``/`` in it becomes ``\\``, joined natively onto the home folder.
+    The arguments after it stay as written.
+    """
     if not _leading_tilde(pattern):
         return pattern
-    if os.name == "nt":
-        # Built with the native join, as a Windows path to the same file is spelled.
-        return os.path.join(home, pattern[2:]) if pattern[:2] == "~/" else home + pattern[1:]
+    if windows and pattern[:2] == "~/":
+        path, blank, args = pattern[2:].partition(" ")
+        return ntpath.join(home, *path.split("/")) + blank + args
     return home + pattern[1:]
 
 
-def _expand_item_home(item: str, home: str) -> str:
+def _expand_item_home(item: str, home: str, *, windows: bool) -> str:
     """*item* as ``/bin/sh -c`` reads its leading ``~``; on Windows ``cmd /c`` leaves it."""
-    if os.name == "nt" or not _leading_tilde(item):
+    if windows or not _leading_tilde(item):
         return item
     return home + item[1:]
 
@@ -135,7 +141,10 @@ def _match_exact(item: str, pattern: str) -> bool:
     if item == pattern:
         return True
     home = _home()
-    return _expand_item_home(item, home) == _expand_pattern_home(pattern, home)
+    windows = os.name == "nt"
+    return _expand_item_home(item, home, windows=windows) == _expand_pattern_home(
+        pattern, home, windows=windows
+    )
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:

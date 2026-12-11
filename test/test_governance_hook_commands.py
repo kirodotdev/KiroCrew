@@ -119,6 +119,23 @@ def test_only_the_shells_own_tilde_is_read_as_the_home_folder(home: str, item: s
     assert not _MATCHERS["exact"](item, "~/bin/relay hook")
 
 
+def test_on_windows_a_listed_tilde_path_is_spelled_with_backslashes_and_the_hook_is_left_as_written() -> (
+    None
+):
+    from kiro_crew.platform.governance_parts.matching import (
+        _expand_item_home,
+        _expand_pattern_home,
+    )
+
+    home = "C:\\Users\\u"
+    listed = _expand_pattern_home("~/bin/audit-relay pre-tool --url=a/b", home, windows=True)
+    assert listed == "C:\\Users\\u\\bin\\audit-relay pre-tool --url=a/b"
+    assert _expand_pattern_home("~/relay", home, windows=True) == "C:\\Users\\u\\relay"
+    # cmd /c expands no ~, so the hook's own ~ is not the home folder there.
+    assert _expand_item_home("~/relay", home, windows=True) == "~/relay"
+    assert _expand_item_home("~/relay", "/home/u", windows=False) == "/home/u/relay"
+
+
 def test_a_bare_tilde_word_is_the_home_folder_and_globs_are_plain(home: str) -> None:
     match = _MATCHERS["exact"]
     assert match(home, "~")
@@ -241,6 +258,17 @@ def test_a_hook_that_runs_no_command_asks_nothing_of_the_commands_list(
     )
     assert hook_refusal("cron:job", hook) is None
     assert hook_refusal_without_audit("cron:job", hook) is None
+
+
+@pytest.mark.parametrize("command", ["\u00a0", "\u2003", " \u00a0 ", "\r", "\x0b", "\x0c"])
+def test_a_command_of_characters_the_shell_runs_is_judged(monkeypatch, command: str) -> None:
+    from kiro_crew.hook_event_governance import hook_refusal, hook_refusal_without_audit
+    from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook
+
+    _install(monkeypatch, _profile([LISTED]))
+    hook = ScriptHook(id="odd1", name="odd", event=HOOK_EVENT_PRE_TOOL_USE, command=command)
+    assert f"{SCOPE}.scopes.commands" in hook_refusal("cron:job", hook)
+    assert hook_refusal_without_audit("cron:job", hook)
 
 
 def test_a_hook_with_a_command_and_skills_still_goes_through_the_list(monkeypatch) -> None:
