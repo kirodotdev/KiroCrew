@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -51,9 +50,6 @@ RECAP_TOOL_MAX = 200
 #: cut, and the whole excerpt's length.
 RECAP_TASK_LINES = 4
 RECAP_TASK_MAX = 400
-#: The envelope ``session_messaging._SEND_PROVENANCE`` prepends to a message another
-#: session delivers (the server defangs a forged copy to ``[quoted: sent by``).
-_SENT_RE = re.compile(r"^\[sent by session (?P<sender>[\w.:\-]+) via session_\w+\]\n\n")
 #: The tool a question card is opened with, under any server prefix.
 ASK_QUESTION_TOOL = "ask_question"
 
@@ -259,11 +255,22 @@ def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
     The excerpt is the message after its envelope: its first few non-empty lines,
     markdown stripped, then redacted, then cut, so a cut never splits a secret.
     """
+    # The envelope the server prepends, read as the timeline reads a hand-off seed: a
+    # row the person typed carries the human-turn marker, so typing it by hand is not
+    # the Bot's task.
+    from kiro_crew.crew_timeline import _SEED_RE
+    from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+
     for row in reversed(list(rows)):
         if not isinstance(row, Mapping) or row.get("role") != "user":
             continue
+        meta = row.get("meta")
+        if isinstance(meta, Mapping) and meta.get(HUMAN_TURN_META_KEY):
+            continue
         content = row.get("content")
-        sent = _SENT_RE.match(content) if isinstance(content, str) else None
+        if not isinstance(content, str):
+            continue
+        sent = _SEED_RE.match(content)
         if sent is None or sent.group("sender") not in senders:
             continue
         lines = [strip_markdown_preview(x) for x in content[sent.end() :].splitlines()]
@@ -304,7 +311,12 @@ def build_recap(
         rows = (
             summary_rows(slot) if slot is not None else crew_workers._closed_rows(state, worker)
         )
-        task, task_at = _last_task(rows or [], {root, *members})
+        # The Bot is the root, or for a grandchild the sub-conductor that dispatched it;
+        # a sibling's message is not the task. shortcut: a closed session has no row to
+        # name its dispatcher, so only the root counts there; read the saved
+        # dispatcher stamp when a closed grandchild needs its sub-conductor's task.
+        dispatcher = crew_workers._dispatcher_of(row) if row is not None else ""
+        task, task_at = _last_task(rows or [], {root, dispatcher} - {"", worker})
     return {
         "key": worker,
         "root": root,

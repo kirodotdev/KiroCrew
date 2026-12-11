@@ -253,8 +253,8 @@ export function MateSessionRecap({ root, worker, rowTitle }: { root: string; wor
   return <>{recap.isError && notice}<RecapBody recap={recap.data} rowTitle={rowTitle} /></>
 }
 
-/** The recap's lines, exactly the RFC table's: title, status, last report, PR link,
- *  conductor's decision, last update, open approvals and questions. */
+/** The recap's lines: title, status, last report (else the task the Bot last gave),
+ *  PR link, conductor's decision, last update, open approvals and questions. */
 export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitle: string }) {
   const { t } = useTranslation()
   const status = [
