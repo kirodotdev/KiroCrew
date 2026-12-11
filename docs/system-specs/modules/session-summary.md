@@ -187,10 +187,15 @@ to 50; a long list stops being read. Durable cross-session preferences belong in
 
 `extract_turns()` reduces raw transcript records to a bounded input:
 
-- **`role`, `content` and `ts` only.** Every other field is ignored, notably the `meta`
+- **`role`, `content` and `ts`; `meta` only to skip a whole row.** Every other field is ignored, notably the `meta`
   blob on assistant rows — in one real 15.6 MB session, message content totalled
   602 KB and `meta` was the other 14.65 MB. Ignoring it rather than excerpting it
-  is the single largest saving available.
+  is the single largest saving available. `meta` is read only to drop a whole
+  row: a warm task brief, or a steer marked `steerState: superseded` whose
+  `supersededBy` successor is in the same list (the chat's own rule), here and
+  in the user-turn count. That steer's turn ended before reading it, so the text
+  ran as its own turn under the successor row; reading both would count one
+  message twice and call the turn that ran it a resend.
 - **Tool and error rows are dropped.** The assistant has already distilled them.
 - **User messages capped at 4 000 characters (head kept), assistant messages
   excerpted** head-and-tail at `assistant_excerpt_chars` (default 400). Intent lives in the user's messages,
