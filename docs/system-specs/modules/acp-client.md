@@ -7839,9 +7839,15 @@ deletes the kiro-cli replay log (`agent_sdk/codex_transcripts.py`,
   and `SessionManager.release(key, cleanup=True)` through `_safe_cleanup` for a key
   that cannot be continued. That call deletes the record whatever the memory mode,
   as kiro-cli's unlink does, since nothing can load the key again. On KAS the same
-  call sends `_kiro/session/delete` on the session's runtime, and when that runtime
-  is gone it schedules the delete due now in `released_sessions`, whose sweep sends
-  it on the background runtime. A KAS `AcpProvider.cleanup_session` hands the call
+  call schedules the delete due now in `released_sessions` and closes the session if
+  the runtime still holds it, rather than sending `_kiro/session/delete` there: that
+  delete reads the engine's whole session store before it answers, which on a large
+  store outlasts the teardown bound on a process its owner is about to end. The sweep
+  deletes it. That holds only where this process's sweep serves KAS
+  (`released_sessions.sweeps`, set by each cleanup tick from `agent.acp_backend`): on a
+  gateway whose main backend is another one, before the first tick, in a sandboxed
+  process (its `released-sessions/` is masked), or when the entry cannot be stored, the
+  delete is sent on the session's runtime, and one that fails is scheduled. A KAS `AcpProvider.cleanup_session` hands the call
   to the `AcpSessionProvider` its runtime start put in `_client`, so a provider
   `get_or_create` hands out unshared takes the same path after its shutdown.
   `AcpProvider.shutdown` does not make that call on KAS: a non-persistent session

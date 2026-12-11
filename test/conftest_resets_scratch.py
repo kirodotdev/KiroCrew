@@ -82,12 +82,16 @@ def _fresh_update_ownership(_floor_monkeypatch):
 
 @per_test_guard
 def _fresh_released_sessions_warning(_floor_monkeypatch):
-    """Start every test with the stranded-records warning not yet given.
+    """Start every test with the stranded-records warning not yet given and no tick run.
 
     ``released_sessions.sweep`` warns once per process about records that wait on a
     backend that is not selected, so a test that drives that warning would
-    otherwise silence it for every later test on the same worker.
+    otherwise silence it for every later test on the same worker. And
+    ``sweep_on_tick`` records the backend it sweeps (``released_sessions.sweeps``),
+    which decides whether a KAS delete is left to the sweep, so a test that runs a
+    cleanup tick would otherwise change that path for later tests.
     """
     from kiro_crew import released_sessions
 
     _floor_monkeypatch.setattr(released_sessions, "_stranded_warned", False)
+    _floor_monkeypatch.setattr(released_sessions, "_swept_backend", None)

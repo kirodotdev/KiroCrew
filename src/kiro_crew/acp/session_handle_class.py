@@ -440,6 +440,9 @@ class AcpSessionHandle:
         # or a workflow worker from ``session.kas_delete_delay_secs``; 0 ends the
         # session with the teardown, which on KAS deletes the record at once.
         self.delete_delay_secs = 0.0
+        # Set by ``new_conversation`` on KAS: end with the release and leave the
+        # delete, due at once, to the ``released_sessions`` sweep.
+        self.defer_record_delete = False
         # The release ``destroy()`` started, kept so a second ``destroy()`` waits for
         # it instead of releasing again (``_release_ending``).
         self._release_task: asyncio.Future[None] | None = None

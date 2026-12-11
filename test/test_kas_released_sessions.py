@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew import released_sessions, sandbox_launch_mark
+from kiro_crew import kas_record_files, released_sessions, sandbox_launch_mark
 from kiro_crew.acp.harness import _HARNESSES, harness_for
 from kiro_crew.acp.runtime import _TERMINATE_TIMEOUT, AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -46,6 +46,13 @@ _CLOSE_ADVERTISED = {
 _BEFORE_CLOSE = {"loadSession": True, "sessionCapabilities": {"list": {}, "fork": {}}}
 
 _SID = "sess_3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f"
+
+
+@pytest.fixture(autouse=True)
+def _no_kas_store_on_disk(tmp_path, _floor_monkeypatch):
+    """The sweep's on-disk delete (``kas_record_files``) never reads the operator's
+    real ``~/.kiro``; with no store there, every record goes to the engine."""
+    _floor_monkeypatch.setattr(kas_record_files, "kiro_home", lambda: tmp_path / "no-kiro-home")
 
 
 def _runtime(tmp_path, backend: str, capabilities: dict | None = None) -> AcpRuntime:
@@ -202,6 +209,65 @@ class TestDestroy:
     @pytest.mark.asyncio
     async def test_no_delay_deletes_at_once(self, tmp_path, monkeypatch):
         handle, _runtime_, send = self._handle(tmp_path, monkeypatch)
+
+        await handle.destroy()
+
+        assert _sent(send) == [METHOD_KAS_SESSION_DELETE]
+        assert _entries() == []
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_delete_closes_now_and_is_due_at_once(self, tmp_path, monkeypatch):
+        """``new_conversation`` on KAS: the old session's delete would read the whole
+        store on the process the next turn runs on, so the sweep sends it instead."""
+        handle, runtime, send = self._handle(tmp_path, monkeypatch)
+        monkeypatch.setattr(released_sessions, "_swept_backend", ACP_BACKEND_KAS)
+        handle.defer_record_delete = True
+
+        await handle.destroy()
+
+        assert _sent(send) == [METHOD_SESSION_CLOSE]
+        [entry] = _entries()
+        assert entry["session_id"] == _SID
+        assert entry["delete_at"] == entry["released_at"]
+        assert _SID not in runtime._session_queues
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("swept", ["", None], ids=["another-main-backend", "no-sweep-yet"])
+    async def test_a_deferred_delete_is_sent_here_without_a_kas_sweep(
+        self, tmp_path, monkeypatch, swept
+    ):
+        """A KAS session on a gateway whose main backend is another one: the sweep
+        acts only on that backend's entries, so the delete goes as it did before."""
+        handle, _runtime_, send = self._handle(tmp_path, monkeypatch)
+        monkeypatch.setattr(released_sessions, "_swept_backend", swept)
+        handle.defer_record_delete = True
+
+        await handle.destroy()
+
+        assert _sent(send) == [METHOD_KAS_SESSION_DELETE]
+        assert _entries() == []
+
+    @pytest.mark.asyncio
+    async def test_the_tick_records_the_backend_it_sweeps(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(released_sessions, "_swept_backend", None)
+        sessions = SimpleNamespace(
+            admission_closed=True, _cfg=SimpleNamespace(agent=SimpleNamespace(acp_backend="kas"))
+        )
+
+        await released_sessions.sweep_on_tick(sessions)
+
+        assert released_sessions.sweeps(ACP_BACKEND_KAS) is True
+        assert released_sessions.sweeps("") is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+    async def test_a_private_session_is_deleted_at_once_even_when_deferred(
+        self, tmp_path, monkeypatch, memory_mode
+    ):
+        handle, _runtime_, send = self._handle(tmp_path, monkeypatch)
+        monkeypatch.setattr(released_sessions, "_swept_backend", ACP_BACKEND_KAS)
+        handle.memory_mode = memory_mode
+        handle.defer_record_delete = True
 
         await handle.destroy()
 
