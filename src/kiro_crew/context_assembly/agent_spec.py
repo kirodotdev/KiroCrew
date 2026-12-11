@@ -577,7 +577,10 @@ def _session_reading(
                 memo[key] = memo.pop(key)
                 return cached
         reading = live()
-        if key not in memo and len(memo) >= self._CAP_FIGURE_SESSIONS:
+        # A session start on a held key is the newest use: dropping the old entry
+        # first puts the replacement at the end, where eviction reaches it last.
+        memo.pop(key, None)
+        if len(memo) >= self._CAP_FIGURE_SESSIONS:
             memo.pop(next(iter(memo)), None)
         memo[key] = reading
         return reading
