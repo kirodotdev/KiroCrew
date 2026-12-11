@@ -93,6 +93,10 @@ export const STILL_PRESS_PX = 4
 /** True for a line of the clicked memory at index `at` (withClickedLinks draws only those touching it). */
 export const isClickedLink = (l: DrawnLink, at: number) => at >= 0 && !l.hub && (l.a === at || l.b === at)
 
+/** Where the clicked memory's own lines start in `drawn` (withClickedLinks puts them last): a topic
+ *  link it is the hub of comes before, so a growth from that index on leaves the topic link still. */
+export const ownLinesFrom = (drawn: readonly DrawnLink[], at: number) => drawn.length - drawn.filter(l => isClickedLink(l, at)).length
+
 /** A name's opacity under the click's dim: the veil's share taken off, as the box selection's veil does to a name under it. */
 export const DIMMED_NAME_OPACITY = 1 - SELECTION_DIM_SHARE
 

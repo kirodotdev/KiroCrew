@@ -91,7 +91,10 @@ const cosmos = vi.hoisted(() => {
     setPointImageIndices(a: Float32Array) { this.imageIndices = a }
     setPointImageSizes(a: Float32Array) { this.imageSizes = a }
     oneFrames = 0
-    renderOneFrame() { this.oneFrames++ }
+    /** The share of a growing line each draw saw (the patched shader reads it per draw). */
+    growSeen: number[] = []
+    seeGrow() { const k = this.config.kcGrow as { uniform?: (s: number) => number[] } | undefined; if (k?.uniform) this.growSeen.push(k.uniform(4)[2]) }
+    renderOneFrame() { this.oneFrames++; this.seeGrow() }
     setConfigPartial(c: Config) { Object.assign(this.config, c) }
     /** cosmos.gl draws after each change; the patched draw then calls kcAfterDraw. */
     drew() { (this.config.kcAfterDraw as (() => void) | undefined)?.() }
@@ -103,7 +106,7 @@ const cosmos = vi.hoisted(() => {
     end(interrupted: boolean) { this.motion = null; (this.config.onTransitionEnd as ((i: boolean) => void) | undefined)?.(interrupted) }
     step = () => { if (this.motion) { if (performance.now() - this.motion.at >= this.motion.ms) this.end(false); else this.frame = requestAnimationFrame(this.step) } }
     render(_alpha?: number, duration?: number) {
-      this.renders.push(duration)
+      this.renders.push(duration); this.seeGrow()
       if (this.motion && this.staged) this.end(true)
       if (duration && this.staged) { this.motion = { at: performance.now(), ms: duration }; (this.config.onTransitionStart as (() => void) | undefined)?.(); this.frame = requestAnimationFrame(this.step) }
       this.staged = false
@@ -147,6 +150,8 @@ import { topicColors } from '../pages/overview/memoryGraph/graphColors'
 import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
 import { CLICKED_LINK } from '../pages/overview/memoryGraph/clickFocus'
 import { MANUAL_LIMIT } from '../pages/overview/useMemoryRecordEdit'
+import { LINK_GROW_MS, type LinkGrowth } from '../pages/overview/memoryGraph/linkGrow'
+import { cubicBezier } from 'framer-motion'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { installInitialResizeObserver } from './initialResizeObserver'
 
@@ -178,8 +183,10 @@ const STORE_ROW = (name: string) => ({ name, is_default: false, lineage: 'crew',
 
 function renderTab(jump = vi.fn()) {
   const client = graphClient()
-  render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
-  return jump
+  const tree = (value: typeof jump) => <QueryClientProvider client={client}><MemoryJumpContext.Provider value={value}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>
+  const view = render(tree(jump))
+  /** The jump mock, and a render of the same tab again (a new context value, so it renders), which reads the mocked reduced-motion setting anew. */
+  return Object.assign(jump, { rerender: () => view.rerender(tree(vi.fn((...args: unknown[]) => jump(...args)) as unknown as typeof jump)) })
 }
 const graph = () => cosmos.instances.at(-1)!
 const LAZY_INIT = { timeout: 5000 }
@@ -551,5 +558,129 @@ describe('Select all on a clicked memory\'s card', () => {
     act(() => graph().config.onPointClick!(0))
     const list = await within(await screen.findByTestId('memory-record-detail')).findByTestId('memory-graph-connected')
     expect(!!within(list).queryByRole('button', { name: 'Select all' })).toBe(offered)
+  })
+})
+
+describe('a clicked memory\'s lines grow out of it', () => {
+  // The patched line shader reads kcGrow.uniform(texture size) each draw: the clicked point's texel and the share drawn.
+  const SIZE = 4
+  const uniformOf = (g: FakeGraph) => (g.config.kcGrow as LinkGrowth).uniform(SIZE)
+  /** Texel x, texel y and share; the fourth component (the first own line) has its own test. */
+  const grow = (g: FakeGraph) => uniformOf(g).slice(0, 3)
+  const texel = (id: string) => [indexOf(id) % SIZE, Math.floor(indexOf(id) / SIZE)]
+  // The phone sidebar's reveal, written out here so a change to either side shows.
+  const SIDEBAR = cubicBezier(0.32, 0.72, 0, 1)
+  async function openGrowing() {
+    motion.reduced = false
+    renderTab()
+    const g = await drawn()
+    animationFrames.takeControl()
+    onTestFinished(() => animationFrames.release())
+    act(() => g.config.onPointClick!(indexOf('aa')))
+    await screen.findByTestId('memory-record-detail')
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    return g
+  }
+
+  it('starts at no length, follows the sidebar\'s curve, ends whole, and then asks for no frame', async () => {
+    const g = await openGrowing()
+    expect(grow(g)).toEqual([...texel('aa'), 0])
+    act(() => animationFrames.step(1000))
+    expect(grow(g)[2]).toBe(0)
+    act(() => animationFrames.step(1000 + LINK_GROW_MS / 4))
+    expect(grow(g)[2]).toBeCloseTo(SIDEBAR(0.25), 6)
+    // Each frame of the growth is drawn.
+    const drawnBefore = g.oneFrames
+    act(() => animationFrames.step(1000 + LINK_GROW_MS / 2))
+    expect(g.oneFrames).toBeGreaterThan(drawnBefore)
+    expect(grow(g)[2]).toBeCloseTo(SIDEBAR(0.5), 6)
+    expect(grow(g).slice(0, 2)).toEqual(texel('aa'))
+    act(() => animationFrames.step(1000 + LINK_GROW_MS))
+    // Whole: no line matches the growth any more, and the picture is the static one.
+    expect(grow(g)).toEqual([-1, -1, 1])
+    const frames = g.oneFrames
+    for (let i = 1; i <= 5; i++) act(() => animationFrames.step(1000 + LINK_GROW_MS + i * 16))
+    expect(g.oneFrames).toBe(frames)
+  })
+
+  it('draws the lines whole at once with reduced motion, and asks for no frame', async () => {
+    renderTab()
+    const g = await drawn()
+    animationFrames.takeControl()
+    onTestFinished(() => animationFrames.release())
+    act(() => g.config.onPointClick!(indexOf('aa')))
+    await screen.findByTestId('memory-record-detail')
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    expect(grow(g)).toEqual([-1, -1, 1])
+    const frames = g.oneFrames
+    for (let i = 1; i <= 5; i++) act(() => animationFrames.step(1000 + i * 16))
+    expect(g.oneFrames).toBe(frames)
+  })
+
+  it('never draws the clicked memory\'s lines whole before they grow', async () => {
+    motion.reduced = false
+    renderTab()
+    const g = await drawn()
+    animationFrames.takeControl()
+    onTestFinished(() => animationFrames.release())
+    const before = g.growSeen.length
+    act(() => g.config.onPointClick!(indexOf('aa')))
+    await screen.findByTestId('memory-record-detail')
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    // Every draw from the click on, the one that first shows its lines included, sees the growth at its start.
+    const sinceClick = g.growSeen.slice(before)
+    expect(sinceClick.length).toBeGreaterThan(0)
+    expect(sinceClick).toEqual(sinceClick.map(() => 0))
+  })
+
+  it('tells the shader where its own lines start in the drawn links', async () => {
+    const g = await openGrowing()
+    const firstOwn = uniformOf(g)[3]
+    const own = [pair('aa', 'bb'), pair('aa', 'dd'), pair('aa', 'ee')]
+    expect(linesOf(g).slice(firstOwn).map(l => l.key).sort()).toEqual([...own].sort())
+  })
+
+  it('grows again from the new memory when another is clicked mid-growth', async () => {
+    const g = await openGrowing()
+    act(() => animationFrames.step(1000))
+    act(() => animationFrames.step(1000 + LINK_GROW_MS / 2))
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await waitFor(() => expect(isDim(g, 'dd')).toBe(true))
+    expect(grow(g)).toEqual([...texel('bb'), 0])
+    act(() => animationFrames.step(2000))
+    act(() => animationFrames.step(2000 + LINK_GROW_MS / 2))
+    expect(grow(g)[2]).toBeCloseTo(SIDEBAR(0.5), 6)
+    expect(grow(g).slice(0, 2)).toEqual(texel('bb'))
+  })
+
+  it('draws the lines whole at once when reduced motion is turned on mid-growth', async () => {
+    motion.reduced = false
+    const tab = renderTab()
+    const g = await drawn()
+    animationFrames.takeControl()
+    onTestFinished(() => animationFrames.release())
+    act(() => g.config.onPointClick!(indexOf('aa')))
+    await screen.findByTestId('memory-record-detail')
+    act(() => animationFrames.step(1000))
+    act(() => animationFrames.step(1000 + LINK_GROW_MS / 4))
+    expect(grow(g)[2]).toBeGreaterThan(0)
+    expect(grow(g)[2]).toBeLessThan(1)
+    motion.reduced = true
+    act(() => { tab.rerender() })
+    expect(grow(g)).toEqual([-1, -1, 1])
+    const frames = g.oneFrames
+    for (let i = 1; i <= 5; i++) act(() => animationFrames.step(1000 + LINK_GROW_MS / 4 + i * 16))
+    expect(g.oneFrames).toBe(frames)
+  })
+
+  it('leaves nothing growing when the card closes', async () => {
+    const g = await openGrowing()
+    act(() => animationFrames.step(1000))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
+    expect(grow(g)).toEqual([-1, -1, 1])
+    const frames = g.oneFrames
+    for (let i = 1; i <= 5; i++) act(() => animationFrames.step(1000 + i * 16))
+    expect(g.oneFrames).toBe(frames)
   })
 })

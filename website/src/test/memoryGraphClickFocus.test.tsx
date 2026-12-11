@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { CONNECTED_LIST_PX, ConnectedMemories } from '../pages/overview/memoryPage/ConnectedMemories'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { installInitialResizeObserver } from './initialResizeObserver'
-import { connectedOf, connectedView, isClickedLink, keptIds, mixInto, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
+import { connectedOf, connectedView, isClickedLink, keptIds, mixInto, ownLinesFrom, rowTitle, withClickedLinks } from '../pages/overview/memoryGraph/clickFocus'
 import { SELECTION_DIM_SHARE, VEIL } from '../pages/overview/memoryGraph/SelectionDim'
 import { GraphLabels } from '../pages/overview/memoryGraph/GraphLabels'
 
@@ -14,6 +14,17 @@ describe('a clicked memory\'s connected memories', () => {
     expect(connectedOf(row).map(c => c.id)).toEqual(['b', 'c', 'd'])
     expect(connectedOf({ id: 'a' })).toEqual([])
     expect([...keptIds('a', connectedOf(row))].sort()).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('put its own lines last, after a topic link it is the hub of, so only those grow', () => {
+    const items = ['a', 'b', 'c', 'd'].map(id => ({ id, cluster: 0 }))
+    // a is its topic's hub: the topic link a-d keeps it as first end, as the shader's growth test reads.
+    const view = [{ a: 1, b: 2, sim: 0.7, cluster: 0 }, { a: 0, b: 3, sim: 0.6, cluster: 0, hub: true }]
+    const drawn = withClickedLinks(view, items, 0, [{ id: 'b', sim: 0.9 }, { id: 'c', sim: 0.8 }])
+    const from = ownLinesFrom(drawn, 0)
+    expect(drawn.slice(from).map(l => [l.a, l.b])).toEqual([[0, 1], [0, 2]])
+    expect(drawn.slice(0, from).some(l => l.hub && l.a === 0)).toBe(true)
+    expect(ownLinesFrom(view, -1)).toBe(view.length)
   })
 
   it('draw one line from the clicked memory to each connected memory drawn, and none of its others', () => {
