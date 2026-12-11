@@ -186,7 +186,11 @@ floor. `MonitorState.delivered_failed_checks` (the sorted failing-check identiti
 `delivered_conflicting` (whether the branch conflicted) hold the blockers the last
 DELIVERED turn carried, written only where delivery is confirmed
 (`_record_delivered_reading`, from the reading read before the dispatch) so a refused fire
-or a stop before the turn lands moves nothing. On a tick that would otherwise go quiet --
+or a stop before the turn lands moves nothing. A turn delivered while GitHub is still
+recomputing mergeability (both `mergeability` and `merge_state` read `UNKNOWN`,
+`_conflict_still_computing`) keeps the `delivered_conflicting` already recorded, as the
+reading digest keeps the last settled value, so the settled reading after a base move does
+not re-announce a conflict the owner was already shown. On a tick that would otherwise go quiet --
 the judge answered QUIET, or no judge ran -- `gate.py` `_newly_blocked` subtracts that
 basis from the live reading's blockers (`_reading_blockers`, read from the same typed facts
 the classifier and the reading digest read; a conflict normalised as `CONFLICTING`
