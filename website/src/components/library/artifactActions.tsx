@@ -112,7 +112,12 @@ export function ArtifactActionDetails({ artifact, surface }: ArtifactActionProps
         <ErrorBoundary
           key={c.id}
           scope={`artifact-actions-detail:${c.id}`}
-          fallback={<ErrorNotice variant="inline" message={i18nT('components.errorBoundary.something_went_wrong')} />}
+          fallback={surface === 'list'
+            // The hand-off is on: a list entry holds no unsaved input.
+            ? <ErrorNotice variant="inline" message={i18nT('components.errorBoundary.something_went_wrong')} askAgent />
+            // No hand-off: the viewer header also renders while the artifact is
+            // being edited, and leaving for chat would drop that unsaved buffer.
+            : <ErrorNotice variant="inline" message={i18nT('components.errorBoundary.something_went_wrong')} />}
         >
           <c.detail artifact={artifact} surface={surface} />
         </ErrorBoundary>

@@ -94,6 +94,8 @@ describe('Artifact action seam', () => {
     seed(mk())
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const row = (await screen.findByText('Example detail: launch-notes on list', {}, LIBRARY_MS)).closest('li') as HTMLElement
+    // The broken detail's notice hands off: a list entry holds no draft.
+    expect(within(row).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
     await pickFromEntryMenu(row)
     await waitFor(() => expect(picked).toHaveBeenCalledWith('launch-notes', 'list'))
   })
@@ -124,6 +126,10 @@ describe('Artifact action seam', () => {
       { route: '/artifacts/launch-notes' },
     )
     expect(await screen.findByText('Example detail: launch-notes on viewer', {}, LIBRARY_MS)).toBeInTheDocument()
+    // The broken detail's notice offers no hand-off: the header also shows
+    // while an unsaved edit is open.
+    expect(screen.getByText('Something went wrong')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Ask the agent' })).toBeNull()
     fireEvent.click(await findMoreItem('Example action'))
     await waitFor(() => expect(picked).toHaveBeenCalledWith('launch-notes', 'viewer'))
   })
