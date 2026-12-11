@@ -8,7 +8,8 @@ exactly one row however it leaves; the registry is read, and edited
 only inside the registry's own lock, under the registry's own rules; the artifact library
 is listed and read, never written, every read through a pinned, no-follow open; and the
 grant is shown at install, disclosed before a store install, held to the wheel copy at
-adoption and counted by the pin tool.
+adoption but for an entry only the owner approves, which the adoption carries held
+(``test_builtin_host_data_owner_only.py``), and counted by the pin tool.
 """
 
 from __future__ import annotations
