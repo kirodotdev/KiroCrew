@@ -52,10 +52,29 @@ function inlineScriptHashes(html: string): string[] {
   )
 }
 
+// The fixture app the app-frame fallback test draws; the gateway serves its module.
+const LP_MODULE = join(HERE, 'fixtures', 'lp-register-app', 'ui', 'lp.mjs')
+
+let frameHashes: string[] | undefined
+/**
+ * The hashes an app frame's srcdoc fallback needs (`apps/frame_script_hashes.py`):
+ * every point's own module, and the inline module the frame runs from an app's entry,
+ * here the fixture's, which this spec stubs in rather than installs. Computed, not yet
+ * in the shell's header: the target names them.
+ */
+function frameScriptHashes(): string[] {
+  frameHashes ??= execFileSync(PYTHON, ['-c', [
+    'import sys, pathlib',
+    'from kiro_crew.apps import frame_script_hashes as f',
+    'print(" ".join(f.bootstrap_hashes() + [f.app_module_hash(pathlib.Path(sys.argv[1]).read_bytes())]))',
+  ].join('\n'), LP_MODULE], { encoding: 'utf8' }).trim().split(/\s+/)
+  return frameHashes
+}
+
 function targetPolicy(): string {
   const files = [join(DIST, 'index.html'), ...windowRoutes().map((r) => join(WINDOWS, r.split('/').slice(2).join('/')))]
   const hashes = [...new Set(files.flatMap((f) => inlineScriptHashes(readFileSync(f, 'utf8'))))]
-  return ["script-src 'self' 'wasm-unsafe-eval'", ...hashes, "'report-sample'"].join(' ')
+  return ["script-src 'self' 'wasm-unsafe-eval'", ...hashes, ...frameScriptHashes(), "'report-sample'"].join(' ')
 }
 
 type Violation = { directive: string; blocked: string; sample: string; document: string }
@@ -224,8 +243,6 @@ const EXPECTED: Record<string, string[]> = {
   shell: [],
   'app windows': [],
   'sign-in page': [],
-  // sandboxFrame.ts fallBack(): the frame document's nonce'd module, run as srcdoc.
-  'app-frame srcdoc fallback': ['srcdoc script-src-elem inline'],
   // WidgetFrame.tsx openInNewTab(): the blob: page's link bridge, and the widget
   // document it holds as srcdoc (the builder's own scripts, the widget's, its CDN).
   // The widget in the transcript is a served /sandbox-doc/ document and adds nothing.
@@ -299,7 +316,7 @@ test('the app-frame srcdoc fallback runs under the strict script policy', async 
     'sys.stdout.write(lp._frame_html(sys.argv[1], "lp.mjs", "Nprobe0123456789", p.script, srcdoc=True))',
   ].join('\n')
   const document = execFileSync(PYTHON, ['-c', program, app], { encoding: 'utf8' })
-  const moduleSource = readFileSync(join(HERE, 'fixtures', 'lp-register-app', 'ui', 'lp.mjs'), 'utf8')
+  const moduleSource = readFileSync(LP_MODULE, 'utf8')
   const frame = `/app-frame/${app}/linkPreviews/cards/ffffffffffffffff/t0k3n`
   const fromFrame = (request: Request) => {
     try {
@@ -330,8 +347,10 @@ test('the app-frame srcdoc fallback runs under the strict script policy', async 
   await hoverProbeLink(page)
   const card = page.frameLocator(`iframe[data-link-preview-frame="${app}:cards"]`).locator('#probe-card')
   await expect(card).toHaveText(/Probe card:/, { timeout: 12_000 })
+  // sandboxFrame.ts fallBack(): the frame document's module and the app module it runs
+  // inline are both covered by those hashes, so the srcdoc adds nothing.
   const found = await settle(page, seen)
-  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['app-frame srcdoc fallback'])
+  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
 
 test('a chat widget and its pop-out run under the strict script policy', async ({ page }) => {

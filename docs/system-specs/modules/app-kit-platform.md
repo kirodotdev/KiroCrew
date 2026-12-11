@@ -6029,8 +6029,14 @@ an HTML 403. So:
   sandbox, and the dashboard builds the document itself. A srcdoc document also
   inherits the dashboard page's own policy, so both apply and the result is no
   wider than either; that page policy allows inline scripts (`'unsafe-inline'`),
-  which the nonce'd bootstrap and module need, and a change that drops it breaks
-  srcdoc frames. Without `document` (a renewal) nothing falls back.
+  which the nonce'd bootstrap and module need. Their hashes can be computed for
+  the page policy to carry in its place (`apps/frame_script_hashes.py`): one per
+  registered point for the bootstrap (`frame_module_text`), and, for an app
+  module the runtime runs inline, its served bytes plus the fixed
+  `INLINE_MODULE_SUFFIX` (`inline_module_text`). Nothing publishes them yet: a
+  hash in a `script-src` makes browsers ignore `'unsafe-inline'` there, so the
+  change that drops `'unsafe-inline'` publishes them with the policy that reads
+  them. Without `document` (a renewal) nothing falls back.
 - **Relay.** Every frame is told a relay nonce in `init`. A srcdoc frame, or a URL
   frame whose module import was refused, sends `relay` messages (path, method, headers, body)
   carrying a per-frame nonce the dashboard minted and sent in `init`;
