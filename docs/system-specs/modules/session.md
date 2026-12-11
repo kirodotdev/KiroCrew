@@ -1356,8 +1356,12 @@ to the conversation the next workflow reuse ends.
   exited by then, and the engine finds a record by its id from any process. At most 50
   records are sent per tick, and no further delete starts once the sweep has spent 15
   seconds on deletes (`_SWEEP_BUDGET_SECS`). The hooks after this one wait for the sweep,
-  so an engine that stops answering costs a tick about the budget, not one teardown
-  timeout per record; the check runs before each delete, once the background session is
+  so an engine that stops answering costs a tick about the budget plus one delete wait,
+  not one wait per record. Each delete waits up to 30 seconds (`_DELETE_TIMEOUT_SECS`),
+  longer than the teardown timeout, because the engine scans its whole store on each
+  delete and nobody waits on the sweep. A delete that fails moves its entry's due time
+  10 minutes on (`_RETRY_AFTER_SECS`), so the entries behind it are tried on the next
+  ticks; the sweep stops the batch once the background runtime is dead. The check runs before each delete, once the background session is
   acquired, so the delete in flight and that session's own setup and teardown come on top.
   A delete the engine refuses does not stop the rest of the batch. An entry is dropped
   only once the engine answered, and only if, checked just before the unlink, it still
