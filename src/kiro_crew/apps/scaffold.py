@@ -14,6 +14,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.manifest import app_name_error
+from kiro_crew.apps.manifest_sections import MANIFEST_REFERENCE_URL
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.snapshot import _caller_name
 
@@ -330,6 +331,14 @@ Each entry names `every` (seconds) or `cron_expr`, and one of: `agent` and `mess
 for an agent turn, `command` for a shell command, or `script` as `"path.py:func"`, a
 Python file in this app and the function to call (for example `"scripts/tick.py:run"`).
 `script` takes a Python file only; a shell command goes in `command`.
+
+## Permissions
+
+`app.json`'s `permissions`, the consent each one asks for, and the
+`contributes.*` surfaces are described in the manifest reference:
+{reference}. Install and enable name any `permissions` key Kiro Crew does
+not know; such a key grants nothing (for example, chat control is
+`permissions.sessionApproval`).
 
 ## Structure
 
@@ -675,7 +684,10 @@ def scaffold_app(
     # README
     _resolve_for_write(app_dir, "README.md").write_text(
         _README_TEMPLATE.format(
-            name=name, display_name=display_name, description=description
+            name=name,
+            display_name=display_name,
+            description=description,
+            reference=MANIFEST_REFERENCE_URL,
         ),
         encoding="utf-8",
     )

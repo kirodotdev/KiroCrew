@@ -83,6 +83,8 @@ def test_an_app_with_no_crons_is_not_refused() -> None:
         patch("kiro_crew.cli_commands._warn_hooks_need_restart"),
         patch("kiro_crew.cli_commands.sel"),
     ):
-        enable.return_value = type("R", (), {"ok": True, "error": "", "error_code": ""})()
+        enable.return_value = type(
+            "R", (), {"ok": True, "error": "", "error_code": "", "message": "enabled demo"}
+        )()
         cc._handle_app(_ns(app_action="enable", name="demo"))
     enable.assert_called_once()

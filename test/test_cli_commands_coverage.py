@@ -392,6 +392,25 @@ class TestAppCli:
         assert "No running gateway was reached" in out
         assert "Agents registered: 2" in out and "Skills registered: 1" in out
 
+    def test_file_only_enable_prints_the_unknown_permission_notice(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        notice = "ignored unknown manifest keys, which grant nothing: permissions.chat"
+        with (
+            patch(
+                "kiro_crew.cli_commands.enable_app",
+                return_value=_result(True, message=f"enabled demo; {notice}"),
+            ),
+            patch("kiro_crew.cli_commands.register_app", return_value=_registration()),
+            patch("kiro_crew.cli_commands._run_app_action_through_gateway", return_value=False),
+            patch("kiro_crew.cli_commands._register_app_crons_to_scheduler"),
+            patch("kiro_crew.cli_commands._warn_hooks_need_restart"),
+        ):
+            cc._handle_app(_ns(app_action="enable", name="demo"))
+        out = capsys.readouterr().out
+        assert "✅ Recorded demo as enabled." in out
+        assert f"   {notice}\n" in out
+
     def test_owner_socket_forwards_enable_without_local_edits(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

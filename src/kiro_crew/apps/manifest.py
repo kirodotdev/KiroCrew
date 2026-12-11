@@ -184,11 +184,13 @@ from kiro_crew.apps.manifest_sections import (  # noqa: F401
     L10N_TEXT_CAPS,
     LIFECYCLE_SCRIPT_TIMEOUT_DEFAULT,
     LIFECYCLE_SCRIPT_TIMEOUT_MAX,
+    MANIFEST_REFERENCE_URL,
     MAX_L10N_HIGHLIGHT_CHARS,
     MAX_L10N_HIGHLIGHTS,
     MAX_L10N_LOCALES,
     MAX_L10N_WARNINGS,
     MAX_NOTIFICATION_CHANNELS,
+    PERMISSION_KEYS,
     BackendConfig,
     CapabilityDependencies,
     ClientInstallConfig,
@@ -214,6 +216,7 @@ from kiro_crew.apps.manifest_sections import (  # noqa: F401
     bot_grant_entries,
     lifecycle_timeout_error,
     logger,
+    unknown_permissions_notice,
 )
 from kiro_crew.apps.manifest_session_create import (  # noqa: F401
     _SESSION_CREATE_KEYS,

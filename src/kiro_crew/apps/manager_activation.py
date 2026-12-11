@@ -39,6 +39,7 @@ from kiro_crew.apps.manager_records import (
     holds_app_record_locks,
 )
 from kiro_crew.apps.manager_tree import _check_path_safety
+from kiro_crew.apps.manifest_sections import unknown_permissions_notice
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
 from kiro_crew.sel import sel
@@ -240,6 +241,10 @@ def enable_app(
 
     current_grants = _effective_approved_grants(name, meta) if grants_consent is not None else None
     approve_grants = grants_consent is not None and current_grants is not None
+    # Both successful enables end with the unknown ``permissions`` keys, if any.
+    notice_manifest = get_app_manifest(name)
+    notice = unknown_permissions_notice(notice_manifest.permissions) if notice_manifest else ""
+    notice_suffix = f"; {notice}" if notice else ""
     # A pending record still needs the consent written, even when it reads
     # enabled (one from before the consent marker existed).
     if meta.enabled and not approve_grants and not meta.sessionApprovalConsentPending:
@@ -250,7 +255,7 @@ def enable_app(
         # governance and execution checks above have already passed.
         if not grant_host_exec(name):
             return _owner_enable_unrecorded(name)
-        return AppResult(ok=True, name=name, message=f"{name} is already enabled")
+        return AppResult(ok=True, name=name, message=f"{name} is already enabled{notice_suffix}")
 
     still_staged = False
     if approve_grants and grants_consent is not None and current_grants is not None:
@@ -332,11 +337,7 @@ def enable_app(
         return _owner_enable_unrecorded(name)
 
     logger.info("Enabled app %s", name)
-    return AppResult(
-        ok=True,
-        name=name,
-        message=f"enabled {name}",
-    )
+    return AppResult(ok=True, name=name, message=f"enabled {name}{notice_suffix}")
 
 
 @holds_app_record_locks
