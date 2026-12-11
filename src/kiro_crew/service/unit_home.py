@@ -23,6 +23,7 @@ them with systemd's rules if a unit needs them.
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -55,6 +56,18 @@ def _home_of(env: dict[str, str]) -> Path:
     if not home.startswith("/"):
         raise _Unreadable("it sets no absolute HOME")
     return (Path(home) / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF).resolve()
+
+
+def _present(path: Path | str) -> bool:
+    """Whether *path* exists; a probe that cannot tell (permission denied) raises
+    :class:`_Unreadable`, so it is refused rather than read as absent."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _Unreadable(f"{path} cannot be checked ({type(exc).__name__})") from exc
+    return True
 
 
 def _env_file(path: str, env: dict[str, str]) -> None:
@@ -93,7 +106,7 @@ def _loaded_env(props: dict[str, list[str]]) -> dict[str, str]:
         path = entry.removesuffix(_IGNORE_ERRORS).removesuffix(_NO_IGNORE)
         if not path.startswith("/") or any(c in path for c in "*?["):
             raise _Unreadable(f"its EnvironmentFile {path} is not a plain absolute path")
-        if optional and not Path(path).exists():
+        if optional and not _present(path):
             continue  # optional and absent: systemd skips it too
         _env_file(path, env)
     return env
@@ -111,7 +124,11 @@ def systemd_homes() -> list[Found]:
         if state.load is None:
             # Unreachable scope: a unit file at its usual place means one exists.
             usual = linux.user_unit_file_path() if user else linux.UNIT_PATH
-            if usual.is_file():
+            try:
+                there = _present(usual)
+            except _Unreadable:
+                there = True  # cannot tell: treat as installed, so it is refused
+            if there:
                 found.append((label, None, f"its manager could not be asked ({state.error})"))
             continue
         if state.load != "loaded" or not state.ours:
@@ -132,8 +149,11 @@ def systemd_homes() -> list[Found]:
 def launchd_homes() -> list[Found]:
     """The installed launchd plist, when there is one."""
     path = macos.PLIST_PATH
-    if not path.exists():
-        return []
+    try:
+        if not _present(path):
+            return []
+    except _Unreadable as exc:
+        return [("launchd job", None, str(exc))]
     payload = macos._plist_payload(path)
     env = payload.get("EnvironmentVariables") if payload else None
     if not isinstance(env, dict):
