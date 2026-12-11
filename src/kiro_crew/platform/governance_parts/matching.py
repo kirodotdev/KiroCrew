@@ -13,15 +13,11 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import fnmatch
-import functools
-import logging
 import os
 import re
 from typing import Callable, Dict, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
-
-logger = logging.getLogger("kiro_crew.platform.governance")
 
 # ──────────────────────────────────────────────────────────────────────────
 # Enforcer-owned registries (NEVER sourced from a policy/profile document)
@@ -108,17 +104,6 @@ SHELL_BLANKS = " \t\n"
 _PLAIN_HOME = re.compile(r"/[A-Za-z0-9/._-]*[A-Za-z0-9._-]")
 
 
-@functools.lru_cache(maxsize=64)
-def _warn_unexpanded(entry: str) -> None:
-    """Say once per entry that its ``~`` was left as written."""
-    logger.warning(
-        "commands entry %r: its leading ~/ is not read as the home folder, because "
-        "HOME is not a plain absolute path (letters, digits, / . _ -, no trailing /); "
-        "write the entry with the full path, as the hook's command spells it",
-        entry,
-    )
-
-
 def _expand_home(command: str, home: str) -> str:
     """*command* with a leading ``~/`` as the home folder, when that names the same file.
 
@@ -155,10 +140,7 @@ def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
     """:func:`_match_exact`'s rule for one system, home folder given."""
     if windows:
         return item == pattern
-    listed = _expand_home(pattern, home)
-    if listed == pattern and pattern.startswith("~/"):
-        _warn_unexpanded(pattern)
-    return _expand_home(item, home) == listed
+    return _expand_home(item, home) == _expand_home(pattern, home)
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:

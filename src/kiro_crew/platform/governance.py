@@ -1517,7 +1517,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UnmatchableCommand,
         _upper_drive,
         _url_host,
-        _warn_unexpanded,
         _windows_glob,
         register_matcher,
         url_policy_hosts,

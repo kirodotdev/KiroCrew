@@ -2812,8 +2812,8 @@ read-your-writes should add it deliberately, with its own tests.
   `expanduser` or the account entry), and only when `HOME` is a plain absolute
   path (`_PLAIN_HOME`: starts with `/`, no trailing `/`, only ASCII letters,
   digits, `/`, `.`, `_` and `-`). With any other `HOME` the entry stays as
-  written and one warning names it (`_warn_unexpanded`): `~/` is expanded only
-  for a plain absolute `HOME`, otherwise write the full path. On Windows nothing is rewritten:
+  written: `~/` is expanded only for a plain absolute `HOME`, otherwise write
+  the full path. On Windows nothing is rewritten:
   `cmd /c` expands no `~`, so write the entry exactly as the hook's command is
   written. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is

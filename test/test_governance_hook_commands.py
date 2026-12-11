@@ -80,7 +80,7 @@ def home(monkeypatch: pytest.MonkeyPatch) -> str:
     """The home folder the matcher reads, stubbed at its own seam: a plain path."""
     from kiro_crew.platform.governance_parts import matching
 
-    folder = "/home/u-test"
+    folder = "/srv/u-test"
     monkeypatch.setattr(matching, "_home", lambda: folder)
     return folder
 
@@ -127,10 +127,10 @@ PROVISIONED = "~/.tools/bin/security-relay kiro-cli"
 def test_a_provisioned_hook_is_allowed_with_a_plain_home() -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command
 
-    written = "/home/u/.tools/bin/security-relay kiro-cli"
-    assert _same_command(written, PROVISIONED, "/home/u", windows=False)
-    assert _same_command(PROVISIONED, PROVISIONED, "/home/u", windows=False)
-    assert not _same_command(written + "; true", PROVISIONED, "/home/u", windows=False)
+    written = "/srv/u/.tools/bin/security-relay kiro-cli"
+    assert _same_command(written, PROVISIONED, "/srv/u", windows=False)
+    assert _same_command(PROVISIONED, PROVISIONED, "/srv/u", windows=False)
+    assert not _same_command(written + "; true", PROVISIONED, "/srv/u", windows=False)
 
 
 @pytest.mark.parametrize("home", ["C:\\Users\\First Last", "C:\\Users\\a&b", "C:\\Users\\u"])
@@ -158,7 +158,7 @@ def test_on_windows_an_entry_matches_only_the_same_string(
 
 @pytest.mark.parametrize(
     "home",
-    ["/home/a b", "/home/a&b", "/srv/x;y", "/home/$u", "/home/a'b", '/home/a"b', "/home/a\tb"],
+    ["/srv/a b", "/srv/a&b", "/srv/x;y", "/srv/$u", "/srv/a'b", '/srv/a"b', "/srv/a\tb"],
 )
 def test_on_posix_a_home_that_a_shell_would_split_is_never_put_into_the_entry(home: str) -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command
@@ -168,7 +168,7 @@ def test_on_posix_a_home_that_a_shell_would_split_is_never_put_into_the_entry(ho
     assert _same_command("~/bin/relay", "~/bin/relay", home, windows=False)
 
 
-@pytest.mark.parametrize("home", [None, "", "relative/dir", "/home/u/", "/"])
+@pytest.mark.parametrize("home", [None, "", "relative/dir", "/srv/u/", "/"])
 def test_only_a_plain_absolute_home_variable_is_read_for_tilde(
     monkeypatch: pytest.MonkeyPatch, home: "str | None"
 ) -> None:
@@ -177,8 +177,8 @@ def test_only_a_plain_absolute_home_variable_is_read_for_tilde(
     else:
         monkeypatch.setenv("HOME", home)
     match = _MATCHERS["exact"]
-    assert not match("~/ok.sh", "/home/u/ok.sh")
-    assert not match("/home/u/ok.sh", "~/ok.sh")
+    assert not match("~/ok.sh", "/srv/u/ok.sh")
+    assert not match("/srv/u/ok.sh", "~/ok.sh")
     assert match("~/ok.sh", "~/ok.sh")
     assert not match("~/ok.sh ", "~/ok.sh")
 
@@ -190,42 +190,42 @@ def test_the_home_is_the_variable_itself_not_the_account_entry(
 
     monkeypatch.delenv("HOME", raising=False)
     assert _home() == ""
-    monkeypatch.setenv("HOME", "/home/u")
-    assert _home() == "/home/u"
+    monkeypatch.setenv("HOME", "/srv/u")
+    assert _home() == "/srv/u"
 
 
 def test_the_reported_command_is_allowed_with_a_plain_home(monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command
 
-    written = "/home/u/.tools/bin/security-relay kiro-cli"
-    assert _same_command(written, PROVISIONED, "/home/u", windows=False)
-    monkeypatch.setenv("HOME", "/home/u")
+    written = "/srv/u/.tools/bin/security-relay kiro-cli"
+    assert _same_command(written, PROVISIONED, "/srv/u", windows=False)
+    monkeypatch.setenv("HOME", "/srv/u")
     assert _MATCHERS["exact"](written, PROVISIONED) is (os.name != "nt")
 
 
-def test_an_entry_left_as_written_is_named_once_in_the_log(caplog) -> None:
-    from kiro_crew.platform.governance_parts.matching import _same_command, _warn_unexpanded
+def test_an_entry_left_as_written_logs_nothing_that_holds_it(caplog) -> None:
+    from kiro_crew.platform.governance_parts.matching import _same_command
 
-    _warn_unexpanded.cache_clear()
-    with caplog.at_level("WARNING", logger="kiro_crew.platform.governance"):
-        for _ in range(3):
-            _same_command("/home/a b/bin/relay", "~/bin/relay", "/home/a b", windows=False)
-    lines = [r.getMessage() for r in caplog.records if "commands entry" in r.getMessage()]
-    assert len(lines) == 1 and "'~/bin/relay'" in lines[0] and "a b" not in lines[0]
+    entry = "~/bin/relay --token=s3cr3t-value"
+    with caplog.at_level("DEBUG"):
+        assert not _same_command(
+            "/srv/a b/bin/relay --token=s3cr3t-value", entry, "/srv/a b", windows=False
+        )
+    assert not [r for r in caplog.records if "s3cr3t" in r.getMessage()]
 
 
 @pytest.mark.parametrize(
     ("listed", "hook", "matches"),
     [
-        ("~/bin/relay\t--url=a/b", "/home/u/bin/relay\t--url=a/b", True),
-        ("~/bin/relay\t--url=~/b", "/home/u/bin/relay\t--url=/home/u/b", False),
+        ("~/bin/relay\t--url=a/b", "/srv/u/bin/relay\t--url=a/b", True),
+        ("~/bin/relay\t--url=~/b", "/srv/u/bin/relay\t--url=/srv/u/b", False),
         ("~/bin/relay --a", "~/bin/relay --a", True),
-        ("/home/u/bin/relay --a", "~/bin/relay --a", True),
-        ("~\\bin\\relay", "/home/u\\bin\\relay", False),
-        ("~ --a", "/home/u --a", False),
-        ('"~/bin/relay" --a', '"/home/u/bin/relay" --a', False),
-        ("/home/u/bin/relay", "/home/u/bin//relay", False),
-        ("~user/bin/relay", "/home/user/bin/relay", False),
+        ("/srv/u/bin/relay --a", "~/bin/relay --a", True),
+        ("~\\bin\\relay", "/srv/u\\bin\\relay", False),
+        ("~ --a", "/srv/u --a", False),
+        ('"~/bin/relay" --a', '"/srv/u/bin/relay" --a', False),
+        ("/srv/u/bin/relay", "/srv/u/bin//relay", False),
+        ("~user/bin/relay", "/srv/user/bin/relay", False),
     ],
 )
 def test_on_posix_only_a_bare_leading_tilde_is_the_home_folder(
@@ -233,7 +233,7 @@ def test_on_posix_only_a_bare_leading_tilde_is_the_home_folder(
 ) -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command
 
-    assert _same_command(hook, listed, "/home/u", windows=False) is matches
+    assert _same_command(hook, listed, "/srv/u", windows=False) is matches
 
 
 def test_a_bare_tilde_word_is_the_home_folder_and_globs_are_plain(home: str) -> None:
