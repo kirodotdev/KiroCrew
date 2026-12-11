@@ -1542,7 +1542,8 @@ transports when the backend is KAS). A KAS sub-agent spawn's `tool_call` frame
 notes, for the gate, which sub-agent that tool call starts:
 `kas_engine_child_grants.note_start_frame`, security.md § KAS native sub-agent
 ceiling) and never
-reaches the shared parser, and its toolCallId is synthetic
+reaches the shared parser (the roster event carries its params and reply to the
+dashboard's hooks, see subagent.md), and its toolCallId is synthetic
 (`invoke_subagent_<id>`), so every cache misses and the request would reach
 `_unverifiable_shell` unclassified and be refused. The request carries the
 engine-written `_meta.kiro` block, and `_dispatch.kas_consent_tool` reads it:

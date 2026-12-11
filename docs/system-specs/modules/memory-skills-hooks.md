@@ -10709,7 +10709,9 @@ so a Kiro CLI choice runs on KAS) are in
 [steering-and-hooks](../../../src/kiro_crew/docs/steering-and-hooks.md#kiro-cli-hooks-that-survive-an-update).
 
 **`tool_input` is the call's structured params, redacted as the approval card
-redacts them.** The invariant: a hook never sees more than the approval card shows.
+redacts them.** The invariant: a hook gets the params masked at least as much as the
+approval card's text. For a KAS sub-agent dispatch the card shows the agent and its task cut
+to `APPROVAL_TASK_MAX`, and the hook gets the whole `rawInput` after the same masking.
 Every PreToolUse fire -- the dashboard permission arm (`tool_approval.py` and the card's
 own approve in `permission_prompt.py`), the informational tool-call fire
 (`hook_dispatch.fire_tool_hooks`, the channel turn's `messaging/tool_hooks.py` included)
@@ -10725,7 +10727,7 @@ needs: a header name beside its token (`"Authorization": "Bearer …"`), a liste
 credential name such as `password` or `api_key` beside its value (a number included),
 or an access-key ID beside its secret in a sibling field or list element. The loaded
 credential policy's own patterns (`redact_via_context`) then run over that same text;
-they only mask more, so the hook can see less than the card, never more. When the
+they only mask more, so the hook's text is masked at least as much as the card's. When the
 redacted text parses to an object, a last `redact_via_context` pass scans every string
 value and key in its nested dicts and lists. It catches credentials inside JSON file
 content whose quotes the dump escapes, without breaking the parsed object. The
@@ -10743,7 +10745,17 @@ and it masks every word the display path masks
 `redaction_structured_cases.secret_cases`). An edit's display text is the approval
 card's diff, not the params, so only an event with no `raw_tool_params` falls back to
 parsing the already-redacted display text, and text that does not parse is logged at
-warning on `kiro_crew.hooks` rather than dropped silently. Pinned by
+warning on `kiro_crew.hooks` rather than dropped silently. A KAS sub-agent dispatch has
+neither: its params ride the roster event of its frame, and the dashboard's four sites
+read them through `dispatch_hooks.pre_tool_input`, so they take the structured path
+above while the event's `tool_input` and `raw_tool_params` stay empty. A turn holds the
+params of at most 256 unclosed dispatches (`DISPATCH_INPUTS_KEPT`), and none that render
+past `DISPATCH_INPUT_MAX_CHARS` as a hook renders them (`indent=2` JSON; the tool-call
+cache's payload bound, through `agent_sdk.kas_subagent_runs`). The measure runs off the
+event loop and counts between encoder chunks, so one large string is encoded whole,
+bounded by the transport frame; a refused call is measured once. An oversized
+call gets no `tool_input` and still posts; its name is cut at `DISPATCH_NAME_MAX_CHARS`
+and a call id past `DISPATCH_KEY_MAX_CHARS` is not kept. Pinned by
 `TestHookToolInput` (`test_fire_tool_hooks.py`) and `TestHookToolInputFromRawParams`
 (`test_dashboard_approval.py`).
 
@@ -10776,6 +10788,14 @@ the result. Pinned by `test_a_spec_post_tool_use_hook_gets_the_whole_redacted_ou
 (`test_acp_client_tool_call_updates.py`) and
 `test_a_spec_hook_gets_a_result_the_acp_hold_cut_whole`
 (`test_dashboard_post_tool_truncation.py`).
+A KAS sub-agent dispatch is one more fire site (`dispatch_hooks.note_dispatch_rows`, from
+the roster event of its closing frame, once per call by its roster key). Its reply is
+scanned whole and then cut, under `always_scan`: a hook is a sink no seam lists, so the
+owner's redaction-off setting does not apply to it. The call's name is the one its
+PreToolUse sent, cut at `DISPATCH_NAME_MAX_CHARS` (so a longer name differs between the
+two events), else `Sub-agent`. A call id past `DISPATCH_KEY_MAX_CHARS` is not kept, and
+its post is named by the dispatch tool's id. A call that raised no permission request is
+named by that id too, so a spec matcher still meets it.
 
 **Attribution keys in the stdin JSON.** Beyond `hook_event_name`, `cwd` and the
 event's own fields (`prompt`, `tool_name`, `tool_input`, `tool_response`,

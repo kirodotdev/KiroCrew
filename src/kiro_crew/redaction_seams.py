@@ -183,7 +183,8 @@ ALWAYS_REDACTED: tuple[str, ...] = (
     "every channel or group post: its members are not the owner (owner_alone)",
     "every non-owner dashboard audience (a socket, a chat SSE stream or an HTTP read that "
     "is not the owner's: a teammate, an allowlist link, an app): dashboard.redaction_audience",
-    "every Stop hook payload, the dashboard turn's and the Slack turn's",
+    "every Stop hook payload, the dashboard turn's and the Slack turn's, and the reply of a "
+    "KAS sub-agent dispatch that a PostToolUse hook receives",
     "text stored while the setting was on: a transcript row saved then keeps its masks, and "
     "an open session keeps the rows it showed then until it is reloaded",
 )
@@ -201,6 +202,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         "apps/workflows_sdk.py": (
             "_redacted_snapshot and _redacted_text: a run an app started, and a refused "
             "start's reason, go to the app's own code, never the owner alone"
+        ),
+        "dashboard/chat_turn/dispatch_hooks.py": (
+            "_scanned: a KAS sub-agent dispatch's reply before it is a PostToolUse hook's "
+            "tool_response: a hook is a sink no seam lists"
         ),
         "dashboard/chat_turn/segment_flush.py": (
             "_log_glued_footer_text: the SEL preview of text glued after an options footer; "

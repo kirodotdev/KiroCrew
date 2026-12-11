@@ -172,6 +172,10 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
+from kiro_crew.dashboard.chat_turn.dispatch_hooks import (  # noqa: F401
+    note_dispatch_rows,
+    pre_tool_input,
+)
 from kiro_crew.dashboard.chat_turn.eager_spawn import (
     prewarms_beyond,
     schedule_eager_spawn,
@@ -1474,6 +1478,7 @@ async def _run_chat(
                 _on_model_fallback(turn, event)
             elif event.kind == EVENT_SUBAGENT_LIST:
                 await _on_subagent_list(turn, event)
+                await note_dispatch_rows(turn, event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
                 await _on_subagent_activity(turn, event)
                 await _on_child_tool_finished(turn, event)
