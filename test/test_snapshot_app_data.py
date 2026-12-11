@@ -502,9 +502,7 @@ def test_each_staging_path_records_a_masks_record_it_could_not_carry(
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
-def test_a_bundle_masks_record_naming_another_app_refuses_the_restore(
-    tmp_path, monkeypatch, mode
-):
+def test_a_bundle_masks_record_naming_another_app_refuses_the_restore(tmp_path, monkeypatch, mode):
     """A record for `tracker` that says it is `other`'s does not read cleanly."""
     _source(tmp_path, monkeypatch)
     (tmp_path / "source" / _MASKS_RECORD).write_text(
