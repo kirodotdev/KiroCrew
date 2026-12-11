@@ -1027,7 +1027,9 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
             agent_mod._hook_diagnostic(hooks_dir),
             exc_info=True,
         )
-        agent_mod._sel_hook_rejected("autoimport", str(hooks_dir), "cannot resolve hooks_dir")
+        agent_mod._sel_hook_rejected(
+            "autoimport", "", "cannot resolve hooks_dir", field="hooks_dir", value=str(hooks_dir)
+        )
         return result
     try:
         entries = sorted(resolved_hooks_dir.iterdir())
@@ -1048,7 +1050,9 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         # than only the merge-summary ``requested_autoimport=0`` (which
         # looks identical to the no-scripts-configured case).  Same
         # symmetry principle as the per-script rejection branches.
-        agent_mod._sel_hook_rejected("autoimport", str(hooks_dir), "cannot read hooks_dir")
+        agent_mod._sel_hook_rejected(
+            "autoimport", "", "cannot read hooks_dir", field="hooks_dir", value=str(hooks_dir)
+        )
         return result
 
     loaded = 0
@@ -1308,11 +1312,14 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 # this, an auditor cannot distinguish "user configured 15
                 # preToolUse hooks and 5 were cap-dropped" from "user
                 # configured 10 and all loaded".
-                agent_mod._sel_hook_rejected(
-                    event,
-                    (str(entry.get("command", "")) if isinstance(entry, dict) else str(entry)),
-                    "per-event limit exceeded",
-                )
+                if isinstance(entry, dict):
+                    agent_mod._sel_hook_rejected(
+                        event, str(entry.get("command", "")), "per-event limit exceeded"
+                    )
+                else:
+                    agent_mod._sel_hook_rejected(
+                        event, "", "per-event limit exceeded", field="entry", value=str(entry)
+                    )
                 break
             if total_added >= _MAX_TOTAL_USER_HOOKS:
                 agent_mod.logger.warning(
@@ -1324,11 +1331,14 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 # events, and auditors need a SEL signal to distinguish
                 # "25 configured, 5 cap-dropped" from "20 configured, all
                 # loaded".
-                agent_mod._sel_hook_rejected(
-                    event,
-                    (str(entry.get("command", "")) if isinstance(entry, dict) else str(entry)),
-                    "global limit exceeded",
-                )
+                if isinstance(entry, dict):
+                    agent_mod._sel_hook_rejected(
+                        event, str(entry.get("command", "")), "global limit exceeded"
+                    )
+                else:
+                    agent_mod._sel_hook_rejected(
+                        event, "", "global limit exceeded", field="entry", value=str(entry)
+                    )
                 break
             if (
                 not isinstance(entry, dict)
@@ -1499,7 +1509,11 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
                 agent_mod._DEFAULT_KIRO_HOOKS_DIR,
             )
             agent_mod._sel_hook_rejected(
-                "autoimport", str(requested), "kiro_hooks_dir outside HOME or sensitive"
+                "autoimport",
+                "",
+                "kiro_hooks_dir outside HOME or sensitive",
+                field="hooks_dir",
+                value=str(requested),
             )
         return agent_mod._DEFAULT_KIRO_HOOKS_DIR
     # Return the already-resolved path, not the unresolved ``requested``. Keeping

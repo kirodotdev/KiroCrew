@@ -1932,7 +1932,7 @@ either, which is how a bearer token reaches an agent-authored cron script. A tes
 the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and separately
 drives `_clean_cron_env` to prove the exact-match consumer really drops them.
 
-`apps/backend.py`, the shared ACP launch tail, and managed MCP entries put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
+`apps/backend.py`, the shared ACP launch tail, managed MCP entries, and the script-cron launcher put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
 rather than forwarding the source at all. That resolves a real tension instead of picking
 a side: forwarding the settings would hand arbitrary third-party code the fleet's control
 plane (the header is a live token, and a pre-signed URL is itself the credential), while
@@ -2200,8 +2200,9 @@ canonical taxonomy parser — never re-implemented). Resolution is:
 `resolve_task_bound_profile(agent)` reads only the `task` bind for one agent,
 with no app or surface fallback (an unloaded store denies). A caller that already
 resolved the active profile uses it to narrow that by a second agent's own
-profile without re-applying the surface default; the one caller is a Bot
-stub's app callback (`mcp_gateway/app_call.py`).
+profile without re-applying the surface default; its callers are a Bot stub's
+app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
+(`kas_workflows/policy.py`).
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2353,7 +2354,10 @@ below), which is substituted instead. `extends` is monotonic narrowing
 profile, or `extends` a parent that is missing or itself extends one), and a refusal
 it makes reads `profile denies: <that reason>` instead of the empty allow-set's
 `'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
-an allow list.
+an allow list. The store's load warnings (a profiles directory it cannot list, an
+unreadable or invalid file) name the error in the message and carry no traceback. The same error, in plain words, is kept per
+substituted stem (`fallback_profile_cause`) for `kirocrew policy` only, never in
+`fallback_reason`: a refusal reaches the agent, and a parse error can quote the file.
 
 **Configurable fallback (policy-only).** By default the substitute for an unusable
 profile is the most-restrictive deny-all. A policy MAY declare a top-level
@@ -4763,7 +4767,12 @@ issuer string. `validate` reads the profile store's unrecoverable set before it 
 profiles directory: a directory it could not list (a file at that path, or `EACCES`, recorded as a
 `<dir:...>` entry) prints INVALID and exits 1 under a policy ceiling, as the boot gate
 (`assert_profiles_within_ceiling`) would refuse it, and only warns on a standalone host; a missing
-directory still prints `(no profiles directory)`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
+directory still prints `(no profiles directory)`. Under each profile the store substituted, `validate`
+prints a `cause:` line, and `profile <name>` puts the same cause in its fallback warning
+(`fallback_profile_cause`: the read error, the parser's message such as the field it refused, or
+the `extends` parent that is missing, chained or failed to load). `show` and `profile` print each
+control in words (`allow only: a, b`, `allow all except: x`, `enabled`, an ordinal's value), not as
+a dataclass repr; each entry, key and cause goes through `safe_terminal_line`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
 the question `gate_decision`'s main loop asks of each pair, though its alias groups, deny-only
 aliases and `own_scopes` off-scope pairs refuse on an allow-mode miss less often (an explicit deny
 binds in all of them) — and, as `gate verdict`, `gate_decision` over the item read as a display

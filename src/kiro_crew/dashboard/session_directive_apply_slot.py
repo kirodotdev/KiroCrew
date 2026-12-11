@@ -264,10 +264,9 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     tag has no row -- a store condition, not a human's reservation) and
     ``unknown_tag:<id>``. A no-op
     (the session already carries exactly the requested state/labels) is audited
-    as ``no_op`` but answers with the current tag list ("No change. ...") — the
-    documented READ path.
-    On success the result includes the session's RESULTING tag names — this is
-    also the agent's tag READ path.
+    as ``no_op`` but answers with the current tag list ("No change. ...").
+    On success the result includes the session's RESULTING tag names. Both land
+    on the dashboard's tool row only; the model reads its tags from [BOARD].
     """
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.chat_tag_grants import has_grant_row, refresh_cache, store_degraded
@@ -346,10 +345,10 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             return "Error: session_rebound"
         # Live vocabulary, resolved INSIDE the lock. Map lowercased id AND
         # lowercased display name -> tag dict so requests resolve
-        # case-insensitively by either handle (maintainer audit ask from
-        # Closure guarantee: a user-created status tag has a uuid id, so
-        # name resolution is what keeps it reachable). Names are indexed
-        # first and ids second, so an id always wins a collision — ids are
+        # case-insensitively by either handle: a user-created status tag
+        # has a uuid id, so name resolution is what keeps it reachable.
+        # Names are indexed first and ids second, so an id always wins a
+        # collision — ids are
         # the authoritative handle.
         vocab_by_lower: dict[str, dict[str, Any]] = {}
         for t in state._tags:
@@ -483,8 +482,8 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             _remove(_resolve(requested)["id"])  # type: ignore[index]
 
         if new_tags == current:
-            # The documented READ path: a no-op change is how a caller asks
-            # for its current tags, so answer with them instead of a bare
+            # A no-op change answers with the current tags (shown on the
+            # dashboard's tool row) instead of a bare
             # error (the doc promises this and the code once
             # returned "Error: no_op" without the list). Still audited as
             # no mutation.
@@ -576,7 +575,7 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     _push(state)
     _sel_self_tag("allowed", ",".join(slot.tags))
 
-    # Resulting tag NAMES for the model (the READ path). Fall back to ids for
+    # Resulting tag NAMES for the dashboard's tool row. Fall back to ids for
     # any tag whose vocabulary entry lacks a name. String ids only: a
     # malformed (e.g. list-valued) ``id`` loaded from tags.json is unhashable
     # and would raise here AFTER the mutation committed, reporting failure on
@@ -809,8 +808,8 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
     if not project:
         # With no project directory the card has no repository to branch, so
         # its first button is "Start in new chat" (FollowUpCard.tsx gates on
-        # projectDir): a plain new chat with no worktree. This confirmation is
-        # the model's only window into that, so it can describe the card the
+        # projectDir): a plain new chat with no worktree. This text lands on
+        # the dashboard's tool row only, so it names the card the
         # user actually sees — an app's worker slots, for one, may be created
         # unscoped.
         return (
@@ -847,13 +846,16 @@ def _nothing_to_do(
     producer_is_user_facing: bool,
     producer_is_self_wake: bool,
     producer_is_channel: bool,
+    producer_reply_optional: bool = False,
 ) -> DirectiveOutcome:
     """Record the deliberate quiet end of this turn.
 
     THE ONE GATE IS WHO OPENED THE TURN. A quiet end is for a turn nobody is
-    waiting on: a monitor wake (``producer_is_self_wake``) or a headless
+    waiting on: a monitor wake (``producer_is_self_wake``), a headless
     producer (a cron, a crew runtime, an app or task-runner injection — neither
-    user-facing nor a channel). A turn a PERSON opened owes that person a reply,
+    user-facing nor a channel), or a Slack thread reply that names the bot nowhere
+    (``producer_reply_optional``: the route found it may be people talking to each
+    other, and the model judged it is). A turn a PERSON opened owes that person a reply,
     and the contract says so; enforcing it here rather than in prompt text is
     what keeps a model misfire a VISIBLE failure: the refusal leaves
     ``ends_turn`` False, so the runner's empty-response ladder, the Resume
@@ -871,7 +873,7 @@ def _nothing_to_do(
     card and no continuation for a turn that ends here.
     """
     opened_by_person = producer_is_user_facing or producer_is_channel
-    if opened_by_person and not producer_is_self_wake:
+    if opened_by_person and not (producer_is_self_wake or producer_reply_optional):
         raise _DirectiveDenied(QUIET_END_REFUSED_USER_TURN)
     note = str(args.get("note") or "").strip()
     text = QUIET_END_OUTCOME_PREFIX if not note else f"{QUIET_END_OUTCOME_PREFIX} {note}"

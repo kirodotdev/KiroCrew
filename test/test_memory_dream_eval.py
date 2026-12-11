@@ -61,12 +61,17 @@ def _store(meta: dict[str, object], live: list[str]) -> Path:
     return path
 
 
+#: The stage log's record of the current trace version's first outcome line.
+_TRACED = {"recall": {"policy": 2, "started_at": "2026-09-01T00:00:00+00:00"}}
+
+
 def _receipts(home: Path, lines: list[dict]) -> None:
     folder = home / "usage" / "injections"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{DAY}.jsonl").write_text(
         "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
     )
+    (folder / "stage-log.json").write_text(json.dumps({"stages": _TRACED}), encoding="utf-8")
 
 
 def _recall(at: str, *keys: str) -> dict:
@@ -75,7 +80,7 @@ def _recall(at: str, *keys: str) -> dict:
         "sk": "abc",
         "phase": "recall",
         "memory_store": "",
-        "recall": {"mode": "trace", "ids": list(keys)},
+        "recall": {"mode": "trace", "policy": 2, "ids": list(keys)},
     }
 
 
@@ -321,7 +326,7 @@ def test_a_kind_waits_when_outcome_receipts_are_incomplete(
     if case == "old_drop":
         counts["2026-10-31"] = {phase: {"trace": {"lines": 99}}}
     (home / "usage" / "injections" / "stage-log.json").write_text(
-        json.dumps({"counts": counts}), encoding="utf-8"
+        json.dumps({"counts": counts, "stages": _TRACED}), encoding="utf-8"
     )
     card = _cards(_report(capsys))["dream:retire_unused"]
     assert card["days"] == 14 and card["sessions"] == 200

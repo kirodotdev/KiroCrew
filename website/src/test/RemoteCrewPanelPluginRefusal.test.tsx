@@ -19,6 +19,7 @@ import {
   awsCliRefusalReport,
   credentialHelperMissingSentence,
   envCredentialsSentence,
+  pluginLeftOffSentence,
   pluginMissingSteps,
   pluginRefusalCopy,
   pluginRefusalReport,
@@ -505,5 +506,48 @@ describe('RemoteCrewPanel plugin row when the plugin is not installed', () => {
     expect(within(row).getByText(BREW)).toBeInTheDocument()
     expect(row).not.toHaveTextContent(/admin rights/)
     expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+  })
+})
+
+describe('RemoteCrewPanel plugin row when the plugin is installed but its folder is left off', () => {
+  const LINK = '/usr/local/bin/session-manager-plugin'
+  const FOLDER = '/usr/local/bin'
+  const REASON = 'directory is writable by every account'
+  const LEFT_OFF: CloudPreflight = {
+    ...PREFLIGHT_OK,
+    session_manager_plugin_left_off_path: LINK,
+    session_manager_plugin_left_off_folder: FOLDER,
+    session_manager_plugin_left_off_reason: REASON,
+  }
+
+  it('says where it is, which folder is left off and why, and nothing otherwise', () => {
+    expect(typeof pluginLeftOffSentence).toBe('function')
+    expect(pluginLeftOffSentence(LEFT_OFF)).toBe(
+      `Ask the administrator of the computer that runs Kiro Crew to stop other accounts from changing ${FOLDER} and its programs. Until then, Session Manager connections fail: Kiro Crew keeps the aws and ssh programs it starts from finding ${LINK}. Folder check: ${REASON}.`,
+    )
+    expect(pluginLeftOffSentence(PREFLIGHT_OK)).toBeNull()
+    // A plugin that is missing or refused has its own wording.
+    expect(pluginLeftOffSentence({ ...LEFT_OFF, session_manager_plugin: false })).toBeNull()
+  })
+
+  it('shows the sentence on the row and still counts the plugin as installed', async () => {
+    vi.mocked(api.cloudPreflight).mockResolvedValue(LEFT_OFF)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    const row = (await screen.findByText('Session Manager plugin', { selector: ANSWERED })).closest('li') as HTMLElement
+
+    expect(within(row).getByText(/^Ask the administrator of the computer that runs .+ stop other accounts from changing \/usr\/local\/bin and its programs\. .+ from finding \/usr\/local\/bin\/session-manager-plugin\./)).toBeInTheDocument()
+    expect(row).toHaveTextContent(REASON)
+    expect(within(row).queryByText('Installed.')).not.toBeInTheDocument()
+    // The mark is a warning, not the passed tick.
+    const mark = row.firstElementChild as HTMLElement
+    expect(mark).toHaveClass('bg-warn')
+    expect(mark.querySelector('.lucide-triangle-alert')).not.toBeNull()
+    expect(mark.querySelector('.lucide-check')).toBeNull()
+    // Launch reads the same installed flag: the row is no failure and blocks nothing.
+    expect(row.querySelectorAll('.lucide-x')).toHaveLength(0)
+    expect(within(row).queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Fix “Session Manager plugin” above/)).not.toBeInTheDocument()
   })
 })

@@ -26,11 +26,13 @@ import { resolveSettingElementStrict } from '../hooks/useSettingHighlight'
 import { atPage, onPageTab, findGuideAnchor, findOpenerLocation, findUiLocation, isPickedName, pickCandidate, pickItems, type GuideStepPlan, type GuideTarget } from './guideActions'
 import { predicateState, selectedAliases, selectedIdentity, selectedName, selectionState, unmetPredicates } from './guidePredicates'
 import { UI_OPENER_FACT_PREDICATES } from '../uiLocations/conditions'
+import { findAppTarget, isShownAppTarget } from './appTargets'
 import { firstShown, isDisplayed, liveTarget, scopeOpen, soleShown, uiLocationCopies } from './liveRegistry'
 import { accessibleName, findNeedsPick, findPick, findState, isProbing, resolveContainerPath, resolveFind, searchByName } from './findByName'
 import { isSafeOpenerTarget } from './findTargetPolicy'
 import { GUIDE_LAYER_SELECTOR } from './probeRegistry'
 import { closestRegistered } from '../uiLocations/targetRegistry'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * How long a page still loading (a skeleton marks its container `aria-busy`)
@@ -66,6 +68,7 @@ export interface GuideRect {
 export function resolveGuideTarget(target: GuideTarget): HTMLElement | null {
   if (target.kind === 'none') return null
   if (target.kind === 'anchor') return findGuideAnchor(target.anchor)
+  if (target.kind === 'appTarget') return findAppTarget(target.app, target.target)
   if (target.kind === 'location') {
     const el = findUiLocation(target.id, isGuideTargetVisible, target.repeated === true)
     return el && target.pickFrom ? pickCandidate(el, isGuideTargetVisible, target.pickName, target.pickControl) ?? el : el
@@ -112,6 +115,7 @@ export function clearFrozenPicks(selection?: string): void {
   if (selection === undefined) frozenPicks.clear()
   else frozenPicks.delete(selection)
 }
+registerModuleStateReset(clearFrozenPicks)
 
 /**
  * Whether the selection a step depends on still holds: an entity is open
@@ -339,8 +343,10 @@ export function offStepRoute(step: GuideStepPlan): boolean {
   return c.kind === 'ack' && c.at !== undefined && !(c.tab !== undefined ? onPageTab(c.at, c.tab) : atPage(c.at, window.location))
 }
 
-/** Rendered and painted: connected, non-empty box, not hidden or inert. */
-export const isGuideTargetVisible = isDisplayed
+/** Rendered and painted: connected, non-empty box, not hidden or inert, and
+ *  outside untrusted content unless it is a control an app declared on its own
+ *  page (`appTargets.isShownAppTarget`). */
+export const isGuideTargetVisible = (el: HTMLElement | null): el is HTMLElement => isDisplayed(el) || isShownAppTarget(el)
 
 /** Why a step's target is missing, when the page can tell. */
 function missingDetail(step: GuideStepPlan): GuideStepMissingDetail | undefined {

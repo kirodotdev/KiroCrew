@@ -408,6 +408,8 @@ _FORMS: tuple[tuple[str, int, str, str], ...] = (
     # issue comes before one that holds the same digits as a count or part of a date.
     (_NUMBER_LEAD + r"(\d{1,9})\b", _I, r"(?<!\d)", r"(?!\d)"),
     (r"\b(chat-\d{1,9}-\d{6,12})\b", _I, _LEFT, r"(?![0-9A-Za-z]|-\d)"),
+    # A uuid, an experience's id: one identifier, not two hex ids and a number.
+    (r"\b([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b", _I, _LEFT, _RIGHT),
     (r"\b(it_[0-9a-f]{6,32})\b", _I, _LEFT, _RIGHT),
     (r"\b(P\d{6,12})\b", 0, _LEFT, _RIGHT),
     (r"\b(i-[0-9a-f]{8,17})\b", _I, _LEFT, _RIGHT),
@@ -510,14 +512,52 @@ def _newest_first(row: dict) -> tuple[bool, int, str, str]:
     return (instant is None, age, row["kind"], str(row["id"]))
 
 
-def _holding_words(rows: Iterable[dict], query: str) -> Iterator[tuple[float, dict]]:
-    """Each row holding every word of *query*, with the Memory page's match score."""
-    tokens = memory_edit._normalized(query).split()
-    for row in rows:
-        folded = memory_edit.folded_search_text(row)
-        if all(token in folded for token in tokens):
-            key = memory_edit._normalized(row["key"] or "")
-            yield memory_record_facets.match_score(tokens, key, folded), row
+def _query_words(query: str) -> list[str]:
+    """The words ``words`` and ``latest`` look for: the query folded and split on
+    whitespace, each CJK run as its pairs, since Chinese is written without spaces.
+    A word with no letter or digit (a spaced ``-`` or ``?``) is no word: as a
+    substring it would match almost every row."""
+    words = memory_v2.split_cjk(memory_edit._normalized(query).split())
+    # A query of punctuation alone is still looked for as written.
+    return [word for word in words if any(char.isalnum() for char in word)] or words
+
+
+class LatestResult(NamedTuple):
+    """What :func:`latest_rows` found: the rows, whether more were found, and how many
+    of the query's ``wanted`` distinct words the first row holds."""
+
+    rows: list[dict]
+    more: bool
+    held: int
+    wanted: int
+
+
+def latest_rows(rows: Iterable[dict], query: str) -> LatestResult:
+    """Rows holding every word of *query*, newest first by :func:`recorded`'s date.
+
+    When no row holds every word, the rows holding the most of them instead, most
+    first and newest first among rows holding as many.
+    """
+    wanted = list(dict.fromkeys(_query_words(query)))
+
+    def candidates() -> Iterator[tuple[tuple[Any, ...], dict]]:
+        for row in rows:
+            folded = memory_edit.folded_search_text(row)
+            held = sum(token in folded for token in wanted)
+            if held:
+                yield (-held, *_newest_first(row)), row
+
+    best = heapq.nsmallest(ROW_LIMIT + 1, candidates(), key=lambda pair: pair[0])
+    if best and -best[0][0][0] == len(wanted):
+        best = [pair for pair in best if -pair[0][0] == len(wanted)]
+    held = -best[0][0][0] if best else 0
+    more = len(best) > ROW_LIMIT
+    if more and held < len(wanted):
+        # As in ``words``: more to see only when a row left out holds as many words
+        # as the last one listed.
+        more = best[ROW_LIMIT][0][0] == best[ROW_LIMIT - 1][0][0]
+    listed = [row for _, row in best[:ROW_LIMIT]]
+    return LatestResult(listed, more, held, len(wanted))
 
 
 def _mentions(folded: str, identifiers: Iterable[Identifier]) -> list[Identifier]:
@@ -569,7 +609,7 @@ def words_rows(rows: Iterable[dict], query: str) -> WordsResult:
     either list, newest first, and a row that only mentions it is a candidate of
     the second list.
     """
-    tokens = memory_edit._normalized(query).split()
+    tokens = _query_words(query)
     wanted = list(dict.fromkeys(tokens))
     ordering = [
         ident for ident in identifier_tokens(query) if not (ident.plain and len(ident.needle) == 4)
@@ -647,11 +687,6 @@ def words_rows(rows: Iterable[dict], query: str) -> WordsResult:
     )
 
 
-def latest_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool]:
-    """Rows holding every word of *query*, newest first by :func:`recorded`'s date."""
-    return _first((_newest_first(row), row) for _, row in _holding_words(rows, query))
-
-
 def meaning_rows(
     rows: Iterable[dict], scores: dict[tuple[str, str], float]
 ) -> tuple[list[dict], bool, int]:
@@ -704,12 +739,15 @@ def exact_rows(
     def holding() -> Iterator[tuple[tuple[bool, bool, int, str, str], dict]]:
         for row in rows:
             # The text the Memory page searches. An experience's id is not part of
-            # it: a short number would be found inside a random id.
+            # it: a short number would be found inside a random id. A query that
+            # names the whole id finds the experience itself.
             folded = memory_edit.folded_search_text(row)
+            own_id = memory_edit._normalized(str(row["id"])) if row["kind"] == "episode" else ""
             named = [
                 ident
                 for ident in identifiers
-                if ident.needle in folded and ident.pattern.search(folded)
+                if ident.needle == own_id
+                or (ident.needle in folded and ident.pattern.search(folded))
             ]
             if not named:
                 continue
@@ -874,7 +912,7 @@ class QueryEcho:
 
     def __init__(self, query: str, redact: Callable[[str], str]) -> None:
         self._safe = memory_edit._normalized(redact(query))
-        self._words = frozenset(self._safe.split())
+        self._words = frozenset(memory_v2.split_cjk(self._safe.split()))
 
     def keeps(self, piece: str) -> bool:
         """Whether redacting the whole query left *piece*, a run of its text, unchanged."""
@@ -996,7 +1034,7 @@ def run(
             more_note = _words_more_note(found, echo)
             if book:
                 listed, listed_more, in_notebook = notebook_mod.holding_words(
-                    notebook(), memory_edit._normalized(query).split(), ROW_LIMIT
+                    notebook(), _query_words(query), ROW_LIMIT
                 )
                 # A word the notebook holds is not one that no stored memory holds.
                 absent = [w for w in absent if w not in in_notebook]
@@ -1037,15 +1075,22 @@ def run(
             if skipped:
                 notes.append(NOTE_SKIPPED.format(MAX_IDENTIFIERS))
         elif mode == "latest":
-            rows, more = latest_rows(visible, query)
-            more_note = _older_left_out
-            notes.append(NOTE_LATEST)
+            newest = latest_rows(visible, query)
+            rows, more = newest.rows, newest.more
             if book:
                 listed, listed_more, _ = notebook_mod.holding_words(
-                    notebook(), memory_edit._normalized(query).split(), ROW_LIMIT
+                    notebook(), _query_words(query), ROW_LIMIT
                 )
-            if not rows and not listed:
-                notes.append(NOTE_NO_WORDS)
+            held, wanted = newest.held, newest.wanted
+            if held < wanted:
+                # A closest list is ordered by words first, and a row left out of it
+                # may hold fewer words yet be newer.
+                notes.append(NOTE_NO_ROW_WORDS if listed else NOTE_NO_WORDS)
+                if rows:
+                    notes.append(NOTE_CLOSEST.format(held, wanted))
+            else:
+                notes.append(NOTE_LATEST)
+                more_note = _older_left_out
         else:
             rows, more = browse_rows(visible, query)
             if not rows:

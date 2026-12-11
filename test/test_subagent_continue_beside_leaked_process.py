@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from subagent_continuable_helpers import _manager, _mock_sessions
+from subagent_persistence_helpers import proc_inode_built_late
 
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager import continuation
@@ -118,6 +119,17 @@ async def test_a_pid_reused_by_a_later_process_does_not_hold_the_conversation(li
     info, spawn = await _continue(_manager(_mock_sessions(resumed=True)), "leaked-c")
     assert info is spawn.return_value
     spawn.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _LINUX_PROC, reason="the start-time check reads /proc")
+async def test_a_proc_entry_first_looked_up_late_still_holds_the_conversation(live_proc) -> None:
+    # The process started before its record; only its /proc inode is newer.
+    await asyncio.to_thread(_leaked_run, "leaked-i", live_proc.pid, pid_recorded_at=time.time())
+    with proc_inode_built_late(live_proc.pid):
+        info, spawn = await _continue(_manager(_mock_sessions(resumed=True)), "leaked-i")
+    assert _refused(info, "leaked-i"), info and info.error
+    spawn.assert_not_awaited()
 
 
 @pytest.mark.asyncio

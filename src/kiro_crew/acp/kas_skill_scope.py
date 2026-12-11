@@ -894,8 +894,17 @@ def _kas_reading(text: str) -> _KasReading:
             # JavaScript's ``trim`` strips a U+FEFF that ``str.strip`` keeps.
             return _KasReading(None, body, unclosed, True, None)
     # PyYAML's constructors raise LookupError or AttributeError on a bad explicit
-    # tag (``!!int ""``, ``!!bool maybe``, ``!!timestamp x``).
-    except (ValueError, TypeError, LookupError, AttributeError, RecursionError, yaml.YAMLError):
+    # tag (``!!int ""``, ``!!bool maybe``, ``!!timestamp x``) and OverflowError on
+    # an oversized base-60 float.
+    except (
+        ValueError,
+        TypeError,
+        LookupError,
+        AttributeError,
+        ArithmeticError,
+        RecursionError,
+        yaml.YAMLError,
+    ):
         return _KasReading(None, body, unclosed, True, None)
     if not isinstance(data, dict) or not data:
         return _KasReading(None, body, unclosed, False, None)

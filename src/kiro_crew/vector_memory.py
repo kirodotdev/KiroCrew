@@ -785,6 +785,7 @@ class VectorMemoryStore:
     write_lesson = _lesson_write.write_lesson
     embed_lesson = _lesson_write.embed_lesson
     update_lesson_applies = _lesson_write.update_lesson_applies
+    update_lesson_trigger = _lesson_write.update_lesson_trigger
 
     # ── bound from vector_memory_runtime/bulk_ingest.py ──
     migrate_from_markdown = _bulk_ingest.migrate_from_markdown
@@ -1021,6 +1022,7 @@ class VectorMemoryStore:
         q: str = "",
         after_key: str | None = None,
         exclude_lessons: bool = False,
+        consolidation_columns: bool = False,
     ) -> list[dict]:
         """Get active semantic memory entries."""
         return _semantic.get_all_semantic(
@@ -1030,6 +1032,7 @@ class VectorMemoryStore:
             q=q,
             after_key=after_key,
             exclude_lessons=exclude_lessons,
+            consolidation_columns=consolidation_columns,
         )
 
     def _stamp_facets(self, item_id: str, facets: "memory_schema.MemoryFacets | None") -> None:

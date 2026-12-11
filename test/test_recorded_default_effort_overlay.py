@@ -336,6 +336,11 @@ class TestTheSpawnClear:
                 "_prewarm_allowance",
                 return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
             ),
+            patch.object(
+                chat_runner,
+                "_prewarm_start_allowance",
+                return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
+            ),
             patch.dict(chat_runner._armed_prefetches, {}, clear=True),
         ):
             await _eager_spawn(state, slot, debounce=0)
@@ -358,6 +363,11 @@ class TestTheSpawnClear:
             patch.object(
                 chat_runner,
                 "_prewarm_allowance",
+                return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
+            ),
+            patch.object(
+                chat_runner,
+                "_prewarm_start_allowance",
                 return_value=chat_runner._RESUME_PREFETCH_MAX_LIVE,
             ),
             patch.dict(chat_runner._armed_prefetches, {}, clear=True),

@@ -122,7 +122,10 @@ its server settings
 
 1. Add LM Studio as a provider in OpenCode's global config,
    `~/.config/opencode/opencode.json`, so it applies to every project a chat
-   runs in. A project's own `opencode.json` works too; OpenCode merges the two.
+   runs in. A project's own `opencode.json` works too once you turn that
+   folder on: until then Kiro Crew leaves the folder's own OpenCode config
+   out, and a new chat there shows a row with a **Turn on** link. OpenCode
+   merges the two.
 
    ```json
    {

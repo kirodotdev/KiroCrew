@@ -17,10 +17,8 @@ vi.mock('../api/client', async importOriginal => {
       kasLoginSources: vi.fn().mockResolvedValue({
         active: 'none',
         kiro_crew: { stored: false },
-        kiro_cli: { stored: false, usable: false },
+        kiro_cli: { stored: false },
         name_pending: false,
-        same_account: null,
-        can_use_kiro_cli: false,
       }),
     },
   }

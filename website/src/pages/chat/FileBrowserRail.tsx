@@ -35,6 +35,7 @@ import { errMessage } from '../../utils/thunkError'
 import { pathBasename, relativeToRoot, stripTrailingSeparators } from '../../utils/pathBasename'
 import { useDirectoryUpload } from './useDirectoryUpload'
 import NewFileDialog from './NewFileDialog'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Rail width bounds; the grip clamps between them. */
 const RAIL_MIN_W = 300
@@ -82,6 +83,13 @@ const NAME_SEARCH_LIMIT = 50
  *  reload would hide the tree with no visible reason): in-place tab
  *  navigation remounts the rail and the typed filter must survive that. */
 const sessionQuery = new Map<string, string>()
+/** Test seam: a fresh page load's All files, filename search and empty filters. */
+function __resetRailSessionForTests(): void {
+  sessionChangedMode = false
+  sessionSearchMode = 'name'
+  sessionQuery.clear()
+}
+registerModuleStateReset(__resetRailSessionForTests)
 
 /** Cap on remembered project entries, mirroring the expansion memory's dir
  *  cap: delete-then-set keeps insertion order least-recently-written-first,

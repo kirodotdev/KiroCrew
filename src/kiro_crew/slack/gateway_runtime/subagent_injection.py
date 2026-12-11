@@ -651,7 +651,7 @@ async def _route_subagent_to_tab(
 
         # A hold the tab's binding overtook ends before this report arms anything.
         stop_report_hold.end_if_rebound(self.dashboard_state, _injection_slot)
-        # ── Fix 2 (B1): arm a one-shot post-fan-out synthesis turn ──
+        # ── Arm a one-shot post-fan-out synthesis turn ──
         # When this is the LAST outstanding sub-agent for the parent,
         # flag the slot so that once every completion has been
         # processed and the queue drains, _run_chat fires ONE
@@ -1388,7 +1388,13 @@ async def _finish_subagent_cron_or_notify(
         try:
             # A gone parent starts no session. Asked before the claim, and read off
             # the claim, which waits out the cron turn: a parent that ended meanwhile
-            # is a new session then.
+            # is a new session then. A key in a replay gap (the cron run's ACP retry,
+            # from before its reset until its re-run is done) is held by the gap's
+            # owner, so the gap is waited out first.
+            _gap = getattr(self.sessions, "await_replay_gap", None)
+            _gap_wait = _gap(parent_key) if not collected and callable(_gap) else None
+            if asyncio.iscoroutine(_gap_wait):
+                await _gap_wait
             parent_gone = not collected and not self.sessions.has_session(parent_key)
             if not collected and not parent_gone:
                 _memory_store = await session_store_for_turn(self.ctx_builder, parent_key)

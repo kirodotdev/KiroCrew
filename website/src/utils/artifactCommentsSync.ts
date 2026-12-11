@@ -12,6 +12,7 @@
  */
 
 import { openBroadcastChannel } from './safeBroadcastChannel'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const ARTIFACT_COMMENTS_SYNC_CHANNEL = 'kirocrew-artifact-comments-sync'
 
@@ -48,3 +49,10 @@ export function onCommentsChanged(slug: string, listener: () => void): () => voi
     if (set.size === 0) listeners.delete(slug)
   }
 }
+
+/** Test seam: no channel open, as at load. */
+export function __resetArtifactCommentsSyncForTests(): void {
+  channel?.close()
+  channel = null
+}
+registerModuleStateReset(__resetArtifactCommentsSyncForTests)

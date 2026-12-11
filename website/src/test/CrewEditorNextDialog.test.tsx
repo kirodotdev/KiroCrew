@@ -1336,6 +1336,19 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     )
   })
 
+  it('shows the stored description under About on General and saves a changed one', async () => {
+    mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, description: 'Watches the queue.' }] })
+    const dialog = await openNew()
+    const input = within(dialog).getByRole('textbox', { name: 'About' })
+    await waitFor(() => expect(input).toHaveValue('Watches the queue.'))
+    fireEvent.change(input, { target: { value: 'Watches the on-call queue and files what it finds.' } })
+    expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', expect.objectContaining({ description: 'Watches the on-call queue and files what it finds.' })),
+    )
+  })
+
   it('clears the stored session colour and saves the empty value', async () => {
     mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, session_color: '#ef4444' }] })
     const dialog = await openNew()

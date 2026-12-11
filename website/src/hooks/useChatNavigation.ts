@@ -6,6 +6,7 @@ import { api } from '../api/client'
 import { isSystemNoticeKind } from '../lib/systemNotice'
 import { perMessage } from '../utils/perMessage'
 import { TURN_OPENER_ROLES } from '../pages/chat/groupDisplayItems'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface ChatSection {
   /** Stable identity for the turn: the message's `meta.clientTs` / `meta.mid` / `ts`, falling back to its index. */
@@ -106,6 +107,7 @@ function rememberLabel(key: string, label: string): void {
 export function resetNavLinkLabelsForTest(): void {
   labelStore.clear()
 }
+registerModuleStateReset(resetNavLinkLabelsForTest)
 
 export function useChatNavigation(
   messages: ChatMessage[],

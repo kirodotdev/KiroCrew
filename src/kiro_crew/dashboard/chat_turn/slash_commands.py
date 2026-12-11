@@ -648,8 +648,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # hand-off entry reaches the model as the text it is, whatever it opens with.
     first_word = message.split()[0] if message.strip() and not _commands_off else ""
     turn.first_word = first_word
-    _cfg_agent = KiroCrewConfig.load().agent
-    _is_cc_provider = is_claude_code(_cfg_agent.provider)
+    from kiro_crew.config import load_memo
+
+    _is_cc_provider = is_claude_code(
+        load_memo.memoized("agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider)
+    )
     # Named rather than inlined so the quick-prompt exception is one testable rule
     # instead of a condition only reachable by driving the whole of _run_chat: a macro
     # must NOT be forwarded to the harness as a command.
@@ -995,10 +998,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 metadata={"backend": _compact_unsupported, "slot": slot.key},
             )
             # The shared three-arm reply, not a sentence of this surface's own.
-            # An inline copy here said the harness self-manages for EVERY backend
-            # outside ``ACP_BACKENDS_COMPACT``, which is true of one of them --
-            # and this is the dashboard, where the claim is most visible. The
-            # markdown register matches what that helper already emits.
+            # The harness self-manages for only one backend outside
+            # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
+            # claim is most visible. The markdown register matches what that
+            # helper emits.
             note_regenerate_reply(
                 slot,
                 slot.append(

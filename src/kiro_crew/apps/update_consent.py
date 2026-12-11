@@ -83,6 +83,7 @@ _BOOL_FIELDS = (
     "members",
     "unattended",
     "slack",
+    "pods",
 )
 #: ``Permissions`` fields that grant nothing: ``bad_browser_sites``,
 #: ``bad_kiro_operations``, ``bad_browser_recipes`` and ``bad_aws_cli`` only record that

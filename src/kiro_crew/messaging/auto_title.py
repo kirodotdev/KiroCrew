@@ -610,10 +610,12 @@ async def maybe_auto_title(
         )
         # The lock stays OUTSIDE the session acquire: reversing them would take
         # the shared background session before the title lock and invert the
-        # ordering every other caller uses.
+        # ordering every other caller uses. The prompt is self-contained, so the
+        # turn ends on a fresh conversation: it neither resends the shared
+        # session's earlier turns nor leaves its own for the next caller.
         async with get_lock(), contextlib.AsyncExitStack() as stack:
             client = await stack.enter_async_context(
-                background_turn(sessions, task=f"{source}_auto_title")
+                background_turn(sessions, task=f"{source}_auto_title", fresh_conversation=True)
             )
             raw = await asyncio.wait_for(
                 _stream_title(client, prompt, source=source),

@@ -47,10 +47,19 @@ FACTS_DIGEST_KEY = "facts_digest"
 def previous_facts_digest(
     rows: Sequence[Mapping[str, Any]], result_kind: str, miss_key: str
 ) -> str:
-    """The facts digest of the newest delivered brief, or ""."""
+    """The facts digest of the newest delivered welcome, or "".
+
+    A quiet line posted because the ledger had not changed carries no digest: it
+    stated no facts, so the welcome before it is still what the owner was told.
+    A grounding miss ends the walk with "". One exception: when the final secret
+    scan drops a welcome, the quiet line posted in its place keeps that welcome's
+    digest."""
     for row in reversed(rows):
         meta = row.get("meta")
         if isinstance(meta, Mapping) and meta.get("kind") == result_kind:
+            if meta.get(miss_key):
+                return ""
             digest = meta.get(FACTS_DIGEST_KEY)
-            return digest if isinstance(digest, str) and not meta.get(miss_key) else ""
+            if isinstance(digest, str) and digest:
+                return digest
     return ""

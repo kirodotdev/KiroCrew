@@ -26,6 +26,7 @@
  *  `website/src/test/fixtures/work-delta-cases.json`. */
 import type { QueryClient } from '@tanstack/react-query'
 import { slotKey } from '../../pages/chat/command-center/model'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The frame type. */
 export const SLOT_DELTA_FRAME = 'slot_fold'
@@ -120,6 +121,7 @@ function workKey(root: string): readonly unknown[] {
 
 /** Frames held per board while its read is in flight. */
 const heldFrames = new Map<string, SlotFoldFrame[]>()
+registerModuleStateReset(() => heldFrames.clear())
 
 /** Forget every board's base and every held frame. Called when a socket opens:
  *  the next gateway's revisions are not comparable with this one's. */

@@ -1319,7 +1319,13 @@ to the conversation the next workflow reuse ends.
 - **Release.** `AcpSessionHandle.destroy` asks `AcpRuntime.release_session`, which sends the
   harness's release verb (`KasHarness.release`): `session/close`, only when this process's
   `initialize` answer advertises `sessionCapabilities.close`. The close frees the session in
-  memory as the delete does and keeps the record. A delay of `0`, an incognito or temporary
+  memory as the delete does and keeps the record. `new_conversation` on KAS sets
+  `AcpSessionHandle.defer_record_delete` on the conversation it leaves, which releases it
+  with the delete due at once, so the engine the next turn runs on does not read its whole
+  store for that delete. The flag acts only where this process's sweep serves KAS
+  (`released_sessions.sweeps`); on a gateway whose main backend is another one the sweep
+  never sends KAS entries, so the delete is sent at once. A delay of `0` without that
+  flag (or with it and no KAS sweep), an incognito or temporary
   session, a process the sandbox launched, an engine that does not advertise the verb, an
   entry that cannot be stored, or a failed close each end the session with the delete, as
   before. After a failed close the
@@ -1334,8 +1340,8 @@ to the conversation the next workflow reuse ends.
 - **Entry first.** Before the close is sent, `released_sessions.schedule` writes
   `released-sessions/<session id>.json` under the data home: the session, its backend and
   when its record is due, and optionally the `owner` transcript key it belongs to, which
-  `released_sessions.expedite` makes due at once when that transcript is deleted. Two
-  other writers schedule a persistent KAS session's delete, whose teardown keeps the
+  `released_sessions.expedite` makes due at once when that transcript is deleted. Other
+  writers schedule a persistent KAS session's delete, whose teardown keeps the
   record (`kas_record_retirement`, #48691): a stateless cron run, owned by its run key;
   a persistent cron job's session once the reset after its run ended it, due now; and a
   session that never ran, due now: every session-manager teardown verb ends its provider
@@ -1347,21 +1353,50 @@ to the conversation the next workflow reuse ends.
   record, and the delete is scheduled only after a confirmed shutdown, with the flag read
   again after the kill. An unclaimed warm-pool process takes the same delete when
   `_discard_pool_provider` ends it (TTL, health, identity or deferral discard) and when
-  `close_all` drains the pool; no session key maps it, so no marker is written. A gateway that exits between the two leaves an entry the next
-  gateway's sweep finds, never a record nothing deletes.
+  `close_all` drains the pool; no session key maps it, so no marker is written. A
+  deleted KAS chat (`DELETE /api/sessions/{key}` and "Delete all", both through
+  `slot_teardown._remove_slot_for_history_key`) deletes its own records, due now. The
+  session map is agent-writable, so it supplies only candidates (the ids its keys of the
+  chat's transcript stem map, plus the torn-down slot's id when `destroy_if` succeeded);
+  before the teardown, after a crew-log flush, `kas_record_retirement.proven_chat_records`
+  keeps an id only when its crew-log opening names one of the chat's keys and records
+  `minted`. After the teardown `retire_deleted_chat` keeps it, writing nothing, when any
+  key outside the chat maps it, the map is unreadable or its unit is trash-held, the
+  torn-down provider's shutdown is unconfirmed, a live session serves it or an own key
+  has a start in flight (one synchronous check, no `await` between its two reads); then
+  marks every own key still mapping it unlanded, flushes and reads the mark back, runs
+  the live and in-flight check again, and only then schedules the delete. A keep after
+  the mark (a mark that did not read back, the second check, a delete that could not be
+  scheduled) removes the markers it wrote, so a kept record stays resumable under its
+  key. A gateway that exits between the two leaves an entry the next gateway's sweep
+  finds, never a record nothing deletes.
 - **Sweep.** The `released_sessions` cleanup hook (`released_sessions.sweep_on_tick`, which
-  runs `released_sessions.sweep`) deletes the due records through the shared `_bg`
-  runtime with `AcpRuntime.delete_session_record`,
-  which sends the teardown verb by id. The process that released a session has usually
-  exited by then, and the engine finds a record by its id from any process. At most 50
-  records are sent per tick, and no further delete starts once the sweep has spent 15
-  seconds on deletes (`_SWEEP_BUDGET_SECS`). The hooks after this one wait for the sweep,
-  so an engine that stops answering costs a tick about the budget, not one teardown
-  timeout per record; the check runs before each delete, once the background session is
-  acquired, so the delete in flight and that session's own setup and teardown come on top.
-  A delete the engine refuses does not stop the rest of the batch. An entry is dropped
-  only once the engine answered, and only if, checked just before the unlink, it still
-  records the due time the sweep read. Entries released on another backend wait until it
+  runs `released_sessions.sweep`) takes at most 50 due records per tick. On KAS it first
+  removes from disk each record no engine holds (`kas_record_files.delete_unheld`): only
+  `<kiro home>/sessions/<16 hex>/sess_<uuid>/`, resolved, when no live lease on this
+  host names it, its bucket has no `workflows/` and no index row names it as a
+  subagent's owner. That ends where the engine's own delete ends, and the engine
+  re-walks a bucket whose directory changed. This reads a layout private to KAS
+  (written against 0.66.157); a layout it does not recognise sends every record to the
+  engine. A record no bucket holds is dropped; only a bucket that answers "no such
+  entry" counts, so one that refuses the lookup leaves the record to the engine. The
+  rest are deleted through the shared
+  `_bg` runtime with `AcpRuntime.delete_session_record`, which sends the teardown verb by
+  id. The process that released a session has usually exited by then, and the engine
+  finds a record by its id from any process. No further engine delete starts once the
+  sweep has spent 15 seconds on them (`_SWEEP_BUDGET_SECS`). The hooks after this one
+  wait for the sweep, so an engine that stops answering costs a tick about the budget
+  plus one delete wait, not one wait per record. Each delete waits up to 30 seconds
+  (`_DELETE_TIMEOUT_SECS`), longer than the teardown timeout, because the engine scans
+  its whole store on each delete and nobody waits on the sweep. A delete that fails moves
+  its entry's due time 10 minutes on (`_RETRY_AFTER_SECS`), so the entries behind it are
+  tried on the next ticks; the sweep stops the batch once the background runtime is
+  dead. The check runs before each delete, once the background session is acquired, so
+  the delete in flight and that session's own setup and teardown come on top. A delete
+  the engine refuses does not stop the rest of the batch. An entry is dropped only once
+  the record is gone (the engine answered, or it was removed or absent on disk), and
+  only if, checked just before the unlink, it still records the due time the sweep read.
+  Entries released on another backend wait until it
   is selected again; the first sweep that finds one due for over 7 days
   (`_STRANDED_GRACE_SECS`) logs one warning per backend, once per process, with the count
   and the switch that deletes them, kept until the sweep has drained them. When the hook
@@ -1560,6 +1595,14 @@ authenticated as a different account. A spawn stamp proves a wrong account only
 through its store or vault component, never its key component: a harness that
 strips the key (a Crew-owned KAS relay) is unaffected by a key rotation, which the ordinary
 baseline comparison still reports.
+**Read sharing**: every store read writes an `invoked` and a terminal SEL audit
+row (`kiro_prerequisite.identity_fingerprint`). Status readers (`allow_cached`)
+reuse a value read in the last 5 s, and those that miss it together share one
+read, shielded so a poll whose client went away cannot cancel it for the others.
+A caller acting on the answer (`allow_cached=False`: the turn gate, a probe, a
+spawn stamp, the boot seed) always reads the store itself and never joins a read
+already in flight, since that read may predate a logout
+(`test/test_identity_fingerprint_read_sharing.py`).
 **Boot-seeded baseline** (`seed_sessions_baseline`): the running-children
 baseline is adopted from the store at gateway startup, before anything can
 spawn a kiro-backed child, so every child postdates the read. This removes the
@@ -2472,12 +2515,31 @@ against sweep completeness, and are torn down at `close_all`.
   then one window of that shorter timeout. A person's next turn clears the
   stamp. The sweep reads the value at every pass; with `session.timeout_secs`
   at 0 the sweep does not run, so it has no effect.
+  An explicit `/new` supersedes the conversation it leaves:
+  `SessionManager.reserve_generation` stamps `_Session.superseded_at` on every
+  live session of the bucket on an older generation, and
+  `session_idle_clock.idle_limit` gives such a session no idle grace while no
+  turn has used it since (`last_used` not past the stamp). The next sweep, one
+  tick (at most 300 s) later, ends its runtime like an idle expiry, through every
+  guard above and `on_session_expire`. A turn on it before then (a resume, or
+  another channel on a shared `unified` bucket) puts it back on the ordinary
+  timeout, and a key in `session.idle_exempt_keys` keeps it.
   A key listed in `session.idle_exempt_keys` never expires on the idle clock,
   for a chat that automation wakes hours apart and that would otherwise pay a
   cold start on every wake. `SessionCleanup._idle_exempt_keys()` reads the list
   at every sweep, so a config write applies at the next one. It exempts the idle
   axis only: the owner-gone axis below still reaps a listed session whose owning
-  slot has closed, and the RSS recycle never consults the list. A listed key that
+  slot has closed, and the RSS recycle never consults the list. A runtime source
+  adds to the list without writing the config: `SessionManager.set_idle_hold(fn)`
+  installs a callable naming the keys to hold right now, `_idle_exempt_keys()`
+  adds them (folded onto the live keys) at every sweep, and the sweep asks again
+  just before each idle reset, so a key the hold starts naming while the sweep
+  waits on its probes is kept. A held key is exempt on the idle axis only, as a
+  listed one is. A source that raises stops that sweep, which then expires
+  nothing. The hold is for the dashboard's chats whose Kiro Workflows run is
+  working or waiting on a person, and no code installs one yet
+  ([kas-workflows.md](kas-workflows.md)).
+  Tests: `test/test_session_idle_hold.py`. A listed key that
   no slot ever claimed, such as a cron job that runs without a tab, is reaped on
   neither axis, even after its job is deleted. The RSS recycle, when enabled, or
   a restart still ends it. So does the identity sweep
@@ -2806,10 +2868,17 @@ against sweep completeness, and are torn down at `close_all`.
   such a turn emits no stall WARNING at all. This loop has its own timer and no
   dependency on any consumer. Considers only sessions whose semaphore is held
   (the only in-flight signal at this layer), reads `parked_for_secs()` /
-  `parked_since` / `awaiting_permission` duck-typed off `provider._handle` so any
-  transport growing those accessors is covered, and latches on the park's
-  monotonic start so a park outliving the tick is reported once rather than every
-  pass. **Detection only**, deliberately: a turn awaiting a human is excluded
+  `parked_since` / `awaiting_permission` duck-typed off the handle
+  `_watchdog_handle_of(provider)` finds (`provider._handle`, else
+  `provider._client._handle`, where a default Kiro chat keeps it; the lookup
+  takes a handle with `rebind_watchdog()`), so any transport growing those
+  accessors is covered, and latches on the park's monotonic start so a park outliving the
+  tick is reported once rather than every pass. A turn that is not parked is
+  judged on `first_event_wait_secs()` / `first_event_due_since` instead: the
+  time since its prompt went out with no event of its own back yet, which a
+  park cannot measure (nothing was handed to the consumer) and the in-band
+  model-wait arm may defer for up to its hard cap. So a silent engine gets the
+  same notice at the same threshold. **Detection only**, deliberately: a turn awaiting a human is excluded
   because `agent.tool_approval_timeout_secs` already bounds that wait; ending a
   live turn stays with the in-band path that owns the terminal-event seam and the
   non-lethal continue-nudge; and what the park is blocked on is not knowable from
@@ -3080,7 +3149,7 @@ against sweep completeness, and are torn down at `close_all`.
 | `reset(key, *, expect_session=None, skip_if_busy=False, skip_if_injecting=False, refuse_only_on_active_turn=False, clear_conversation=False, ends_conversation=False, stop_shared_children=False, forget_unused_start=False, scope=None)` | Kill session; returns `bool` (True iff a session was actually torn down). Does NOT delete session map entry (kiro-cli file persists for future resume). Optional guards evaluated atomically under the lock with the pop, used by the RSS-recycle watchdog: `expect_session` only resets if that exact session object still occupies the key (guards against recycling a reset+recreated session on a stale off-lock RSS reading); `skip_if_busy` skips when the current session's semaphore is held so a live stream is never cut mid-turn. `clear_conversation=True` additionally clears the native resume sid in the SAME event-loop tick as the pop (entry + channel bindings survive, as in `_recycle_held`) — used by the still-critical post-compaction escalation so the overflowed conversation is not reloaded, without a delayed clear ever erasing a racing successor's sid. `forget_unused_start=True` clears the sid at the same point, but only when the popped session still holds `FirstTurnState.FRESH` (no turn ever prompted it), and arms no replay suppression; the slot switch and reload funnel (`_reset_slot_session`) and the queued reset (`_consume_pending_reset`) pass it. Queued follow-ups survive a recycling reset: in the same lock hold as the pop, every entry not marked in the session's `cancelled` set is moved off the popped queue and parked (`session_lifecycle._park_queue`, bounded by `PARKED_QUEUE_MAX` / `PARKED_QUEUE_TOTAL_MAX`, files kept), and once the teardown ends the reset starts a successor under the popped session's own identity (`allocation_identity`, shared with `session_compaction._restart_held`: agent, approval policy, cwd, bound channel, selected model, crew member, per-spawn backend, and the caller's `extra_env` and `reasoning_effort_override`, each of the last three only when the allocation passed one, plus a sub-agent's `include_memory=False`; a level the dashboard effort route commits on the live session replaces the recorded `reasoning_effort_override` (`record_effort_override`; a level cleared to the default drops it), so the successor starts on the level the session runs, which on KAS and the adapter harnesses nothing else carries; the recorded `extra_env` is the caller's own map, so the successor's allocation applies the `aws.project_profiles` binding again), so it registers, adopts them at the queue head (`adopt_parked_queue`) and its release wakes their channels' drains. The respawn re-arms the successor's first-turn observation (`FRESH`, or `RESUMED` after a native resume) from the flags its start returned before releasing it, so the first queued turn, not the respawn, sees `is_new`; a failed native resume therefore still replays Kiro Crew history into that turn. A default-argument respawn would be wrong here: a later claim takes a live session as-is, so it would answer every later message as the default agent. Without this a failure-path reset (`AcpPromptBusy` in `slack/handler_runtime/turn.py`, the circuit breaker) silently dropped messages sent while the failing turn ran, because the failed turn's end-of-turn `dequeue` finds no live session. Cancelled entries stay on the popped queue and are unlinked as before. `ends_conversation=True` keeps dropping the queue: the caller is ending the conversation. `stop_shared_children=True` (the hard Stop, `stop_turn`) names the parent's live session-sharing sub-agent runs in the pop's lock hold and cancels them before the provider shutdown kills the process they run on, waiting only until each run's reap has started (`_reap_started`), which takes a few loop turns even when the parent process no longer responds, capped at `_SHARED_CHILD_STOP_WAIT_SECS` (2 s); the reap's session teardown and its "stopped" report continue in the background; each is recorded as a neutral `user_stop` with the origin "stopped by a hard Stop of the parent" instead of a runtime death. Runs on a dedicated process keep running and deliver into the resumed conversation. |
 | `discard_conversation(key, *, replay=True, skip_if_busy=False, refuse_only_on_active_turn=False, refuse_if=None, teardown_reason="")` | Kill session AND clear only the resume sid (`SessionMap.clear_sid`) — the map ENTRY survives, preserving Slack thread/channel linkage and the reverse thread→session index. The cleared sid is stashed as `discarded_sid` in the entry, so the discard is diagnosable and manually reversible (the native conversation persists on disk; only the pointer is dropped). Every path that empties `sid` in place records what it dropped, through one shared `_stash_and_clear_sid` — this discard, the provider switch, the startup prune and the per-read stale repair — because a history reader answers from that field and cannot tell which path wrote it, so a field written by only some of them holds a genuine id that is not the latest one. The next turn cold-starts a fresh native conversation instead of `session/load`-ing the old one. Used by the poisoned-conversation escalation in `chat_runner` (canary-verified backend rejection of a specific persisted conversation), by typed `IMAGE_FORMAT_UNSUPPORTED` recovery when a dashboard turn supplied no new attachment (the native history retains unsupported image bytes while the bounded Kiro Crew replay is text-only), by the preserved-thinking binding-mismatch recovery (`AcpConversationBindingMismatch`: the stored native conversation is rejected deterministically), and by the Slack / Discord / Telegram `/compact` failure recovery: the conversation is unusable but the session's channel identity must persist. This is the shape every HOUSEKEEPING teardown takes — `SessionMap.prune` refuses to delete an entry carrying a channel binding, and `_recycle_held` clears the sid for the same reason. Only an explicit user action (`destroy`) may remove a channel identity. Sits between `reset` (sid kept, resume expected) and `remove` (entry deleted, no resume). |
 | `swap_conversation(key)` | Start a fresh native conversation for `key` on the process its live session already runs, keeping the session registered: nothing is popped, shut down or cancelled, so every sub-agent run of the key keeps running (the session-sharing ones on that same process included) and its report resolves the key to the fresh conversation. Used only by the dashboard rewind (Edit & Resend) while sub-agent work is attached (`chat_utils.subagents_attached_async`); with none attached the rewind discards as before. Answers `"swapped"`; `"busy"` when a turn holds the session (the `skip_if_busy` probe), changing nothing; or `"unavailable"` when the provider says it cannot (`LLMProvider.swaps_conversation_in_place`: true only on the shared runtime of an `ACP_BACKENDS_SESSION_EVICTION` backend whose closed sessions do not leave their MCP servers running, which rules out codex (`AcpSessionProvider.close_leaves_mcp_servers`), and whose session is not on a remote or cloud workspace) or its `new_conversation` raised, which it does for a dead process (`AcpProcessDied`) and for codex before creating anything. `AcpSessionProvider.new_conversation` opens the fresh session BEFORE it closes the old one, so a raise leaves the old conversation usable and nothing half-swapped; the rewind then falls back to `discard_conversation(..., teardown_reason=...)`, whose stopped runs name the reason in their stop origin. The session's semaphore is held across the swap. On success the generation advances, compaction and turn-ceiling state is forgotten, replay suppression is cleared, the first turn is armed `FRESH` (the edited turn replays the truncated history like a cold start), and the mapped sid moves to the fresh session with the old one stashed as `discarded_sid`. `AcpProvider.new_conversation` on the shared runtime carries the Bot DM mount (`_member_session_key`) and channel (`_owning_channel_id`) onto `session/new`, invalidates the delivered essentials and re-applies the resolved effort; `AcpSessionProvider.new_conversation` re-applies the pinned or kiro-cli-inherited model. |
-| `remove(key, *, forget_unused_start=False)` | Shut down a session but PRESERVE the session map entry — the kiro-cli session files remain on disk, so a future `get_or_create` restores the conversation losslessly via `session/load`. For revivable teardown (tab close, agent switch, idle kill). `forget_unused_start=True` clears the resume sid as `reset` does, only when the popped session still holds `FirstTurnState.FRESH`; the eager start's stale arms and `_retire_app_agent_session` pass it. Permanent deletion is `destroy(key)`. |
+| `remove(key, *, forget_unused_start=False)` | Shut down a session but PRESERVE the session map entry — the kiro-cli session files remain on disk, so a future `get_or_create` restores the conversation losslessly via `session/load`. For revivable teardown (tab close, agent switch, idle kill). `forget_unused_start=True` clears the resume sid as `reset` does, only when the popped session still holds `FirstTurnState.FRESH`; the eager start's stale arms, `_retire_app_agent_session`, the session environment switches (`apply_default_environment`, `api_chat_slot_environment_put`), the chat close and bulk archive (`_close_slot`, `api_chat_slots_cleanup`), the channel thread commands (`!agent`, `!ta`/`!bot`, `!project`) and the channel end-session action (`_handle_session_end`) pass it. Permanent deletion is `destroy(key)`. |
 | `forget_conversation_if_sid(key, expected_sid)` | Compare-and-delete of the conversation's session-map entry inside one `_MAP_LOCK` section: deletes only while the entry still names `expected_sid`. Returns `(removed, current_sid)`. |
 | `destroy(key)` | Permanently remove the live provider, compaction override, and session-map entry. The map entry is deleted in the yield-free registry-pop span before the awaited end metric, so a dashboard slot cannot adopt the predecessor binding during that metric write. |
 | `destroy_if(key, expected_generation, should_destroy, *, preserve_autocompact_override=False)` | Conditional permanent removal for the monotonic canonical-key generation captured by `session_generation(key)`. Under the manager lock it requires no current allocation/claim reservation, requires the generation to remain equal, requires the current session semaphore to be idle, then evaluates the synchronous slot-owner predicate immediately before the registry pop and yield-free session-map delete. Any reservation, generation mismatch (including absent→successor→absent ABA), busy session, false predicate, or predicate exception leaves provider, override, and map untouched. History deletion passes `preserve_autocompact_override=True` because another process can claim the same logical transcript; ordinary conditional and unconditional destroy keep clearing the old override. Returns whether destruction occurred. |
@@ -3949,6 +4018,21 @@ reservation taken after the clear, and the replacement session, start unflagged.
 reset keeps the stored directory. `arm_project_reset(..., clears_cwd=True)` sets
 that mark on every live alias, since aliases share one session.
 
+A consume spends a reset that only project changes armed with no teardown when the session under its key already runs in the chat's project (the provider's `cwd` equals `slot.project`): a new chat's first turn creates its session in the picked project after the pick armed the reset, and a teardown at that turn's end would stop what the turn started in the session, a Kiro Workflows run included. `transcript_binding.arm_project_reset` keeps the slot's `_pending_reset_project_only` mark only while no other reset is owed, and a model switch's reset (`arm_model_switch_reset`) and a session environment change clear it, so their teardown always lands.
+Pinned by `test/test_project_reset_spares_a_session_in_the_project.py`.
+
+**Earlier session ids.** A key's `sid` changes when its conversation moves to
+another native session (a rewind's fork, a discard, a provider switch). Something
+recorded against the earlier id would then name no key: a Kiro Agent workflow run's
+parent is the chat's session when the run started, and the run keeps that parent
+after a rewind ([kas-workflows](kas-workflows.md)).
+So `set` keeps the id it replaces, the mapped one or the one a clear left in
+`discarded_sid`, in the entry's `previous_sids` list, newest first and at most
+`MAX_PREVIOUS_SIDS` (8); mapping the same id again keeps no copy.
+`SessionMap.sids_by_key()` answers every key's ids, the mapped one first, then
+`discarded_sid`, then the earlier ones. Nothing resumes an earlier id, and nothing
+but that reader uses the list.
+
 **Module layout:** `kiro_crew.session_map` is the import path and defines `SessionMap`
 itself: the constructor, the resume rule and both stale paths (`get`, `prune`, the per-read
 repair), the session pointer and the per-conversation state, the privacy rows, and the
@@ -3961,6 +4045,7 @@ binds its other members by name from three owner modules:
 | `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
 | `session_map_selection.py` | whom a conversation belongs to and what it runs as: the `owning_app` field (`OWNING_APP_FIELD`, read by `app_owner`, written once by `stamp_app_owner` or, saved before it answers, `claim_app_owner`), the allocation's refusal (`require_app_conversation`, `AppConversationRefused`) and the per-thread agent and project overrides |
+| `session_map_sids.py` | each entry's earlier native session ids (`previous_sids`, written by `set` through `note_replaced_sid`) and `sids_by_key`, which reads them |
 
 New work goes to the module that owns its responsibility. A bound member reads as a method of
 the class: its `__qualname__`, `__module__` and signature are the ones it had when the class
@@ -4497,6 +4582,10 @@ accepts a `session/load` of the start's empty native session as resumed, so with
 kept the turn parked on that start went out without `[AGENT SYSTEM PROMPT]`.
 `_retire_app_agent_session` passes it too (an app-owned turn's refusal, its launch-copy check,
 a grant turn's pre-claim check), so the next cold start does not resume an unused start it retired.
+So do the other revivable teardowns that can pop such a start: a session environment switch
+stopping a local prewarm, a chat close or bulk archive (a closed chat can be resumed), and a
+channel thread command or end-session action, which can find a successor `_respawn_as`,
+`_restart_held` or `rearm_first_turn` re-armed fresh.
 
 But some endings reach ONLY `reset`, so `ends_conversation=True` exists to say so, and
 those callers are:
@@ -5236,7 +5325,9 @@ protected from automatic cancellation: a burst queues rather than restarting
 that priority answer repeatedly. The sends that waited drain together as one turn
 (`responsive_chat.dequeue_waiting_run`, independent of
 `dashboard.merge_queued_messages`), still one row and one sendId per message: the
-drain reuses each row written at send and anchors the turn on the last. A send
+drain reuses each row written at send, joins the messages in the order they were
+sent (a steer put back at the head of the queue does not jump ahead of a send that
+waited before it), and anchors the turn on the last. A send
 carrying attachments, a possibly-delivered steer or a send with no written row
 ends the run and drains alone.
 Explicit Stop retains its separate contract. A retained priority cannot drain
@@ -5482,6 +5573,15 @@ so absence clears it.
   which first points to the collapsed queue strip) or, for one card,
   `turn_interrupted_restored_card`. The choice is on the count, not the plural
   category, because one card shows its Send now button without opening the stack.
+  A card a signed-out turn put back under a row it had to itself keeps that row
+  across the restart: the persisted entry carries `put_back` (its group and the
+  row's `meta.mid`, `slot_queue_repository.DURABLE_PUT_BACK_KEY`), and once the
+  window loads `AppliedMeta.settle` puts it back under that row
+  (`relink_restored_put_backs`), so it reads as already written and its Send now
+  writes no second row. Its sign-in hold is not restored, so it waits for a person
+  like every restored card. A link whose row the window does not hold is dropped,
+  and a merged group, whose cards are sent one at a time once restored, restores
+  as plain cards.
   A crewmate's chat draws its queued messages as bubbles, but a held entry
   (`meta.held`) keeps a queue card with Send now, edit and cancel, so the hint
   counts those cards; an entry whose user row is already written
@@ -7562,7 +7662,18 @@ wider one. The memory checks that stand apart from the gates are not touched: wh
 host memory is critical `resource_status.admission_check` defers background work (an
 `every` or `at` cron firing, a task-runner step, a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
-pre-warms as memory tightens. The narrower common runtime chokepoint adds
+pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
+would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,
+0.5 GB) is at least one, so the re-probe after registration does not end the session
+it just started. Between chat signals, `dashboard/prewarm_pressure.py` hands each
+resource-pressure sample (every 5 s while tight or critical) to
+`trim_prefetches_for_pressure`, which ends unclaimed pre-warms beyond that posture's
+allowance, oldest first, through `remove_if_unclaimed` (a claimed session, a running
+turn or one with children stays). After a trim that ended a session, or a re-probe that
+ended the start it followed, the gateway's `PrewarmHold` (`state.prewarm_hold`) lets no
+more pre-warms be live than that allowance until memory has read ample, without a break,
+for `PREWARM_REARM_HOLD_SECS` (120 s); an `unknown` reading neither breaks nor extends
+that run. The narrower common runtime chokepoint adds
 a gateway-wide `AcpRuntime.spawn()` coordinator capped at
 `agent.runtime_spawn_concurrency` concurrent spawn + `initialize` handshakes. Both
 default to `"auto"`, which `cold_start_sizing` derives from the effective

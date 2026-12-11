@@ -180,7 +180,8 @@ function parseField(field: string, min: number, max: number): number[] {
 
 function expandRange(s: string, min: number, max: number): number[] {
   const m = s.match(/^(\d+)-(\d+)$/)
-  if (m) return range(parseInt(m[1]), parseInt(m[2]))
+  // Day-of-week only (max 7): a range may end on Sunday written as 0 (`5-0`), croniter reads that as 7.
+  if (m) { const a = parseInt(m[1]), b = parseInt(m[2]); return range(a, max === 7 && a > 0 && b === 0 ? 7 : b) }
   const n = parseInt(s)
   return !isNaN(n) && n >= min && n <= max ? [n] : []
 }

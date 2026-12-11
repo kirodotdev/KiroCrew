@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
 from kiro_crew.env import (
@@ -646,8 +646,8 @@ class GatewayManager:
         # Same code, but folding launch approvals against another gateway PATH
         # part (a package installer moved PATH across an in-place restart): its
         # checks would refuse every launch this gateway approves.
-        ours = pinned_gateway_spec_path()
-        return ours is not None and pong.get("gateway_path") != ours
+        ours, launch = pinned_gateway_spec_path(), opt2_pycache.launch_drifted(pong)
+        return launch or (ours is not None and pong.get("gateway_path") != ours)
 
     async def _repair_or_adopt(
         self, missing: list[str], stale_code: bool = False, orphaned: bool = False

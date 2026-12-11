@@ -1,20 +1,20 @@
 ---
 title: The dashboard agent may offer a "keep waiting" choice as a note chip, which costs no model turn
-status: draft
+status: partial
 author: rnoack1, with kirocrew
 created: 2026-12-02
-last-audited: 2026-12-05
-audited-at: 481630ee2b
-doc-pr: null
+last-audited: 2026-12-09
+audited-at: 447b400e1f
+doc-pr: 45797
 implementation-prs: [45751, 46627]
-tracking-issues: [45629]
+tracking-issues: [45629, 50036]
 supersedes: []
 superseded-by: []
 ---
 
 # RFC: The dashboard agent may offer a "keep waiting" choice as a note chip, which costs no model turn
 
-Status: draft. Acceptance is requested from a maintainer. Code references were read on main at `481630ee2b`. This document changes no code. It records one product-shape decision: a new rule in what the default dashboard agent is told to do. Phase 1, the note chip, is built: [#45751](https://github.com/kirodotdev/KiroCrew/pull/45751) and, for the embedded chat, [#46627](https://github.com/kirodotdev/KiroCrew/pull/46627). It shipped without that rule. Phase 2, the rule, is not built; it follows in a second PR once this document is accepted.
+Status: accepted on 2026-12-09 by maintainer iamwhatever, in a [review of #45797](https://github.com/kirodotdev/KiroCrew/pull/45797#pullrequestreview-6256730712). Code references were read on main at `447b400e1f`. This document changes no code. It records one product-shape decision: a new rule in what the default dashboard agent is told to do. Phase 1, the note chip, is built: [#45751](https://github.com/kirodotdev/KiroCrew/pull/45751) and, for the embedded chat, [#46627](https://github.com/kirodotdev/KiroCrew/pull/46627). It shipped without that rule. Phase 2, the rule, is not built; [#50036](https://github.com/kirodotdev/KiroCrew/issues/50036) tracks it.
 
 ## Summary
 
@@ -70,7 +70,7 @@ The dashboard's copy of the `[OPTIONS:]` last-line rule then names one `note=` l
 
 1. **The chip, no rule.** Built: [#45751](https://github.com/kirodotdev/KiroCrew/pull/45751), and [#46627](https://github.com/kirodotdev/KiroCrew/pull/46627) for `ChatEmbed`. The tag is read and rendered, but no agent is told to write it.
    Exit criteria: a reply ending in the tag shows one note chip; a click writes one marked note row and no assistant row; no chip shows mid-turn or after the note row.
-2. **The rule.** Blocked on acceptance of this document. One PR adds the rule above to `_DIFF_RULE_DASHBOARD` and updates the last-line rule.
+2. **The rule.** Tracked by [#50036](https://github.com/kirodotdev/KiroCrew/issues/50036). One PR adds the rule above to `_DIFF_RULE_DASHBOARD` and updates the last-line rule.
    Exit criteria: the rule is present only in the dashboard variant; every example tag in it is stripped by `strip_control_comments`; a real dashboard session offering a wait choice ends with the tag.
 
 ## Backward compatibility

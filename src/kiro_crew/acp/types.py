@@ -26,6 +26,9 @@ from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for exis
 
 # The steer-request readers, re-exported for existing importers.
 from kiro_crew.acp.steering_wire import (  # noqa: F401
+    STEERING_ANSWER_READ,
+    ClaudeSteerRuns,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
@@ -327,6 +330,10 @@ METHOD_AGENT_SWITCHED = "_kiro.dev/agent/switched"
 METHOD_MCP_OAUTH_REQUEST = "_kiro.dev/mcp/oauth_request"
 METHOD_MCP_SERVER_INITIALIZED = "_kiro.dev/mcp/server_initialized"
 METHOD_MCP_SERVER_INIT_FAILURE = "_kiro.dev/mcp/server_init_failure"
+#: kiro-cli -> client notification: kiro-cli turned MCP off for this session
+#: (``params``: ``sessionId``, ``apiFailure``), so no server the session declares
+#: will start or report. ``apiFailure`` true means its governance read failed.
+METHOD_MCP_GOVERNANCE_DISABLED = "_kiro.dev/mcp/governance_disabled"
 #: Appended to a session-start timeout's MCP progress when EVERY server the
 #: session put on the wire has reported READY -- a roster member that reported
 #: an init failure is named in the ``failed:`` bucket instead, and then the

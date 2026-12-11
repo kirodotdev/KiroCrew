@@ -11,7 +11,7 @@
  * import cannot be reassigned, src/i18n/dynamicKeys.test.ts allows L's
  * assembled key only in a .test. file.
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -252,6 +252,25 @@ describe('MCP: navigate to the native add form, never install', () => {
     for (const text of [mcpPage, mcpTab, modal]) {
       expect(text).not.toMatch(/guide\/GuideContext|useGuide|X-Guide|draft=/)
     }
+  })
+
+  it('no control writes a guide anchor attribute without registering it', () => {
+    // The guide finds an anchor through the registry only (`findGuideAnchor`):
+    // a bare `data-guide-anchor` prop is never found, so the step waits forever.
+    const root = path.join(__dirname, '..')
+    const raw: string[] = []
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name)
+        if (e.isDirectory()) { if (e.name !== 'test') walk(p); continue }
+        if (!/\.tsx$/.test(e.name) || /\.test\.tsx$/.test(e.name)) continue
+        readFileSync(p, 'utf-8').split('\n').forEach((line, i) => {
+          if (/data-guide-anchor=/.test(line) && !/guideAnchor\(/.test(line)) raw.push(`${path.relative(root, p)}:${i + 1}`)
+        })
+      }
+    }
+    walk(root)
+    expect(raw).toEqual([])
   })
 })
 

@@ -233,14 +233,14 @@ def test_no_installed_index_lists_nothing(powers):
 
 def test_an_unreadable_index_is_reported_not_listed_as_nothing_installed(powers, monkeypatch):
     install(powers, "demo")
-    real = Path.read_text
+    real = Path.open
 
-    def read_text(self, *args, **kwargs):
+    def opening(self, *args, **kwargs):
         if self.name == "installed.json":
             raise PermissionError(errno.EACCES, "Permission denied", str(self))
         return real(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", opening)
     status, body = _list(_req())
     assert (status, body) == (
         200,

@@ -218,11 +218,17 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'aa', x: -50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
   })
-  /** The picture goes: a gone check that could not answer, or a Refresh of a rebuilt layout. */
+  /** A gone check the server cannot answer, and the same on the fresh read it started:
+   *  the picture goes, with the load error and its Retry, which is returned (not pressed). */
+  async function dropAfterTwoChecks() {
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: null })
+    act(() => { shown('hidden') }); act(() => { shown('visible') })
+    return screen.findByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }, LAZY_INIT)
+  }
+  /** The picture goes, then is read again: a dropped picture's Retry, or a Refresh of a rebuilt layout. */
   const PATHS = {
-    'a gone check the server cannot answer': async () => {
-      check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: null })
-      act(() => { shown('hidden') }); act(() => { shown('visible') })
+    'Retry after a dropped picture': async () => {
+      fireEvent.click(await dropAfterTwoChecks())
     },
     'a rebuild': async () => {
       vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
@@ -300,37 +306,29 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     await waitFor(() => expect([...document.querySelectorAll('[aria-live="polite"]')].some(e => /^topic/.test(e.textContent ?? ''))).toBe(true), LAZY_INIT)
   })
 
-  it('while a dropped picture is read again, the controls stay in place and off, and only the canvas is cleared', async () => {
+  it('a gone check the server cannot answer keeps the canvas drawn and usable, and the fresh read swaps in place', async () => {
     renderTab()
-    await drawn()
+    const g = await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
     const controls = screen.getByTestId('memory-graph-controls')
-    // The card the graph is drawn in: the same element through the re-read, so it does not mount (and rise) again.
-    const card = controls.closest('.animate-rise')
-    expect(card).toBeTruthy()
-    // The title row: one element, the card's first child, before and through the re-read.
-    const titleRow = screen.getByTestId('memory-graph-age').closest('h3')!
-    const refreshBefore = screen.getByTestId('memory-graph-refresh')
-    expect(titleRow.parentElement!.firstElementChild).toBe(titleRow)
-    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
-    await PATHS['a gone check the server cannot answer']()
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeNull(), LAZY_INIT)
-    const kept = screen.getByTestId('memory-graph-controls')
-    expect(kept.tagName).toBe('FIELDSET')
-    expect((kept as HTMLFieldSetElement).disabled).toBe(true)
-    expect(controls.className.includes('invisible')).toBe(false)
-    expect((screen.getByRole('searchbox') as HTMLInputElement).disabled).toBe(true)
-    expect(screen.getByTestId('memory-graph-canvas-cleared')).toBeTruthy()
-    expect(kept.closest('.animate-rise')).toBe(card)
-    // Refresh keeps its place in the title row, off while the read runs: the same row and
-    // button, with the dropped picture's age held unseen in its place.
-    expect((screen.getByTestId('memory-graph-refresh') as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByTestId('memory-graph-refresh')).toBe(refreshBefore)
-    expect(screen.getByTestId('memory-graph-age').closest('h3')).toBe(titleRow)
-    expect(titleRow.parentElement!.firstElementChild).toBe(titleRow)
-    expect(screen.getByTestId('memory-graph-age').querySelector('.invisible')?.textContent).toBeTruthy()
-    // The step shows inside the cleared canvas once the tiles are read (it enters after 300 ms, in CSS).
-    const step = await within(screen.getByTestId('memory-graph-rereading')).findByTestId('memory-graph-build', {}, LAZY_INIT)
-    expect(step.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('read')
+    const land = holdReads()
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: null })
+    act(() => { shown('hidden') }); act(() => { shown('visible') })
+    // The fresh read starts, unseen: nothing is cleared, no bar, the controls and search stay on.
+    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads), LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-canvas')).toBe(canvas)
+    expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-rereading')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-loading-status')).toBeNull()
+    expect(screen.getByTestId('memory-graph-controls')).toBe(controls)
+    expect((screen.getByRole('searchbox') as HTMLInputElement).disabled).toBe(false)
+    // The fresh picture's own check answers; it lands on the same canvas and camera.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    await land(NODES)
+    await waitFor(() => expect(graph()).toBe(g), LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-canvas')).toBe(canvas)
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
   })
 
   it.each(Object.keys(PATHS))('after %s: the box selection and its count go', async path => {
@@ -363,9 +361,10 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     renderTab()
     const g = await drawn()
     const box = await typeInEdit(g)
+    const retry = await dropAfterTwoChecks()
     const land = holdReads()
-    await PATHS['a gone check the server cannot answer']()
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    fireEvent.click(retry)
+    await screen.findByTestId('memory-graph-loading-status', {}, LAZY_INIT)
     // The fresh picture's own check answers.
     check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
     expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
@@ -381,9 +380,10 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     const g = await drawn()
     act(() => g.config.onPointClick!(1))
     const panel = await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)
+    const retry = await dropAfterTwoChecks()
     const land = holdReads()
-    await PATHS['a gone check the server cannot answer']()
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    fireEvent.click(retry)
+    await screen.findByTestId('memory-graph-loading-status', {}, LAZY_INIT)
     // The fresh picture's own check answers.
     check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
     await land(NODES)
@@ -399,10 +399,12 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
       expect(within(screen.getByRole('dialog')).getByRole('textbox')).toBe(box)
       expect(box.value).toBe('typed, not saved')
     }
-    // Dropped after `gone: null`, and the fresh read fails: re-reading, then the failed state.
+    // `gone: null`, and the fresh read fails: the picture stays drawn, with the load error over it.
     vi.mocked(api.memoryGraphNodes).mockRejectedValue(new Error('offline'))
-    await PATHS['a gone check the server cannot answer']()
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeNull(), LAZY_INIT)
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: null })
+    act(() => { shown('hidden') }); act(() => { shown('visible') })
+    await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-canvas')).toBeTruthy()
     same()
     const retry = await screen.findByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }, LAZY_INIT)
     same()
@@ -452,14 +454,33 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     expect(box.value).toBe('typed, not saved')
   })
 
-  it('a re-read whose fresh picture no longer holds the opened memory closes its detail when nothing was typed', async () => {
+  it('a gone check that cannot answer, then a fresh read without the opened memory, closes its detail in place', async () => {
     renderTab()
     const g = await drawn()
     act(() => g.config.onPointClick!(1))
     expect(await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)).toBeTruthy()
     const land = holdReads()
-    await PATHS['a gone check the server cannot answer']()
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: null })
+    act(() => { shown('hidden') }); act(() => { shown('visible') })
+    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads), LAZY_INIT)
+    // Kept while the fresh read runs: nothing says yet whether the memory left.
+    expect(screen.getByTestId('memory-graph-detail')).toBeTruthy()
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    await land(NODES.filter((_n, i) => i !== 1))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull(), LAZY_INIT)
+    expect(screen.getByTestId('memory-graph-canvas')).toBeTruthy()
+  })
+
+  it('a re-read whose fresh picture no longer holds the opened memory closes its detail when nothing was typed', async () => {
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(1))
+    expect(await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)).toBeTruthy()
+    const retry = await dropAfterTwoChecks()
+    const land = holdReads()
+    fireEvent.click(retry)
+    await screen.findByTestId('memory-graph-loading-status', {}, LAZY_INIT)
     // The fresh picture's own check answers.
     check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
     await land(NODES.filter((_n, i) => i !== 1))
@@ -470,9 +491,10 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     renderTab()
     const g = await drawn()
     const box = await typeInEdit(g)
+    const retry = await dropAfterTwoChecks()
     const land = holdReads()
-    await PATHS['a gone check the server cannot answer']()
-    await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas-cleared')).toBeTruthy(), LAZY_INIT)
+    fireEvent.click(retry)
+    await screen.findByTestId('memory-graph-loading-status', {}, LAZY_INIT)
     // The fresh picture's own check answers.
     check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
     await land(NODES.filter((_n, i) => i !== 1))

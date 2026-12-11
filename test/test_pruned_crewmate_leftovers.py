@@ -99,7 +99,7 @@ async def test_agent_sync_prune_removes_the_pruned_crews_leftovers(
     svc = _seed([GONE, STAYS], keep_rows=[GONE, STAYS])
     worktree_calls: list[str] = []
 
-    def _remove_for_member(name, _cfg, _live_workers):
+    def _remove_for_member(name, _cfg, _live_workers, keep_shared=()):
         worktree_calls.append(name)
         return [], []
 
@@ -142,7 +142,7 @@ async def test_startup_prune_removes_the_removed_crewmates_leftovers(
     svc = _seed([GONE, STAYS], keep_rows=[STAYS])
     worktree_calls: list[str] = []
 
-    def _remove_for_member(name, _cfg, _live_workers):
+    def _remove_for_member(name, _cfg, _live_workers, keep_shared=()):
         worktree_calls.append(name)
         return [], []
 

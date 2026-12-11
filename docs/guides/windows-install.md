@@ -119,23 +119,32 @@ Current status:
 - **An update never meets a file the old uninstaller cannot move** — an update
   runs the previous version's uninstaller, which moves every installed file into
   `%TEMP%\nsXXXX.tmp\old-install`, a path about 11 characters longer than the
-  installed one. Before it runs, `KiroClearUnmovableFiles` in
-  `website/electron/build/installer.nsh` measures every installed file against
-  that limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
+  installed one; it also cannot move a file whose installed path passes 259
+  characters, which in an install folder nested a few levels deep
+  (`...\Programs\KiroCrew\KiroCrew\...`) is the longer of the two. Before it
+  runs, `KiroClearUnmovableFiles` in `website/electron/build/installer.nsh`
+  measures every installed file by the longer of the two, and tests and deletes
+  it through the extended-length (`\\?\`) form, which reaches past that
+  limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
   since Python compiles the module from its source, and so is a too-deep file of
   the bundled engine's Node distribution (`resources\backend-dist\kas\<version>\node`),
   since the engine runs only its `node.exe` (never deleted, nor the `LICENSE`
   beside it). Any other too-deep file stops
   the installer with exit code 2 before anything moves, naming the file: the
   installed version keeps working, and uninstalling then installing again (which
-  keeps your sessions and settings) gets the update. The release build also drops
+  keeps your sessions and settings) gets the update, except in a folder nested
+  five or more levels deep (see below). The release build also drops
   over-budget caches and fails on any other over-budget file
   (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
   staged engine the same way; a file also counts as over budget when its
   directory is. The budget leaves room for a profile folder name of up to 32
   characters in `%TEMP%`. An install of an earlier release that ships the
   sketch-pad fonts keeps them deeper, so its first update with a name of 27
-  characters or more still stops as above.
+  characters or more still stops as above, and so does one installed five or
+  more folders deep. There, uninstalling leaves those long-path files behind and
+  the next install would go one folder deeper, so after uninstalling delete what
+  is left of `%LOCALAPPDATA%\Programs\KiroCrew` (`rd /s /q
+  "\\?\%LOCALAPPDATA%\Programs\KiroCrew"` reaches the long paths), then install.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
   and any “start with Windows” Run entry left by an earlier custom installer,

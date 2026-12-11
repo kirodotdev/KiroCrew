@@ -318,6 +318,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 
   // Display
   'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
@@ -343,6 +344,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.interface': ['chat mode', 'cli mode', 'bubbles', 'terminal'],
   // What users call the behaviour, whatever their platform names the tray.
   'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
+  'display.keep-the-roster-open-on-the-bots-page': ['pin bots side menu', 'always show bot list', 'pin the roster', 'roster keeps folding'],
   'general.language': ['ui language', 'dashboard language', 'change language', 'interface language', 'chinese', 'japanese', 'translate the app'],
   'display.latitude': ['sunrise location', 'sunset location', 'coordinates', 'where i am'],
   'display.light-from': ['light mode schedule', 'light in the day', 'auto light mode time'],

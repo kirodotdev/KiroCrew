@@ -1253,6 +1253,27 @@ def _run_stdio_dispatch_loop(
         _sel_audit("cancelled", entry.tool_name, entry.req_id, entry.session_key)
         logger.info("cancel received for parked request %s", rid)
 
+    def _settle_cancelled_pending() -> None:
+        """Take the queued ``tools/call`` requests the client cancelled out of the
+        queue, settled as ``_dispatch`` settles one it reaches: no response, one
+        ``cancelled`` audit row. The live ones keep their order."""
+        live: collections.deque[dict[str, Any]] = collections.deque()
+        while _pending_calls:
+            queued = _pending_calls.popleft()
+            queued_id = queued.get("id")
+            if queued_id is None or str(queued_id) not in _cancelled_ids:
+                live.append(queued)
+                continue
+            queued_params = queued.get("params")
+            queued_params = queued_params if isinstance(queued_params, dict) else {}
+            _sel_audit(
+                "cancelled",
+                _tool_call_name(queued_params) or "",
+                queued_id,
+                _req_caller_key(queued_params),
+            )
+        _pending_calls.extend(live)
+
     def _queued_request_ids() -> list[Any]:
         """Ids of the tools/call requests still WAITING for the worker (not
         cancelled). The call running on the worker is not among them.
@@ -1512,8 +1533,11 @@ def _run_stdio_dispatch_loop(
                     # Buffer tools/call requests that arrive while busy so they get a
                     # response when the worker frees (dropping them left the
                     # client waiting forever). Cancels against queued ids are honored
-                    # at dispatch time via _cancelled_ids.
+                    # at dispatch time via _cancelled_ids, or at the cap: a cancelled
+                    # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
+                        if len(_pending_calls) >= PENDING_CALLS_MAX:
+                            _settle_cancelled_pending()
                         if len(_pending_calls) >= PENDING_CALLS_MAX:
                             # Rejection is a tool-invocation decision -- audit it
                             # (security-controls: all invocation decisions emit SEL).

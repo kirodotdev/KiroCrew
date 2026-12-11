@@ -71,7 +71,7 @@ _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT = 90
 
 # The memory.max default is HOST-PROPORTIONAL, not a flat cap: the agent
 # subprocess tree may occupy up to this fraction of physical RAM before the
-# kernel OOM-kills the scope. This is a PER-SCOPE ceiling (each spawn gets its
+# kernel OOM-kills a process in the scope. This is a PER-SCOPE ceiling (each spawn gets its
 # own transient scope), so 65% bounds a single runaway tree to a share that
 # leaves headroom for the OS + gateway — it is NOT an aggregate host guarantee
 # across many concurrent scopes. It gives the agent real headroom on the 16–32

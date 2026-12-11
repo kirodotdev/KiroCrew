@@ -14,6 +14,7 @@ import os
 import re
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.hooks import (
     _BUNDLED_AUTO_APPROVE_TOOLS,
@@ -904,28 +905,24 @@ class TestSearchDenyTargetSynthesis:
             ("\\??\\C:\\data\\tree", "C:/data/tree"),
             ("C:\\data\\tree::$INDEX_ALLOCATION", "C:/data/tree"),
             ("\\\\?\\UNC\\host\\share", "//?/UNC/host/share"),  # a share stays a share
+            # Win32 drops a final name's trailing dots and spaces on open, so `tree.` is `tree`.
+            *named_cases(
+                "test_a_windows_name_with_trailing_dots_or_spaces_reaches_a_rule_as_its_plain_root",
+                ("spelling", "field"),
+                [
+                    ("C:\\data\\deny.txt.", "C:/data/deny.txt"),
+                    ("C:\\data\\deny.txt ", "C:/data/deny.txt"),
+                    ("C:\\data\\tree.", "C:/data/tree"),
+                    ("C:\\data\\tree.\\sub", "C:/data/tree/sub"),
+                    ("C:\\data\\...\\..", "C:/data"),  # `..` resolves before the trim, as on Win32
+                ],
+            ),
         ],
     )
     def test_a_windows_namespace_alias_reaches_a_rule_as_its_plain_root(
         self, monkeypatch, spelling, field
     ):
         # Windows opens `\\?\C:\x` as `C:\x`, so a rule naming the plain root must see it.
-        assert self._windows_target(monkeypatch, spelling) == f"file-search path={field}"
-
-    @pytest.mark.parametrize(
-        ("spelling", "field"),
-        [
-            ("C:\\data\\deny.txt.", "C:/data/deny.txt"),
-            ("C:\\data\\deny.txt ", "C:/data/deny.txt"),
-            ("C:\\data\\tree.", "C:/data/tree"),
-            ("C:\\data\\tree.\\sub", "C:/data/tree/sub"),
-            ("C:\\data\\...\\..", "C:/data"),  # `..` resolves before the trim, as on Win32
-        ],
-    )
-    def test_a_windows_name_with_trailing_dots_or_spaces_reaches_a_rule_as_its_plain_root(
-        self, monkeypatch, spelling, field
-    ):
-        # Win32 drops a final name's trailing dots and spaces on open, so `tree.` is `tree`.
         assert self._windows_target(monkeypatch, spelling) == f"file-search path={field}"
 
     @pytest.mark.parametrize(

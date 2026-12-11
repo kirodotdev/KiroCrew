@@ -90,7 +90,6 @@ def _swap(token, **part):
         lambda t: "",
         lambda t: "not-a-token",
         lambda t: _swap(t, built="1.2"),
-        lambda t: _swap(t, process="other"),
         lambda t: _swap(t, exempt="00000000"),
         lambda t: _swap(t, removals=str(int(t.rsplit(".", 3)[1]) + 5)),
         lambda t: _swap(t, removals="\u00b2"),
@@ -100,7 +99,6 @@ def _swap(token, **part):
         "empty",
         "malformed",
         "build",
-        "process",
         "exemptions",
         "ahead",
         "non-ascii-digit",
@@ -112,6 +110,31 @@ async def test_a_token_the_route_cannot_answer_gets_null(env, spoil):
     first = await _ready(env)
     body = await _get(env, api.api_memory_graph_overview, gone_since=spoil(first["gone_at"]))
     assert body["gone"] is None
+
+
+@pytest.mark.parametrize("part", ["process"])
+@pytest.mark.asyncio
+async def test_a_token_from_another_gateway_process_is_answered(env, part):
+    # A page keeps its token across a gateway restart (its stored picture): the
+    # removals are the layout file's, so the new process names them, and the
+    # page keeps its picture instead of reading the whole graph again. Another
+    # redaction set still answers null (test_a_token_the_route_cannot_answer_gets_null).
+    first = await _ready(env)
+    ids = await _page_ids(env)
+    from memory_graph_upkeep import after_upkeep
+
+    _tier(env).delete_semantic("user.n5", "user_explicit")
+    await after_upkeep(
+        lambda: api.api_memory_graph_overview(
+            request(env, query={"store": "member-alice"}, owner=True)
+        ),
+        _tier(env)._db_path,
+    )
+    old = _swap(first["gone_at"], **{part: "0badf00d"})
+
+    body = await _get(env, api.api_memory_graph_overview, gone_since=old)
+
+    assert body["gone"] == [ids["user.n5"]]
 
 
 def test_removed_since_keeps_the_newest_removals_and_refuses_an_older_token(env, monkeypatch):

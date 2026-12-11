@@ -27,7 +27,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
@@ -168,6 +169,33 @@ def _queued_behind_note(ahead: list[tuple[str, float]]) -> str:
 # loop), so a healthy runtime acks well under this bound; a slow/dead one must
 # not turn teardown into a multi-second stall.
 _TERMINATE_TIMEOUT = 5.0
+
+
+def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None]) -> None:
+    """Run *then* if the request *exc* timed out on is answered with success later.
+
+    ``_send_and_await`` keeps listening for a teardown verb it lists in
+    ``_LATE_ANSWER_METHODS`` and hands the caller the request's future as
+    ``late_answer``. Any other failure carries none. A late error answer and the
+    runtime's death run nothing, so the caller's unconfirmed state and retry stand.
+    """
+    late = getattr(exc, "late_answer", None)
+    if late is None:
+        return
+    since = time.monotonic()
+
+    def settle(answer: "asyncio.Future[Any]") -> None:
+        if answer.cancelled() or answer.exception() is not None:
+            return
+        logger.info(
+            "%s answered %.1fs after the %gs wait ended",
+            what,
+            time.monotonic() - since,
+            _TERMINATE_TIMEOUT,
+        )
+        then()
+
+    late.add_done_callback(settle)
 
 
 def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
@@ -343,7 +371,12 @@ async def terminate_session(self: AcpRuntime, session_id: str) -> None:
                         timeout=_TERMINATE_TIMEOUT,
                     )
                     self._unconfirmed_teardowns.discard(session_id)
-            except Exception:
+            except Exception as exc:
+                _when_answered_late(
+                    exc,
+                    f"the teardown of {session_id}",
+                    lambda: self._unconfirmed_teardowns.discard(session_id),
+                )
                 logger.debug(
                     "session teardown failed for %s (runtime dead/slow); "
                     "proceeding with local unregister",
@@ -649,16 +682,18 @@ async def release_session(self: AcpRuntime, session_id: str) -> bool:
         self.unregister_session(session_id)
 
 
-async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
+async def delete_session_record(
+    self: AcpRuntime, session_id: str, *, timeout: float = _TERMINATE_TIMEOUT
+) -> bool:
     """Delete the persisted record of a session this process need not hold.
 
     Sends the harness's teardown verb for a session that was released
     earlier, possibly by another process that has since exited. On KAS that
     is ``_kiro/session/delete``, which finds the record by its id alone and
     answers success for an id it does not hold. Returns ``True`` only when
-    the host answered, so the caller keeps the record's entry and tries
-    again on any failure. A host whose teardown is a notification cannot
-    confirm a delete, and answers ``False``.
+    the host answered within *timeout*, so the caller keeps the record's entry
+    and tries again on any failure. A host whose teardown is a notification
+    cannot confirm a delete, and answers ``False``.
     """
     policy = self._harness.teardown
     if self._dead or self._process is None or policy.notification:
@@ -667,7 +702,7 @@ async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
         await self._send_and_await(
             policy.method,
             {"sessionId": session_id},
-            timeout=_TERMINATE_TIMEOUT,
+            timeout=timeout,
         )
     except Exception:
         logger.debug("deleting the record of %s failed", session_id, exc_info=True)

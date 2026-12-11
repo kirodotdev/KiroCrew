@@ -389,6 +389,15 @@ async def install_from_registry(
             logger.debug("SEL audit failed for %s market refusal: %s", name, exc)
         return {"ok": False, "name": name, "code": "app_update_market_source", "error": error}
 
+    # An installed app whose folder is a git checkout keeps its files: refuse that
+    # here too, before any clone and before the take-down.
+    from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
+
+    if installed is not None:
+        checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
+        if checkout:
+            return {"ok": False, "name": name, "code": "app_update_git_checkout", "error": checkout}
+
     entry: dict[str, Any] | None
     if resolved_entry is not None:
         # Fresh installs only. An installed app is pinned to its recorded source

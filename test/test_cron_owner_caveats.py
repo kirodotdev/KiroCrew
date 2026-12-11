@@ -133,6 +133,19 @@ class TestOwnerUnusableCaveat:
         out = _owner_unusable_caveat(svc, step_key, "abc12345")
         assert ("never match again" in out) is not persistent
 
+    def test_a_bot_terminal_run_is_told_no_later_chat_can_manage_the_job(self):
+        """A Bot's ``cli_chat:<run>`` key is minted per run, so it never matches again."""
+        out = _owner_unusable_caveat(CronService(), "cli_chat:0f3a9c", "abc12345")
+        assert "terminal chat's own run key" in out
+        assert "keeps running as scheduled" in out
+        assert "Schedule page" in out
+        assert "Tell the user" in out
+        assert "kirocrew cron adopt abc12345 --session-of <session>" in out
+
+    def test_a_plain_terminal_chat_gets_no_caveat(self):
+        """Every plain run presents the same ``cli_chat`` key, so it can manage its job."""
+        assert _owner_unusable_caveat(CronService(), "cli_chat", "abc12345") == ""
+
     def test_an_unknown_caller_job_is_not_warned(self):
         """No record means no evidence; an unsubstantiated warning is the bug."""
         assert _owner_unusable_caveat(CronService(), "cron:deadbeef:run1", "abc12345") == ""
@@ -335,6 +348,7 @@ class TestAdoptIsNeverAddressedToTheModel:
             _SCOPED_EMPTY,
             _owner_unusable_caveat(svc, "subagent:conv-7", "abc12345"),
             _owner_unusable_caveat(svc, f"cron:{ephemeral.id}:run1", "abc12345"),
+            _owner_unusable_caveat(svc, "cli_chat:0f3a9c", "abc12345"),
         ]
 
     def test_every_adopt_mention_is_user_directed(self):

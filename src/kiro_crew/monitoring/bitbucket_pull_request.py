@@ -341,7 +341,12 @@ def _facts(
         for item in participants
         if isinstance(item, Mapping) and str(item.get("role", "")).casefold() == "reviewer"
     ]
-    states = {str(item.get("state", "")).lower() for item in reviewers}
+    # Bitbucket Cloud lists someone never added as a reviewer under ``role:
+    # PARTICIPANT``; their ``changes_requested`` still blocks. Approval stays
+    # decided by the reviewer set alone.
+    states = {
+        str(item.get("state", "")).lower() for item in participants if isinstance(item, Mapping)
+    }
     if "changes_requested" in states:
         review_decision = "changes_requested"
     elif reviewers and all(item.get("approved") is True for item in reviewers):
