@@ -303,7 +303,7 @@ class TestRefreshPrompt:
         assert "topic-29" in prompt
         assert "topic-21" in prompt
         assert "topic-20" not in prompt, "the middle must be windowed out"
-        # The opening message names the session's topic and stays (#49279).
+        # The opening message names the session's topic and stays.
         assert "topic-0 " in prompt
 
     def test_prompt_lines_are_bounded(self):
@@ -340,7 +340,7 @@ class TestManualRegenerateWindow:
         tool/status rows a tool-heavy turn appends must not starve the window
         — the slice is taken over conversational rows, not raw rows. The
         opening message rides along so the name still fits the whole session
-        (#49279); the middle of the session is windowed out."""
+        too; the middle of the session is windowed out."""
         captured: dict[str, str] = {}
 
         async def _capture_oneliner(_sessions, prompt, **_kw):
@@ -375,7 +375,7 @@ class TestManualRegenerateWindow:
         assert "topic-29" in prompt
         assert "topic-21" in prompt
         assert "topic-20" not in prompt, "the middle must be windowed out"
-        # The opening message names the session's topic and stays (#49279).
+        # The opening message names the session's topic and stays.
         assert "topic-0 " in prompt
         assert "tool-row" not in prompt
         assert slot.title == "Tail topic title"

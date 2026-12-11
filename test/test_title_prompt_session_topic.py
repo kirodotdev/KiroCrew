@@ -1,10 +1,10 @@
 """The title refresh and "Regenerate title" name the session's topic, not its last steps.
 
-Issue #49279: both the background refresh (``maybe_refresh_title``) and the sidebar's
-"Regenerate title" (``generate_manual_title``) built their prompt from the last ten rows
-of the session. After a tool-heavy turn those rows hold one or two conversation lines,
-and in every long session they no longer hold the opening message that named the topic.
-Regenerate also never told the model which title it was replacing.
+Both the background refresh (``maybe_refresh_title``) and the sidebar's "Regenerate
+title" (``generate_manual_title``) read ``_session_title_window``: the opening message,
+the latest compaction summary and the newest conversation rows, with tool rows dropped
+first, so a tool-heavy or long session is named for its topic. Regenerate also names
+the title it replaces.
 
 These tests stub only the titling model (``run_bg_oneliner``), so each one reads the
 exact prompt the model would get.
