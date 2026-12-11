@@ -158,7 +158,7 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
         stripped = stripped.strip()
     try:
         return json.loads(stripped)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         pass
     if fence_body is not None:
         # The split above cuts at the FIRST later fence, so a value whose own
