@@ -31,6 +31,7 @@ import { atomicPublishPlugin } from './scripts/publish-dist.mjs'
 import { firstLoadGroups } from './scripts/lib/firstLoadGroup.mjs'
 import { uiAutoStampPlugin } from './scripts/lib/ui-auto-stamp.mjs'
 import { lucideDeepImportsPlugin } from './scripts/lib/lucideDeepImports.mjs'
+import { enCatalogSplitPlugin } from './scripts/lib/enCatalogSplit.mjs'
 import { CONTEXT_SINGLETON_DEDUPE } from './vite.shared'
 import { REACT_COMPILER_OPTIONS, reactCompilerIdFilter } from './react-compiler.config.mjs'
 import { resolveBuildBase, vendorImportMap, withoutServiceWorker } from './scripts/lib/basePath.mjs'
@@ -805,7 +806,16 @@ export default defineConfig({
     react(), lucideDeepImportsPlugin({
       root: normalizePath(fileURLToPath(new URL('.', import.meta.url))).replace(/\/$/, ''),
       allow: normalizePath(fileURLToPath(new URL('./src/app-sdk/shared-modules.ts', import.meta.url))),
-    }), cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
+    }),
+    // English keys the first load does not name load with the first lazy
+    // component. After ui-auto-stamp and the React Compiler pass (all `pre`):
+    // the stamp needs each file's source text as written. An edition adds
+    // first-load code the plugin's import walk cannot see, so it keeps English whole.
+    enCatalogSplitPlugin({
+      root: fileURLToPath(new URL('.', import.meta.url)),
+      disabled: Boolean(process.env.KIROCREW_EDITION_DIR) && process.env.KIROCREW_ALLOW_EDITION === '1',
+    }),
+    cosmosRoundedMarksPlugin(), cosmosGraphActivityPlugin(), tokenProxyPlugin(), appImportMapPlugin(), stripHtmlCommentsPlugin(), opaqueOriginShimAssetPlugin(fileURLToPath(new URL('./src/lib/opaqueOriginShim.ts', import.meta.url))), vendorRuntimePlugin(), excalidrawFontsPlugin(), swVersionPlugin(), buildIdPlugin(), editionExtensionPlugin(), editionLanguagesPlugin(), tailwindcss(), compileHintsPlugin(), bundleReportPlugin(), appWindowUrls(), precompressPlugin(), atomicPublishPlugin()],
   // Worker bundles do not inherit `plugins`; the hljs worker needs the edition
   // languages module (see editionLanguagesPlugin).
   worker: { plugins: () => [editionLanguagesPlugin()] },
@@ -1207,6 +1217,13 @@ export default defineConfig({
               name: 'vendor-dompurify',
               priority: 30,
               test: /[\\/]node_modules[\\/]dompurify[\\/]/,
+            },
+            {
+              // The English keys the first load does not name (enCatalogSplitPlugin),
+              // one chunk under a stable name so check-bundle-size.mjs can budget it.
+              name: 'en-rest',
+              priority: 30,
+              test: (id: string) => id === '\0virtual:kirocrew-en-rest',
             },
             {
               // Routed out for the same reason as dompurify above: the sidebar app

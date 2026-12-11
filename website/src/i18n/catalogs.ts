@@ -24,7 +24,15 @@ import ja from './locales/ja.json'
 import ko from './locales/ko.json'
 import it from './locales/it.json'
 import enXA from './locales/en-XA.json'
-import { EN_TRANSLATION } from './enCatalog'
+import enRest from 'virtual:kirocrew-en-rest'
+import { EN_TRANSLATION, mergeCatalogs } from './enCatalog'
+
+/**
+ * English whole. A build keeps only the first load's keys in `EN_TRANSLATION`
+ * and serves the rest separately (`./enRest`); outside a build the rest is
+ * empty, so the bundle keeps its identity (`registerCatalogs` skips it then).
+ */
+const EN_FULL = Object.keys(enRest).length > 0 ? mergeCatalogs(EN_TRANSLATION, enRest) : EN_TRANSLATION
 
 /**
  * Catalog registry — the SINGLE place a language's catalog is bound to its code.
@@ -47,7 +55,7 @@ import { EN_TRANSLATION } from './enCatalog'
  * grouping a namespace split would without making every call site name one.
  */
 const AUTHORED_CATALOGS: Record<string, { translation: Record<string, unknown> }> = {
-  en: { translation: EN_TRANSLATION },
+  en: { translation: EN_FULL },
   'zh-CN': { translation: zhCN },
   hi: { translation: hi },
   es: { translation: es },
