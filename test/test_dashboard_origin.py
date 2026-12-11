@@ -1764,6 +1764,7 @@ class TestFrameAncestorsValue:
             "http://localhost:5476/path",
             "http://localhost:5476; script-src *",
             "http://localhost:5476 http://evil.example",
+            "http://localhost:5476\n",
             "'self'",
             "*",
             "",

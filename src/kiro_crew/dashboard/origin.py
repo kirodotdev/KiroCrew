@@ -752,7 +752,7 @@ def _withdraw_ssm_origins(app: web.Application, loop: asyncio.AbstractEventLoop)
 # directive 'frame-ancestors' does not support the source expression" and the entry
 # is dropped (verified in Chrome 152) — so there is no valid spelling for an
 # IPv6-loopback ancestor and emitting one only adds console noise.
-_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?$")
+_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?\Z")
 
 
 def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
@@ -786,6 +786,10 @@ def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
     """
     origins = ["'self'"]
     for candidate in extra:
-        if candidate and _FRAME_ANCESTOR_ORIGIN_RE.match(candidate) and candidate not in origins:
+        if (
+            candidate
+            and _FRAME_ANCESTOR_ORIGIN_RE.fullmatch(candidate)
+            and candidate not in origins
+        ):
             origins.append(candidate)
     return " ".join(origins)
