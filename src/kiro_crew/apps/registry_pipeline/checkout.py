@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.clone_metadata import (
     _HEAD_READ_LIMIT,
     _PACKED_REFS_READ_LIMIT,
@@ -438,7 +439,7 @@ def _trusted_git() -> str:
     return os.path.abspath(found) if found else ""
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger(_FACADE)
 
 #: The exact scalar keys re-injected into an owner-designated transfer env so the
 #: operator's TLS and proxy settings still apply. ``http.followRedirects`` is

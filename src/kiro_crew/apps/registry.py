@@ -733,6 +733,7 @@ if _typing.TYPE_CHECKING:
     from kiro_crew.apps.registry_pipeline.checkout import (  # noqa: F401
         _CLONE_TIMEOUT,
         _COMMIT_SHA_RE,
+        _GIT_REPO_ENV_KEYS,
         _HOOKS_NEUTRALIZER_ARGV,
         _KILL_GRACE_PERIOD,
         _OWNER_TLS_CONFIG_KEYS,
@@ -744,6 +745,7 @@ if _typing.TYPE_CHECKING:
         _clone_origin_matches,
         _clone_origin_url,
         _communicate_with_timeout,
+        _config_record,
         _ensure_directory,
         _exists_sync,
         _git_clone_or_pull,
