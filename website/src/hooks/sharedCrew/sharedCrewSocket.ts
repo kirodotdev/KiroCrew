@@ -7,11 +7,13 @@
  * frame, can never move an item backwards or show it twice. On every (re)open the
  * HTTP reads are invalidated and refetched (the typing lease among them, so a
  * reconnecting tab learns who is typing), and the next frames are authoritative.
- * Nothing here ever resubmits a send.
+ * Nothing here ever resubmits a send. The client frames are activity and kept
+ * drafts; the gateway forgets a socket's kept drafts when it closes, so each
+ * (re)open sends them again.
  */
 import type { QueryClient } from '@tanstack/react-query'
 import { noteSendRevision, sendStateQueryKey } from '../../api/sendRace'
-import type { Activity, MemoryChange, SendState, SharedCrewActivityFrame, SharedCrewServerFrame, TypingLease } from '../../api/sharedCrew'
+import type { Activity, MemoryChange, SendState, SharedCrewActivityFrame, SharedCrewKeptDraftFrame, SharedCrewServerFrame, TypingLease } from '../../api/sharedCrew'
 import { requestRefresh } from '../../lib/pollRule'
 import { SHARED_CREW_MODE_KEY, mergeDecision, mergeWork, type DecisionsResponse, type PresenceResponse, type WorkListResponse } from '../../api/sharedCrewUi'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
@@ -136,9 +138,11 @@ export function typingLeaseOf(raw: TypingLease): TypingLease {
   }
 }
 
-/** A (re)opened socket: read server truth again; frames after this are current. */
+/** A (re)opened socket: read server truth again; frames after this are current.
+ *  The new connection holds no kept draft yet, so this tab's are sent again. */
 export function onSharedCrewSocketOpen(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: sharedCrewKeys.all }, { cancelRefetch: false })
+  for (const sessionKey of keptDrafts.keys()) sendKeptDraft(sessionKey, true)
 }
 
 type Sender = (payload: object) => void
@@ -149,6 +153,39 @@ export function setSharedCrewSender(next: Sender | null): void {
   sender = next
 }
 registerModuleStateReset(() => setSharedCrewSender(null))
+
+/** Sessions this tab keeps a draft in, each with the holders that keep it. */
+const keptDrafts = new Map<string, Set<object>>()
+registerModuleStateReset(() => keptDrafts.clear())
+
+function sendKeptDraft(sessionKey: string, open: boolean): void {
+  const frame: SharedCrewKeptDraftFrame = { type: 'shared_crew.kept_draft', session_key: sessionKey, draft: open ? 'open' : 'empty' }
+  sender?.(frame)
+}
+
+/**
+ * Hold (*open*) or release *holder*'s kept draft in one session. The session
+ * reads as drafting while any holder keeps it, with no idle lapse, so only the
+ * first hold and the last release send a frame. Carries no draft text.
+ */
+export function keepDraft(holder: object, sessionKey: string, open: boolean): void {
+  if (!sessionKey) return
+  const holders = keptDrafts.get(sessionKey)
+  if (open) {
+    if (holders) { holders.add(holder); return }
+    keptDrafts.set(sessionKey, new Set([holder]))
+    sendKeptDraft(sessionKey, true)
+    return
+  }
+  if (!holders?.delete(holder) || holders.size) return
+  keptDrafts.delete(sessionKey)
+  sendKeptDraft(sessionKey, false)
+}
+
+/** Release every kept draft *holder* holds (its page went away). */
+export function releaseKeptDrafts(holder: object): void {
+  for (const sessionKey of [...keptDrafts.keys()]) keepDraft(holder, sessionKey, false)
+}
 
 /**
  * Report this tab's activity in one session. The frame names no principal and

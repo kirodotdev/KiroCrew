@@ -591,6 +591,12 @@ its own app's.
 Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
 for each turn that started, after the turn's reply is in the chat, to an app that sees
 that chat's ``chat_done``.
+
+Level 85 adds the page's ``useDraftReport``: a page holds a draft it keeps for a session
+it is not showing, over the dashboard socket's content-free ``shared_crew.kept_draft``
+frame, so an app send with ``hold_for_draft`` waits until the page clears it or the
+socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
+It adds no backend SDK name and no permission.
 """
 
-APP_SDK_LEVEL = 84
+APP_SDK_LEVEL = 85

@@ -16,13 +16,17 @@ open, and any other report closes it. It lapses with the entry, and
 :data:`DRAFT_IDLE_SECONDS` after the connection's last ``typing`` report, so a
 missed close cannot hold an app forever. Nothing pushes it; an app send that
 asks to wait for drafts reads it (:meth:`PresenceRegistry.draft_open_seconds`).
+
+A page can also keep drafts for sessions it is not showing, several per
+connection (:meth:`PresenceRegistry.keep_draft`). A kept draft has no idle lapse:
+it counts until the page clears it or the connection goes.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from kiro_crew.shared_crew import typing_lease
@@ -42,6 +46,8 @@ MAX_TRACKED_CONNECTIONS = 1024
 MAX_SESSION_KEY_LEN = 256
 #: Seconds after a connection's last ``typing`` report that its open draft stops counting.
 DRAFT_IDLE_SECONDS = 60
+#: Most sessions one connection may keep a draft in.
+MAX_KEPT_DRAFTS = 64
 
 _ACTIVITY_RANK = {Activity.IDLE: 0, Activity.VIEWING: 1, Activity.TYPING: 2}
 
@@ -65,6 +71,12 @@ class _Connection:
     #: Monotonic time of the last ``typing`` report in ``session_key`` (or of the
     #: first open-draft report, after a reconnect); 0 when none.
     typed: float = 0.0
+
+
+@dataclass
+class _Kept:
+    principal: Principal
+    sessions: set[str] = field(default_factory=set)
 
 
 def _ends_typing(prior: _Connection, session_key: str, activity: Activity) -> bool:
@@ -104,6 +116,24 @@ def parse_draft_open(frame: object) -> bool:
     return isinstance(frame, dict) and frame.get("draft") == "open"
 
 
+def _session_key_of(frame: dict) -> str | None:
+    session_key = frame.get("session_key")
+    if not isinstance(session_key, str) or not session_key:
+        return None
+    return session_key if len(session_key) <= MAX_SESSION_KEY_LEN else None
+
+
+def parse_kept_draft_frame(frame: object) -> tuple[str, bool] | None:
+    """Read ``(session_key, open)`` from a kept-draft frame, or ``None``.
+
+    Only those two fields are read; ``draft`` must be ``"open"`` or ``"empty"``.
+    """
+    if not isinstance(frame, dict) or frame.get("draft") not in ("open", "empty"):
+        return None
+    session_key = _session_key_of(frame)
+    return None if session_key is None else (session_key, frame["draft"] == "open")
+
+
 def parse_activity_frame(frame: object) -> tuple[str, Activity] | None:
     """Read ``(session_key, activity)`` from a client frame, or ``None``.
 
@@ -112,11 +142,9 @@ def parse_activity_frame(frame: object) -> tuple[str, Activity] | None:
     """
     if not isinstance(frame, dict):
         return None
-    session_key = frame.get("session_key")
+    session_key = _session_key_of(frame)
     raw_activity = frame.get("activity")
-    if not isinstance(session_key, str) or not session_key:
-        return None
-    if len(session_key) > MAX_SESSION_KEY_LEN or not isinstance(raw_activity, str):
+    if session_key is None or not isinstance(raw_activity, str):
         return None
     try:
         return session_key, Activity(raw_activity)
@@ -143,6 +171,7 @@ class PresenceRegistry:
         self._max = max_connections
         self._lock = threading.Lock()
         self._conns: dict[str, _Connection] = {}
+        self._kept: dict[str, _Kept] = {}
 
     def report(
         self,
@@ -205,13 +234,47 @@ class PresenceRegistry:
             if conn is not None and conn.session_key == session_key:
                 conn.draft_open = False
 
+    def keep_draft(
+        self, conn_id: str, principal: Principal, session_key: str, is_open: bool
+    ) -> ReportResult:
+        """Hold (*is_open*) or clear *conn_id*'s kept draft in *session_key*.
+
+        Clearing always applies. A connection keeps drafts in at most
+        :data:`MAX_KEPT_DRAFTS` sessions, and a new connection is refused once
+        :data:`MAX_TRACKED_CONNECTIONS` keep any.
+        """
+        if not conn_id or not session_key or len(session_key) > MAX_SESSION_KEY_LEN:
+            return ReportResult(False, reason=REFUSED_MALFORMED)
+        with self._lock:
+            kept = self._kept.get(conn_id)
+            if not is_open:
+                if kept is not None:
+                    kept.sessions.discard(session_key)
+                    if not kept.sessions:
+                        del self._kept[conn_id]
+                return ReportResult(True)
+            if kept is None:
+                if len(self._kept) >= self._max:
+                    return ReportResult(False, reason=REFUSED_FULL)
+                kept = self._kept[conn_id] = _Kept(principal)
+            elif session_key not in kept.sessions and len(kept.sessions) >= MAX_KEPT_DRAFTS:
+                return ReportResult(False, reason=REFUSED_FULL)
+            kept.sessions.add(session_key)
+            return ReportResult(True)
+
     def draft_open_seconds(self, session_key: str) -> float:
         """Seconds until the newest open draft in *session_key* lapses, or 0 for none.
 
-        Only a person's connection counts (``typing_lease.can_hold``).
+        Only a person's connection counts (``typing_lease.can_hold``). A kept
+        draft never lapses on its own, so it reads as one renewed just now.
         """
         with self._lock:
             now = self._clock()
+            if any(
+                session_key in k.sessions and typing_lease.can_hold(k.principal)
+                for k in self._kept.values()
+            ):
+                return float(self._ttl)
             left = [
                 min(self._ttl - (now - c.refreshed), DRAFT_IDLE_SECONDS - (now - c.typed))
                 for c in self._conns.values()
@@ -225,6 +288,7 @@ class PresenceRegistry:
         """Drop a closed connection; return the sessions whose presence changed."""
         with self._lock:
             changed = set(self._expire_locked(self._clock()))
+            self._kept.pop(conn_id, None)
             gone = self._conns.pop(conn_id, None)
             if gone is not None:
                 changed.add(gone.session_key)
@@ -360,6 +424,24 @@ def handle_activity_frame(
             if log is not None:
                 log.debug("typing lease update failed", exc_info=True)
     return result
+
+
+def handle_kept_draft_frame(
+    state: Any, conn_id: str, principal: Principal, frame: object, *, dashboard_user: bool
+) -> ReportResult:
+    """Apply one ``shared_crew.kept_draft`` frame from a socket.
+
+    Admitted like an activity frame: a dashboard user's socket only, and a draft
+    is held only in a session the gateway has open. Clearing is never refused.
+    """
+    parsed = parse_kept_draft_frame(frame) if dashboard_user else None
+    if parsed is None:
+        return ReportResult(False, reason=REFUSED_MALFORMED)
+    session_key, is_open = parsed
+    slots = getattr(state, "_slots", None)
+    if is_open and (not isinstance(slots, dict) or session_key not in slots):
+        return ReportResult(False, reason=REFUSED_MALFORMED)
+    return presence_for(state).keep_draft(conn_id, principal, session_key, is_open)
 
 
 def release_connection(state: Any, conn_id: str) -> None:

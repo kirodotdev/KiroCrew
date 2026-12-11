@@ -94,7 +94,7 @@ from kiro_crew.dashboard.ws_subagent_send import (  # noqa: F401 (re-exported)
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew import presence as shared_presence
-from kiro_crew.shared_crew.collab import FRAME_ACTIVITY
+from kiro_crew.shared_crew.collab import FRAME_ACTIVITY, FRAME_KEPT_DRAFT
 from kiro_crew.shared_crew.decisions import request_principal
 from kiro_crew.subagent_persistence import read_panel_records
 
@@ -1697,6 +1697,25 @@ async def _serve_ws(
                             presence_principal,
                             data,
                             dashboard_user=bool(ws.get("_is_dashboard_user", False)),
+                        )
+                    elif msg_type == FRAME_KEPT_DRAFT:
+                        _kept_admitted = bool(ws.get("_is_dashboard_user", False))
+                        if not _kept_admitted:
+                            # SEL: only a dashboard user's socket may hold app sends.
+                            try:
+                                _audit_deny(
+                                    ws_app or "<unknown>", "kept_draft", "not_dashboard_user"
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "ws: SEL audit for kept_draft deny failed", exc_info=True
+                                )
+                        shared_presence.handle_kept_draft_frame(
+                            state,
+                            presence_conn_id,
+                            presence_principal,
+                            data,
+                            dashboard_user=_kept_admitted,
                         )
                     elif msg_type == "fold_watch":  # replaces the set; no-op unless capable
                         state.set_fold_watch(ws, data.get("slots"))
