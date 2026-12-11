@@ -75,9 +75,10 @@ def resolve_owner_id(configured: str, allowed_user_ids: Collection[str]) -> str:
     of the owner for Discord: session resume, the owner-DM reopen and
     :meth:`DiscordTransport.explicit_owner_target` all call it.
     """
-    if configured:
-        return configured if configured in allowed_user_ids else ""
-    return next(iter(allowed_user_ids)) if len(allowed_user_ids) == 1 else ""
+    # Imported here: ``messaging.commands`` reaches the cron and taskrunner stack.
+    from kiro_crew.messaging.commands import channel_owner
+
+    return channel_owner(allowed_user_ids, owner=configured) or ""
 
 
 @dataclass
@@ -396,6 +397,21 @@ class DiscordTransport(MessagingTransport):
             return None
         owner = resolve_owner_id(self._owner_id, self._allowed)
         return f"user:{owner}" if owner else ""
+
+    def may_resume_from(self, conversation_id: str, thread_id: str | None = None) -> bool:
+        """Only the owner's own DM may drive a dashboard session inbound.
+
+        A tie to an allowed thread or to another allow-listed user's DM stays
+        outbound only: each is read by someone who is not the owner, and an
+        inbound tie would let them run turns in the owner's chat and answer its
+        approvals. The DM is placed by the client's own pairing
+        (:meth:`direct_peer_of`), which ``resolve_conversation`` has just recorded
+        for a ``user:`` target; a thread is never paired.
+        """
+        if thread_id is not None:
+            return False
+        owner = resolve_owner_id(self._owner_id, self._allowed)
+        return bool(owner) and self.direct_peer_of(conversation_id) == owner
 
     async def resolve_configured_target(self, target_id: str) -> tuple[str, str | None] | None:
         kind, separator, value = target_id.partition(":")

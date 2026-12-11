@@ -548,7 +548,7 @@ class DiscordDispatcher:
             if not (interpret_commands or bool(origin_tag) or resume_routing):
                 return RoutingDecision()
             async with self._routing_turn(channel_id):
-                return await self._session_resume.route(channel_id)
+                return await self._session_resume.route(channel_id, user_id)
 
         async def _refused_turn_restricted() -> bool:
             return await refused_resume_is_restricted(
@@ -656,7 +656,7 @@ class DiscordDispatcher:
         wants_routing = interpret_commands or bool(origin_tag) or resume_routing
         if wants_routing and cmd not in _DETACH_EXEMPT_COMMANDS:
             async with self._routing_turn(channel_id) as queued:
-                route = await self._session_resume.route(channel_id)
+                route = await self._session_resume.route(channel_id, user_id)
                 if route.refusal is not None:
                     # Settle only once the refusal landed AND nobody who predates it
                     # is still in governance or queued: otherwise that message could
@@ -943,9 +943,13 @@ class DiscordDispatcher:
             # Refused, audited and announced by apply_mode: running the message
             # with the mode dropped is the leak the modifier exists to prevent.
             return monitor_result
+        # The owner's alone: approval prompts and the auto-approve grants. Another
+        # allow-listed sender gets neither, so under `interactive` their tool calls
+        # are denied at once.
+        sender_is_owner = self._is_owner(user_id)
         decider = (
             DiscordApprovalDecider(session_key=session_key)
-            if self.approval_mode == APPROVAL_INTERACTIVE
+            if self.approval_mode == APPROVAL_INTERACTIVE and sender_is_owner
             else None
         )
         # Bound once for the factory and the intake below: a closure does not keep
@@ -1086,6 +1090,7 @@ class DiscordDispatcher:
                 skill_trigger_text=skill_trigger_text,
                 # Only an option press carries a tag; its label goes as written.
                 quick_prompts=not origin_tag,
+                honor_auto_approve=sender_is_owner,
             )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so
@@ -1477,6 +1482,22 @@ class DiscordDispatcher:
     def _authorized(self, user_id: str) -> bool:
         # Deny-by-default (interactions bypass transport.receive, so re-check).
         return bool(user_id) and bool(self._allowed) and user_id in self._allowed
+
+    def _is_owner(self, user_id: str) -> bool:
+        """Whether *user_id* may answer approval prompts and use the owner's grants.
+
+        ``discord.owner_id`` when it is set, else the only id in
+        ``allowed_user_ids`` (:func:`is_channel_owner`), and always on the
+        allow-list. Read live, so a config change takes effect on the next message.
+        """
+        # Imported here so the facade's pinned name surface does not grow.
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        return self._authorized(user_id) and is_channel_owner(
+            (user_id,),
+            owner=getattr(self._live_cfg().discord, "owner_id", ""),
+            allowed=self._allowed,
+        )
 
     def _render_config(self) -> tuple[bool, bool, bool]:
         """``(reactions_enabled, show_thinking, show_timing_footer)`` for the turn about to start.

@@ -299,21 +299,41 @@ def _reassign_owner_on(log: Any, method: str, dispatcher: Any) -> None:
     setattr(log, method, _call)
 
 
+def _denied_audits(monkeypatch: Any) -> list[str]:
+    """Record the operation of every ``denied`` audit the resume core writes."""
+    real = resume_core.sel
+    denied: list[str] = []
+
+    class _Recording:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real(), name)
+
+        def log_api_access(self, **kwargs: Any) -> Any:
+            if kwargs.get("outcome") == "denied":
+                denied.append(kwargs.get("operation", ""))
+            return real().log_api_access(**kwargs)
+
+    monkeypatch.setattr(resume_core, "sel", _Recording)
+    return denied
+
+
 @pytest.mark.asyncio
-async def test_an_owner_reassigned_while_the_list_is_read_gets_no_picker() -> None:
+async def test_an_owner_reassigned_while_the_list_is_read_gets_no_picker(monkeypatch) -> None:
     log = _log()
     dispatcher, client, _ = _dispatcher({"u1", "u2"}, log)
     dispatcher._session_resume.reconfigure({"u1", "u2"}, "u1")
     _reassign_owner_on(log, "list_sessions", dispatcher)
+    denied = _denied_audits(monkeypatch)
 
     await dispatcher.handle_message(_message("!sessions"))
 
     assert "`!sessions` is owner-only" in client.sent[-1][0]
     assert client.sent[-1][1] is None  # no picker buttons were posted
+    assert denied == ["discord.sessions_data_access"], "the late refusal is audited"
 
 
 @pytest.mark.asyncio
-async def test_an_owner_reassigned_during_a_pick_binds_nothing() -> None:
+async def test_an_owner_reassigned_during_a_pick_binds_nothing(monkeypatch) -> None:
     log = _log()
     log.messages["dashboard:chat-1"] = [{"role": "assistant", "content": "prior"}]
     dispatcher, client, _ = _dispatcher({"u1", "u2"}, log)
@@ -321,11 +341,13 @@ async def test_an_owner_reassigned_during_a_pick_binds_nothing() -> None:
     await dispatcher.handle_message(_message("!sessions"))
     custom_id, message_id = _picker_button(client)
     _reassign_owner_on(log, "has_log", dispatcher)
+    denied = _denied_audits(monkeypatch)
 
     await dispatcher.on_interaction(_interaction(custom_id, message_id))
 
     assert dispatcher._session_resume.resumed_session("c1") is None
     assert not any("prior" in text for text, _ in client.sent)
+    assert denied == ["discord.session_resume_choice"], "the late refusal is audited"
 
 
 @pytest.mark.asyncio

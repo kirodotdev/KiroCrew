@@ -21,6 +21,7 @@ from kiro_crew.messaging.session_resume import (
     RoutingDecision,
     SessionChoice,
     SessionResumeController,
+    decision_says_anything,
     resolve_session_choices,
     same_bucket_origin_keys,
     session_title_of,
@@ -39,6 +40,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _REPLAY_MESSAGES = 5
+_ROUTE_OWNER_REFUSAL = (
+    "🔒 This Discord conversation is tied to the owner's session, and only the "
+    "owner's messages run there. Your message was NOT processed."
+)
 _REPLAY_TEXT_LIMIT = 1900
 #: Appended when a replayed message carried more than the preview shows, so the
 #: user can tell a shortened transcript entry from a complete one.
@@ -363,9 +368,36 @@ class DiscordSessionResume:
             self._push_slots()
         return released
 
-    async def route(self, channel_id: str) -> RoutingDecision:
-        """Decide where one inbound message runs, or why it does not run at all."""
-        return await self._binder.route(channel_id, self.link_for(channel_id), self._title_of)
+    async def route(self, channel_id: str, user_id: str) -> RoutingDecision:
+        """Decide where one inbound message runs, or why it does not run at all.
+
+        A tied conversation runs only the owner's messages: in a shared thread, or
+        under a link made before ties became owner-only, anyone else would run
+        turns in the owner's session. A non-owner gets one generic refusal for
+        any decision that says something, so it names no session title, and a
+        refusal the binder owes stays owed for the owner.
+        """
+        link = self.link_for(channel_id)
+        resolution = self._binder.resolve_inbound(link)
+        owner = self.is_owner(user_id)
+        if (resolution.key is not None or resolution.ambiguous) and not owner:
+            sel().log_api_access(
+                caller=user_id,
+                operation="discord.session_resume_route",
+                outcome="denied",
+                source="discord",
+            )
+            return RoutingDecision(refusal=_ROUTE_OWNER_REFUSAL, observed=resolution)
+        decision = await self._binder.route(channel_id, link, self._title_of)
+        if not owner and decision_says_anything(decision):
+            sel().log_api_access(
+                caller=user_id,
+                operation="discord.session_resume_route",
+                outcome="denied",
+                source="discord",
+            )
+            return RoutingDecision(refusal=_ROUTE_OWNER_REFUSAL, observed=resolution)
+        return decision
 
     async def settle(self, channel_id: str, decision: RoutingDecision) -> None:
         """Apply a delivered refusal, with version and live-owner guards."""

@@ -396,10 +396,19 @@ any dashboard conversation plus this DM's native generations. Set
 `owner_id` is empty, the owner is the only entry in `discord.allowed_user_ids`.
 With two or more allowed users and no `owner_id`, Kiro Crew cannot tell which
 one owns the workspace and refuses the command instead of guessing. Changing
-`owner_id` applies to new sends; to cut someone off, remove them from
+`owner_id` applies to new sends and stops a send already in flight to the old
+owner before its next part; to cut someone off, remove them from
 `discord.allowed_user_ids`, which also stops a message already in flight to them. Incognito and temporary sessions are
 never listed, and session titles plus replayed messages are scrubbed of
 credentials, inside URLs too, before they reach Discord.
+
+The same owner is the only one who answers a tool approval. Anyone else's
+**Approve** press counts as **Deny**, a turn they start shows no approval prompt
+(under `interactive` its tool calls are denied), and the YOLO grant and trusted
+sessions approve only the owner's tool calls. A dashboard chat tied to Discord
+takes messages back only from the owner's own DM: a tie to an approved thread or
+to another user's DM sends the chat's replies there, but messages written there
+do not reach the chat.
 
 Each reply ends with a small "Finished in 12s · ctx 8%" line showing how long the
 turn took and how full the context is. Turn off **Reply time and context line**

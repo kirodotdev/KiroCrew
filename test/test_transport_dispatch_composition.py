@@ -417,6 +417,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, user_id: 'str', thread_id: 'str') -> 'bool'"),
     ),
+    "_is_owner": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_interaction_reply": (
         "function",
         False,
