@@ -199,6 +199,14 @@ _AUTO_COMPACT_FAILED_NOTICE = (
 )
 
 
+#: The restart of a backend that cannot compact did not start its new session, so
+#: the old one was kept. No ``/compact`` advice: this backend has none.
+_AUTO_RESTART_UNCOMPACTABLE_FAILED_NOTICE = (
+    "⚠ Context reached {pct:.0f}% and this backend cannot compact, but the session "
+    "could not be restarted, so it was kept. The restart retries after a cooldown."
+)
+
+
 _SESSION_RECYCLED_NOTICE = (
     "♻️ This session was recycled by the watchdog ({reason}). "
     "Conversation history is preserved — your next message starts a fresh process."
@@ -367,6 +375,8 @@ def wire_session_compact_callback(self: DashboardState) -> None:
             template = _AUTO_COMPACT_CANCELLED_NOTICE
         elif not success and outcome == COMPACT_OUTCOME_COMPACTED_IDLE:
             template = _AUTO_COMPACT_IDLE_FAILED_NOTICE
+        elif not success and outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
+            template = _AUTO_RESTART_UNCOMPACTABLE_FAILED_NOTICE
         elif not success:
             template = _AUTO_COMPACT_FAILED_NOTICE
         elif outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:

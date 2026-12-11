@@ -67,6 +67,13 @@ CHANNEL_COMPACT_FAILED_NOTICE = (
     "Context reached {pct:.0f}% but auto-compact failed. It retries after a "
     "cooldown — send {cmd} to compact now, or {new_cmd} to start fresh."
 )
+#: The restart of a backend that cannot compact did not start its new session, so
+#: the old one was kept. Only {new_cmd} is offered: this backend has no compaction.
+CHANNEL_RESTART_UNCOMPACTABLE_FAILED_NOTICE = (
+    "Context reached {pct:.0f}% and this backend cannot compact, but the session "
+    "could not be restarted, so it was kept. The restart retries after a cooldown — "
+    "send {new_cmd} to start fresh."
+)
 #: Shared tail of both restart notices. The successor's first turn IS built from a
 #: recent excerpt of the transcript (``ContextBuilder`` thread history), so the
 #: notice names that excerpt: a user who believes the context is gone for good has
@@ -135,6 +142,9 @@ def notice_text(
     if outcome == COMPACT_OUTCOME_CANCELLED:
         _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_COMPACT_CANCELLED_NOTICE.format(pct=pct, new_cmd=new_cmd)
+    if not success and outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
+        _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
+        return CHANNEL_RESTART_UNCOMPACTABLE_FAILED_NOTICE.format(pct=pct, new_cmd=new_cmd)
     if not success:
         compact_cmd, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_COMPACT_FAILED_NOTICE.format(pct=pct, cmd=compact_cmd, new_cmd=new_cmd)
