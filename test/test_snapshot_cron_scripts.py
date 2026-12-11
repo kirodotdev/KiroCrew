@@ -704,6 +704,22 @@ def test_an_app_folder_linked_into_crons_is_not_exempt(tmp_path, monkeypatch):
     assert _jobs(dst) == {"app-job": False}
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_a_replace_with_identical_scripts_leaves_crons_in_place(tmp_path, monkeypatch, named):
+    """Swapping an unchanged crons/ would remove the live scripts for a moment."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=SCRIPT)
+    (dst / "crons" / "other.py").unlink()  # the live crons/ now equals the bundle's
+    live = dst / "crons" / "digest.py"
+    before = live.stat().st_ino
+    argv = [str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]
+
+    assert snap.restore_main(argv + (["--components", "cron-scripts"] if named else [])) == 0
+
+    assert live.stat().st_ino == before
+    assert live.read_text(encoding="utf-8") == SCRIPT
+
+
 def test_a_forced_restore_that_leaves_crons_alone_runs_beside_the_gateway(tmp_path, monkeypatch):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=SCRIPT)

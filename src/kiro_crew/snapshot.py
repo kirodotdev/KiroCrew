@@ -1755,9 +1755,13 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         # bury the one sentence saying what to do about it.
         try:
             if mode == "replace":
-                _do_replace(
-                    snap, mc, components, allow_unpinned=allow_unpinned, before_install=pause
-                )
+                # An unchanged crons/ is left in place rather than swapped: the swap
+                # would remove the live scripts for a moment, under a gateway this
+                # restore did not lock out.
+                replaced = components
+                if _want(components, "cron-scripts") and not changes_scripts:
+                    replaced = [c for c in (components or COMPONENTS) if c != "cron-scripts"]
+                _do_replace(snap, mc, replaced, allow_unpinned=allow_unpinned, before_install=pause)
             else:
                 _do_merge(snap, mc, components, allow_unpinned=allow_unpinned, before_install=pause)
         except ScriptJobPauseFailed:
