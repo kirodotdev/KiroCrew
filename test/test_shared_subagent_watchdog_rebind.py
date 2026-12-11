@@ -164,3 +164,22 @@ async def test_a_failed_shared_run_listing_is_logged_and_the_registry_still_rebi
         if r.name == "kiro_crew.session" and "shared sub-agent providers" in r.getMessage()
     ]
     assert [r.levelname for r in warned] == ["WARNING"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after"), [("cancel", "wait"), ("wait", "cancel")])
+async def test_an_interactive_policy_edit_reaches_a_running_shared_run(
+    before: str, after: str
+) -> None:
+    boot = KiroCrewConfig()
+    boot.agent.interactive_command_policy = before
+    sessions, runs = _wired(boot)
+    handle = _Handle("", boot)
+    _run(runs, "agent001", SimpleNamespace(_handle=handle))
+
+    new = KiroCrewConfig()
+    new.agent.interactive_command_policy = after
+    await sessions._on_config_change(change(new, "agent.interactive_command_policy", old=boot))
+
+    assert handle.rebinds == 1
+    assert handle._watchdog.interactive_command_policy == after

@@ -3249,7 +3249,8 @@ document validates. Otherwise it does three things, in order:
   `chat_runner`, so draining the pool for it would be pure churn.
 - **Re-clamp the watchdog windows on every live handle**, the registry's and
   each running shared sub-agent's, when the change touches
-  `watchdog.*`, `agent.chat_turn_timeout_secs`, or any
+  `watchdog.*`, `agent.chat_turn_timeout_secs`,
+  `agent.interactive_command_policy`, or any
   `agents.<name>.watchdog_*` key — see
   [acp-client.md](acp-client.md) for the fan-out and why it re-runs the loader
   per handle instead of copying seconds across.
