@@ -63,7 +63,7 @@ So the library cannot tell what a workflow used to be called, and the four steps
 
 ### 1.3 Lookup
 
-The lookup order `_ref_index` sets on main (id first, then current slug) gains a third step: a ref that matches no id and no current slug reaches the live record that lists it in `former_slugs`. `/workflow`, the run route and `workflow_run` with `workflow` then start that record, and the run's first transcript line says "`/workflow <former slug>` now runs as `/workflow <slug>`", so the person can update what they wrote down. Former-slug resolution is a separate lookup, `resolve_for_run`, used only by these run paths and by read-only `get` callers that ask for it with `follow_former=True`. Plain `get`, which the save, rename and remove paths call to find their target, keeps matching only an id or a current slug. The PATCH and DELETE routes do not: they accept only an id or a current slug, so a stale `DELETE deploy` sent after `deploy` was renamed away answers not found and cannot remove the renamed workflow.
+`_ref_index` keeps the lookup order it sets on main (id first, then current slug) and gains no step, because `get`, `remove` and the save and rename paths all go through it. A new function, `resolve_for_run`, adds a third step after those two: a ref that matches no id and no current slug reaches the live record that lists it in `former_slugs`. `/workflow`, the run route and `workflow_run` with `workflow` then start that record, and the run's first transcript line says "`/workflow <former slug>` now runs as `/workflow <slug>`", so the person can update what they wrote down. `resolve_for_run` is used only by these run paths and by read-only `get` callers that ask for it with `follow_former=True`. Plain `get`, which the save, rename and remove paths call to find their target, keeps matching only an id or a current slug. The PATCH and DELETE routes do not: they accept only an id or a current slug, so a stale `DELETE deploy` sent after `deploy` was renamed away answers not found and cannot remove the renamed workflow.
 
 ### 1.4 Lists
 
@@ -80,7 +80,7 @@ Lists and `/workflow` completion offer only the current slug. A former slug is a
 
 ## 3. Interaction with the removal reservation
 
-This design builds on the removal reservation #27528 merged: it changes `_refs`, `_update_unlocked` and `_ref_index` in `library.py`. It needs no other PR first.
+This design builds on the removal reservation #27528 merged: it changes `_refs` and `_update_unlocked` in `library.py` and adds `resolve_for_run` beside them. `_ref_index`, which `get`, `remove` and `_update_unlocked` use to find their target, is unchanged, so the redirect cannot reach a save, rename or remove (section 1.3). It needs no other PR first.
 
 ## 4. Migration plan
 
