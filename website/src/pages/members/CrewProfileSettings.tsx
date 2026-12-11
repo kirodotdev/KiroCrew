@@ -944,26 +944,31 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
 
   // Without a card to push onto (no provider: the bot's editor) the group
   // renders in place, and an open picker page takes its place under a back
-  // control that names the group, as the card's own bar does.
+  // control that names the group, as the card's own bar does. The group stays
+  // mounted, hidden, under the page: it holds the starters box's unsaved draft.
   if (!push) {
-    if (!pagePicker) return groupBody
     return (
-      <div ref={inlineRef} className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings-inline-page">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            ref={inlineBackRef}
-            onClick={() => setPage(null)}
-            className="inline-flex items-center gap-0.5 pl-1 pr-2 py-1 -ml-1 rounded-lg text-accent font-medium text-[13px] hover:bg-accent-subtle cursor-pointer"
-            data-testid="crew-profile-settings-inline-back"
-          >
-            <ChevronLeft size={18} aria-hidden="true" />
-            {settingsTitle}
-          </button>
-        </div>
-        <h3 className="m-0 text-[14px] font-semibold text-text" data-testid="crew-profile-settings-inline-title">{pagePicker.label}</h3>
-        {pageBody(pagePicker)}
-      </div>
+      <>
+        <div hidden={!!pagePicker}>{groupBody}</div>
+        {pagePicker && (
+          <div ref={inlineRef} className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings-inline-page">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                ref={inlineBackRef}
+                onClick={() => setPage(null)}
+                className="inline-flex items-center gap-0.5 pl-1 pr-2 py-1 -ml-1 rounded-lg text-accent font-medium text-[13px] hover:bg-accent-subtle cursor-pointer"
+                data-testid="crew-profile-settings-inline-back"
+              >
+                <ChevronLeft size={18} aria-hidden="true" />
+                {settingsTitle}
+              </button>
+            </div>
+            <h3 className="m-0 text-[14px] font-semibold text-text" data-testid="crew-profile-settings-inline-title">{pagePicker.label}</h3>
+            {pageBody(pagePicker)}
+          </div>
+        )}
+      </>
     )
   }
   return (

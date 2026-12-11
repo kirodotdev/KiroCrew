@@ -249,6 +249,17 @@ describe('the bot editor\'s Settings section', () => {
     expect(within(dialog).getByRole('button', { name: i18nT('pages.kiroCrewAgentsPage.save_changes') })).toBeDisabled()
   })
 
+  it('keeps an unsaved starters draft while a picker is open', async () => {
+    const dialog = await openSettings()
+    fireEvent.change(within(dialog).getByTestId('crew-profile-starters-input'), { target: { value: 'Check the build' } })
+    fireEvent.click(within(dialog).getByTestId('crew-profile-setting-max_workers'))
+    expect(within(dialog).getByTestId('crew-profile-settings-inline-page')).toBeInTheDocument()
+    // Still guarded while the group is hidden under the page.
+    expect(within(dialog).getByTestId('next-rail-general')).toBeDisabled()
+    fireEvent.click(within(dialog).getByTestId('crew-profile-settings-inline-back'))
+    expect(within(dialog).getByTestId('crew-profile-starters-input')).toHaveValue('Check the build')
+  })
+
   it('reads the bot\'s own chat only when the host passes one', async () => {
     await openSettings('member-oncall')
     await waitFor(() => expect(mockApi.chatSlotAutocompact).toHaveBeenCalledWith('member-oncall'))
