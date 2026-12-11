@@ -585,9 +585,12 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 logger.warning(
                     "session-directive NO CALL INPUT for %s: the frame "
                     "carries the marker sentinel but no tool_call / "
-                    "tool_call_update for tool_call_id=%s carried "
-                    "rawInput, so no input digest exists to claim on. "
-                    "This backend is not emitting the call's arguments.",
+                    "tool_call_update for tool_call_id=%s carried both "
+                    "rawInput and an identity naming a kirocrew-core "
+                    "directive tool (its _meta pair, Claude's stamp or its "
+                    "wire title), so no input digest exists to claim on. "
+                    "This backend is not emitting the call's arguments, or "
+                    "it names the tool in a way Crew does not read.",
                     session_key,
                     event.tool_call_id,
                 )
