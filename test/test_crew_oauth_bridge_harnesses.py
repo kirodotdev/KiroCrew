@@ -661,7 +661,8 @@ def test_a_claude_session_asks_for_every_bridged_tool_despite_an_allow_rule(tmp_
     client._session_key = SESSION
     client._session_mcp_cache = [{"name": "github", "type": "stdio"}, {"name": "other"}]
     assert client._claude_session_meta()["claudeCode"]["options"]["settings"] == {
-        "permissions": {"ask": _SCHEDULER_ASKS}
+        "permissions": {"ask": _SCHEDULER_ASKS},
+        "idleCompaction": False,
     }
     _register("github")
     meta = client._claude_session_meta()["claudeCode"]["options"]
