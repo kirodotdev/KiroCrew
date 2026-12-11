@@ -392,3 +392,36 @@ describe('a clicked memory keeps its connected memories bright and dims the rest
     await waitFor(() => expect(g.imageIndices[indexOf('cc')]).toBeGreaterThanOrEqual(0))
   })
 })
+
+describe('the card\'s connected list while a gone check cannot answer', () => {
+  const shown = (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  it('shows no titles and opens nothing until the fresh picture is checked, then lists them again', async () => {
+    onTestFinished(() => { Reflect.deleteProperty(document, 'visibilityState') })
+    let gone: string[] | null = []
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+      Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', ...(o?.goneSince ? { gone } : {}) })) as never)
+    renderTab()
+    const g = await drawn()
+    const card = await open(g, 'aa')
+    expect(within(await within(card).findByTestId('memory-graph-connected')).getAllByRole('button')).toHaveLength(3)
+    // The check cannot say what left: the drawn picture stays, unchecked, while it is read again.
+    let land: () => void = () => {}
+    const read = new Promise(r => { land = () => r({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }) })
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(read as never)
+    gone = null
+    act(() => { shown('hidden') }); act(() => { shown('visible') })
+    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads), LAZY_INIT)
+    // The card stays open, but its list shows no title and gives nothing to press.
+    expect(screen.getByTestId('memory-record-detail')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-connected')).toBeNull(), LAZY_INIT)
+    // The fresh read lands and its check answers: the list is back.
+    gone = []
+    await act(async () => { land() })
+    await waitFor(() => expect(screen.getByTestId('memory-graph-connected')).toBeTruthy(), LAZY_INIT)
+  })
+})

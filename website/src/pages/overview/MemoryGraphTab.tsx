@@ -1652,7 +1652,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A press on a connected memory in the card: it opens as a click on its dot does, and the view moves to it. */
   const pickConnected = useCallback((id: string) => {
     const drawn = shownRef.current.items.find(n => n.id === id), row = picRef.current.detail(id) ?? drawn
-    if (!row?.ref) return
+    // A row the checked picture does not hold opens nothing, as a press on its dot.
+    if (!row?.ref || !liveMark(picRef.current.answering, row)) return
     pickedFromList.current = id
     openRef.current(row)
     // Not drawn: where the picture draws it, its topic's shift included (placeOf is the server's frame, for reads).
@@ -1667,7 +1668,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!tap || pic.refreshing) return
     movedTap.current = null
     const row = pic.picture && tap.seq === tapSeq.current ? pictureRows(pic.picture).find(r => r.id === tap.id) : undefined
-    if (row) openRef.current(row, true)
+    if (row && liveMark(picRef.current.answering, row)) openRef.current(row, true)
   }, [pic.picture, pic.refreshing])
   /** A memory edited in the detail: its one row is read again at its place for
    *  its new title and links. The picture is not read again; the search, which
@@ -1723,7 +1724,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
   const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
-    related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
+    // Until a gone check answers for the drawn picture its rows show no titles (as the canvas): no list.
+    related={pic.answering && connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
     // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
