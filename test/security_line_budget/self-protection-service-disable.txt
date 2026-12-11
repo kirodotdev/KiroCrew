@@ -1,2 +1,2 @@
-+19
-The self-protection-service-disable floor: kirocrew service disable stops this gateway and keeps it down at boot or login, so an agent shell is refused it like stop and service uninstall. One matcher, its floor wiring, its exports and its refusal text.
++25
+The self-protection-service-disable floor: kirocrew service disable stops this gateway and keeps it down at boot or login, so an agent shell is refused it like stop and service uninstall. One matcher, kept in argv_floor_self_service because argv_floor_self is at its line cap, with its import, floor wiring, exports and refusal text.
