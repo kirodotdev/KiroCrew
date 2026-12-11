@@ -137,12 +137,29 @@ def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:
     held["script_paused" if paused else "script_pause_failed"].append(job.name)
 
 
-def _report_script_pauses(held: dict[str, list[str]]) -> None:
+def _still_paused(mc: Path, names: list[str]) -> list[str]:
+    """The *names* whose job the live store has switched off, all of them if unreadable."""
+    from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
+
+    try:
+        svc = CronService(base_dir=mc)
+        svc.raise_if_store_unreadable()
+        off = {j.name for j in svc.list_jobs(include_disabled=True) if not j.enabled}
+    except (CronStoreBusy, CronStoreUnreadable, OSError):
+        return names
+    return [name for name in names if name in off]
+
+
+def _report_script_pauses(held: dict[str, list[str]], mc: Path) -> None:
     """Name the jobs `_pause_jobs_on_restored_scripts` paused, or failed to.
 
     Called once the install returns or raises, however it ends, so a restore never
-    ends with jobs paused that it did not name.
+    ends with jobs paused that it did not name. A paused job is named only while the
+    live store still has it paused: a replace that rolls back puts the store back as
+    it was before the pause.
     """
+    if held.get("script_paused"):
+        held["script_paused"] = _still_paused(mc, held["script_paused"])
     if held.get("script_paused"):
         print(
             "⏸  PAUSED: these cron jobs run a script or command, and this restore changed crons/:"

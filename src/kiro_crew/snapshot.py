@@ -192,6 +192,7 @@ from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
     _report_script_pauses,
     _restore_changes_cron_scripts,
     _runs_its_own_app_script,
+    _still_paused,
 )
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _MERGE_ALLOWED_TABLES,
@@ -1680,7 +1681,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         except OSError as exc:
             # Only compared so far: nothing live has been written.
             _audit("state_restore_rejected", "reason=cron_script_unreadable")
-            print(f"❌ Could not read {_safe_name(str(exc.filename))}: {exc.strerror or exc}")
+            name = "a file of the cron-scripts component" if exc.filename is None else exc.filename
+            print(f"❌ Could not read {_safe_name(str(name))}: {exc.strerror or exc}")
             return 1
         # The first project-MCP scan treats every folder in the recent list as approved,
         # so a bundle's list must not become this install's before that record exists.
@@ -1837,8 +1839,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         finally:
             if home_lock is not None:
                 home_lock.release()
-            # However the install ends, name the jobs its pause switched off.
-            _report_script_pauses(held_back)
+            # However the install ends, name the jobs its pause left switched off.
+            _report_script_pauses(held_back, mc)
 
     # Integrity check
     if _want(components, "memory") and (mc / "memory.db").is_file():

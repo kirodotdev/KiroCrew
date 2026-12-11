@@ -596,6 +596,68 @@ def test_an_app_job_is_exempt_only_when_crons_is_absent_or_resolvable(
     assert _runs_its_own_app_script(job, home) is (crons == "absent")
 
 
+def test_a_relative_app_script_is_paused_and_the_docs_say_so(tmp_path, monkeypatch):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    (dst / "apps" / "x").mkdir(parents=True)
+    (dst / "apps" / "x" / "job.py").write_text(SCRIPT, encoding="utf-8")
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script="job.py:run", created_by="app:x"
+    )
+
+    assert _restore(bundle, "merge") == 0
+
+    assert _jobs(dst) == {"app-job": False}
+    docs = Path(snap.__file__).parent / "docs" / "snapshot-and-restore.md"
+    assert "one named by a relative path is paused too" in docs.read_text(encoding="utf-8")
+
+
+def test_a_rolled_back_replace_names_no_job_the_rollback_switched_back_on(
+    tmp_path, monkeypatch, capsys
+):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
+
+    def pause_then_roll_back(_snap, mc, *_a, before_install, **_k):
+        before_install()  # pauses digest and other
+        svc = CronService(base_dir=mc)
+        for job in svc.list_jobs(include_disabled=True):
+            if job.name == "digest":
+                svc.enable_job(job.id, enabled=True)  # the rollback put this one back
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(snap, "_do_replace", pause_then_roll_back)
+    capsys.readouterr()
+
+    assert _restore(bundle, "replace") != 0
+
+    assert _jobs(dst) == {"digest": True, "other": False}
+    out = capsys.readouterr().out
+    paused = out.split("PAUSED:", 1)[1].split("Check each script", 1)[0]
+    assert "other" in paused and "digest" not in paused, out
+
+
+def test_an_unreadable_file_with_no_name_is_named_by_its_component(tmp_path, monkeypatch, capsys):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
+
+    def unreadable(*_a, **_k):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(snap, "_restore_changes_cron_scripts", unreadable)
+    capsys.readouterr()
+
+    assert _restore(bundle, "replace") == 1
+
+    out = capsys.readouterr().out
+    assert "None" not in out and "cron-scripts component" in out, out
+
+
 @requires_symlinks
 def test_an_app_folder_linked_into_crons_is_not_exempt(tmp_path, monkeypatch):
     from kiro_crew.cron import CronService
