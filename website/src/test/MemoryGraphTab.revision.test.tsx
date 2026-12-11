@@ -542,6 +542,27 @@ describe('the stored picture fix pass', () => {
       expect(vi.mocked(api.memoryGraphNodes).mock.calls.some(([, b]) => at(b as number[], 55))).toBe(true)
     })
 
+    it('a second tap on the dot while its re-read runs keeps that tap\'s waiting card when the re-read ends', async () => {
+      // The first read at bb's place says it moved; the second tap's read there waits.
+      let taps = 0
+      farView(box => (at(box, 50) ? (++taps === 1 ? Promise.resolve({ status: 'ready', layout: 'L1.1', nodes: [], cursor: null }) : new Promise(() => {})) : undefined))
+      renderTab()
+      const g = await drawn()
+      // The picture read the move starts waits until the test lets it land.
+      let land: () => void = () => {}
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), layout: 'L1.1' } as never)
+      vi.mocked(api.memoryGraphDots).mockReturnValue(new Promise(r => { land = () => r({ status: 'ready', layout: 'L1.1', nodes: moved, cursor: null }) }) as never)
+      act(() => g.config.onPointClick!(indexOf(g, 50)))
+      await waitFor(() => expect(taps).toBe(1), LAZY_INIT)
+      await waitFor(() => expect(vi.mocked(api.memoryGraphDots).mock.calls.length).toBeGreaterThan(1), LAZY_INIT)
+      act(() => g.config.onPointClick!(indexOf(g, 50)))
+      await waitFor(() => expect(taps).toBe(2), LAZY_INIT)
+      await act(async () => { land() })
+      await waitFor(() => expect(screen.getByTestId('memory-graph-age').querySelector('[role="progressbar"]')).toBeNull(), LAZY_INIT)
+      // The re-read was for the first tap; the second tap's card still waits for its own read.
+      expect(screen.getByTestId('memory-graph-detail-pending')).toBeTruthy()
+    })
+
     it('tries a tap once only: a retry that misses again reads nothing more and opens nothing', async () => {
       // The retry is answered at a placement newer still: missed again, and no second read.
       farView(box => (at(box, 50) ? Promise.resolve({ status: 'ready', layout: 'L1.1', nodes: [], cursor: null })

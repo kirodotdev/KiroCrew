@@ -1734,7 +1734,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const row = pic.picture && tap.seq === tapSeq.current && still ? pictureRows(pic.picture).find(r => r.id === tap.id) : undefined
     if (row) openRef.current(row, true)
     // The memory is not in the picture read again: the card that waited for it closes.
-    else dropOpened(o => o.id === tap.id && !o.ref)
+    // A newer tap owns the card now (it may be on the same dot): it is left to that tap's read.
+    else if (tap.seq === tapSeq.current) dropOpened(o => o.id === tap.id && !o.ref)
   }, [pic.picture, pic.refreshing, dropOpened])
   /** A memory edited in the detail: its one row is read again at its place for
    *  its new title and links. The picture is not read again; the search, which
