@@ -603,10 +603,32 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for parent in (os.path.dirname(os.path.normpath(target)),)
         if leaf not in _MD_NOTEBOOK_RETIRED_STATE_LEAVES or os.path.lexists(parent)
     )
+    # Seatbelt only: each existing folder above a tier mask (``~/.config`` above ``gcloud``)
+    # is rename-guarded like a hidden leaf's parent, so the masked tree stays at the path its
+    # rule names. As there, a tree this spawn lifts leaves its parents unguarded: it has no
+    # read deny to hold in place. The namespace backend replaces the tree with a mount and
+    # keeps its own pins.
+    # shortcut: a parent missing at spawn time is not guarded, since a deny on the absent
+    # name would stop the child creating it; it is guarded from the next spawn on. Upgrade
+    # to a regex rule per name if that window needs closing.
+    tier_mask_parents = (
+        ()
+        if namespace
+        else tuple(
+            parent
+            for rel in tier_dirs
+            for target in (os.path.join(home, rel),)
+            if not sandbox_plan.hidden_path_contains_visible_path(
+                target, request.extra_visible_dirs
+            )
+            for parent in (os.path.dirname(target),)
+            if os.path.lexists(parent)
+        )
+    )
     readonly_ancestor_guards = (
         _renameable_ancestor_guards((*seal_parents, *hidden_leaf_parents), uid)
         if namespace
-        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents))
+        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents, *tier_mask_parents))
     )
     # Their own field, so no operator exception, window or carve-out that holds the
     # project is checked against them (``PlanHost.project_ancestor_guards``).
