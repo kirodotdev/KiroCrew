@@ -10,7 +10,7 @@ import { drawnAsDiagram } from './canvasModel'
 export type Side = ConnectorSide
 export const SIDES: Side[] = ['top', 'right', 'bottom', 'left']
 
-const NORMAL: Record<Side, Pt> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
+export const NORMAL: Record<Side, Pt> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
 
 /** A box: a shape, or a bare point while a connector end is being dragged. */
 export type Box = Pick<Shape, 'x' | 'y' | 'w' | 'h'>
@@ -66,7 +66,7 @@ export interface Route {
 }
 
 /** How far an elbow runs straight out of a side before it may turn. */
-const STUB = 24
+export const STUB = 24
 /** Corner radius of an elbow, as on FigJam's connectors. */
 const RADIUS = 16
 
@@ -105,7 +105,7 @@ function stubLength(a: Pt, side: Side, other: Box): number {
 }
 
 /** The elbow's corners from *a* on *from* (leaving along *na*) to *b* on *to* (entered against *nb*). */
-function elbowPoints(a: Pt, sa: Side, b: Pt, sb: Side, from: Box, to: Box): Pt[] {
+export function elbowPoints(a: Pt, sa: Side, b: Pt, sb: Side, from: Box, to: Box): Pt[] {
   const na = NORMAL[sa]
   const nb = NORMAL[sb]
   const gap = (b.x - a.x) * na.x + (b.y - a.y) * na.y
@@ -345,6 +345,18 @@ function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'lin
   }
   const points = c.route?.length ? shapedPoints(a, sa, b, sb, c.route) : elbowPoints(a, sa, b, sb, from, to)
   return { d: roundedPath(trimmed(points, startGap, endGap), [from, to], look.radius), a, b, points }
+}
+
+/**
+ * An elbow drawn through *points*, which run from a side of *from* to a side of *to*:
+ * its ends pulled in for the gaps and arrowheads, its corners rounded.
+ */
+export function elbowThrough(points: Pt[], from: Box, to: Box, c: Pick<Connector, 'arrows'>, look: LineLook): Route {
+  const arrows = c.arrows ?? 'end'
+  const endGap = look.edgeGap + (arrows === 'none' ? 0 : look.arrowGap)
+  const startGap = look.edgeGap + (arrows === 'both' ? look.arrowGap : 0)
+  const d = roundedPath(trimmed(points, startGap, endGap), [from, to], look.radius)
+  return { d, a: points[0], b: points[points.length - 1], points }
 }
 
 /** A bare point as a box, for a connector end that follows the pointer. */

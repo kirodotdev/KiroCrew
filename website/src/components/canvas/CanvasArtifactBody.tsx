@@ -51,6 +51,7 @@ import BoardModePicker from './surface/BoardModePicker'
 import BoardModeChip from './BoardModeChip'
 import { usePatternMenu } from './usePatternMenu'
 import { boardModeMenu } from './boardModeMenu'
+import { useDiagramTidy } from './useDiagramTidy'
 
 /** How long after the last change a canvas saves. */
 /** An embed's pointer drawn live: an artifact as its viewer shows it, or a Bot's Dashboard. */
@@ -165,6 +166,12 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   }
   const playingRef = useRef(false)
   playingRef.current = playback.playing
+  // A version the board's agent wrote while the person was with it, for the page to measure.
+  const [toMeasure, setToMeasure] = useState<string | null>(null)
+  const conversingRef = useRef(false)
+  conversingRef.current = surface.conversing && isCurrent
+  const editorHost = useRef<HTMLDivElement>(null)
+  useDiagramTidy({ surfaceId: surface.surfaceId, canvas, host: editorHost, pending: toMeasure, playing: playback.playing, enabled: editable })
 
   // What the server holds as far as this page knows: the bytes last read or
   // written, and the token that names them.
@@ -234,6 +241,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     baseRef.current = body
     const before = shown.current.canvas
     if (before && read.ok) playRef.current(before, read.canvas)
+    if (read.ok && token && conversingRef.current) setToMeasure(token)
     setCanvas(read.ok ? read.canvas : null)
     setEpoch(e => e + 1)
     setError(null)
@@ -557,7 +565,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     <div className="relative min-h-0 min-w-0 flex-1" data-testid="canvas-artifact-page">
       {confirmDialog}
       {patterns.dialog}
-      <div data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
+      <div ref={editorHost} data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
         <CanvasEditor canvas={playback.display ?? canvas} onChange={onChange} readOnly={!editable} epoch={epoch} camera={camera} documentId={artifact.slug}
           imageSrc={imageSrc} renderEmbed={renderEmbed} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
           overlay={surface.overlay} extraMenuItems={editable ? (at, ids) => [...patterns.menuItems(at, ids), ...surface.menuItems(at, ids), ...boardModeMenu(canvas, onChange)] : undefined}

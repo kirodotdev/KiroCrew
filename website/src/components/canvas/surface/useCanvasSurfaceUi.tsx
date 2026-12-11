@@ -140,6 +140,6 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes, companion, beforeS
   const agentRunning = conversing && conductorOpen && !chatOpen && conductorRunning
   return {
     hostTools, aboveDock, overlay, menuItems, notice, conversing, agentRunning,
-    choosingMode, startWith, skipChoosing,
+    choosingMode, startWith, skipChoosing, surfaceId: s.surface?.id ?? null,
   }
 }

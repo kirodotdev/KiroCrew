@@ -102,6 +102,13 @@ def settle(doc: dict[str, Any], fresh: set[str]) -> list[str]:
         return []
     by_id = {n["id"]: n for n in nodes}
     carried, boxes = _units(nodes)
+    # On a diagram board, a unit holding a locked shape never moves, nor pushes along:
+    # that is how the board holds still what the person placed and what is protected.
+    held = (
+        {u for u, ms in carried.items() if any(by_id[m].get("locked") is True for m in ms)}
+        if doc.get("mode") == "diagram"
+        else set()
+    )
     fixed: list[str] = []
     for _ in range(ROUNDS):
         units = list(carried)
@@ -124,6 +131,8 @@ def settle(doc: dict[str, Any], fresh: set[str]) -> list[str]:
             if not (fresh_first or fresh_later):
                 continue
             mover, still = (later, first) if fresh_later else (first, later)
+            if mover in held:
+                continue
             gutter = (
                 FRAME_GUTTER
                 if cs._kind(by_id[mover]) == "section" and cs._kind(by_id[still]) == "section"
@@ -133,7 +142,7 @@ def settle(doc: dict[str, Any], fresh: set[str]) -> list[str]:
             shoved = None
             for dx, dy in pushes(boxes[still], boxes[mover], gutter):
                 trial = dict(boxes)
-                got = _shove(mover, dx, dy, carried, trial, set(fresh), gutter)
+                got = _shove(mover, dx, dy, carried, trial, set(fresh), gutter, held)
                 if got is not None and _count(carried, trial) < _count(carried, boxes):
                     shoved = got
                     break
@@ -183,16 +192,18 @@ def _shove(
     boxes: dict[str, Box],
     fresh: set[str],
     gutter: float,
+    held: set[str] | None = None,
 ) -> dict[str, tuple[int, int]] | None:
     """Move *mover* by (dx, dy) in *boxes*, shoving along whatever it now runs into that
-    lies ahead, and return each unit's move; ``None`` when too many would have to move."""
+    lies ahead, and return each unit's move; ``None`` when too many would have to move,
+    or one of them is *held*."""
     moves: dict[str, tuple[int, int]] = {}
     queue = [(mover, dx, dy)]
     while queue:
         unit, mx, my = queue.pop()
         if unit in moves:
             continue
-        if len(moves) >= MAX_SHOVED:
+        if len(moves) >= MAX_SHOVED or unit in (held or set()):
             return None
         moves[unit] = (mx, my)
         for m in carried[unit]:

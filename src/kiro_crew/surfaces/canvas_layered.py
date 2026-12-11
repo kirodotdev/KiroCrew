@@ -420,11 +420,13 @@ def layout(
     spacing: float = 40.0,
     label_w: dict[tuple[str, str], float] | None = None,
     first: set[str] | None = None,
+    notes: set[str] | None = None,
 ) -> dict[str, Rect]:
     """Where each of *ids* (and everything their frames hold) goes, and its size.
 
     *blocks* holds every shape named and nested; *label_w* the width of each line's
-    label by its ends; *first* the blocks the flow starts from. The drawing stays
+    label by its ends; *first* the blocks the flow starts from; *notes* shapes that join
+    no flow and go in the band under it, whatever their kind. The drawing stays
     anchored at its old top-left corner, on the grid.
     """
     board = _Board(blocks, edges, label_w)
@@ -433,9 +435,11 @@ def layout(
     child_of = {c for i in ids for c in board.descendants(i) if blocks[i].kind == "frame"}
     linked = {k for e in edges for k in e}
 
+    held = notes or set()
+
     def loose(i: str) -> bool:
         b = blocks[i]
-        return b.kind == "text" or (b.kind == "page" and i not in linked)
+        return i in held or b.kind == "text" or (b.kind == "page" and i not in linked)
 
     top = [i for i in ids if i not in child_of and not loose(i)]
     titles = [i for i in ids if i not in child_of and loose(i) and blocks[i].kind == "text"]
@@ -447,7 +451,9 @@ def layout(
     tries = [board.graph(top, d, spacing, BOARD_EXTENT * k) for d in flows for k in (0.6, 1.0, 1.4)]
     placed = min(tries, key=_score)
 
-    beside = [i for i in band if _reads_beside(blocks[i], placed, spacing)]
+    beside = [
+        i for i in band if blocks[i].kind == "page" and _reads_beside(blocks[i], placed, spacing)
+    ]
     band = [i for i in band if i not in beside]
     _place_beside([blocks[i] for i in beside], placed, spacing)
     _place_band([blocks[i] for i in band], placed, spacing)

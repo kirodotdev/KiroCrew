@@ -39,6 +39,13 @@ export type PersonEntry =
   | { type: 'surface/conductor_set'; data: { conversation: string; agent: string }; adopt?: boolean }
   | { type: 'access/set'; data: { default: 'allow' | 'deny'; rules?: { anchor: SurfaceAnchor; rule: 'allow' | 'deny' }[] } }
 
+/** A page's measure of one version of a diagram board (diagramGlitches.ts). */
+export interface SurfaceTidyReport {
+  token: string
+  fixes: ({ id: string; h: number } | { id: string; clear: string })[]
+  glitches: { kind: string; id: string; text: string }[]
+}
+
 export function createSurfacesEndpoints({ get, post, del, j }: ClientTransport) {
   const surfaces = {
     /** The artifact's live surfaces; ids whose unit is gone are dropped by the read. */
@@ -54,6 +61,10 @@ export function createSurfacesEndpoints({ get, post, del, j }: ClientTransport) 
       post(`/api/surfaces/${encodeURIComponent(surfaceId)}/entries`, entry).then(j) as Promise<{ surface: SurfaceRecord }>,
     deleteSurface: (surfaceId: string) =>
       del(`/api/surfaces/${encodeURIComponent(surfaceId)}`).then(j) as Promise<{ ok: true }>,
+    /** What the page measured on a diagram board's version *token*: fixes the gateway
+     *  applies as a step of the board's agent, and findings it tells the agent about. */
+    tidySurface: (surfaceId: string, report: SurfaceTidyReport) =>
+      post(`/api/surfaces/${encodeURIComponent(surfaceId)}/tidy`, report).then(j) as Promise<{ ok: true; version: number; fixed: string[] }>,
   }
   return { surfaces }
 }

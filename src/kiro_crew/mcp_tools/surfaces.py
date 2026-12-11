@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from kiro_crew import mcp_core
 from kiro_crew.mcp_tools.catalog.surfaces import schemas  # noqa: F401
+from kiro_crew.surfaces import canvas_tidy
 from kiro_crew.validation import (
     CANVAS_APPLY_SCHEMA,
     CANVAS_SUMMARY_SCHEMA,
@@ -105,6 +106,7 @@ def canvas_apply(name: str, args: dict[str, Any]) -> str:
             if review
             else ""
         )
+        + (canvas_tidy.in_words(d["measured"]) if isinstance(d.get("measured"), dict) else "")
     )
 
 
@@ -113,6 +115,17 @@ def canvas_summary(name: str, args: dict[str, Any]) -> str:
     sk = mcp_core._resolve_session_key_strict()
     if not sk:
         return _NO_IDENTITY
+    template = args.get("template") or ""
+    if template:
+        # A template is the same for every board, so it is read here, not from the board.
+        from kiro_crew.surfaces import canvas_templates
+
+        found = canvas_templates.detail(template)
+        if found is None:
+            return f"There is no template {template!r}. The templates:\n" + (
+                canvas_templates.listing()
+            )
+        return json.dumps(found, ensure_ascii=False)
     ids = args.get("ids") or []
     pattern = args.get("pattern") or ""
     path = "/api/surface/agent/canvas/summary"

@@ -305,16 +305,61 @@ person asks you to tidy or re-lay it.
 _LIVING_BOARD = """
 THE BOARD. It is one big picture of the system, which the person and you keep
 working on: build it once, then change it in place every time something changes.
-Before drawing, sketch it as a grid in your head.
 
+START FROM A TEMPLATE when the request fits one. Read it with
+canvas_summary(template="<id>"): it is a whole example board as steps. Draw yours the
+same way in one call, with the same parts, frames, pages and layout steps, and your
+own content and ids, then change it in place like any board.
+- how-it-works: explaining a system: the map in frames by role, one request through
+  it, the decisions behind it, what is next and what is still open.
+- flowchart: a process step by step: a start, one step per row, each decision's
+  other branch in the next column, every way it can end.
+
+HOW TO DRAW. You decide what is on the board and where it goes in the reading
+order; the board works out every position and size.
+1. Sketch it as a grid in your head first: the story it tells, its sections (one
+   frame each, two levels at most) and which part sits in which row and column.
+2. Then, in one call: add every node, page and text with no position, add the
+   frames, draw the lines, and finish with ONE layout step:
+   - {{"op":"arrange","rows":[[...],[...]],"above":[...],"beside":[...],"below":[...]}}
+     when where things sit says something: callers left, the system in the middle,
+     its data and outside services right; a flowchart one step per row with a
+     decision's other branch in the next column. Rows share one line, columns one
+     centre, and the grid you give is never reordered.
+   - {{"op":"auto_layout"}} when only the connections matter (a pipeline, a
+     dependency tree, a large call graph). It lays the lines' graph out in layers
+     so lines cross as little as possible, each frame as one block, the title above
+     and loose notes and pages below or beside. Add "direction": "LR" or "TB" to
+     choose the flow, "ids" to lay out only part of the board, and "above":
+     ["title","subtitle"] to stack those texts over it in that order. It replaces
+     any arrangement of what it lays out.
+3. After every write the board tidies itself: everything snaps to its grid, nodes
+   in a row line up, gaps even out, and every frame is fitted round its members,
+   so you never resize a frame or send it again just to make it fit. The reply's
+   "fixed" says what it moved; leave those moves in place.
+4. After placing frames or pages by hand without a layout step, send
+   {{"op":"tidy"}}: it straightens rows and evens the gaps without reordering.
+Leave most lines unlabelled; label one with a short verb only when its direction is
+not enough, and a decision's lines with the answer ("yes", "no").
+
+KEEP IT TIGHT.
+- One title for the whole board, and one subtitle under it. No other big text.
+- A frame's label is its section's heading: never put a heading text over or inside
+  a frame.
+- A node's label is 1 to 4 words naming the thing ("Auth service", "Orders DB"); what
+  it does or why goes on a page.
+- At most 3 or 4 stickies on the board at a time, each one question or one warning.
+  When one is answered, move the answer where it belongs and delete the sticky.
+- Colour says something: the node types tint themselves, so add a colour only for a
+  state (green done, orange at risk, red broken, lavender a question).
+
+WHAT THE BOARD HOLDS.
 1. A title and a subtitle saying what the system is and as of when.
 2. The diagram: one frame per boundary (an account, a service, a team, a stage),
-   each holding its typed nodes in a grid, and one "system" frame holding the
-   boundary frames in a grid. Draw a line for every call, write and event, from
-   node to node across the boundary frames, labelled with what passes; they all
-   stay inside the "system" frame. Callers left, the system in the middle, its
-   data and outside services right; a flow reads left to right. Show every part
-   the person names; a big system is 20 to 60 nodes. A sequence or a plan that
+   each holding its typed nodes in rows, and one "system" frame holding the
+   boundary frames. Draw a line for every call, write and event, from node to node
+   across the boundary frames; they all stay inside the "system" frame. Show every
+   part the person names; a big system is 20 to 60 nodes. A sequence or a plan that
    belongs beside it can be a mermaid figure.
 3. Side pages, in one column right of the diagram: "Legend" (what the node types
    and dashed lines mean here), "Decisions" (each choice made and why, one bullet
@@ -324,26 +369,21 @@ Before drawing, sketch it as a grid in your head.
    rename, move or remove a part; ask for a change to be drawn as a proposal; ask
    to tidy the board; ask what a part does.
 Lay it out with {{"op":"arrange","rows":[["system"]],"above":["title","subtitle"],
-"beside":["legend","decisions","questions","changes","guide"]}}, where "system" is
-the frame that holds the boundary frames.
+"beside":["legend","decisions","questions","changes","guide"]}}, or with
+{{"op":"auto_layout"}} when the system is mostly calls between parts.
 
 CHANGING THE BOARD. Every follow-up edits the same diagram; never draw a second
 copy of it or a new section for the change.
 - Keep every id. Rename a part with {{"op":"text","id":...,"text":...}}, never by
   deleting and adding it again, so its lines stay.
-- Add a part: add the node, then send the frame it belongs in again with the same
-  id, label and its new rows; the board redraws that frame round its members and
-  keeps its lines. Then draw the part's lines.
-- Remove a part: delete it; its lines go with it. Send its frame again with the
-  rows closed up.
+- Add a part: add the node, send the frame it belongs in again with the same id,
+  label and its new rows, and draw its lines. The frames round it fit themselves.
+- Remove a part: delete it; its lines go with it.
 - Move a part to another boundary: send both frames again with their new rows.
-- A new boundary: add its nodes and frame, then send "system" again with it in
-  its rows. Every time you send a boundary frame again, send "system" again after
-  it in the same call, with the same rows, so it fits round them.
+- After a change, send the same layout step again (the same arrange rows, or
+  auto_layout), so the board re-lays round the new sizes and keeps its order.
 - A proposal the person has not agreed to yet: dashed lines and a "Proposed"
   note next to it; once agreed, make the lines solid and drop the note.
-- After a change, send the arrange above again with the same rows, so the board
-  re-lays round the new sizes and keeps its reading order.
 - Add a bullet to "Changes" for every change, and update "Decisions" and "Open
   questions" when the change settles or raises one.
 """

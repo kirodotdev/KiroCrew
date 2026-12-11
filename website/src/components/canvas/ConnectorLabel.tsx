@@ -71,12 +71,19 @@ export function clearOfLabel(p: Pt, q: Pt, mid: Pt | null, gap: number, margin =
   return { x: p.x + ((q.x - p.x) * to) / len, y: p.y + ((q.y - p.y) * to) / len }
 }
 
-export default function ConnectorLabel({ text, points, curve = false, interactive = false }: { text: string; points: Pt[]; curve?: boolean; interactive?: boolean }) {
-  const at = routeMidpoint(points, curve)
+/**
+ * *place* is a spot chosen for the label (a diagram board's, see diagramLabels.ts),
+ * with the thin leader back to its line when it sits away from it; unset, the label
+ * sits on the middle of the line.
+ */
+export default function ConnectorLabel({ text, points, curve = false, interactive = false, place }: { text: string; points: Pt[]; curve?: boolean; interactive?: boolean; place?: { at: Pt; leader?: [Pt, Pt] } }) {
+  const at = place?.at ?? routeMidpoint(points, curve)
   const lines = text.split('\n')
   const { w, h } = labelSize(text)
+  const leader = place?.leader
   return (
     <g data-testid="canvas-connector-label" style={{ pointerEvents: 'none' }}>
+      {leader && <line data-testid="canvas-connector-leader" x1={leader[0].x} y1={leader[0].y} x2={leader[1].x} y2={leader[1].y} stroke="var(--border, #ddd)" strokeWidth={1} />}
       <rect x={at.x - w / 2} y={at.y - h / 2} width={w} height={h} rx={6}
         fill="var(--bg-elevated, #fff)" stroke="var(--border, #ddd)" strokeWidth={1}
         // The pill is part of its line: a press on it selects the line, a double-click opens the field.

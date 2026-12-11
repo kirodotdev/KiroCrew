@@ -699,6 +699,7 @@ CANVAS_SUMMARY_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("ids", list, item_type=str, item_max_len=40, max_items=50),
         FieldSpec("pattern", str, max_len=40),
+        FieldSpec("template", str, max_len=40),
     ],
 )
 

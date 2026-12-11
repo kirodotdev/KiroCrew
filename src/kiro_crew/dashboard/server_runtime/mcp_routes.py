@@ -390,6 +390,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("GET", "/api/surfaces/{surface_id}", "surfaces", "api_surface_get"),
         ("POST", "/api/surfaces/{surface_id}/entries", "surfaces", "api_surface_append"),
         ("DELETE", "/api/surfaces/{surface_id}", "surfaces", "api_surface_delete"),
+        ("POST", "/api/surfaces/{surface_id}/tidy", "surface_tidy", "api_surface_tidy"),
         ("GET", "/api/artifacts/{slug}/surfaces", "surfaces", "api_artifact_surfaces"),
         ("GET", "/api/surface/agent/state", "surface_agent", "api_surface_agent_state"),
         ("POST", "/api/surface/agent/status", "surface_agent", "api_surface_agent_status"),

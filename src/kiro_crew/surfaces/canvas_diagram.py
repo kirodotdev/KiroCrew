@@ -129,6 +129,32 @@ def drawn_as_diagram(doc: dict[str, Any]) -> bool:
     return doc.get("mode") in DIAGRAM_MODES
 
 
+def is_diagram_board(doc: dict[str, Any]) -> bool:
+    """Whether *doc* is in diagram mode itself: its own node sizes, layout steps and
+    cleanup after each write. A thinking board shares the pieces, not these."""
+    return doc.get("mode") == "diagram"
+
+
+#: A diagram-mode node's width bounds and the step its width grows in, so centred
+#: nodes keep their middles on the grid and the lines between them run straight.
+BOARD_NODE_MIN_W, BOARD_NODE_MAX_W, BOARD_NODE_W_STEP = 160, 256, 16
+#: A diagram-mode node's room round its label, and its least height.
+BOARD_NODE_PAD, BOARD_NODE_MIN_H = 20, 64
+
+
+def board_node_size(label: str) -> tuple[int, int]:
+    """A diagram-mode node's size for its label at :data:`NODE_TEXT`: wide enough for
+    its longest line plus 40, in steps of 16, wrapping past the widest; at least 64 tall."""
+    one_line = (
+        max(M.text_width(p, NODE_TEXT) for p in (label or " ").split("\n")) + 2 * BOARD_NODE_PAD
+    )
+    step = BOARD_NODE_W_STEP
+    w = min(BOARD_NODE_MAX_W, max(BOARD_NODE_MIN_W, math.ceil(one_line / step) * step))
+    lines = M.wrap_count(label, NODE_TEXT, w - 2 * BOARD_NODE_PAD)
+    h = lines * NODE_TEXT * 1.35 + 28
+    return int(w), max(BOARD_NODE_MIN_H, _up(h))
+
+
 def node_size(kind: str, label: str) -> tuple[int, int]:
     """A node's size for its label at :data:`NODE_TEXT`, every edge on the grid."""
     if kind == "sticky":
@@ -239,12 +265,15 @@ def page_card(text: str, w: Any = None) -> dict[str, Any]:
     return {"kind": "rect", "color": "white", "w": pw, "h": ph, "_page": True}
 
 
-def node(type_: str, label: str) -> dict[str, Any]:
-    """The ``add`` fields a node of *type_* takes: kind, colour, size and text size."""
+def node(type_: str, label: str, *, board_sizes: bool = False) -> dict[str, Any]:
+    """The ``add`` fields a node of *type_* takes: kind, colour, size and text size.
+
+    *board_sizes* gives it a diagram-mode board's node size (:func:`board_node_size`).
+    """
     if type_ not in NODE_TYPES:
         raise DiagramError(f"type must be one of {', '.join(NODE_TYPES)}, page")
     kind, color = NODE_TYPES[type_]
-    w, h = node_size(kind, label)
+    w, h = board_node_size(label) if board_sizes and kind == "rect" else node_size(kind, label)
     return {"kind": kind, "color": color, "w": w, "h": h, "_px": NODE_TEXT}
 
 

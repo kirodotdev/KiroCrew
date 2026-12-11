@@ -55,6 +55,7 @@ import {
   SIDES, connectorRoute, lineLookOf, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
 } from './connectorGeometry'
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
+import { planLines, plansLines, type PlannedRoute } from './diagramRoutes'
 
 type Tool = 'select' | 'hand' | 'connector' | ShapeKind | `host:${string}`
 
@@ -585,6 +586,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   /** A connector's route; the end being dragged follows the pointer and snaps to sides. */
   const lines = lineLookOf(canvas.mode)
+  // A diagram board's lines are routed together, round what lies between their shapes.
+  const planned = useMemo(() => (plansLines(canvas.mode) ? planLines(canvas.shapes, canvas.connectors, lines) : null), [canvas.mode, canvas.shapes, canvas.connectors, lines])
+  const labelAt = (c: Connector, route: { points: Pt[] }) => (route as Partial<PlannedRoute>).label?.at ?? routeMidpoint(route.points, c.line === 'curve')
   const routeOf = (c: Connector) => {
     if (drag?.kind === 'reattach' && drag.id === c.id) {
       const from = endBox(c, 'from', byId)
@@ -596,7 +600,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         ? connectorRoute(box, to, { ...c, fromSide: drop?.side, route: undefined }, lines)
         : connectorRoute(from, box, { ...c, toSide: drop?.side, route: undefined }, lines)
     }
-    return routeBetween(c, byId, lines)
+    return planned?.get(c.id) ?? routeBetween(c, byId, lines)
   }
 
   const updateConn = (id: string, patch: Partial<Connector>) => {
@@ -1393,7 +1397,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                   strokeDasharray={c.dashed ? `${lines.stroke * 3} ${lines.stroke * 2.5}` : undefined}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />
-                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} interactive={!readOnly} />}
+                {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} interactive={!readOnly} place={(route as Partial<PlannedRoute>).label} />}
               </g>
             )
           })}
@@ -1486,7 +1490,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               if (Math.hypot(q.x - p.x, q.y - p.y) < 36) return null
               // Beside the label, not on it, when the label is on this segment.
               const pill = c.label && labeling !== c.id ? labelSize(c.label) : null
-              const h = pill ? clearOfLabel(p, q, toScreen(routeMidpoint(route.points)), ((flat ? pill.w : pill.h) * view.zoom) / 2 + 20, 24) : clearOfLabel(p, q, null, 0)
+              const h = pill ? clearOfLabel(p, q, toScreen(labelAt(c, route)), ((flat ? pill.w : pill.h) * view.zoom) / 2 + 20, 24) : clearOfLabel(p, q, null, 0)
               return (
                 <div key={`seg-${j}`} data-conn-seg={j} data-testid="conn-seg" className="absolute"
                   style={{
@@ -1504,7 +1508,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                 onDelete={() => { commit({ ...canvasRef.current, connectors: canvasRef.current.connectors.filter(k => k.id !== c.id) }); setSelectedConn(null) }} />
             </ToolbarPlace>
             {labeling === c.id && (
-              <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(routeMidpoint(route.points, c.line === 'curve'))} zoom={view.zoom}
+              <ConnectorLabelEditor key={c.id} value={c.label ?? ''} at={toScreen(labelAt(c, route))} zoom={view.zoom}
                 onType={text => typeLabel(c.id, text)}
                 onDone={(text, byKey) => {
                   setLabeling(null)

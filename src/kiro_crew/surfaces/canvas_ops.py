@@ -42,6 +42,7 @@ import copy
 import json
 import re
 import secrets
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.surfaces import (
@@ -50,6 +51,7 @@ from kiro_crew.surfaces import (
     canvas_figures,
     canvas_layout,
     canvas_lines,
+    canvas_ops_diagram,
     canvas_patterns,
 )
 
@@ -379,6 +381,21 @@ class _Access:
         return listed if self.deny_all else not listed
 
 
+def writable_on(
+    doc: dict[str, Any],
+    access_default: str = "allow",
+    access_rules: list[dict[str, Any]] | None = None,
+) -> Callable[[dict[str, Any]], bool]:
+    """Whether agents may change a shape of *doc*, as :func:`apply` judges it."""
+    nodes = [n for n in doc.get("nodes", []) if isinstance(n, dict)]
+    access = _Access(
+        access_default,
+        access_rules or [],
+        frozenset(str(s.get("id")) for s in canvas_patterns.sections(nodes)),
+    )
+    return lambda n: access.writable(_box(n), n.get("id"), nodes)
+
+
 def _coord(index: int, step: dict[str, Any], key: str, *, size: bool = False) -> float | None:
     if key not in step:
         return None
@@ -523,6 +540,8 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
         {"op", "rows", "gap", "row_gap", "above", "beside", "below", "place", "align"}
     ),
     "mode": frozenset({"op", "mode"}),
+    "auto_layout": frozenset({"op", "ids", "direction", "spacing", "above"}),
+    "tidy": frozenset({"op", "ids", "gap"}),
     "mermaid": frozenset({"op", "id", "label", "subtitle", "source"}),
 }
 
@@ -551,11 +570,14 @@ def apply(
     *,
     access_default: str = "allow",
     access_rules: list[dict[str, Any]] | None = None,
+    keep_still: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Any], list[str]]:
     """*doc* after *steps*, and the ids of the shapes and lines the steps made.
 
     *doc* itself is left as it was. Raises :class:`CanvasOpError` for the first step
-    that cannot apply.
+    that cannot apply. *keep_still* names shapes a diagram board's own tidying after
+    the steps leaves where they are (what the person placed lately); the steps
+    themselves may still move them.
     """
     if not isinstance(steps, list) or not steps:
         raise CanvasOpError(0, "steps must be a non-empty list")
@@ -579,6 +601,12 @@ def apply(
         if isinstance(o, dict) and isinstance(o.get("id"), str)
     }
     made: list[str] = []
+    # On a diagram board, the shapes hand steps placed: what the cleanup pass corrects.
+    by_hand: set[str] = set()
+    grown: dict[str, tuple[float, float, float, float]] = {}
+
+    def writable(n: dict[str, Any]) -> bool:
+        return access.writable(_box(n), n.get("id"), nodes)
 
     def free_line(index: int, step: dict[str, Any]) -> None:
         """A line between two points on the canvas, kept in the document's free lines."""
@@ -638,7 +666,11 @@ def apply(
                     typed = canvas_diagram.page_card(_text(index, step) or "", step.get("w"))
                     step = {k: v for k, v in step.items() if k != "w"}
                 else:
-                    typed = canvas_diagram.node(str(step["type"]), _text(index, step) or "")
+                    typed = canvas_diagram.node(
+                        str(step["type"]),
+                        _text(index, step) or "",
+                        board_sizes=canvas_diagram.is_diagram_board(out),
+                    )
             except canvas_diagram.DiagramError as exc:
                 raise CanvasOpError(index, str(exc)) from exc
             if "size" in step:
@@ -649,8 +681,15 @@ def apply(
                 "_node_type": step["type"],
             }
         if op == "add" and not ({"x", "y", "place", "on"} & set(step)):
-            # A shape with no position goes clear of the board until an arrange places it.
-            step = {**step, "place": "free"}
+            if canvas_diagram.is_diagram_board(out):
+                # Right of the drawing, or in the row of notes under it.
+                base = DEFAULT_SIZE.get(str(step.get("kind", "sticky")), (200, 200))
+                w = _coord(index, step, "w", size=True) or base[0]
+                h = _coord(index, step, "h", size=True) or base[1]
+                step = {**step, **canvas_ops_diagram.default_spot(out, step, (w, h))}
+            else:
+                # A shape with no position goes clear of the board until an arrange places it.
+                step = {**step, "place": "free"}
         if op == "add" and "on" in step:
             # On a card's lower right corner, as a stamp sits on a sticky.
             tx, ty, tw, th = _box(node(index, {"id": step["on"]}))
@@ -901,6 +940,13 @@ def apply(
                     index, "a mermaid figure is drawn on a board in thinking or diagram mode"
                 )
             mermaid(index, step)
+        elif op in ("auto_layout", "tidy"):
+            if not canvas_diagram.is_diagram_board(out):
+                raise CanvasOpError(index, f"{op} lays out a board in diagram mode")
+            try:
+                canvas_ops_diagram.run(op, step, out, writable)
+            except canvas_ops_diagram.StepError as exc:
+                raise CanvasOpError(index, str(exc)) from exc
         elif op == "mode":
             mode = step.get("mode")
             if mode not in canvas_diagram.MODES:
@@ -913,7 +959,7 @@ def apply(
             raise CanvasOpError(
                 index,
                 "op must be one of container, pattern, add, move, text, style, delete, "
-                "connect, unlink, frame, arrange, mermaid, mode",
+                "connect, unlink, frame, arrange, mermaid, auto_layout, tidy, mode",
             )
 
     def liked(index: int, step: dict[str, Any]) -> dict[str, Any]:
@@ -1498,6 +1544,7 @@ def apply(
             raise CanvasOpError(index, "each step must be an object")
         # Layout fields are the gateway's own; a step from outside never sets them.
         step = {k: v for k, v in step.items() if not k.startswith("_")}
+        pre = canvas_ops_diagram.boxes(out)
         if step.get("op") == "container":
             container(index, step)
         else:
@@ -1512,7 +1559,14 @@ def apply(
             do(index, step)
         if len(nodes) - len(doc["nodes"]) > MAX_NEW_SHAPES:
             raise CanvasOpError(index, f"one call may add at most {MAX_NEW_SHAPES} shapes")
-    if canvas_diagram.drawn_as_diagram(out):
+        canvas_ops_diagram.track(by_hand, grown, str(step.get("op")), pre, out)
+    if canvas_diagram.is_diagram_board(out):
+        canvas_ops_diagram.finish(
+            by_hand, grown, out, made, lambda n: writable(n) and n.get("id") not in keep_still
+        )
+    # A diagram board's page routes its lines from where their shapes are, so only a
+    # thinking board's new lines are pinned to the sides their shapes face.
+    if canvas_diagram.drawn_as_diagram(out) and not canvas_diagram.is_diagram_board(out):
         _face_new_lines(nodes, edges, set(made))
     _prune_layouts(out)
     return out, made

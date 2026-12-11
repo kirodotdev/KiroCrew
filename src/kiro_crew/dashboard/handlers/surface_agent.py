@@ -186,7 +186,14 @@ async def api_surface_agent_status_clear(request: web.Request) -> web.Response:
 def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
     """Apply *steps* to the surface's canvas and save it. Runs off the event loop."""
     from kiro_crew.artifacts import ArtifactConflictError, ArtifactNotFoundError, get_default_store
-    from kiro_crew.surfaces import canvas_diagram, canvas_ops, canvas_review, canvas_settle
+    from kiro_crew.surfaces import (
+        canvas_diagram,
+        canvas_ops,
+        canvas_ops_diagram,
+        canvas_pins,
+        canvas_review,
+        canvas_settle,
+    )
 
     record = surfaces.read(surface_id)
     target = record.target or {}
@@ -209,13 +216,17 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
             steps,
             access_default=record.access_default,
             access_rules=list(record.access_rules.values()),
+            keep_still=canvas_pins.pinned(slug),
         )
     except canvas_ops.CanvasOpError as exc:
         raise _Refused(400, "bad_step", f"{exc}; nothing was applied") from exc
     except ValueError as exc:
         raise _Refused(409, "unreadable_canvas", str(exc)) from exc
-    # A diagram board puts right what a write placed on top of something, before saving.
-    fixed = canvas_settle.settle(out, set(made)) if canvas_diagram.drawn_as_diagram(out) else []
+    # What a diagram-mode board's layout and cleanup moved, then what a diagram board
+    # puts right when a write placed something on top of something else, before saving.
+    fixed = canvas_ops_diagram.take_notes(out)
+    if canvas_diagram.drawn_as_diagram(out):
+        fixed += canvas_settle.settle(out, set(made))
     try:
         saved = store.update(
             slug,
@@ -232,8 +243,10 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
             "the canvas changed while these steps were applied; nothing was applied, "
             "read it again and resend",
         ) from exc
-    # A diagram board's write carries back what a person would see is wrong with it.
+    # A diagram board's write carries back what a person would see is wrong with it,
+    # and what the open page measured after the write before it.
     review = canvas_review.review(out) if canvas_diagram.drawn_as_diagram(out) else []
+    measured = _measured(slug)
     return {
         "slug": slug,
         "version": saved.version,
@@ -241,14 +254,23 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
         "steps": len(steps),
         **({"fixed": fixed} if fixed else {}),
         **({"review": review} if review else {}),
+        **({"measured": measured} if measured else {}),
     }
+
+
+def _measured(slug: str) -> dict[str, list[str]] | None:
+    """What the open page measured on the board after the agent's last write, once."""
+    from kiro_crew.surfaces import canvas_tidy
+
+    report = canvas_tidy.take(slug)
+    if report is None or not (report.fixed or report.glitches):
+        return None
+    return {"fixed": report.fixed, "still": canvas_tidy.told(report)}
 
 
 async def api_surface_agent_canvas(request: web.Request) -> web.Response:
     """POST /api/surface/agent/canvas -- apply a batch of steps to the surface's canvas."""
-    from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
-        _notify_artifact_update,
-    )
+    from kiro_crew.dashboard.handlers.artifacts import _notify_artifact_update
 
     try:
         slot_key, surface_id = await _resolve(request)
@@ -306,7 +328,15 @@ def _summarize_canvas(surface_id: str, ids: list[str], pattern: str = "") -> dic
         access_default=record.access_default,
         access_rules=list(record.access_rules.values()),
     )
-    return {"slug": slug, "summary": text + _embeds_now(doc)}
+    return {"slug": slug, "summary": text + _embeds_now(doc) + _measured_text(slug)}
+
+
+def _measured_text(slug: str) -> str:
+    """The page's last measure of the board, as lines to end the summary with."""
+    from kiro_crew.surfaces import canvas_tidy
+
+    measured = _measured(slug)
+    return canvas_tidy.in_words(measured) if measured else ""
 
 
 #: The most embeds one summary describes, since each one is a store read.

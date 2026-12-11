@@ -207,7 +207,9 @@ def test_a_whole_picture_board_nests_figures_in_sections_with_pages() -> None:
     nodes = _nodes(out)
     # A page is a white card sized to its markdown, kept as markdown.
     assert (nodes["tldr"]["shape"], nodes["tldr"]["format"]) == ("rect", "md")
-    assert nodes["src"]["width"] == D.PAGE_W and nodes["src"]["height"] >= 80
+    # Its section widens it to the figure above it.
+    assert nodes["src"]["width"] == nodes["fig1"]["width"] >= D.PAGE_W
+    assert nodes["src"]["height"] >= 80
     # Frames carry their heading inside, and a frame of frames holds its figures' nodes.
     assert (
         nodes["fig1"]["titleInside"] is True and nodes["fig1"]["subtitle"] == "Where it comes from"
@@ -227,9 +229,12 @@ def test_a_whole_picture_board_nests_figures_in_sections_with_pages() -> None:
 def test_the_review_names_lines_between_sections_and_overlapping_frames() -> None:
     from kiro_crew.surfaces import canvas_review
 
+    # A thinking board's sections are read one by one; a diagram board's map draws
+    # lines across its frames, so only a thinking board is told about them.
+    thinking = [{"op": "mode", "mode": "thinking"}, *_research()[1:]]
     out, _ = ops.apply(
         ops.parse(""),
-        [*_research(), {"op": "connect", "id": "across", "from": "sub", "to": "gpu"}],
+        [*thinking, {"op": "connect", "id": "across", "from": "sub", "to": "gpu"}],
     )
     warnings = canvas_review.review(out)
     assert any("'across' runs from frame 's1' to frame 's2'" in w for w in warnings)
@@ -258,10 +263,11 @@ def test_above_can_hold_a_row_beside_each_other() -> None:
 def test_the_review_names_a_line_through_a_node() -> None:
     from kiro_crew.surfaces import canvas_review
 
+    # On a thinking board; a diagram board's page routes its lines round the node.
     out, _ = ops.apply(
         ops.parse(""),
         [
-            {"op": "mode", "mode": "diagram"},
+            {"op": "mode", "mode": "thinking"},
             {"op": "add", "type": "service", "text": "Gas", "id": "gas"},
             {"op": "add", "type": "service", "text": "Wind", "id": "wind"},
             {"op": "add", "type": "service", "text": "Grid", "id": "grid"},
@@ -624,9 +630,9 @@ def test_a_frame_moves_with_what_it_holds_and_a_board_with_no_overlaps_is_untouc
             {"op": "frame", "id": "fig", "label": "Fig 1", "rows": [["n1"]], "place": "free"},
         ],
     )
-    # Put the new frame on top of the old page, then settle.
+    # Put the new frame over the old page's right half, then settle.
     by = {n["id"]: n for n in out["nodes"]}
-    dx, dy = 30 - by["fig"]["x"], 30 - by["fig"]["y"]
+    dx, dy = 200 - by["fig"]["x"], 30 - by["fig"]["y"]
     for nid in ("fig", "n1"):
         by[nid]["x"] += dx
         by[nid]["y"] += dy
@@ -768,5 +774,5 @@ def test_a_row_of_option_cards_shares_one_height() -> None:
     )
     by = _nodes(doc)
     assert by["a"]["height"] == by["b"]["height"] and by["a"]["y"] == by["b"]["y"]
-    # Nodes keep their own sizes.
-    assert by["n"]["height"] == by["m"]["height"] == D.node_size("step", "A step")[1]
+    # Nodes keep their own sizes: a diagram board's node size.
+    assert by["n"]["height"] == by["m"]["height"] == D.board_node_size("A step")[1]

@@ -111,6 +111,7 @@ POST /api/surfaces api_surface_create
 GET /api/surfaces/{surface_id} api_surface_get
 POST /api/surfaces/{surface_id}/entries api_surface_append
 DELETE /api/surfaces/{surface_id} api_surface_delete
+POST /api/surfaces/{surface_id}/tidy api_surface_tidy
 GET /api/artifacts/{slug}/surfaces api_artifact_surfaces
 GET /api/surface/agent/state api_surface_agent_state
 POST /api/surface/agent/status api_surface_agent_status

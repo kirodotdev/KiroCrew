@@ -313,7 +313,7 @@ async def api_artifact_surfaces(request: web.Request) -> web.Response:
     """GET /api/artifacts/{slug}/surfaces -- the artifact's live surfaces.
 
     An id whose unit is gone is dropped from the artifact as part of the read, which
-    is what opening an artifact does with a surface that no longer exists.
+    is what opening an artifact does with a surface that is gone.
     """
     denied = await _gate(request, "surfaces.list")
     if denied is not None:

@@ -861,6 +861,11 @@ async def api_artifact_update(request: web.Request) -> web.Response:
         # tool / dashboard caller always sees a populated content field.
         if art.content is None:
             art = await _run_off_loop(lambda: get_default_store().get(slug))
+        if actor == "user" and art.kind == "canvas" and isinstance(content, str):
+            # What the person just placed, which a diagram board's own tidying leaves be.
+            from kiro_crew.surfaces import canvas_pins
+
+            canvas_pins.note_person_edit(slug, stored_content, content)
     except ArtifactNotFoundError as exc:
         _audit(
             tool="artifact_update",

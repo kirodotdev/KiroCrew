@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.surfaces import canvas_templates
+
 _ANCHOR = {
     "type": "object",
     "description": (
@@ -67,7 +69,9 @@ def schemas() -> list[dict[str, Any]]:
                 "board's patterns: examples the person drew for you to follow. With "
                 "pattern, returns that pattern in full: the container steps that draw it, "
                 "or its shapes when it was drawn by hand. With ids, returns those shapes "
-                "in full, with their text and positions."
+                "in full, with their text and positions. With template, returns a "
+                "diagram-mode template: a whole example board as steps, to draw yours "
+                "the same way."
             ),
             "inputSchema": {
                 "type": "object",
@@ -82,6 +86,11 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": 40,
                         "description": "A pattern's name, to return it in full.",
+                    },
+                    "template": {
+                        "type": "string",
+                        "enum": sorted(canvas_templates.TEMPLATES),
+                        "description": "A template's id, to return it in full.",
                     },
                 },
             },
@@ -145,6 +154,14 @@ def schemas() -> list[dict[str, Any]]:
                             "roles eyebrow, number, caption for a stat; "
                             '{"op":"arrange","rows":[["web","core"]],"above":["title"]} '
                             "(beside and below also take ids); connect takes dash true; "
+                            "On a board in diagram mode only: "
+                            '{"op":"auto_layout"} lays the lines\' graph out in layers '
+                            '("direction" LR, RL, TB or BT; "ids" for part of the board; '
+                            '"above" for texts stacked over it in order; '
+                            '"spacing"); {"op":"tidy"} straightens hand-placed blocks into '
+                            'rows with even gaps ("ids", "gap"); a diagram-mode board also '
+                            "tidies what each write touched and fits every frame round its "
+                            "members by itself. "
                             '{"op":"mode","mode":"thinking"}, "diagram" or "whiteboard"; '
                             '{"op":"embed","artifact":"<slug>"} or {"op":"embed","dashboard":"<bot>"} '
                             "shows an artifact or a Bot's Dashboard live on the board; "

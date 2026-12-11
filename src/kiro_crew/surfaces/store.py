@@ -5,7 +5,7 @@ surface's folded record current as it writes. Every append updates the record an
 savepoint beside the unit (``<unit dir>/surface-record.json``), and a read resumes from
 that savepoint and decodes only what came after it, which is normally nothing. The one
 read from the first entry is :mod:`kiro_crew.surfaces.rebuild`, for a savepoint that is
-missing or no longer describes the unit.
+missing or does not describe the unit.
 
 Who writes what is decided by the route, never by the body: the person's appends are
 stamped ``dashboard`` and limited to :data:`PERSON_TYPES`; the agent tools are stamped

@@ -86,9 +86,7 @@ async def api_session_delete(request: web.Request) -> web.Response:
             from kiro_crew.surfaces.ownership import slot_key_of, surface_chat_refusal
 
             slot_key = slot_key_of(state, delete_claim.slot)
-            board_chat = (
-                surface_chat_refusal(slot_key, delete_claim.slot) if slot_key else None
-            )
+            board_chat = surface_chat_refusal(slot_key, delete_claim.slot) if slot_key else None
             if board_chat is not None:
                 return board_chat
         return await _delete_claimed_session(state, key, delete_claim, request_app)
