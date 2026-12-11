@@ -2801,7 +2801,28 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  sandbox; `hook_event_governance.hook_refusal`). A hook its names admit is then
+  asked as `commands:<command>` for the row's inner `commands` list, with one
+  more audit row (`_command_refusal`): the list names whole command strings,
+  matched by the `exact` matcher (`governance_parts.matching._match_exact`),
+  where the item is the string `/bin/sh -c` runs, untouched, and the pattern's
+  only rewrite is a leading `~/` to the asking process's home, so any added
+  word, separator or newline is another command and `*`, `?` and `[` match
+  themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
+  other. `run_script_hook` hands it the command it read once and spawns. The
+  refusal names the hook and `capabilities.script_hooks.scopes.commands`, never
+  the command, and only a refusal writes an audit row for the command (a
+  permit is asked through `governance_permits`, since every hook run asks it
+  and a command can carry a secret). An unnamed list permits every command. In
+  `deny` mode the list refuses only the exact strings it names, so it is an
+  allow list in practice; it names a command from any hook source on any event,
+  so an `events` list beside it keeps it to the events meant. Stated limits: the list
+  checks the command, not the bytes of the program it starts, so it names only
+  programs the operator trusts; and it matches the string as written, so a hook
+  that names the same program by another spelling (a relative path, `$HOME`) is
+  another command. A core that predates the list parses a profile naming it
+  and never asks it, so a profile that turns the row on to list commands is
+  shipped only with a core that reads it. Whether a KAS sub-agent with
   `preToolUse` hooks is registered asks the same decision for each of its hooks
   under its own name through `hook_refusal_without_audit`, which writes no
   decision row per hook and reads an answer that cannot be had as a refusal in

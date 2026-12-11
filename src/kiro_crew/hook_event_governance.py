@@ -152,7 +152,7 @@ def _binds(decision: object) -> bool:
     )
 
 
-def hook_refusal(session_key: str, hook: object) -> "str | None":
+def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -> "str | None":
     """Why the policy's ``hooks`` list refuses *hook*; ``None`` when it permits.
 
     Asked as ``hooks:<name>`` (:func:`hook_policy_name`) on *session_key*, after
@@ -160,28 +160,43 @@ def hook_refusal(session_key: str, hook: object) -> "str | None":
     ``hooks:<that name>`` too. Each name is judged by the policy and the profile
     together. A refusal of either name that :func:`_binds` refuses; short of
     that, a permit of either name admits the hook. A list the policy does not
-    name permits every hook. Errors follow :func:`event_refusal`. Blocking:
-    call off the event loop.
+    name permits every hook. A hook the names admit is then asked as
+    ``commands:<its command>``, and a refusal there refuses it
+    (:func:`_command_refusal`); *command* is the string the caller will run,
+    read once, and defaults to ``hook.command``. Errors follow
+    :func:`event_refusal`. Blocking: call off the event loop.
     """
     from kiro_crew.edition_locks import locked_off
     from kiro_crew.platform.context import PlatformCompositionError
 
     lts = locked_off()
 
-    def ask(asked: str) -> object:
-        from kiro_crew.platform.governance_profiles import vet_and_audit
+    def ask(item: str, label: str) -> object:
+        from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
 
+        if item.startswith("commands:"):
+            # A command is asked on every hook run, list or not, and can carry a
+            # secret: only a refusal, the event worth a record, writes a row.
+            decision = governance_permits(
+                SCRIPT_HOOKS_SCOPE,
+                item,
+                session_key=session_key,
+                log_warning=False,
+                fail_closed=lts,
+            )
+            if getattr(decision, "permitted", False):
+                return decision
         return vet_and_audit(
             SCRIPT_HOOKS_SCOPE,
-            f"hooks:{asked}",
+            item,
             session_key=session_key,
-            tool_name=f"run_script_hook:{asked}",
+            tool_name=f"run_script_hook:{label}",
             log_warning=False,
             fail_closed=lts,
         )
 
     try:
-        return _name_refusal(hook, ask)
+        return _name_refusal(hook, ask, command)
     except PlatformCompositionError:
         raise
     except Exception:
@@ -195,24 +210,26 @@ def hook_refusal_without_audit(session_key: str, hook: object) -> "str | None":
     An evaluation error refuses in every edition. Blocking: call off the event loop.
     """
 
-    def ask(asked: str) -> object:
+    def ask(item: str, label: str) -> object:
         from kiro_crew.platform.governance_profiles import governance_permits
 
         return governance_permits(
             SCRIPT_HOOKS_SCOPE,
-            f"hooks:{asked}",
+            item,
             session_key=session_key,
             log_warning=False,
             fail_closed=True,
         )
 
-    return _name_refusal(hook, ask)
+    return _name_refusal(hook, ask, None)
 
 
-def _name_refusal(hook: object, ask: Callable[[str], object]) -> "str | None":
+def _name_refusal(
+    hook: object, ask: Callable[[str, str], object], command: "str | None"
+) -> "str | None":
     name = hook_policy_name(hook)
     stable = hook_stable_name(hook)
-    decisions = [ask(asked) for asked in ((name, stable) if stable else (name,))]
+    decisions = [ask(f"hooks:{asked}", asked) for asked in ((name, stable) if stable else (name,))]
     binding = [d for d in decisions if _binds(d)]
     if binding or not any(getattr(d, "permitted", False) for d in decisions):
         also = f" (also {stable!r})" if stable else ""
@@ -221,4 +238,26 @@ def _name_refusal(hook: object, ask: Callable[[str], object]) -> "str | None":
             f"hook {name!r}{also} is not in the security policy's hooks list",
             (binding or decisions)[0],
         )
-    return None
+    if command is None:
+        command = str(getattr(hook, "command", "") or "")
+    return _command_refusal(command, name, ask)
+
+
+#: Where a policy or profile names the commands a hook may run.
+COMMANDS_LIST = f"{SCRIPT_HOOKS_SCOPE}.scopes.commands"
+
+
+def _command_refusal(command: str, name: str, ask: Callable[[str, str], object]) -> "str | None":
+    """Why the policy's ``commands`` list refuses hook *name*'s *command*; ``None`` when it permits.
+
+    The list names whole command strings, compared exactly (the ``exact``
+    matcher), so a command with anything added is another command. It is asked
+    after the names and only for a hook they admit: both lists must permit, and
+    neither lifts a refusal of the other. A list the policy does not name permits
+    every command. The refusal names the list and the hook, never the command,
+    which can carry a secret; the audit row's item is redacted by the SEL.
+    """
+    decision = ask(f"commands:{command}", name)
+    if getattr(decision, "permitted", False):
+        return None
+    return PolicyRefusal(f"hook {name!r} is not in {COMMANDS_LIST}", decision)

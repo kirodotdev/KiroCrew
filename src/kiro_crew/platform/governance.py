@@ -1496,6 +1496,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_command,
         _match_denied_command,
         _match_denied_path,
+        _match_exact,
         _match_host,
         _match_identifier,
         _match_ip,

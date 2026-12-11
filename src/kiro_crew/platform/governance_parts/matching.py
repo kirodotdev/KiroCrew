@@ -2,7 +2,7 @@
 
 The enforcer-owned registries the governance model never reads from a policy or profile
 document: ``_ORDINAL_SCALES`` (each ordinal's strictness order) and ``_MATCHERS`` (the
-seven match strategies, extended only through ``register_matcher``). Beside them, the
+eight match strategies, extended only through ``register_matcher``). Beside them, the
 item normalization the ``path`` matcher applies (``_norm_item``) and the host the
 ``host`` matcher tests (``_url_host``). A new match strategy goes here.
 
@@ -83,6 +83,23 @@ def _match_command(item: str, pattern: str) -> bool:
     if isinstance(item, _UnmatchableCommand):
         return False
     return fnmatch.fnmatchcase(item, pattern)
+
+
+def _match_exact(item: str, pattern: str) -> bool:
+    """The whole item equals the pattern, character for character.
+
+    For a list that names one exact command, such as a script hook's: the item is
+    the string ``/bin/sh -c`` runs, so any added word, separator, newline or
+    substitution makes it a different string. The item is not normalised at all.
+    The pattern's only rewrite is a leading ``~/``, which becomes the home folder of
+    the process asking: a shipped profile cannot know the user's home. Nothing is a
+    glob here; ``*``, ``?`` and ``[`` match only themselves.
+    """
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    if pattern.startswith("~/"):
+        pattern = os.path.join(os.path.expanduser("~"), pattern[2:])
+    return item == pattern
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:
@@ -354,6 +371,7 @@ _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "mcp": _match_mcp,
     "origin": _match_origin,
     "ip": _match_ip,
+    "exact": _match_exact,
 }
 
 _DEFAULT_MATCHER = "identifier"
