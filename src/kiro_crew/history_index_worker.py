@@ -229,6 +229,8 @@ def run_index_worker(
     projection = log._catalog_projection
     chunks = _ChunkPass(log, pass_budget_secs)
     passes = 0
+    # What the last complete optimize left, so an unwritten index is not rewritten.
+    optimized_marker: tuple[int, int, int] | None = None
     try:
         while not stopping.is_set():
             try:
@@ -245,8 +247,9 @@ def run_index_worker(
             passes += 1
             if passes % optimize_every_passes == 0:
                 try:
-                    projection.search_index.optimize()
+                    optimized_marker = projection.search_index.optimize_if_written(optimized_marker)
                 except Exception:  # noqa: BLE001
+                    optimized_marker = None
                     _LOGGER.warning("Session search index optimize failed", exc_info=True)
             if not _wait_or_retire(
                 stopping,
