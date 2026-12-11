@@ -46,11 +46,10 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import anonymous_git_env, m
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-# Production runs only the git that `_trusted_git()` finds in fixed system
-# directories, so the tests gate on and use that same executable.
+# The tests gate on and use the same executable the registry spawns run.
 _GIT = _trusted_git() or ""
 
-pytestmark = pytest.mark.skipif(not _GIT, reason="needs a trusted git executable")
+pytestmark = pytest.mark.skipif(not _GIT, reason="needs a git executable")
 
 
 class _LoopbackServer(http.server.ThreadingHTTPServer):
@@ -564,10 +563,9 @@ def test_the_trusted_git_is_absolute(monkeypatch):
     assert os.path.isabs(resolved) and os.path.basename(resolved).lower() in ("git", "git.exe")
 
 
-def test_a_git_only_on_path_still_runs_and_none_refuses(monkeypatch):
+def test_the_registry_git_is_the_one_on_path_and_none_refuses(monkeypatch):
     from kiro_crew.apps.registry_pipeline import checkout
 
-    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: None)
     monkeypatch.setattr(checkout.shutil, "which", lambda name: "/opt/scoop/git")
     assert _trusted_git() == "/opt/scoop/git"
     monkeypatch.setattr(checkout.shutil, "which", lambda name: None)

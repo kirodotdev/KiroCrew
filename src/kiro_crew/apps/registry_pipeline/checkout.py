@@ -425,16 +425,15 @@ async def _clone_origin_url(dest: Path) -> str | None:
 def _trusted_git() -> str:
     """The ABSOLUTE git a registry/app-repo spawn runs, or ``""``.
 
-    The git from the fixed system directories (plus Git for Windows' fixed
-    install roots) when one exists, else the ``git`` on ``PATH`` that these
-    spawns have always run (a per-user Git for Windows, scoop, Linuxbrew, conda,
-    ``/usr/local/bin``). Either way the result is an absolute path, so execvp
-    does not re-resolve it at spawn time. A miss returns ``""`` and the caller
-    refuses the spawn. Uncached, so a git installed after boot is found. The
-    fetch that signs in through ``gh`` uses the stricter
-    :func:`_resolve_gh_git` instead (see :func:`_git_fetch_ref`).
+    The ``git`` on ``PATH``, as these spawns have always run, resolved to an
+    absolute path so execvp does not re-resolve it at spawn time. A miss returns
+    ``""`` and the caller refuses the spawn. Uncached, so a git installed after
+    boot is found. Every spawn that uses it goes through the sandbox wrap. The
+    fetch that signs in through ``gh`` uses the stricter :func:`_resolve_gh_git`
+    (see :func:`_git_fetch_ref`), and the owner config read, which runs outside
+    the sandbox, uses only the system-folder git (see :func:`_transfer_env`).
     """
-    return platform_compat.trusted_git_bin() or shutil.which("git") or ""
+    return shutil.which("git") or ""
 
 
 #: The exact scalar keys re-injected into an owner-designated transfer env so a
