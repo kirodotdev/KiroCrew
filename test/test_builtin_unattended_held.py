@@ -15,10 +15,12 @@ copy with ``unattended`` declared:
 - an entry planted in the app's own tree before the one-time import approves nothing,
   and the import leaves an approval the protected store already holds;
 - E9 passes a tree that declares it where the copy does, and the adoption swap's set
-  carries it held, from the record or from a deleted copy's baseline;
+  carries it held when no approval is stored, from the record or from a deleted copy's
+  baseline, which keeps only a stored approval the frozen copy still declares;
 - the real swap (``adopt_builtin_record``, on the adoption tests' fixture built-in) of a
-  tree that declares it succeeds with it held, and keeps the owner's approval while the
-  wheel copy ships;
+  tree that declares it succeeds with it held, and keeps the owner's approval, while the
+  wheel copy ships and from a deleted copy's baseline; that baseline reads an unreadable
+  stored set as none, and the boot path reads it once for E9 and the swap;
 - a call that passes no stored set, or an unreadable one, approves none of it;
 - and the shipped copy, which declares it, starts with it held.
 
@@ -28,6 +30,7 @@ Owning spec: docs/system-specs/modules/app-kit-platform.md, "Unattended tasks (l
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,8 @@ from builtin_adoption_helpers import (
 )
 
 from kiro_crew import member_records
+from kiro_crew.apps import builtin_adoption as adoption_mod
+from kiro_crew.apps import builtin_adoption_apply as apply_mod
 from kiro_crew.apps import builtin_adoption_checks as checks
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.apps import (
@@ -73,6 +78,9 @@ UNATTENDED = unattended_grant.UNATTENDED
 CONSENT = {FAMILY: [ENTRY]}
 #: The adoption fixture built-in's permissions, on its wheel copy and its pinned tree alike.
 FIXTURE_PERMISSIONS = {**shipped_manifest()["permissions"], FAMILY: True}
+
+#: The staging pass's clock.
+T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
@@ -218,6 +226,7 @@ def test_adoption_passes_e9_and_the_swap_carries_it_held(start):
 
 
 def test_a_deleted_copys_baseline_holds_it_through_e9_and_the_swap():
+    """With no stored set (the default), the frozen copy's baseline approves none of it."""
     data = _copy(declare=True)
     baseline = deleted_copy_baseline(freeze_grant_inputs(data))
     assert baseline.grants is not None and baseline.grants[FAMILY] == [ENTRY]
@@ -232,6 +241,28 @@ def test_a_deleted_copys_baseline_holds_it_through_e9_and_the_swap():
         new_permissions=grant_source(tree),
     )
     assert ENTRY not in carried[FAMILY]
+
+
+def test_a_deleted_copys_baseline_keeps_only_a_stored_approval_it_still_declares():
+    data = _copy(declare=True)
+    baseline = deleted_copy_baseline(freeze_grant_inputs(data), CONSENT)
+    assert baseline.approved == {**_ships(data), FAMILY: [ENTRY]}
+    tree = AppManifest.from_dict(data)
+    assert checks.widening_refusal(tree, baseline) is None
+    carried = manager._approved_grants_after_manifest_change(
+        existing_approved=baseline.approved,
+        old_permissions=baseline.grants,
+        new_permissions=grant_source(tree),
+    )
+    assert carried[FAMILY] == [ENTRY]
+
+    # No approval stored, or a malformed one, approves none of it.
+    held = {**_ships(data), FAMILY: []}
+    for stored in ({}, {FAMILY: []}, {FAMILY: None}, {FAMILY: ENTRY}, {FAMILY: [7]}):
+        assert deleted_copy_baseline(freeze_grant_inputs(data), stored).approved == held, stored
+    # A stored entry the frozen copy does not declare is dropped.
+    undeclared = deleted_copy_baseline(freeze_grant_inputs(_copy(declare=False)), CONSENT)
+    assert undeclared.approved is not None and undeclared.approved[FAMILY] == []
 
 
 @pytest.fixture
@@ -297,19 +328,77 @@ def test_the_real_swap_keeps_the_owners_approval_while_the_copy_ships(adoption):
     assert UNATTENDED.refusal(FIXTURE) == ""
 
 
-@requires_git
-@pytest.mark.parametrize("approved", [False, True], ids=["unapproved", "approved"])
-def test_the_real_swap_from_a_deleted_copys_baseline_adopts_it_held(adoption, approved):
-    """The frozen copy's baseline approves none, so even an approved host is asked again."""
-    world = adoption(approved=approved)
+def _no_copy_baseline(world) -> Any:
+    """``no_copy_baseline`` of the fixture's pin once its wheel copy is deleted and frozen."""
     drop_wheel_copy(world)
     pin = pins_mod.adoption_pin(FIXTURE)
     assert pin is not None
     baseline = no_copy_baseline(pin)
-    assert baseline is not None and baseline.approved[FAMILY] == []
+    assert baseline is not None
+    return baseline
+
+
+@requires_git
+def test_the_real_swap_from_a_deleted_copys_baseline_keeps_the_owners_approval(adoption):
+    """The baseline reads the record's stored set, so an approved host is not asked again."""
+    world = adoption(approved=True)
+    baseline = _no_copy_baseline(world)
+    assert baseline.approved[FAMILY] == [ENTRY]
+    _adopted(world, baseline)
+    assert manager._read_approved_grants(FIXTURE)[FAMILY] == [ENTRY]
+    assert UNATTENDED.refusal(FIXTURE) == ""
+
+
+@requires_git
+def test_the_real_swap_from_a_deleted_copys_baseline_holds_an_unapproved_grant(adoption):
+    world = adoption(approved=False)
+    baseline = _no_copy_baseline(world)
+    assert baseline.approved[FAMILY] == []
     _adopted(world, baseline)
     assert manager._read_approved_grants(FIXTURE)[FAMILY] == []
     assert UNATTENDED.refusal(FIXTURE) == flag_grant.NOT_APPROVED
+    assert _fixture_row() == {"unattendedGrant": {"approved": False, "staged": True}}
+
+
+@requires_git
+def test_a_deleted_copys_baseline_reads_an_unreadable_stored_set_as_none(adoption):
+    world = adoption(approved=True)
+    protected_app_state.write_grants_text(FIXTURE, "{not json")
+    assert _no_copy_baseline(world).approved[FAMILY] == []
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_the_boot_path_hands_e9_and_the_swap_one_baseline(adoption, monkeypatch):
+    """APPLY reads the deleted copy's baseline once, and E9 and the swap get that object."""
+    world = adoption(approved=True)
+    drop_wheel_copy(world)
+    assert await adoption_mod.run_staging_pass(now=lambda: T0) == {FIXTURE: "staged"}
+    read: list[Any] = []
+    compared: list[Any] = []
+    swapped: list[Any] = []
+    real_baseline, real_refusal = apply_mod.no_copy_baseline, apply_mod.permission_refusal
+    real_adopt = manager.adopt_builtin_record
+
+    def baseline(pin):
+        read.append(real_baseline(pin))
+        return read[-1]
+
+    def refusal(name, manifest, given=None):
+        compared.append(given)
+        return real_refusal(name, manifest, given)
+
+    def adopt(name, tree, **kwargs):
+        swapped.append(kwargs["baseline"])
+        return real_adopt(name, tree, **kwargs)
+
+    monkeypatch.setattr(apply_mod, "no_copy_baseline", baseline)
+    monkeypatch.setattr(apply_mod, "permission_refusal", refusal)
+    monkeypatch.setattr(manager, "adopt_builtin_record", adopt)
+    assert (await adoption_mod.apply_builtin_adoptions())[FIXTURE] == "applied"
+    assert len(read) == 1 and read[0] is not None
+    assert [id(b) for b in compared] == [id(b) for b in swapped] == [id(read[0])]
+    assert manager._read_approved_grants(FIXTURE)[FAMILY] == [ENTRY]
 
 
 def test_only_a_stored_approval_the_copy_still_declares_is_carried():

@@ -9770,17 +9770,21 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   start (`manager_builtins.builtin_approved_grants`), except this family: it keeps only
   the entries the record's stored set already holds and the copy still declares, and only
   the owner's approval on the app's page (`enable_app`'s `grants_consent`) adds one. A
-  first record, an unreadable set and a call that passes no set approve none, and so does
-  a deleted copy's baseline (`builtin_adoption_baseline.deleted_copy_baseline`), so after
-  that adoption the owner approves it again. An approval leaves the set when a copy stops
-  declaring the flag, and a later copy that declares it again waits for the owner. E9
-  passes a pinned tree that declares it where the copy does, and so does the swap's own
-  held check, which skips this family as E9 does (`manager_install.update_app`). The swap
-  carries the entry as held (`_approved_grants_after_manifest_change` keeps only approved
-  entries) and succeeds with it staged, so the adopted app's unattended tasks are refused
-  (`not_approved`) until the owner approves them. Only this family is held: a built-in still approves its other explicit-only
-  families by shipping, `members` and `slack` included, so on a built-in their approval is
-  the copy's, not the owner's. The one-time import of an older build's set from the app's
+  first record, an unreadable set and a call that passes no set approve none. A deleted
+  copy's baseline (`builtin_adoption_baseline.no_copy_baseline`) runs the same rule on the
+  record's stored set, read from the protected store by the reader a start uses
+  (`_read_approved_grants`): it keeps the owner's stored approval; with none stored it is
+  held. E9 and the swap read that one baseline (`builtin_adoption_apply._apply_verified`).
+  An approval leaves the set when a copy stops declaring the flag, and a later copy that
+  declares it again waits for the owner. E9 passes a pinned tree that declares it where
+  the copy does, and so does the swap's own held check, which skips this family as E9
+  does (`manager_install.update_app`). With no approval stored, the swap carries the
+  entry as held (`_approved_grants_after_manifest_change` keeps only approved entries)
+  and succeeds with it staged, so the adopted app's unattended tasks are refused
+  (`not_approved`) until the owner approves them. Only this family is held: a built-in
+  still approves its other explicit-only families by shipping, `members` and `slack`
+  included, so on a built-in their approval is the copy's, not the owner's. The one-time
+  import of an older build's set from the app's
   own tree (`manager_records._import_app_tree_grants_locked`) never carries this family,
   for any app: no build wrote it to an app tree, so a file there that names it is not the
   owner's. The import skips an app whose protected set exists, so an approval already
@@ -10454,9 +10458,11 @@ held to it, since that copy keeps serving the app while E3 refuses the pin. Pinn
 **The row freezes the deleted copy for E9.** While a copy ships, `register_builtin_apps`
 rewrites the builtin-owned record from it at every start: its `app.json` copy and an
 approved set of everything the copy declares (`manager.builtin_approved_grants`, every
-staged family, explicit-only ones included). Once the copy is gone nothing rewrites
-them, so a host that never booted the last release with the copy keeps an older,
-narrower record. The release that deletes a copy therefore adds `deletedCopy` to its
+staged family, explicit-only ones included, except an unattended grant, which keeps only
+the owner's stored approval, "Unattended tasks (level 44)"). Once the copy is gone
+nothing rewrites them, so a host that never booted the last release with the copy keeps
+an older, narrower record. The release that deletes a copy therefore adds `deletedCopy`
+to its
 row (`builtin_adoption_baseline.freeze_deleted_copy` of the copy's package directory,
 printed by `adoption_pin.py freeze <name>` from the copy it is about to remove). Its E9
 half (`freeze_grant_inputs`) is `permissions`,
@@ -10468,11 +10474,13 @@ the families the row's own `permissions` and `agentTools` derive are also checke
 offline (`test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gone`).
 With no wheel copy, E9
 (`permission_refusal` through `widening_refusal`) and the swap's own re-check in
-`update_app` (`AdoptionProvenance.baseline`) both read `no_copy_baseline(pin)`
-instead of the record: the direct checks (`sessionApproval`, `memberThreads`,
-`chatSlots`, `chatLaunch`) read the frozen `permissions`, the held-back check starts
-from `builtin_approved_grants(grants)`, and the swap stores what that leaves of the
-pinned tree's declaration. A host that skipped the last release with the copy thus
+`update_app` (`AdoptionProvenance.baseline`) both read the one `no_copy_baseline(pin)`
+that `_apply_verified` reads for them, instead of the record: the direct checks
+(`sessionApproval`, `memberThreads`, `chatSlots`, `chatLaunch`) read the frozen
+`permissions`, the held-back check starts from `builtin_approved_grants(grants, stored)`,
+*stored* being the record's set as the protected store holds it, and the swap stores
+what that leaves of the pinned tree's declaration. A host that skipped the last release
+with the copy thus
 adopts exactly as one that booted it and upgraded, with the same grants, and never
 more than the pinned tree declares; a pin that declares more than the frozen copy is
 `permission_widening`, re-checked at every pass, as against a wheel copy. One source

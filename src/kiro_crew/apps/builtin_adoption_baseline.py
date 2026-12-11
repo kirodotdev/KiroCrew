@@ -2,7 +2,8 @@
 
 While a pinned app's wheel copy ships, ``register_builtin_apps`` rewrites the
 builtin-owned record from it at every start: the record's ``app.json`` copy, and an
-approved set of everything that copy declares (``manager.builtin_approved_grants``).
+approved set of everything that copy declares (``manager.builtin_approved_grants``) but
+an unattended grant, which keeps only the owner's stored approval.
 E9 (``builtin_adoption_checks.permission_refusal``) and the swap (``update_app``
 under an adoption) compare the pinned tree with that record. A release that deletes
 the copy ends the rewrite, so a host that never adopted keeps whatever its last
@@ -261,14 +262,17 @@ def render_spelling(spelling: str, host: dict[str, str]) -> str | None:
     return "".join(rendered)
 
 
-def deleted_copy_baseline(document: dict[str, Any]) -> GrantBaseline:
+def deleted_copy_baseline(
+    document: dict[str, Any], owner_approved: dict[str, list[str]] | None = None
+) -> GrantBaseline:
     """The baseline a ``deletedCopy`` object stands for: the record its copy registered.
 
     ``permissions`` parses as a record copy's does, and ``approved`` is what
-    ``register_builtin_apps`` stores from that copy for a first record, so the adoption
-    ends with the grants the wheel-rewrite path would have carried, no more. No stored
-    set is passed, so an unattended grant is held: the owner approves it again on the
-    adopted app's page.
+    ``register_builtin_apps`` stores from that copy at a start that read
+    *owner_approved*, the record's stored set, so the adoption ends with the grants the
+    wheel-rewrite path would have carried, no more. An unattended grant keeps the
+    owner's stored approval; with none stored (``None`` included) it is held, and the
+    owner approves it on the adopted app's page.
     """
     from kiro_crew.apps.manager import builtin_approved_grants
     from kiro_crew.apps.manifest import Permissions
@@ -282,7 +286,7 @@ def deleted_copy_baseline(document: dict[str, Any]) -> GrantBaseline:
             else Permissions()
         ),
         grants=grants,
-        approved=builtin_approved_grants(grants),
+        approved=builtin_approved_grants(grants, owner_approved),
     )
 
 
@@ -310,11 +314,17 @@ def no_copy_baseline(pin: AdoptionPin) -> GrantBaseline | None:
     While the copy ships, the record ``register_builtin_apps`` rewrites from it is
     the baseline and a ``deletedCopy`` on the row is never read. A row with neither
     vouches for nothing: its baseline is empty, so any grant the pinned tree
-    declares is held back (``permission_widening``). Blocking: it scans the wheel.
+    declares is held back (``permission_widening``). The record's stored set is read
+    from the protected store by the reader a start reads it with
+    (``manager._read_approved_grants``, which fails closed to an empty set), never from
+    the app's tree or the row. Blocking: it scans the wheel.
     """
     if wheel_copy_ships(pin.name):
         return None
-    return deleted_copy_baseline(json.loads(pin.deleted_copy) if pin.deleted_copy else {})
+    from kiro_crew.apps.manager import _read_approved_grants
+
+    document = json.loads(pin.deleted_copy) if pin.deleted_copy else {}
+    return deleted_copy_baseline(document, _read_approved_grants(pin.name))
 
 
 def no_copy_placeholder_values(
