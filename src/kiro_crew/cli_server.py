@@ -660,14 +660,15 @@ def _service_cmd(args: argparse.Namespace) -> int:
             # must also be the process the service runs (its main pid or
             # launcher), so a foreground gateway of this home cannot vouch for a
             # service that runs on another data home.
-            # A service that is not up (stopped or crash-looping) has no listener
-            # to prove. Its home is read from the installed definition the
-            # manager will run (unit file, drop-ins, overrides file or plist),
-            # never from this shell's environment; one that cannot be read, or
-            # runs on another home, is refused, so a crash-looping unit can
-            # still be disabled from its own home.
-            if service_controller.is_service_up():
-                refusal = None
+            # Every installed definition is also read for the home it runs on
+            # (unit file, drop-ins, overrides file or plist), never from this
+            # shell's environment: disable acts on every scope, and a scope that
+            # is crash-looping has no listener to prove even while another scope
+            # is up. One that cannot be read, or runs on another home, is
+            # refused, so a crash-looping unit can still be disabled from its
+            # own home.
+            refusal = service_controller.unit_home_refusal(config_dir())
+            if refusal is None and service_controller.is_service_up():
                 if not (
                     kept_grants.port_in_this_home(resolve_client_port(None))
                     and kept_grants.port_is_the_service(resolve_client_port(None))
@@ -679,8 +680,6 @@ def _service_cmd(args: argparse.Namespace) -> int:
                         "service runs as, without sudo, with the KIROCREW_HOME it uses. "
                         "Nothing was stopped."
                     )
-            else:
-                refusal = service_controller.unit_home_refusal(config_dir())
             if refusal:
                 print(refusal, file=sys.stderr)
                 sel().log_api_access(

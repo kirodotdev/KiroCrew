@@ -597,7 +597,7 @@ class TestControllerDispatch:
                 "kiro_crew.service.controller.current_platform",
                 return_value=Platform.LAUNCHD,
             ),
-            patch.object(svc_macos, "_bootout", return_value=False),
+            patch.object(svc_macos, "_bootout_each", return_value=([], [])),
             patch("kiro_crew.service.macos.subprocess.run", side_effect=_print),
         ):
             rc = controller.uninstall_service()

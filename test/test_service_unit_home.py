@@ -119,6 +119,32 @@ def test_systemd_unit_file_missing_or_unreadable_is_refused(
     run.disable.assert_not_called()
 
 
+def test_an_up_scope_does_not_vouch_for_a_crash_looping_one(run, tmp_path, monkeypatch) -> None:
+    # System unit up on the caller's home; user unit crash-looping on another home.
+    # The live proof passes for the system unit, but disable stops both scopes.
+    sys_unit = tmp_path / "system.service"
+    sys_unit.write_text(UNIT + f'Environment="KIROCREW_HOME={run.caller}"\n')
+    user_unit = tmp_path / "user.service"
+    user_unit.write_text(UNIT + f'Environment="KIROCREW_HOME={tmp_path / "b"}"\n')
+    monkeypatch.setattr(controller, "current_platform", lambda: Platform.SYSTEMD)
+    states = {
+        False: linux._UnitState(
+            "system", "loaded", fragment=str(sys_unit), unit_id="kirocrew.service"
+        ),
+        True: linux._UnitState(
+            "user", "loaded", fragment=str(user_unit), unit_id="kirocrew.service"
+        ),
+    }
+    monkeypatch.setattr(linux, "_unit_state", lambda *, user: states[user])
+    monkeypatch.setattr(linux, "_loaded_property", lambda name, *, user: "")
+    monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
+    monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)
+    monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
+    monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 5476)
+    assert run() == 1
+    run.disable.assert_not_called()
+
+
 def test_systemd_no_unit_installed_leaves_disable_to_say_so(run, monkeypatch) -> None:
     _systemd(monkeypatch, None, loaded=False)
     assert run() == 0

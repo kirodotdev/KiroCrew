@@ -69,6 +69,19 @@ class TestCliStopFamilyIsRefused:
     def test_the_cli_service_uninstall_is_refused(self, command):
         assert _floor_rule(command) == _UNINSTALL
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"{_NAME} service disable",
+            f"python -m {_NAME} service disable",
+            f"sudo {_NAME} service disable",
+            f"{_NAME} -v service disable",
+        ],
+    )
+    def test_the_cli_service_disable_is_refused(self, command):
+        # It stops this gateway and keeps it down at boot or login.
+        assert _floor_rule(command) == "self-protection-service-disable"
+
 
 class TestStopFamilyDoesNotOverRefuse:
     @pytest.mark.parametrize(
@@ -81,6 +94,7 @@ class TestStopFamilyDoesNotOverRefuse:
             f"{_NAME} cron pause job1",
             f"{_NAME} start",
             f"{_NAME} service install",
+            f"{_NAME} service enable",
         ],
     )
     def test_an_unrelated_subcommand_or_a_plain_mention_stays_allowed(self, command):

@@ -416,6 +416,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_self_gateway_restart,
         _is_self_grants_approve,
         _is_self_restart,
+        _is_self_service_disable,
         _is_self_service_uninstall,
         _is_self_skills_authority_retire,
         _is_self_stop,
