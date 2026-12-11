@@ -16,4 +16,4 @@ A browser step (`js`, `cdp`, `http_get`, `upload`) keeps asking on the question 
 
 ## Evidence
 
-- The owner restates this decision on the pull request that adds this entry.
+- The maintainer's decision comment on the pull request that adds this entry: https://github.com/kirodotdev/KiroCrew/pull/51372#issuecomment-7638813469

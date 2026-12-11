@@ -624,7 +624,6 @@ async def gate(
 
 __all__ = [
     "ALLOW",
-    "CHOICES_ONLY",
     "DENY",
     "OPS",
     "approved_trust_host",
