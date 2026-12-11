@@ -649,16 +649,18 @@ async def release_session(self: AcpRuntime, session_id: str) -> bool:
         self.unregister_session(session_id)
 
 
-async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
+async def delete_session_record(
+    self: AcpRuntime, session_id: str, *, timeout: float = _TERMINATE_TIMEOUT
+) -> bool:
     """Delete the persisted record of a session this process need not hold.
 
     Sends the harness's teardown verb for a session that was released
     earlier, possibly by another process that has since exited. On KAS that
     is ``_kiro/session/delete``, which finds the record by its id alone and
     answers success for an id it does not hold. Returns ``True`` only when
-    the host answered, so the caller keeps the record's entry and tries
-    again on any failure. A host whose teardown is a notification cannot
-    confirm a delete, and answers ``False``.
+    the host answered within *timeout*, so the caller keeps the record's entry
+    and tries again on any failure. A host whose teardown is a notification
+    cannot confirm a delete, and answers ``False``.
     """
     policy = self._harness.teardown
     if self._dead or self._process is None or policy.notification:
@@ -667,7 +669,7 @@ async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
         await self._send_and_await(
             policy.method,
             {"sessionId": session_id},
-            timeout=_TERMINATE_TIMEOUT,
+            timeout=timeout,
         )
     except Exception:
         logger.debug("deleting the record of %s failed", session_id, exc_info=True)

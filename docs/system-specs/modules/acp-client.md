@@ -7844,9 +7844,11 @@ deletes the kiro-cli replay log (`agent_sdk/codex_transcripts.py`,
   it on the background runtime. A KAS `AcpProvider.cleanup_session` hands the call
   to the `AcpSessionProvider` its runtime start put in `_client`, so a provider
   `get_or_create` hands out unshared takes the same path after its shutdown.
-  `AcpProvider.shutdown` does not make that call on KAS: a non-persistent session's
-  `destroy` has sent `_kiro/session/delete` already, and a persistent one keeps its
-  record;
+  `AcpProvider.shutdown` does not make that call on KAS: a non-persistent session
+  that owns its runtime has already had it made (its delete is stored due now for the
+  sweep and then the runtime is killed, so no delete is cut off mid-scan; a process the
+  sandbox launched, or one whose entry cannot be stored, sends it from `destroy` before
+  the kill), and a persistent one keeps its record;
 - the subagent tombstone prune and `spawn_release`
   (`subagent_persistence._cleanup_session_files_sync` for `PROVIDER_LABEL_CODEX`);
 - the teardown of a session handle on the shared runtime
