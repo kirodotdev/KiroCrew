@@ -589,6 +589,7 @@ async def test_patch_stores_a_loadable_timezone(tmp_config, value) -> None:
         ("agent.kas_sso_start_url", "http://example-org.awsapps.com/start"),
         ("agent.kas_sso_start_url", "https://example-org.awsapps.com/start?x=1"),
         ("agent.kas_sso_region", "evil.com/"),
+        ("agent.kas_sso_region", "us-east-1\n"),
     ],
 )
 async def test_patch_refuses_a_company_sign_in_value_sign_in_would_refuse(
