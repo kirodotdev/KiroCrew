@@ -5,7 +5,8 @@ On a host below the newest wheels' glibc floor (Amazon Linux 2, glibc 2.26),
 builds the compiled dependency that release requires from its sdist (pdfplumber
 0.11.11 needs Pillow>=13, which has no glibc 2.26 wheel). ``--only-binary :all:``
 makes pip step the parent back instead. ``KIROCREW_ALLOW_SOURCE_BUILDS=1`` is the
-same opt-in ``install.sh`` reads, and only the literal ``1`` counts.
+same opt-in ``install.sh`` reads, and only the exact value ``1`` counts: ``1 `` or
+``1 1`` does not.
 
 ``make -n`` prints the recipe without running it, so no venv or pip work happens.
 """
@@ -19,18 +20,37 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [
-    pytest.mark.skipif(
-        os.name == "nt",
-        reason="the Makefile backend recipe is POSIX sh; Windows builds through make.ps1",
-    ),
-    pytest.mark.skipif(shutil.which("make") is None, reason="GNU make is not installed"),
-]
-
 REPO = Path(__file__).parent.parent
 
 
+def _gnu_make() -> str | None:
+    make = shutil.which("make")
+    if make is None:
+        return None
+    try:
+        out = subprocess.run(
+            [make, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return make if out.startswith("GNU Make") else None
+
+
+pytestmark = pytest.mark.skipif(
+    os.name == "nt",
+    reason="the Makefile backend recipe is POSIX sh; Windows builds through make.ps1",
+)
+
+
 def _dev_install_line(allow_source_builds: str | None) -> str:
+    make = _gnu_make()
+    if make is None:
+        pytest.skip("GNU make is not installed")
     env = dict(os.environ)
     env.pop("MAKEFLAGS", None)
     env.pop("MFLAGS", None)
@@ -38,7 +58,7 @@ def _dev_install_line(allow_source_builds: str | None) -> str:
     if allow_source_builds is not None:
         env["KIROCREW_ALLOW_SOURCE_BUILDS"] = allow_source_builds
     proc = subprocess.run(
-        ["make", "--no-print-directory", "-n", "-C", str(REPO), "backend"],
+        [make, "--no-print-directory", "-n", "-C", str(REPO), "backend"],
         env=env,
         capture_output=True,
         text=True,
@@ -51,7 +71,7 @@ def _dev_install_line(allow_source_builds: str | None) -> str:
     return lines[0]
 
 
-@pytest.mark.parametrize("value", [None, "0", "true"])
+@pytest.mark.parametrize("value", [None, "0", "true", "1 ", " 1", "1 1"])
 def test_dev_install_is_wheels_only_by_default(value):
     line = _dev_install_line(value)
 
