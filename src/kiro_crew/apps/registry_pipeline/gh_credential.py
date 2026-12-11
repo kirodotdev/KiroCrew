@@ -207,8 +207,9 @@ def _gh_credential_env(env: dict[str, str], gh_path: str) -> dict[str, str]:
     # This process can read the gh sign-in, so it reads no system or global git
     # config: a `url.<x>.insteadOf` there could route the fetch to a remote helper
     # an agent planted. Only git's built-in https transport may run.
-    # shortcut: a proxy or CA set only in git config files does not apply here;
-    # the environment's proxy and CA variables still do.
+    # shortcut: a proxy set only in git config files does not apply here; the
+    # environment's proxy variables still do. The owner's system TLS keys
+    # (``http.sslCAInfo`` and friends) arrive through ``_transfer_env``.
     out["GIT_CONFIG_NOSYSTEM"] = "1"
     out["GIT_CONFIG_GLOBAL"] = os.devnull
     out["GIT_ALLOW_PROTOCOL"] = "https"

@@ -564,6 +564,16 @@ def test_the_trusted_git_is_absolute(monkeypatch):
     assert os.path.isabs(resolved) and os.path.basename(resolved).lower() in ("git", "git.exe")
 
 
+def test_a_git_only_on_path_still_runs_and_none_refuses(monkeypatch):
+    from kiro_crew.apps.registry_pipeline import checkout
+
+    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: None)
+    monkeypatch.setattr(checkout.shutil, "which", lambda name: "/opt/scoop/git")
+    assert _trusted_git() == "/opt/scoop/git"
+    monkeypatch.setattr(checkout.shutil, "which", lambda name: None)
+    assert _trusted_git() == ""
+
+
 def _ls_remote(config_argv, url, cwd):
     return subprocess.run(
         [_GIT, *config_argv, "ls-remote", url],

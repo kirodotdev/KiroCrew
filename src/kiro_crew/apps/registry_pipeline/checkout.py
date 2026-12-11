@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import os
 import re
+import shutil
 import time
 import uuid
 from collections.abc import Callable
@@ -424,16 +425,16 @@ async def _clone_origin_url(dest: Path) -> str | None:
 def _trusted_git() -> str:
     """The ABSOLUTE git a registry/app-repo spawn runs, or ``""``.
 
-    :func:`kiro_crew.platform_compat.trusted_git_bin`: git from the fixed system
-    directories (plus Git for Windows' fixed install roots), never chosen through
-    ``PATH``, so a shim planted on ``PATH`` is not what runs, and never a bare
-    ``git`` that execvp would re-resolve at spawn time. It is the resolver the
-    update seam already uses, and it works on a root gateway. A miss returns ``""``
-    and the caller refuses the spawn. Uncached, so a git installed after boot is
-    found. The fetch that signs in through ``gh`` uses the stricter
+    The git from the fixed system directories (plus Git for Windows' fixed
+    install roots) when one exists, else the ``git`` on ``PATH`` that these
+    spawns have always run (a per-user Git for Windows, scoop, Linuxbrew, conda,
+    ``/usr/local/bin``). Either way the result is an absolute path, so execvp
+    does not re-resolve it at spawn time. A miss returns ``""`` and the caller
+    refuses the spawn. Uncached, so a git installed after boot is found. The
+    fetch that signs in through ``gh`` uses the stricter
     :func:`_resolve_gh_git` instead (see :func:`_git_fetch_ref`).
     """
-    return platform_compat.trusted_git_bin() or ""
+    return platform_compat.trusted_git_bin() or shutil.which("git") or ""
 
 
 #: The exact scalar keys re-injected into an owner-designated transfer env so a
@@ -1433,7 +1434,7 @@ async def _git_clone_or_pull(
             log_lines.append(
                 f"Cannot determine branch of existing checkout at {dest} "
                 f"(detached HEAD or unreadable .git/HEAD); skipping "
-                f"branch re-convergence and proceeding with pull"
+                f"branch re-convergence and proceeding with the update"
             )
         elif clone_branch != branch:
             log_lines.append(

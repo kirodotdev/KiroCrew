@@ -9,6 +9,7 @@ exercise the same ``shutil.which`` answer the gateway gets.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -73,33 +74,34 @@ def _install_git_for_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     return cmd
 
 
-def test_git_the_pipeline_would_run_passes(tmp_path, monkeypatch):
-    """The preflight asks the resolver the registry spawns use."""
+def test_retry_finds_git_installed_after_the_gateway_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway's PATH predates the install; the lookup still finds the new
+    git and puts it on PATH, so the git spawns that follow resolve it too."""
+    _drop_git_from_path(tmp_path, monkeypatch)
+    cmd = _install_git_for_windows(tmp_path, monkeypatch)
+    assert shutil.which("git") is None
+
+    assert _preflight("git_on_path")("win32") is True
+    assert Path(shutil.which("git") or "").parent == cmd
+
+
+def test_install_folders_are_not_searched_off_windows(tmp_path, monkeypatch):
     _drop_git_from_path(tmp_path, monkeypatch)
     _install_git_for_windows(tmp_path, monkeypatch)
+    path_before = os.environ["PATH"]
 
-    assert _preflight("git_on_path")() is True
+    assert _preflight("git_on_path")("linux") is False
+    assert os.environ["PATH"] == path_before
 
 
-def test_git_only_on_path_outside_the_trusted_directories_refuses(tmp_path, monkeypatch):
-    """A git on PATH that the trusted resolver does not find would be refused by
-    the spawn, so the preflight must refuse it up front with the download link."""
-    from kiro_crew.apps.registry_git_preflight import git_unavailable_refusal
+def test_no_install_folder_with_git_still_refuses(tmp_path, monkeypatch):
+    _drop_git_from_path(tmp_path, monkeypatch)
+    path_before = os.environ["PATH"]
 
-    bindir = tmp_path / "per-user-git"
-    bindir.mkdir()
-    for name in ("git", "git.exe"):
-        (bindir / name).write_text("", encoding="utf-8")
-        (bindir / name).chmod(0o755)
-    monkeypatch.setenv("PATH", str(bindir))
-    monkeypatch.setattr(preflight_mod, "trusted_git_bin", lambda: None, raising=False)
-    assert shutil.which("git") is not None
-
-    assert _preflight("git_on_path")() is False
-    refusal = git_unavailable_refusal("demo")
-    assert refusal is not None and refusal["code"] == GIT_UNAVAILABLE_CODE
-    assert refusal["error"] == _preflight("GIT_UNTRUSTED_ERROR")
-    assert "not installed" not in refusal["error"]
+    assert _preflight("git_on_path")("win32") is False
+    assert os.environ["PATH"] == path_before
 
 
 def test_refusal_names_the_app_and_says_what_to_do(tmp_path, monkeypatch):
