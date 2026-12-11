@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Iterable
 from pathlib import Path
 
+from kiro_crew.env_config_dirs import GH_CONFIG_ENV, env_named_dirs
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 
 #: Pseudo-filesystems whose contents are process/kernel state, not documents.
@@ -27,12 +27,6 @@ _PSEUDO_FS_ROOTS = ("/proc", "/sys", "/dev")
 #: prompt is shipped off the host, a file the agent's tools read is not, so this
 #: list widens nothing the sandbox or the tool gate decides.
 _PROMPT_ONLY_HOME_SECRETS = (".config/gh",)
-
-#: The other folders gh keeps ``hosts.yml`` in, named by its environment
-#: (``gh help environment``): ``GH_CONFIG_DIR``, ``$XDG_CONFIG_HOME/gh`` and, on
-#: Windows, ``%APPDATA%\\GitHub CLI``. Each one whose variable holds an absolute
-#: path is fenced like ``~/.config/gh``.
-GH_CONFIG_ENV = (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"), ("APPDATA", "GitHub CLI"))
 
 #: Data-home leaves the prompt read refuses, also outside ``is_sensitive_path``.
 #: The receipt-only HMAC key is ``apps.install_receipt._SECRET_FILE``; the
@@ -64,12 +58,6 @@ def _anchors(paths: list[Path]) -> set[str]:
         except (OSError, RuntimeError):
             pass
     return out
-
-
-def env_named_dirs(rows: Iterable[tuple[str, str]]) -> list[Path]:
-    """The ``<variable>/<leaf>`` folders of *rows* whose variable holds an absolute path."""
-    named = ((os.environ.get(var, ""), leaf) for var, leaf in rows)
-    return [Path(value, leaf) for value, leaf in named if os.path.isabs(value)]
 
 
 def _data_homes() -> set[str]:

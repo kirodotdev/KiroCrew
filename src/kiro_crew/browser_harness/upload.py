@@ -151,7 +151,7 @@ _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev
 
 #: gcloud's credential folders, named by its environment instead of the home, as
 #: ``(variable, leaf)``: ``CLOUDSDK_CONFIG`` and, on Windows, ``%APPDATA%\\gcloud``.
-#: With gh's (``kas_prompt_paths.GH_CONFIG_ENV``) they are the folders
+#: With gh's (``env_config_dirs.GH_CONFIG_ENV``) they are the folders
 #: ``strict_dirs()`` cannot name, since it holds home-relative names only. They feed
 #: this screen alone and hide nothing from the sandbox.
 _GCLOUD_CONFIG_ENV = (("CLOUDSDK_CONFIG", ""), ("APPDATA", "gcloud"))
@@ -159,7 +159,7 @@ _GCLOUD_CONFIG_ENV = (("CLOUDSDK_CONFIG", ""), ("APPDATA", "gcloud"))
 
 def _env_strict_dirs() -> list[str]:
     """The gh and gcloud folders the environment names (``env_named_dirs``)."""
-    from kiro_crew.acp.kas_prompt_paths import GH_CONFIG_ENV, env_named_dirs
+    from kiro_crew.env_config_dirs import GH_CONFIG_ENV, env_named_dirs
 
     return [str(p) for p in env_named_dirs((*GH_CONFIG_ENV, *_GCLOUD_CONFIG_ENV))]
 
