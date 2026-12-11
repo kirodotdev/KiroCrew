@@ -225,7 +225,9 @@ chats there would answer one at a time. `kas_chat_sharing_ready` therefore admit
 KAS start only when the engine its route will run is at or above
 `KAS_CHAT_SHARING_MIN_ENGINE` (0.66.104): on the bundle route the installed pinned
 bundle's install record, on the relay the `@kiro/agent` manifest in kiro-cli's
-own `kas/<version>-<sha256>` extract for the kiro-cli version Crew spawns. The
+own extract for the kiro-cli version Crew spawns (`kas/<version>-<sha256>/` through
+kiro-cli 3.9, `runtime/<version>-<sha256>/kas/` from 3.10; the oldest of several
+wins). The
 kiro-cli version alone does not count, and an engine version that cannot be read
 (no extract yet, no installed bundle) keeps one process per chat
 (`kas_engine_not_shareable`).
