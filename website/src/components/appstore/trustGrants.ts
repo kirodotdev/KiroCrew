@@ -18,6 +18,7 @@ export interface DisclosedPermissions {
   desktopCapabilities?: string[]
   browser?: string[]
   kiroOperations?: string[]
+  harnessRequirements?: string[]
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
@@ -34,7 +35,7 @@ export interface DisclosedPermissions {
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'harnessRequirements' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'pods' | 'hostData'
 >
 
 /**
@@ -57,6 +58,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     desktopCapabilities: permissions?.desktopCapabilities,
     browser: permissions?.browser,
     kiroOperations: permissions?.kiroOperations,
+    harnessRequirements: permissions?.harnessRequirements,
     browserRecipes: permissions?.browserRecipes,
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,
