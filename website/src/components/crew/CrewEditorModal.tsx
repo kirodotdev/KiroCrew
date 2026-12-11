@@ -12,11 +12,13 @@ import type { CrewEditorController } from './useCrewEditor'
 
 export type { NextSection as CrewEditorSectionKey }
 
-export default function CrewEditorModal({ ctl, initialSection, onSectionChange, onOpenProfile }: {
+export default function CrewEditorModal({ ctl, initialSection, onSectionChange, onOpenProfile, settingsSlotKey }: {
   ctl: CrewEditorController
+  /** The edited bot's confirmed chat, when the host has one (the Settings section). */
+  settingsSlotKey?: string | null
   initialSection?: NextSection
   onSectionChange?: (section: NextSection | null) => void
   onOpenProfile?: (name: string) => void
 }) {
-  return <CrewEditorNextDialog ctl={ctl} initialSection={initialSection} onSectionChange={onSectionChange} onOpenProfile={onOpenProfile} />
+  return <CrewEditorNextDialog ctl={ctl} initialSection={initialSection} onSectionChange={onSectionChange} onOpenProfile={onOpenProfile} settingsSlotKey={settingsSlotKey} />
 }

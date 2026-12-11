@@ -1019,7 +1019,13 @@ export default function MembersPage() {
       <Suspense fallback={editingCrew ? <CrewEditorChunkLoading /> : null}>
         {/* The editor's way to this bot's Profile card: close the editor, open
             the card on its Profile tab. The editor's guard has asked by now. */}
-        <CrewEditorModal ctl={crewEditor} initialSection={crewEditing.crewLandingSection} onOpenProfile={() => { crewEditing.closeCrewEditor(); openProfile('profile') }} />
+        <CrewEditorModal
+          ctl={crewEditor}
+          initialSection={crewEditing.crewLandingSection}
+          onOpenProfile={() => { crewEditing.closeCrewEditor(); openProfile('profile') }}
+          // The open thread's chat, only when it is the edited bot's own.
+          settingsSlotKey={editingCrew === activeName ? thread.confirmedSlot || null : null}
+        />
       </Suspense>
     </div>
     </FilePopoutHost>

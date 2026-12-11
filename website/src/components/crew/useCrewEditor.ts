@@ -494,6 +494,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
    *  crew. This is `openEdit` from the page, run as an effect keyed on the
    *  editing name (the page called it imperatively; here the name drives it). */
   const seededFor = useRef<string | null>(null)
+  const seenModel = useRef<{ model: string; effort: string } | null>(null)
   useEffect(() => {
     if (!open || !editingAgent) { seededFor.current = null; return }
     if (seededFor.current === editing) return
@@ -509,6 +510,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     setSessionColor(a.session_color || '')
     setEditModel(a.model || INHERIT_MODEL)
     setEditEffort(a.reasoning_effort || '')
+    seenModel.current = { model: a.model || INHERIT_MODEL, effort: a.reasoning_effort || '' }
     const seeded = avatarDraftFrom(a.avatar)
     setEditAvatar(seeded.draft)
     setAvatarPassthrough(seeded.passthrough)
@@ -516,6 +518,20 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     setAvatarReset(false)
     setAvatarBuilderOpen(false)
   }, [open, editing, editingAgent])
+
+  // The record's model and effort as last seen. A write from outside the
+  // footer (the Settings section's harness pick clears a pin the new harness
+  // does not serve) moves the record under an open editor; a draft still on
+  // the old value follows it, or Save would send the cleared pin back.
+  const recordModel = editingAgent ? editingAgent.model || INHERIT_MODEL : null
+  const recordEffort = editingAgent ? editingAgent.reasoning_effort || '' : null
+  useEffect(() => {
+    const prev = seenModel.current
+    if (!prev || recordModel === null || recordEffort === null || seededFor.current !== editing) return
+    seenModel.current = { model: recordModel, effort: recordEffort }
+    if (prev.model !== recordModel) setEditModel(cur => (cur === prev.model ? recordModel : cur))
+    if (prev.effort !== recordEffort) setEditEffort(cur => (cur === prev.effort ? recordEffort : cur))
+  }, [editing, recordModel, recordEffort])
 
   const openAvatarBuilder = useCallback(() => setAvatarBuilderOpen(true), [])
   const closeAvatarBuilder = useCallback(() => setAvatarBuilderOpen(false), [])
@@ -534,8 +550,9 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   // lifted approvals draft they are LOST if navigation unmounts them. Expose a
   // `memory-*`-scoped dirty flag so the dialog can block navigation while such
   // a draft is live (approvals, being lifted, stays navigable).
-  // The Soul section's draft is pane-local the same way, so it blocks too.
-  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-') || k === 'soul')
+  // The Soul section's draft is pane-local the same way, so it blocks too, and
+  // so does the Settings section's conversation-starters draft.
+  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-') || k === 'soul' || k === 'starters')
   const setChildDirty = useCallback((key: string, dirty: boolean) => {
     setChildDirtySet(prev => {
       if (dirty === prev.has(key)) return prev
@@ -559,6 +576,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
       'memory-projects': make('memory-projects'),
       'memory-records': make('memory-records'),
       soul: make('soul'),
+      starters: make('starters'),
     } as Record<string, (dirty: boolean) => void>
   }, [setChildDirty])
   const [capabilityBusy, setCapabilityBusy] = useState(false)

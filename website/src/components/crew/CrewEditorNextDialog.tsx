@@ -9,7 +9,7 @@
  * DialogContent itself.
  */
 import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, FileText, SlidersHorizontal, type LucideIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogBody, DialogFooter,
@@ -51,8 +51,10 @@ import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
 import CrewSoulCard from './CrewSoulCard'
 import { uiLocation } from '../../uiLocations/uiLocation'
+import CrewProfileSettings from '../../pages/members/CrewProfileSettings'
+import { membersRosterQuery } from '../../api/membersQuery'
 
-export type NextSection = 'general' | 'soul' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
+export type NextSection = 'general' | 'settings' | 'soul' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
 type MemoryTab = 'profile' | 'memories' | 'recovery'
 
 /** The sentence under the Abilities pane's load error, never the code. A read
@@ -308,6 +310,7 @@ export default function CrewEditorNextDialog({
   initialSection,
   onSectionChange,
   onOpenProfile,
+  settingsSlotKey = null,
 }: {
   ctl: CrewEditorController
   /** The section to show when the editor opens on a crewmate (a deep link's
@@ -321,6 +324,10 @@ export default function CrewEditorNextDialog({
    *  and their list switch, goals, permission, harness, workers), so General
    *  points there. Run through the editor's leave guard. */
   onOpenProfile?: (name: string) => void
+  /** The edited bot's own chat, when the host has one confirmed: the Settings
+   *  section reads that chat's own compaction override from it. Without one
+   *  the section writes the bot's record only. */
+  settingsSlotKey?: string | null
 }) {
   // Which sidebar section is showing. Local; hook declared before any early
   // return so hook order stays stable.
@@ -375,6 +382,15 @@ export default function CrewEditorNextDialog({
   const builtFromName = ownsFile ? mateAbilitiesLabel() : templateDisplayName(ctl.kiroAgent)
   const { confirm, confirmDialog } = useDialogConfirm()
   const queryClient = useQueryClient()
+  // The Settings section draws the Profile tab's own settings component, which
+  // reads the bot's roster row (the record it saves to at once), read while
+  // that section is showing.
+  const rosterQuery = useQuery({ ...membersRosterQuery, enabled: ctl.open && section === 'settings' })
+  const settingsMember = rosterQuery.data?.find(r => r.name === ctl.editing)
+  // Its starters box holds a draft that a section switch would unmount, so
+  // the draft (or its save in flight) joins the editor's leave guards.
+  const startersDirty = ctl.childDirtyHandlers.starters
+  const onStartersDraftChange = useCallback((dirty: boolean, busy: boolean) => startersDirty?.(dirty || busy), [startersDirty])
 
   // Remove one added capability row from the crewmate's file: confirm first,
   // naming the ability and how to add it back, then preview a single
@@ -552,6 +568,8 @@ export default function CrewEditorNextDialog({
 
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
+    // The same word, and the same settings, as the Profile tab's Settings.
+    { key: 'settings', label: i18nT('pages.membersPage.profile_settings') },
     { key: 'soul', label: i18nT('crewEditorNext.section_soul') },
     { key: 'builtFrom', label: i18nT('crewEditorNext.section_capabilities') },
     { key: 'approvals', label: i18nT('crewEditorNext.tab_approvals') },
@@ -675,8 +693,8 @@ export default function CrewEditorNextDialog({
                     </div>
                   </div>
 
-                  {/* The bot's other settings page: a person looking here for
-                      its sessions or permission finds the way to them. */}
+                  {/* The bot's Profile card: a person looking here for its
+                      sessions or goals finds the way to them. */}
                   {onOpenProfile && (
                     <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-bg-accent px-3 py-2.5" data-testid="next-open-profile-row">
                       <span className="min-w-0 flex-1 break-words text-[12px] text-muted">
@@ -972,6 +990,34 @@ export default function CrewEditorNextDialog({
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+
+              {effectiveSection === 'settings' && (
+                <div className="flex min-w-0 flex-col" style={{ maxWidth: 520 }} data-testid="next-pane-settings">
+                  {settingsMember ? (
+                    // Each pick saves at once, as on the Profile tab; the footer
+                    // Save sends none of these fields. Model and effort stay on
+                    // General, where the footer saves them.
+                    <CrewProfileSettings
+                      member={settingsMember}
+                      slotKey={settingsSlotKey}
+                      ownModelElsewhere
+                      onStartersDraftChange={onStartersDraftChange}
+                    />
+                  ) : rosterQuery.isError ? (
+                    <ErrorNotice
+                      title={i18nT('components.agentSelector.roster_load_failed')}
+                      message={rosterQuery.error instanceof Error ? rosterQuery.error.message : String(rosterQuery.error)}
+                      askAgent={false}
+                      testId="next-settings-load-error"
+                    />
+                  ) : (
+                    <div className="flex items-center gap-2 py-6 text-[13px] text-muted" aria-busy data-testid="next-settings-loading">
+                      <Loader2 size={16} className="lucide-inline animate-spin" />
+                      {i18nT('pages.chatPage.loading')}
+                    </div>
+                  )}
                 </div>
               )}
 

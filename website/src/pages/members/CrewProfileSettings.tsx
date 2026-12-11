@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { fmtList, fmtPercent, joinSentences } from '../../i18n/format'
-import { Check, Cpu, Gauge, Layers, Loader2, Network, Puzzle, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
+import { Check, ChevronLeft, Cpu, Gauge, Layers, Loader2, Network, Puzzle, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
 import { api, type MemberRosterRow } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
@@ -118,9 +118,13 @@ function withCurrent(options: string[], value: string): string[] {
  * notice shown, until the person goes back: a save can be refused (a stale
  * permission) and a page that popped would have carried that away.
  */
-export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange }: {
+export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange, ownModelElsewhere = false }: {
   member: MemberRosterRow
   slotKey?: string | null
+  /** The host draws the bot's own Model and Reasoning effort itself (the bot's
+   *  editor, whose General pane saves them with its footer), so this group
+   *  leaves those two rows out: one dialog, one control per setting. */
+  ownModelElsewhere?: boolean
   /** The starters box's unsaved draft and in-flight save, for the host's leave guards. */
   onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
   /** The crewmate has a thread the page has not confirmed yet (opening, or
@@ -503,10 +507,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
           : joinDesc(harnessLimit(h), harnessEffect(h)),
       })),
     },
-    {
-      key: 'model',
+    ...(ownModelElsewhere ? [] : [{
+      key: 'model' as const,
       label: t('pages.kiroCrewAgentsPage.model'),
-      icon: <Sparkles size={16} />, tone: 'accent',
+      icon: <Sparkles size={16} />, tone: 'accent' as const,
       value: model, valueLabel: modelLabel(model),
       // The inherit option must NOT read as "auto": here it means "pin nothing,
       // inherit the next tier", which can resolve to a concrete model.
@@ -516,8 +520,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
         value: m, label: modelLabel(m),
         desc: m === INHERIT_MODEL && resolved?.model ? t('pages.membersPage.profile_model_inherited_hint', { model: resolved.model }) : undefined,
       })),
-    },
-    ...(effortCapable || !!value('reasoning_effort') ? [{
+    }]),
+    ...(!ownModelElsewhere && (effortCapable || !!value('reasoning_effort')) ? [{
       key: 'reasoning_effort' as const,
       label: t('pages.kiroCrewAgentsPage.reasoning_effort'),
       icon: <Gauge size={16} />, tone: 'accent' as const,
@@ -655,7 +659,20 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   useGuideRevealScope('members.settings', open)
 
   const openSettings = () => setOpen(true)
+  // In place (no card to push onto), the row that opened a page takes focus
+  // back when the page closes, and the page's back control takes it on open.
+  const groupRef = useRef<HTMLElement>(null)
+  const inlineBackRef = useRef<HTMLButtonElement>(null)
+  const returnTo = useRef<Setting | null>(null)
+  useEffect(() => {
+    if (push) return
+    if (page) { inlineBackRef.current?.focus(); return }
+    const key = returnTo.current
+    returnTo.current = null
+    if (key) groupRef.current?.querySelector<HTMLElement>(`[data-testid="crew-profile-setting-${key}"]`)?.focus()
+  }, [push, page])
   const openPage = (key: Setting) => {
+    returnTo.current = key
     setPage(key)
     setShown(key)
     // The global the Inherited pick names may have moved since the card opened.
@@ -809,7 +826,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
 
   /** The Settings page: the group of rows, pushed over the card. */
   const groupBody = (
-    <section className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings">
+    <section ref={groupRef} className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings">
       {waitingLine}
       <RowGroup>
         {pickers.map(row)}
@@ -899,8 +916,30 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     </section>
   )
 
-  // Without a card to push onto (no provider) the group renders in place.
-  if (!push) return groupBody
+  // Without a card to push onto (no provider: the bot's editor) the group
+  // renders in place, and an open picker page takes its place under a back
+  // control that names the group, as the card's own bar does.
+  if (!push) {
+    if (!pagePicker) return groupBody
+    return (
+      <div className="flex flex-col gap-3 min-w-0" data-testid="crew-profile-settings-inline-page">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            ref={inlineBackRef}
+            onClick={() => setPage(null)}
+            className="inline-flex items-center gap-0.5 pl-1 pr-2 py-1 -ml-1 rounded-lg text-accent font-medium text-[13px] hover:bg-accent-subtle cursor-pointer"
+            data-testid="crew-profile-settings-inline-back"
+          >
+            <ChevronLeft size={18} aria-hidden="true" />
+            {settingsTitle}
+          </button>
+        </div>
+        <h3 className="m-0 text-[14px] font-semibold text-text" data-testid="crew-profile-settings-inline-title">{pagePicker.label}</h3>
+        {pageBody(pagePicker)}
+      </div>
+    )
+  }
   return (
     <>
       {/* The one row the Profile tab shows: a door reading the current picks.
