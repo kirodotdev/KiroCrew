@@ -13,6 +13,7 @@ from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_a
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -757,7 +758,10 @@ class _TurnExit:
     __slots__ = (
         "actor",
         "depth",
+        "ended",
+        "failed",
         "handed_off",
+        "landed",
         "local_command",
         "monitor_wake",
         "outcome",
@@ -774,7 +778,14 @@ class _TurnExit:
         self.actor = ""
         self.turn_id = ""
         self.depth = 0
+        # How the turn ended (``turn_end_event.RESULTS``), for its
+        # ``chat.turn.completed`` frame; None while it recorded none.
+        self.ended: str | None = None
+        # An exception escaped the turn; a missing result must not imply cancellation.
+        self.failed = False
         self.handed_off = False
+        # The turn landed, so its transcript save ran even inside a shutdown.
+        self.landed = False
         self.local_command = ""
         # A structured monitor's wake: depth 1 only to keep recovery inside the
         # watch's one turn, yet the outermost frame on its slot.
@@ -956,6 +967,9 @@ async def _end_turn_tail(
     if slot._responsive is not None and slot._responsive.owner is turn_exit.responsive_owner:
         slot._responsive.owner = None
         slot._responsive.cancel_grace()
+    # The turn's rows are in the slot and its successor has not started, so a read
+    # made on this frame returns the reply and turn N's frame precedes turn N+1's.
+    announce_turn_end(state, slot, turn_exit)
     await _hand_off_queue(
         state,
         slot,

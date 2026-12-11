@@ -1115,7 +1115,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed. Open set: a later server may send others.
     """
 
 

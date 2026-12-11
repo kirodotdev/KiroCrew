@@ -587,6 +587,10 @@ neither. In a server whose data home is the gateway's, the backend SDK names tha
 differs, so ``KIROCREW_APP_DATA_DIR`` is not the app's folder in it, they refuse as they
 do without the name. It adds no reach: the server runs where it ran, and the folder is
 its own app's.
+
+Level 84 adds the ``chat.turn.completed`` WebSocket frame: ``{slot, turn, result}``, once
+for each turn that started, after the turn's reply is in the chat, to an app that sees
+that chat's ``chat_done``.
 """
 
-APP_SDK_LEVEL = 83
+APP_SDK_LEVEL = 84

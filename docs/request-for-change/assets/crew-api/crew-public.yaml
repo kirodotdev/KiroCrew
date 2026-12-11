@@ -1432,6 +1432,7 @@ paths:
               - notice
               - bot.reply
               - bot.turn.completed
+              - chat.turn.completed
               example: |
                 id: 43
                 event: approval.requested
