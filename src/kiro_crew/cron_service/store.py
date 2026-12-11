@@ -41,6 +41,7 @@ from kiro_crew.cron_service.zone_default_migration import (
     LOCAL_DEFAULT_STORE_VERSION,
     predates_local_default,
 )
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
 
 logger = logging.getLogger("kiro_crew.cron")
@@ -147,6 +148,8 @@ def cron_store_lock(
     with platform_compat.open_lock_file(lock) as lock_fd:
         while not platform_compat.try_acquire_lock(lock_fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(lock_fd, lock.name, timeout, logger):
+                    break
                 raise CronStoreBusy(f"Could not acquire cron store lock within {timeout:g}s")
             time.sleep(poll)
         try:
