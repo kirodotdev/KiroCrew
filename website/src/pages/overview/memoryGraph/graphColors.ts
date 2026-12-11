@@ -9,7 +9,9 @@ import type { GraphBbox, GraphCluster, GraphKind } from '../../../api/client/mem
 import { labelGlow } from '../../../utils/graphLabelGlowPaint'
 
 export type Rgb = [number, number, number]
-export type GraphColors = { dark: boolean; unclustered: Rgb; cluster: Rgb; background: string; ring: string; label: string }
+export type GraphColors = { dark: boolean; unclustered: Rgb; cluster: Rgb; background: string; ring: string; label: string
+  /** `background` and `label` as 0-1 RGB, for colours mixed toward them on the canvas (clickFocus). */
+  backgroundRgb: Rgb; labelRgb: Rgb }
 export type TopicColors = { dot: Map<number, Rgb>; text: Map<number, string>; glow: Map<number, string> }
 
 /** cosmos.gl `PointShape` values: fact ●, lesson ■, experience ▲. */
@@ -53,9 +55,13 @@ export function readGraphColors(): GraphColors {
   const v = (name: string) => cs.getPropertyValue(name).trim()
   const background = v('--bg-elevated') || '#1f2430'
   const muted = cssRgb(v('--muted'), [0.6, 0.62, 0.66])
+  const backgroundRgb = cssRgb(background, [0.12, 0.14, 0.19])
+  const ring = v('--accent') || '#f97316', label = v('--text') || '#e5e7eb'
   return {
-    dark: luminance(cssRgb(background, [0.12, 0.14, 0.19])) < 0.5,
-    unclustered: muted, cluster: muted, background, ring: v('--accent') || '#f97316', label: v('--text') || '#e5e7eb',
+    dark: luminance(backgroundRgb) < 0.5,
+    unclustered: muted, cluster: muted, background, ring, label,
+    // With no text colour read, the lit lines go toward the muted grey instead.
+    backgroundRgb, labelRgb: cssRgb(label, muted),
   }
 }
 
