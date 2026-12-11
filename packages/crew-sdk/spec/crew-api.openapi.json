@@ -1941,9 +1941,6 @@
           "display_name": {
             "type": "string"
           },
-          "dynamic_capabilities": {
-            "type": "boolean"
-          },
           "has_dm_message": {
             "type": "boolean"
           },

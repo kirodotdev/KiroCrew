@@ -273,3 +273,10 @@ chip.
 | 3 | Should guidance be read fresh at each dispatch or once per chat? | At each dispatch; the item records the hash it used |
 | 4 | A `.local` personal file layer, as Claude Code has? | Not in v0 |
 | 5 | When Bots come in v1, where does guidance sit beside the worker kit's `prompt` slot? | After it; the kit's slot stays the owner-approved one. Decide in the v1 RFC |
+
+## Amendment 2026-12-11: Bot dynamic capabilities has no switch
+
+Owner decision 2026-12-11 removed `crewmate_dynamic_capabilities.py` and the
+per-Bot `dynamic_capabilities` field. `find_capabilities` and
+`request_capabilities` work for every Bot, and a grant still lands only on an
+owner card. The comparison above stands; only "gates" no longer applies.

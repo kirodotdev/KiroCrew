@@ -206,8 +206,8 @@ description other than the template's own (the one a template enrolled through
 `POST /api/agents/sync` carries). The catalog answers for the rest with the member
 row's `own_setup` bool (`agent_catalog._own_setup`, sent on shared-store member
 rows only): `true` when the member has permanent rules, a goal or a briefing on
-disk, or a harness (`acp_backend`), worker model or effort, `approval_mode` or
-`dynamic_capabilities` of its own, and also when one of those records cannot be
+disk, or a harness (`acp_backend`), worker model or effort, or `approval_mode`
+of its own, and also when one of those records cannot be
 read. Own skills need no check: adding one forks the member onto a private copy,
 which the catalog never lists as a template. A member with nothing of its own is
 the template under another name (the built-in `default` crew is this case).
@@ -5823,7 +5823,7 @@ and reroute).
 **A Bot's worker conducts only when its owner says so**
 ([rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md)).
 `agents.<name>.worker_conducts` (`KiroCrewAgentConfig.worker_conducts`, off by
-default, a bool like `dynamic_capabilities`: `PUT /api/agents/{name}` refuses a
+default, a strict bool: `PUT /api/agents/{name}` refuses a
 non-bool with `invalid_worker_conducts`, `GET /api/members` carries it, and no
 Bot tool writes it) lets each worker the Bot's OWN thread opens run as a
 conductor for its item. Two facts decide which sessions that is, kept apart on
@@ -6483,9 +6483,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
 - **One note per answer.** An apply whose route already wakes the Bot marks the
   request `mate_user_actions.REQ_CARD_OWN_WAKE` and sends no second note: the
   milestones card's `schedule_milestones_nudge`, the page offer's write-and-apply
-  wake, and `_complete`'s capabilities and tool-access nudges when they were
-  scheduled (`schedule_capabilities_nudge` and `schedule_tool_access_nudge` return
-  whether they were). A `crewmate.goal` card's Apply and Undo send no note at all,
+  wake, and `_complete`'s capabilities nudge when it was scheduled
+  (`schedule_capabilities_nudge` returns whether it was). A `crewmate.goal` card's Apply and Undo send no note at all,
   whatever its plan's steps, because `rfc-crewmate-goals` §3.8 has a new goal wake
   through the goal-setup nudge and an Undo or a small edit send nothing; its
   Decline and a failed Apply or Undo get the note. A `crewmate.key_results`
@@ -7498,76 +7497,41 @@ kiro-cli that lacks its engine.
 
 ### Dynamic capabilities
 
-**A per-crewmate preview, off by default.** Each Bot's record carries
-`dynamic_capabilities` (`agents.<name>` in `config.json`,
-`KiroCrewAgentConfig.dynamic_capabilities`, a strict bool; absent or any other
-value is off). It holds only that Bot's crewmate-driven capability path: it
-finding a skill or an MCP server for its own worker and asking for it on a card.
-There is no global key. It is set on the Bot's own Profile card
-(`pages/members/CrewProfileSettings.tsx`: a **Dynamic capabilities** row with a
-**Preview** tag), which writes
-`PUT /api/agents/{name}` `{dynamic_capabilities}` for that Bot alone; the
-roster serves it. `kiro_crew/crewmate_dynamic_capabilities.py` reads it per
-request: `enabled_for(member)` is the Bot's flag,
-`restricted_for(member)` is the flag off. A check with no Bot in
-scope (no name, not on the roster) is off. Both capability tools stay listed on
-every Bot's conductor: the pooled `kirocrew-mate` server caches a session's
-tool policy with no way to drop it, so a tool cut there would outlive a Turn on.
-The routes read the flag on every call instead, so a change takes effect at once,
-also in a running session. Off, for that Bot:
+**Every Bot, no switch.** Each Bot can find a skill or an MCP server for its own
+worker and ask for it on a card; the user's press on that card is what adds it.
+The per-Bot preview switch that held this path (`agents.<name>.dynamic_capabilities`,
+its Profile row and its Preview opt-in card) was removed by owner decision
+2026-12-11. A `config.json` that still carries the key loads unchanged: the
+key is an unmodelled record key (`config/resolution.capture_extra_section_keys`),
+kept on round-trip and never read, the same as the older
+`dashboard.crewmate_dynamic_capabilities`. `PUT /api/agents/{name}` reads only
+the keys it knows, so a body that still carries the field is answered 200 and
+the field is ignored. A `crewmate.update` card an older build raised as the
+opt-in (`fields: {dynamic_capabilities: true}`) and left pending fails its
+apply with `invalid_param`; nothing is written.
 
-| Entry point | Off |
+| Entry point | What a Bot gets |
 | --- | --- |
-| `member_capability_catalog.api_member_self_capabilities` | only `mate_capability_catalog.lookup`, the read every conductor has through `worker_capabilities`: the worker's server names (30, then a count), or for a `query` `worker_has`, `matches` and `gateway_only`; no gateway catalog, registry search or card pointer |
-| `member_self.api_member_self_propose` | `request: capabilities` raises the Preview opt-in card on its first call (below); after that, `409 opt_in_pending` while it waits and `403 dynamic_capabilities_off` once it was declined, expired or failed; the other Bot cards are proposed as before |
-| `handlers/change_cards.api_cards_agent_propose` (`_crewmate_drives_capabilities_off`) | 403 `dynamic_capabilities_off` for a `crewmate.capabilities` card from the Bot's thread or its worker (judged by that worker's own Bot; one that cannot be named counts as off); any other caller proposes it |
-| `crewmate_dispatch_capabilities._note` | no capability summary on `session_create` / `session_send` |
-| `mate_thread_wakes.report_prompt` (`_missing_capability_line`, read in `_flush` off the loop) | a worker's gap (the `MISSING CAPABILITY:` line or the prose "blocked, no X tool") gets `worker_report.missing_capability_manual`: tell the user, and ask with `request_capabilities` on their next message (no `find_capabilities`) |
-| `handlers/change_cards._complete` | no `[Capabilities added]` nudge (the card's `params.member`) |
-| `context_assembly/member.build_member_section` | `conductor.mate_tools_identity_manual` and `conductor.crew_log_section_manual`: no `find_capabilities`; a gap goes to `request_capabilities`, as before the preview |
+| `member_capability_catalog.api_member_self_capabilities` (`find_capabilities`) | the worker's kit, what this gateway has loaded that the worker lacks, and for a `query` the MCP registry's matches |
+| `member_self.api_member_self_propose` (`request_capabilities`) | the `crewmate.capabilities` card, on the first call; the user-turn rule (`REQ_OWN_GOAL_TURN`: a turn the user did not send raises only a gateway-servers draft) is unchanged |
+| `handlers/change_cards.api_cards_agent_propose` | a `crewmate.capabilities` card from the Bot's thread or its worker is proposed like any other caller's (`origins` stays the gateway's, `origins_not_accepted`) |
+| `crewmate_dispatch_capabilities._note` | the capability summary on `session_create` / `session_send` |
+| `mate_thread_wakes.report_prompt` (`_missing_capability_line`) | a worker's gap (the `MISSING CAPABILITY:` line or the prose "blocked, no X tool") gets `worker_report.missing_capability`: look with `find_capabilities`, ask with `request_capabilities` |
+| `handlers/change_cards._complete` | the `[Capabilities added]` nudge for an applied `crewmate.capabilities` card, to the card's own Bot thread only (`goal_setup.schedule_capabilities_nudge`) |
+| `context_assembly/member.build_member_section` | `conductor.mate_tools_identity` and `conductor.crew_log_section`, which name both tools |
 
-**The Preview opt-in** (`kiro_crew/mate_tool_access.py`). With the flag off,
-`request_capabilities` stays mounted, so no Bot loses it. Its first call
-(`member_self.api_member_self_propose`, `request: capabilities`) is checked and
-resolved exactly as with the flag on (the user-turn rule, `additions_to_draft`),
-then raises ONE `crewmate.update` card instead of the capabilities card, writing
-`fields: {dynamic_capabilities: true}` for the calling Bot alone (it adds no
-capability), titled "Allow <name> to ask you for tools its worker needs? Each
-one still needs your approval.", drawn with the Profile switch's **Preview**
-badge and the buttons **Turn on** and **Not now** (`cardRegistry.isToolAccessCard`;
-no other card wears them). The call answers that card with `opt_in: true`, and
-`mcp_mate` tells the conductor its request follows once the user turns the
-preview on, so it does not ask again. The request is held in the Bot's
-record, written BEFORE the card is raised (`mate_tool_access.reserve_offer`,
-which also claims the one ask, so a second call at the same time gets
-`409 opt_in_pending`): a record that cannot be read or written raises no card
-(`503 opt_in_unrecorded`), a card that is then not raised takes the record back
-(`release_offer`), and the card's id is filled in after (`bind_card`; while it is
-missing the offer counts as waiting for `RESERVATION_GRACE_SECS`, then as a card
-the store does not hold). **Turn on** applies the card (Undo writes the flag back off); the gateway
-then raises the held request as its own `crewmate.capabilities` card in the same
-thread, resolved again against the gateway as it is now and taken once
-(`member_self.continue_after_opt_in`, `mate_tool_access.take_held`), reloads the
-conductor so its session-start context names `find_capabilities`, and wakes it with `goal_setup.tool_access_on`,
-or `goal_setup.tool_access_on_ask` when the held request could no longer be
-raised (`goal_setup.schedule_tool_access_nudge`, from
-`handlers/change_cards._complete`). Only a card that turned on the thread's OWN
-Bot does this (its `params.name` is the thread's Bot; a card for
-another Bot raised in this thread wakes nobody here), and
-`continue_after_opt_in` raises nothing while that Bot's flag is off
-(`dynamic_capabilities_off`), since the raise skips the caller's own flag check. **Not now** cancels the card. It is asked
-once per Bot: `~/.kiro/mates/tool-access.json` records the card by Bot
-name, and the next call records its outcome from the card store (`applied`,
-`declined` for a cancelled or undone card, `expired`, `failed`; a card the store
-has pruned counts as `expired`, and a store that cannot be read leaves the
-record waiting). While the card
-waits a call answers `409 opt_in_pending`; after any outcome, with the flag
-still off, `403 dynamic_capabilities_off` with a plain line (tell the user what
-the worker needs and that they can add it, or turn the preview on, in advanced
-settings), and no second card (`test/test_mate_tool_access.py`).
+What still holds every capability: the card is applied only from the owner's
+browser (`/api/cards/{id}/preview` and the step routes are owner-only), with no
+approval-mode branch, so YOLO or Trust approves the tool call that raises the
+card and never the card. A registry server passes the install policy
+(`mcp_discover.official_install_plan`, `blocked_by_policy` on LTS) before the
+card exists; a gateway server must be one this gateway runs and has on, with no
+credential in its arguments (`resolve_server`); the written file passes the
+governance ceiling (`mate_capabilities`, `sanitize_agent_config_governance`;
+`approval_withheld_by_policy` when the ceiling strips every approval). A plain
+conductor chat (not a Bot) never had these tools; it asks with `request_server`.
 
-Every capability approved for a Bot (its file's additions, on or off this
-switch) is mounted on every one of its workers: the conductor picks nothing per
+Every capability approved for a Bot (its file's additions) is mounted on every one of its workers: the conductor picks nothing per
 hand-off, so a worker started after a grant has it. One already running is
 reloaded in place (`dashboard/crewmate_worker_reload.py`): after a
 `PUT /api/agents/{name}/capabilities` on a Bot that owns its file (a
@@ -7587,15 +7551,10 @@ too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
 
-Not this switch's, so on either way: the user adding or removing worker
-capabilities by hand in the Bot's advanced settings
-(`/api/agents/{member}/capabilities` through `mate_capabilities.put`, and the
-custom agent template through `/api/agents/{member}/worker-kit`), the worker kit
-built from base, template and what the user added, the conductor, the hand-off,
-heartbeat and the Dashboard. The suite runs with every Bot's
-flag on (`test/conftest.py::_crewmate_dynamic_capabilities_on`, the module's
-`_override` seam); `test/test_crewmate_dynamic_capabilities.py` pins the
-per-crewmate reads.
+The user adds or removes worker capabilities by hand in the Bot's advanced
+settings (`/api/agents/{member}/capabilities` through `mate_capabilities.put`,
+and the custom agent template through `/api/agents/{member}/worker-kit`).
+`test/test_crewmate_capabilities_always_on.py` pins the path above.
 
 ## Selection: the `select_crew` contract
 

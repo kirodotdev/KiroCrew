@@ -1165,8 +1165,6 @@ def build_config(
                     # A junk or negative position collapses to 0 (not placed),
                     # which only moves the row to the bottom of the dock.
                     star_order=crew.read("star_order", _safe_int, lo=0, hi=STAR_ORDER_MAX),
-                    # Strictly a bool, like ``starred``: a stray string reads as off.
-                    dynamic_capabilities=crew.read("dynamic_capabilities", _safe_bool),
                     # The owner's switch for conducting workers: a stray string
                     # reads as off, the way every other per-Bot bool does.
                     worker_conducts=crew.read("worker_conducts", _safe_bool),

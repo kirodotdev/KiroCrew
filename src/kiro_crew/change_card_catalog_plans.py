@@ -591,15 +591,7 @@ def build_preview(
         # it (its display name, from the context); the key is the identity the
         # plan addresses and stays in the params and the path.
         label = str(context.get("label") or p["name"])
-        out["title"] = (
-            # The Preview opt-in a crewmate's first ``request_capabilities`` raises
-            # while its flag is off (``kiro_crew.mate_tool_access``): a question
-            # in the user's words, with no preview internals.
-            f"Allow {label} to ask you for tools its worker needs? "
-            "Each one still needs your approval."
-            if changed == {"dynamic_capabilities": True}
-            else f"Update Bot “{label}”"
-        )
+        out["title"] = f"Update Bot “{label}”"
         # ``field`` lets the card draw the user's word for the field and its
         # values (the dashboard's FIELD_LABELS); ``label`` stays the fallback.
         out["changes"] = [

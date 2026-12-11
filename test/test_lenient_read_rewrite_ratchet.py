@@ -111,10 +111,6 @@ _KNOWN: dict[str, str] = {
     "kiro_crew/irq.py::run.persist": "load_state documents a lost state as one duplicate wake",
     "kiro_crew/ledger_wake.py::forget_items": "_read_rate documents a lost map as one extra wake",
     "kiro_crew/ledger_wake.py::note_wake": "_read_rate documents a lost map as one extra wake",
-    "kiro_crew/mate_tool_access.py::bind_card": _FOUND_ONLY,
-    "kiro_crew/mate_tool_access.py::release_offer": _FOUND_ONLY,
-    "kiro_crew/mate_tool_access.py::settle": _FOUND_ONLY,
-    "kiro_crew/mate_tool_access.py::take_held": _FOUND_ONLY,
 }
 
 
@@ -389,10 +385,7 @@ def test_every_known_site_still_matches() -> None:
 
 def test_the_scan_still_sees_the_real_lenient_readers() -> None:
     modules, _ = _src_scan()
-    for module, reader in (
-        ("kiro_crew.aws_consent", "_read_all"),
-        ("kiro_crew.mate_tool_access", "_read"),
-    ):
+    for module, reader in (("kiro_crew.aws_consent", "_read_all"),):
         assert reader in modules[module].readers, f"the scan no longer sees {module}.{reader}"
     for module, reader in (
         (
