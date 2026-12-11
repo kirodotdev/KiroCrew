@@ -2927,8 +2927,10 @@ requests for `pop_pending_oauth_requests()`; the registration frames are what
 arm its idle shortcut (below). Staging is cleared when the last concurrent init
 finishes, including failure paths, so a stale approval URL cannot leak into a
 later session. A start whose caller already timed out keeps its own copy of the
-frames on its `StartCollector` instead of in that buffer — the frames outlive the
-caller's budget, and the timeout diagnostic reads the buffer un-keyed (below).
+frames on its `StartCollector`, because the frames outlive the caller's budget.
+While another init is open its late frames land in that buffer as well, so the
+timeout diagnostic, which reads the buffer un-keyed, counts a live collector as a
+start in flight (below).
 
 `drain_init()`'s idle shortcut means "quiet **after** the servers reported",
 not "quiet, therefore done": until the first MCP registration frame
@@ -6117,10 +6119,11 @@ no-report ceiling and its `mcp_session_report()` is populated. Those frames are
 registration EVIDENCE: a session missing them was never proof that its servers
 were absent (see `mcp_session_report`), so what the earlier drop cost was the
 report and the ceiling, not the tools. Every other outcome drops the frames in the
-same `finally` that releases the permit. Two holders rather than one because
-`_mcp_init_progress` reads the in-flight buffer un-keyed, **by server name**: a
-collector-owned attempt's frames left there would be read as the NEXT
-session-start timeout's progress and hide the servers that never reported for it.
+same `finally` that releases the permit. `_mcp_init_progress` reads the in-flight
+buffer un-keyed, **by server name**, and while another init is open a
+collector-owned attempt's late frames are staged there too, so that text counts
+each live collector as a session init in flight: it says the reports are
+runtime-wide and withholds the "not in those servers" verdict.
 Both holders are bounded (`_INIT_NOTIFICATION_BUFFER_LIMIT`) and claim by the
 session id inside the frame, so no frame can reach two sessions.
 
@@ -6179,12 +6182,22 @@ so the note carries only the conclusion; what the count does not cover is
 documented here, not in the error line). The note is withheld when a roster
 member reported an init FAILURE: that member counts as reported, so it is not
 chased as silent, but it is named under `failed:` and the stall may be in it.
+It is withheld too while another start is in flight on the runtime (another open
+init scope, which opens when that start queues at the admission gate or when
+`probe_advertised_models` sends its ungated `session/new`, or a
+timed-out start's live `StartCollector`): the text then says `N session inits in
+flight, so these reports are runtime-wide`, and reports it cannot attribute do not
+clear the servers.
 One string for both start paths so the two messages cannot drift. With NO roster (an empty `mcpServers` array) the reports can only
 belong to the agent spec's own servers or a concurrent start, so that branch
 says `N MCP server report(s), roster unknown` and does not claim them as
-session-injected. The `failed:` and `awaiting authorization:` buckets are
-unchanged: an out-of-roster server is still named there, where naming it is the
-point. Pinned by
+session-injected. Each server is named in the bucket of its LAST frame, as the
+session's own report folds them, so a server that failed or asked for sign-in and
+then came up reads ready; frames of different sessions in the buffer (a frame
+with no session id counts as a source of its own) are folded apart and the worst
+state wins, so another start's ready frame never hides a
+failure; an out-of-roster server is still named under `failed:`
+or `awaiting authorization:`, where naming it is the point. Pinned by
 `test_session_start_timeout_diagnostics.py::test_a_complete_roster_says_the_stall_is_not_in_those_servers`.
 
 **A start that queued behind another one says so.** kiro-cli (2.26 and earlier)
