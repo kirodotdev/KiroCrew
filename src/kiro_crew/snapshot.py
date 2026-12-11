@@ -186,6 +186,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     set_named_workspace_trees,
 )
 from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
+    _STORE_UNREADABLE,
     _hold_home_for_script_restore,
     _pause_jobs_on_restored_scripts,
     _pause_one,
