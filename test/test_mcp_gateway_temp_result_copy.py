@@ -118,6 +118,23 @@ class TestCopied:
         assert first["text"] == f"downloaded to {copied}/"
         assert "2 entries that are not plain files" in note["text"]
 
+    def test_a_folder_with_names_in_any_script_copies_every_file(self, home, temp_dir):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name, body in (("报告.md", "a"), ("数据.md", "b"), ("a b.md", "c"), ("a_b.md", "d")):
+            (folder / name).write_text(body, encoding="utf-8")
+        long_name = "长" * 80 + ".md"  # 243 bytes: the copy keeps its last 120
+        (folder / long_name).write_text("e", encoding="utf-8")
+
+        out = _run(_line(_text(f"downloaded to {folder}")), temp_dir)
+
+        (copied,) = _copies(home)
+        names = {p.name for p in copied.iterdir()}
+        assert {"报告.md", "数据.md"} <= names and len(names) == 5
+        assert sorted(p.read_text(encoding="utf-8") for p in copied.iterdir()) == list("abcde")
+        assert all(len(n.encode("utf-8")) <= 120 for n in names)
+        assert len(_content(out)) == 1  # no failure note
+
     def test_a_full_disk_keeps_the_result_and_says_why(self, home, temp_dir, monkeypatch):
         (temp_dir / "big.txt").write_text("x", encoding="utf-8")
 

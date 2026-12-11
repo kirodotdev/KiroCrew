@@ -62,7 +62,11 @@ _PATH_CHARS = r"[^\s\"'`<>|*?()\[\]{},;/\\]"
 _TRAILING = ".:!"
 #: Marks a copy in ``mcp_spill/``: ``<server>-copy-<token>-<name>``.
 COPY_TAG = "-copy-"
-_NAME_KEEP = re.compile(r"[^A-Za-z0-9._-]")
+#: Kept in a copy's name: letters and digits of any script, ``.``, ``_`` and ``-``.
+_NAME_KEEP = re.compile(r"[^\w.-]")
+#: A copy's name keeps at most this many bytes of the original name's end, so
+#: the whole name stays under the 255-byte limit of common filesystems.
+_NAME_BYTES = 120
 _READ_FLAGS = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
@@ -104,7 +108,8 @@ def _parts(rest: str) -> list[str]:
 
 
 def _safe_name(name: str) -> str:
-    return _NAME_KEEP.sub("_", name)[-120:] or "file"
+    kept = _NAME_KEEP.sub("_", name).encode("utf-8", "surrogatepass")[-_NAME_BYTES:]
+    return kept.decode("utf-8", "ignore") or "file"
 
 
 def _check_regular(info: os.stat_result) -> None:
@@ -348,14 +353,20 @@ class _Copier:
         folder = dest.subfolder(name)
         left_out = 0
         try:
-            for child_name in names:
+            used: set[str] = set()
+            for index, child_name in enumerate(names):
                 try:
                     child = open_child(child_name)
                 except (_Refused, OSError):
                     left_out += 1
                     continue
+                # Two names can clean up to one; the later one gets its index.
+                copy_name = _safe_name(child_name)
+                while copy_name in used:
+                    copy_name = f"{index}-{copy_name}"
+                used.add(copy_name)
                 try:
-                    _copy_regular(child, folder, _safe_name(child_name))
+                    _copy_regular(child, folder, copy_name)
                 except _Refused:
                     left_out += 1
         except BaseException:
