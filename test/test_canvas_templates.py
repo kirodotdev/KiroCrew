@@ -139,3 +139,10 @@ def test_auto_layout_stacks_the_texts_it_is_given_above_in_order() -> None:
 def test_auto_layout_refuses_an_above_that_is_not_a_list_of_ids() -> None:
     with pytest.raises(ops.CanvasOpError, match="above must be a list"):
         _draw([{"op": "auto_layout", "above": "title"}])
+
+
+def test_the_work_brief_has_the_board_show_its_work_and_thinking_does_not() -> None:
+    work = briefs.DIAGRAM_BRIEF
+    assert "SHOW YOUR WORK" in work and "SHOW YOUR WORK" not in briefs.THINKING_BRIEF
+    assert '{"shape":"<node id>"}' in work.format(slug="b")
+    assert "surface_status_set" in work and "tick each item" in work

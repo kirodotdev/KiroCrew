@@ -133,5 +133,45 @@ def surface_turn_context(slot_key: str, tag: Any, *, session_start: bool = False
             "Answer by drawing on the board (a question as a sticky, a short answer as a "
             "note beside its subject), then reply in one or two sentences."
         )
+    if adapter == "canvas" and mode == "diagram":
+        lines.extend(_work_lines(record, by_id))
     lines.append("[END SURFACE]")
     return "\n".join(head + lines) + "\n\n"
+
+
+#: The most statuses the turn block lists; the newest are kept.
+MAX_LISTED_STATUS = 12
+
+
+def _work_lines(record: Any, by_id: dict[str, dict[str, Any]]) -> list[str]:
+    """A Work board's every-turn reminder to show its work, and the work it shows now.
+
+    The board's system prompt says how, but it arrives once a session; this is what
+    keeps each task of a long conversation showing on the board, not only the first.
+    """
+    out = [
+        "SHOW YOUR WORK on this board, for this task too: before you read code, write "
+        "it, run anything or start any task that takes a while, call surface_status_set "
+        'with state "running" and a few words on the box ({"shape": id}) or frame '
+        '({"section": id}) it is about, drawing that part first if the board has none. '
+        "Set it again with new words at each step, on the part the step is about; set "
+        '"done" or "failed" when it ends, and tick the plan page as you go. "Update the '
+        'board" means this as well as drawing.'
+    ]
+    shown = list(record.status.values())[-MAX_LISTED_STATUS:]
+    if shown:
+        out.append("Shown on the board now (clear the done ones once their result is drawn):")
+        for s in shown:
+            ref = s.anchor.get("shape") or s.anchor.get("section")
+            label = _label(by_id[ref]) if isinstance(ref, str) and ref in by_id else ""
+            out.append(
+                f"- {json.dumps(s.anchor)}"
+                + (f" {json.dumps(label, ensure_ascii=False)}" if label else "")
+                + f": {s.state}"
+                + (
+                    f", {json.dumps(s.label[:MAX_TEXT_CHARS], ensure_ascii=False)}"
+                    if s.label
+                    else ""
+                )
+            )
+    return out

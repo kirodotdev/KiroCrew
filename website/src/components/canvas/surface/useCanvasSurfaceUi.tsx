@@ -24,8 +24,10 @@ import type { ExtraMenuItem } from '../CanvasContextMenu'
 import type { HostTool, OverlayView } from '../CanvasEditor'
 import type { Pt, Shape } from '../canvasModel'
 import SurfaceConductorBar from './SurfaceConductorBar'
+import { isWorkBoard } from '../workLook'
 import SurfaceOverlay from './SurfaceOverlay'
 import { isProtected, sectionAt } from './surfaceModel'
+import WorkInProgress from './WorkInProgress'
 import { useCanvasSurface } from './useCanvasSurface'
 
 /** The artifact page's companion chat, as the board sees it. */
@@ -50,9 +52,11 @@ interface Args {
   /** Run before each message to the conductor: the page saves the board, so the
    *  conductor reads a mode just picked. */
   beforeSend?: () => Promise<unknown>
+  /** The board's mode: a Work board shows the work going on on it. */
+  mode?: string
 }
 
-export function useCanvasSurfaceUi({ slug, isCurrent, shapes, companion, beforeSend }: Args) {
+export function useCanvasSurfaceUi({ slug, isCurrent, shapes, companion, beforeSend, mode }: Args) {
   const { t } = useTranslation()
   const live = isCurrent && !!companion
   const s = useCanvasSurface(slug, isCurrent)
@@ -114,8 +118,15 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes, companion, beforeS
   const startWith = useCallback((text: string) => setQueued(q => ({ id: (q?.id ?? 0) + 1, text })), [])
   const skipChoosing = useCallback(() => setStarted(true), [])
 
+  // A Work board also shows the work going on on it: rings on the shapes being worked
+  // on and a caption saying what is being done.
   const overlay = s.surface
-    ? (view: OverlayView) => <SurfaceOverlay record={s.surface!} shapes={shapes} view={view} />
+    ? (view: OverlayView) => (
+      <>
+        <SurfaceOverlay record={s.surface!} shapes={shapes} view={view} />
+        {isWorkBoard(mode) && <WorkInProgress record={s.surface!} shapes={shapes} view={view} />}
+      </>
+    )
     : undefined
 
   const menuItems = (at: Pt, ids: string[]): ExtraMenuItem[] => {

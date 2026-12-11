@@ -47,6 +47,7 @@ from typing import Any
 from kiro_crew.surfaces import (
     canvas_diagram,
     canvas_embeds,
+    canvas_figure_shape,
     canvas_figures,
     canvas_layout,
     canvas_lines,
@@ -1153,6 +1154,11 @@ def apply(
                 **step,
                 "gap": min(400, max(canvas_diagram.NODE_GAP, _round(widest_label + 24))),
             }
+        if canvas_diagram.mode_of(out) == "thinking" and not held and step.get("table") is not True:
+            # A thinking board's figure is a block, never a long strip of cards.
+            g = float(step.get("gap") or canvas_diagram.GAP)
+            folded = canvas_figure_shape.fold_rows(rows, boxes, g, float(step.get("row_gap") or g))
+            step = {**step, "rows": folded} if folded else step
         try:
             docs = set(held) | {i for i in ids if node(index, {"id": i}).get("format") == "md"}
             rel, w, h = canvas_diagram.plan_frame(
@@ -1283,7 +1289,9 @@ def apply(
             raise CanvasOpError(index, "a figure's subtitle is a string of at most 200 characters")
         flow_source = str(step.get("source") or "")
         try:
-            drawing = canvas_figures.draw(flow_source, fid)
+            drawing = canvas_figures.draw(
+                flow_source, fid, canvas_diagram.mode_of(out) == "thinking"
+            )
         except canvas_figures.FigureError as exc:
             raise CanvasOpError(index, f"mermaid: {exc}") from exc
         pad = float(canvas_diagram.FRAME_PAD)

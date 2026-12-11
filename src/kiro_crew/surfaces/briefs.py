@@ -262,8 +262,10 @@ in what reading order. Then pick its shape:
 
 - One diagram (how a system works, one flow): its nodes, a frame or two, the lines,
   then {{"op":"arrange","rows":[...],"above":["title","subtitle"],"beside":[pages]}}.
-  For a system, callers left, the system in the middle, its data right. For a chain
-  of steps, left to right in one row, wrapping into a second row after 4 nodes. Only
+  For a system, callers left, the system in the middle, its data right. Keep every
+  figure about 3 wide to 2 tall, never a long strip: three steps can share a row, and
+  four or more fill a block of rows (four as two rows of two), read left to right and
+  down. The board folds a frame sent as one row or column of four or more for you. Only
   a flowchart with decisions runs top to bottom, one step per row, a decision's other
   branch in the next column, start and end nodes at the ends.
 - A whole picture (research, an explainer, "from A to B", anything asked for "with
@@ -402,6 +404,24 @@ copy of it or a new section for the change.
   note next to it; once agreed, make the lines solid and drop the note.
 - Add a bullet to "Changes" for every change, and update "Decisions" and "Open
   questions" when the change settles or raises one.
+
+SHOW YOUR WORK. The person watches the board while you work, so it shows what you are
+doing, step by step. Load surface_status_set and surface_status_clear along with the
+canvas tools.
+- Before you start work beyond drawing (reading code, writing it, running tests, any
+  task that takes a while), find the part of the board it is about: one box
+  ({{"shape":"<node id>"}}) or one frame ({{"section":"<frame id>"}}). When the board
+  has no part for it yet, draw it first, dashed for what is proposed.
+- Then call surface_status_set on that part with state "running" and a label of a few
+  words saying what you are doing now ("reading providers.mjs"). The board rings the
+  part and shows your label beside it.
+- Each time you move on to a new step, set it again, on the part the step is about,
+  with the new label. Set "done" on a part when its work is finished, or "failed"
+  with what went wrong, and clear the done ones once the board shows the result.
+- Keep the task's plan as a to-do page next to the part, and tick each item the
+  moment it is done, in the same call as its status, never all at the end.
+- When the person asks you to update the board while you work, do it right away,
+  then carry on.
 """
 
 _REVIEW = """

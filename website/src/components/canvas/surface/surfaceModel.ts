@@ -14,6 +14,34 @@ export const sectionAnchor = (id: string): SurfaceAnchor => ({ section: id })
 export const sectionOf = (anchor: SurfaceAnchor | null | undefined): string | null =>
   anchor && typeof anchor.section === 'string' ? anchor.section : null
 
+/** On a Work board a status can also name one shape: `{ shape: <id> }`. */
+export const shapeOf = (anchor: SurfaceAnchor | null | undefined): string | null =>
+  anchor && typeof anchor.shape === 'string' ? anchor.shape : null
+
+/** The status shown on each shape a status names by `{ shape }`. */
+export function statusByShape(record: SurfaceRecord): Map<string, SurfaceStatus> {
+  const out = new Map<string, SurfaceStatus>()
+  for (const s of record.status) {
+    const id = shapeOf(s.anchor)
+    if (id) out.set(id, s)
+  }
+  return out
+}
+
+/**
+ * The work going on now: the newest running status whose spot is still on the board,
+ * and that spot's id. The record lists each spot's status in the order it was last set.
+ */
+export function workingNow(record: SurfaceRecord, shapes: readonly Shape[]): { id: string; status: SurfaceStatus } | null {
+  const ids = new Set(shapes.map(s => s.id))
+  for (let i = record.status.length - 1; i >= 0; i--) {
+    const s = record.status[i]
+    const id = shapeOf(s.anchor) ?? sectionOf(s.anchor)
+    if (s.state === 'running' && id && ids.has(id)) return { id, status: s }
+  }
+  return null
+}
+
 /** The status shown on each section. */
 export function statusBySection(record: SurfaceRecord): Map<string, SurfaceStatus> {
   const out = new Map<string, SurfaceStatus>()

@@ -151,7 +151,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   // The save loop is defined below the surface; its sends reach it through this ref.
   const flushRef = useRef<() => Promise<boolean>>(async () => true)
   const beforeSend = useCallback(() => flushRef.current(), [])
-  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [], companion, beforeSend })
+  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [], companion, beforeSend, mode: canvas?.mode })
   const ghostShown = editable && surface.hostTools.length > 0
   useEffect(() => { onGhost?.(ghostShown) }, [onGhost, ghostShown])
   useEffect(() => () => onGhost?.(false), [onGhost])

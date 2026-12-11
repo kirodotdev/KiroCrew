@@ -14,7 +14,8 @@ _ANCHOR = {
     "type": "object",
     "description": (
         "The spot on the surface, in its target's own anchor format: section or shape "
-        'ids on a canvas (e.g. {"section": "intro"}), a heading or block on a doc. '
+        'ids on a canvas (e.g. {"section": "intro"}, or {"shape": "api"} for one box '
+        "on a board in diagram mode), a heading or block on a doc. "
         "Use the anchors surface_state shows."
     ),
 }
@@ -39,7 +40,11 @@ def schemas() -> list[dict[str, Any]]:
                 "Show where your work on one spot of your surface stands, drawn over that "
                 "spot for the person. Replaces any status already on that spot. Set it "
                 "when you start, change state as you go, and set done or failed when you "
-                "finish. Acts only on the surface this conversation works on."
+                "finish. On a canvas in diagram (Work) mode, an anchor can name one box, "
+                '{"shape": "<id>"}: the board rings it, and the label of the newest '
+                "running status is shown beside its spot as what you are doing now, so "
+                "set it again with a new label at each step. Acts only on the surface "
+                "this conversation works on."
             ),
             "inputSchema": {
                 "type": "object",

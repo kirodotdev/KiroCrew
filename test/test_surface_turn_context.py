@@ -11,7 +11,7 @@ from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.surfaces import store as surfaces
 from kiro_crew.surfaces import turn_context
 from kiro_crew.surfaces.briefs import BRIEFS, brief_for, system_prompt_for
-from kiro_crew.surfaces.store import PERSON_TYPES
+from kiro_crew.surfaces.store import AGENT_TYPES, PERSON_TYPES
 from kiro_crew.surfaces.turn_context import surface_turn_context
 
 CANVAS = {
@@ -163,3 +163,28 @@ def test_the_canvas_brief_reads_a_summary_and_writes_containers() -> None:
     for arrangement in ("grid", "sequence", "tree", "cluster"):
         assert arrangement in brief
     assert '{"section": "<section id>"}' in brief
+
+
+def test_a_work_board_reminds_every_turn_to_show_the_work_and_lists_what_it_shows(
+    surface,
+) -> None:
+    sid, slug = surface
+    store = artifacts_mod._default_store
+    store.update(slug, content=json.dumps({**CANVAS, "mode": "diagram"}))
+    surfaces.append(
+        sid,
+        "status/set",
+        {"anchor": {"shape": "n1"}, "state": "running", "label": "writing the client"},
+        src="gateway",
+        allowed=AGENT_TYPES,
+    )
+    surface_turn_context("cond", {"id": sid})
+    later = surface_turn_context("cond", {"id": sid})
+    assert later.startswith("[SURFACE]") and "SHOW YOUR WORK" in later
+    assert '- {"shape": "n1"} "Write the brief": running, "writing the client"' in later
+
+
+def test_other_boards_get_no_work_reminder(surface) -> None:
+    sid, _ = surface
+    surface_turn_context("cond", {"id": sid})
+    assert "SHOW YOUR WORK" not in surface_turn_context("cond", {"id": sid})

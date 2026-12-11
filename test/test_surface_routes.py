@@ -360,3 +360,21 @@ def test_the_conductor_reads_its_canvas_as_a_summary(store, monkeypatch) -> None
         state, "GET", "/api/surface/agent/canvas/summary", agent("dashboard:loose-1")
     )
     assert body["code"] == "not_on_surface"
+
+
+def test_the_conductor_can_show_status_on_one_box(store) -> None:
+    state = FakeState()
+    sid = _surface_with_conductor(state, store)
+    caller = agent("dashboard:conductor-1")
+    for label in ("reading providers.mjs", "writing the client"):
+        status, body = _call(
+            state,
+            "POST",
+            "/api/surface/agent/status",
+            caller,
+            {"anchor": {"shape": "kp"}, "state": "running", "label": label},
+        )
+        assert status == 200, body
+    shown = surfaces.read(sid).to_dict()["status"]
+    # One status on the box, the newest label.
+    assert [(s["anchor"], s["label"]) for s in shown] == [({"shape": "kp"}, "writing the client")]

@@ -63,8 +63,13 @@ def text_step(sid: str, text: str, x: float, y: float, px: float = 11, **extra: 
     }
 
 
-def draw(source: Any, fid: str) -> Drawing:
-    """The contents of figure *fid* drawn from Mermaid *source*."""
+def draw(source: Any, fid: str, square: bool = False) -> Drawing:
+    """The contents of figure *fid* drawn from Mermaid *source*.
+
+    *square*: a chain read left to right of four steps or more folds into a block near
+    a figure's usual shape (:mod:`kiro_crew.surfaces.canvas_figure_shape`), as a
+    thinking board draws it, instead of rows of :data:`STEPS_PER_ROW`.
+    """
     if not isinstance(source, str) or not source.strip():
         raise FigureError("source is the text of a Mermaid diagram")
     first = next(
@@ -76,9 +81,12 @@ def draw(source: Any, fid: str) -> Drawing:
     def sid(m: str) -> str:
         return f"{fid}-{m}"[:40]
 
+    def flowchart(src: str, ids: Callable[[str], str]) -> Drawing:
+        return _flowchart(src, ids, square)
+
     drawers: dict[str, Callable[[str, Callable[[str], str]], Drawing]] = {
-        "flowchart": _flowchart,
-        "graph": _flowchart,
+        "flowchart": flowchart,
+        "graph": flowchart,
     }
     from kiro_crew.surfaces import canvas_figure_events as E
     from kiro_crew.surfaces import canvas_figure_gantt as G
@@ -113,6 +121,16 @@ def crosses(a: Box, b: Box, box: Box) -> bool:
 STEPS_PER_ROW = 4
 #: Room between folded rows, for the line that drops from one row to the next.
 FOLD_GAP = 64.0
+
+
+def _per_row(placed: dict[str, Box]) -> int:
+    """How many steps of a left-to-right flow a thinking board puts in each row."""
+    from kiro_crew.surfaces import canvas_figure_shape
+
+    n = len({round(b[0]) for b in placed.values()})
+    w = max(b[2] for b in placed.values())
+    h = max(b[3] for b in placed.values())
+    return canvas_figure_shape.per_row(n, w, h, float(canvas_diagram.NODE_GAP), FOLD_GAP)
 
 
 def fold(placed: dict[str, Box], per_row: int = STEPS_PER_ROW) -> dict[str, int]:
@@ -153,7 +171,7 @@ def fold(placed: dict[str, Box], per_row: int = STEPS_PER_ROW) -> dict[str, int]
     return row_of
 
 
-def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
+def _flowchart(source: str, sid: Callable[[str], str], square: bool = False) -> Drawing:
     """A flowchart: its nodes laid out along their lines, subgraphs as frames."""
     flow = canvas_mermaid.parse(source, frozenset(canvas_diagram.NODE_TYPES))
     pad = float(canvas_diagram.FRAME_PAD)
@@ -193,7 +211,11 @@ def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
     )
     # A long chain read left to right folds into rows of a few steps, as a hand-drawn
     # figure would; a flow with subgraphs keeps its frames' own layout.
-    row_of = fold(placed) if flow.direction == "LR" and not flow.groups else {}
+    row_of = (
+        fold(placed, _per_row(placed) if square else STEPS_PER_ROW)
+        if flow.direction == "LR" and not flow.groups
+        else {}
+    )
     bx = min(r[0] for r in placed.values())
     by = min(r[1] for r in placed.values())
     bw = max(r[0] + r[2] for r in placed.values()) - bx
