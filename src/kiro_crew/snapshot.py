@@ -1673,9 +1673,15 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
-        changes_scripts = _want(components, "cron-scripts") and _restore_changes_cron_scripts(
-            snap, mc, mode
-        )
+        try:
+            changes_scripts = _want(components, "cron-scripts") and _restore_changes_cron_scripts(
+                snap, mc, mode
+            )
+        except OSError as exc:
+            # Only compared so far: nothing live has been written.
+            _audit("state_restore_rejected", "reason=cron_script_unreadable")
+            print(f"❌ Could not read {_safe_name(str(exc.filename))}: {exc.strerror or exc}")
+            return 1
         # Not even with --force: a run the gateway already claimed starts the restored
         # script after its delay, and pausing the job in the store cannot reach it. The
         # instance lock also finds a gateway that serves no dashboard port.

@@ -531,6 +531,28 @@ def test_a_gateway_that_serves_no_port_still_refuses_a_crons_restore(
     assert "kirocrew stop" in capsys.readouterr().out
 
 
+def test_an_unreadable_live_script_refuses_the_restore_by_name(tmp_path, monkeypatch, capsys):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
+    live = dst / "crons" / "digest.py"
+    real_read_bytes = Path.read_bytes
+
+    def read_bytes(self):
+        if self == live:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    capsys.readouterr()
+
+    assert _restore(bundle, "replace") == 1
+
+    assert live.read_text(encoding="utf-8") == "# old\n"
+    assert _jobs(dst) == {"digest": True, "other": True}
+    out = capsys.readouterr().out
+    assert "Could not read" in out and "digest.py" in out and "Permission denied" in out, out
+
+
 @requires_symlinks
 def test_an_app_folder_linked_into_crons_is_not_exempt(tmp_path, monkeypatch):
     from kiro_crew.cron import CronService
