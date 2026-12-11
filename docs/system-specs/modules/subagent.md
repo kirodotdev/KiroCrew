@@ -6616,6 +6616,10 @@ model or level, and unpinned it changes nothing. Order and safety:
 It is carried through the stagger queue (`queue_params`) and on `SubagentInfo`; a
 continuation inherits it, including after a gateway restart and when the caller
 names a model, so the owner's per-kind effort can still resolve for that model.
+A dashboard retry of a failed run (`POST /api/spawn/{agent_id}/retry`) starts as
+the failed run's kind on both of its branches: the fresh spawn passes
+`task_kind` from the record, and a retried follow-up takes it through the
+continuation (`_settings_from`).
 A nonempty kind is persisted beside the run's model provenance in `state.json`;
 a recorded value outside the closed kind vocabulary is ignored. A dedicated
 session records the kind it cold-started with

@@ -517,3 +517,88 @@ class TestSubagentPlacement:
 
         assert SubagentInfo(id="a1", task="x", task_kind="coding").task_kind == "coding"
         assert SubagentInfo(id="a1", task="x").task_kind == ""
+
+
+# ── a run started again from a record keeps its kind ─────────────────────────
+@pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
+class TestRestartedRunKeepsItsKind:
+    """A path that starts a run again from an existing run's record carries the kind,
+    as it carries the model, the effort and the backend: otherwise the second start
+    loses the owner's per-kind defaults and may share the parent's runtime."""
+
+    @staticmethod
+    def _manager():
+        from kiro_crew.subagent import SubagentManager
+
+        sessions = unittest.mock.MagicMock()
+        sessions.get_pid.return_value = None
+        sessions.get_approval_policy.return_value = "auto"
+        sessions.get_agent.return_value = ""
+        sessions.get_agent_selection.return_value = ("template", "")
+        sessions.has_session.return_value = True
+        sessions.reset = unittest.mock.AsyncMock()
+        ctx = unittest.mock.MagicMock()
+        ctx.hooks.auto_approve_subagent_spawn = True
+        return SubagentManager(sessions=sessions, ctx_builder=ctx)
+
+    async def _retry(self, **fields):
+        """Retry a failed run built with *fields*: the spawn's kwargs and the new run."""
+        from kiro_crew.dashboard.handlers.messaging import api_spawn_retry
+        from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+        from kiro_crew.subagent import SubagentInfo
+
+        mgr = self._manager()
+        mgr._run = unittest.mock.AsyncMock()  # type: ignore[method-assign]
+        mgr._agents["a1"] = SubagentInfo(
+            id="a1",
+            task="t",
+            _raw_task="t",
+            parent_session_key="dash:1",
+            done=True,
+            error="boom",
+            execution_context=ExecutionContext(None, MemoryStoreRef("default"), "template", "k"),
+            **fields,
+        )
+        seen: list[dict] = []
+        real = mgr.spawn_async
+
+        async def spy(task, **kwargs):
+            seen.append(kwargs)
+            return await real(task, **kwargs)
+
+        mgr.spawn_async = spy  # type: ignore[method-assign]
+        request = unittest.mock.MagicMock()
+        request.app = {"state": SimpleNamespace(subagents=mgr)}
+        request.headers = {}
+        request.match_info = {"agent_id": "a1"}
+        resp = await api_spawn_retry(request)
+        assert resp.status == 200, resp.text
+        return seen[0], mgr.get(json.loads(resp.text)["id"])
+
+    @pytest.mark.asyncio
+    async def test_a_dashboard_retry_of_a_failed_run_keeps_its_kind(self) -> None:
+        kwargs, retried = await self._retry(task_kind="coding")
+        assert kwargs["task_kind"] == "coding"
+        assert retried.id != "a1" and retried.task_kind == "coding"
+
+    @pytest.mark.asyncio
+    async def test_the_control_a_retry_of_a_run_with_no_kind_names_none(self) -> None:
+        kwargs, retried = await self._retry()
+        assert "task_kind" not in kwargs
+        assert retried.task_kind == ""
+
+    def test_a_queued_spawn_drains_as_its_kind(self) -> None:
+        mgr = self._manager()
+        mgr._should_stagger_queue = unittest.mock.MagicMock(  # type: ignore[method-assign]
+            return_value=(True, False)
+        )
+        info = mgr.spawn("fix the bug", task_kind="coding")
+        assert info is not None and info.queued is True
+        assert mgr._queue[0]["task_kind"] == "coding"
+        captured: dict[str, object] = {}
+        mgr.spawn = lambda **kwargs: captured.update(kwargs)  # type: ignore[method-assign]
+        mgr._max_concurrent = 4
+        mgr._running_count = 0
+        mgr._spawn_stagger_secs = 0.0
+        mgr._drain_queue()
+        assert captured["task_kind"] == "coding"
