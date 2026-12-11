@@ -118,26 +118,21 @@ export function useKiroSignOut(identity: string) {
   })
 }
 
-export type SourcesNotice =
-  | 'using_kiro_cli'
-  | 'kiro_cli_harness'
-  | 'kiro_cli_harness_signed_out'
+export type SourcesNotice = 'kiro_cli_harness' | 'kiro_cli_harness_signed_out'
 
 /**
  * What the card has to say about kiro-cli's sign-in, or `null` for nothing. It
- * speaks only while sessions run on that sign-in: with one stored here in use,
- * a kiro-cli sign-in on the same computer is not this card's to mention.
+ * speaks only on the Kiro CLI harness, which runs on that sign-in alone. On Kiro
+ * Agent a kiro-cli sign-in on the same computer is not this card's to mention,
+ * whether sessions run on it or not: the card shows only its own sign-in.
  */
 export function sourcesNotice(sources: KasLoginSources | undefined): SourcesNotice | null {
-  if (!sources) return null
-  // The Kiro CLI harness runs only on kiro-cli's sign-in: only whether kiro-cli
-  // is signed in matters. An unreadable kiro-cli store says so through its own error.
-  if (sources.kiro_cli_harness) {
-    if (sources.active === 'kiro_cli') return 'kiro_cli_harness'
-    if (sources.active === 'none') return 'kiro_cli_harness_signed_out'
-    return null
-  }
-  return sources.active === 'kiro_cli' ? 'using_kiro_cli' : null
+  if (!sources?.kiro_cli_harness) return null
+  // Only whether kiro-cli is signed in matters. An unreadable kiro-cli store
+  // says so through its own error.
+  if (sources.active === 'kiro_cli') return 'kiro_cli_harness'
+  if (sources.active === 'none') return 'kiro_cli_harness_signed_out'
+  return null
 }
 
 /**
@@ -205,70 +200,25 @@ export function SignInStoreUnreadableErrors({ sources }: { sources: KasLoginSour
 }
 
 /**
- * Says which account sessions run as while they run on kiro-cli's sign-in:
- * - nothing stored here: sessions use the kiro-cli sign-in, named, and whether
- *   signing in here also moves new chats to the built-in engine (a Shared Crew
- *   teammate, who cannot sign the Crew in, reads only the account);
- * - the Kiro CLI harness: the agents run as the kiro-cli account whatever is
- *   stored here; with kiro-cli signed out, a teammate's line stops at why the
- *   agents can't start.
+ * On the Kiro CLI harness, which runs only on kiro-cli's sign-in: the agents run
+ * as the kiro-cli account whatever is stored here, and how to switch; with
+ * kiro-cli signed out, that the agents cannot start (a Shared Crew teammate's
+ * line stops there).
  */
 export function KiroSignInSourcesNotice({
   sources,
   hideTitle = false,
 }: {
   sources: KasLoginSources | undefined
-  /** `using_kiro_cli` only: the page header already reads as this notice's title. */
+  /** The page header already reads as this notice's title. */
   hideTitle?: boolean
 }) {
   const kind = sourcesNotice(sources)
   const [emailHidden] = usePersistedBool(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, true)
   // Signing the Crew in is its owner's: a teammate's lines leave out the sign-in.
   const { notOwner } = useViewerIsNotOwner()
-  // The entry the chat's sign-in card reads (`KiroSignInPrompt`), so the two agree.
-  const moves = useQuery<KasBundleStatus>({
-    queryKey: ['kas-bundle'],
-    queryFn: () => api.kasBundleStatus(),
-    enabled: kind === 'using_kiro_cli',
-    retry: false,
-  }).data?.sign_in_moves_to_engine === true
   if (!sources || !kind) return null
   const cli = accountName(sources.kiro_cli, sources.name_pending, emailHidden)
-  if (kind === 'using_kiro_cli') {
-    return (
-      <div
-        className="mb-3 flex items-start gap-3"
-        role="status"
-        data-testid="kiro-sign-in-sources"
-        data-notice={kind}
-      >
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-ok/15 text-ok-text" aria-hidden="true">
-          <Info className="lucide-inline" />
-        </div>
-        <div className="min-w-0 flex-1">
-          {hideTitle ? null : (
-            <p className="text-sm font-medium text-text-strong">
-              {i18nT('pages.developer.kiroSignInCard.using_kiro_cli_title')}
-            </p>
-          )}
-          <p className={`${hideTitle ? '' : 'mt-0.5 '}text-[13px] leading-relaxed text-muted`}>
-            {notOwner
-              ? cli
-                ? i18nT('pages.developer.kiroSignInCard.using_kiro_cli_body_teammate', { account: cli })
-                : i18nT('pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed_teammate')
-              : cli
-                ? i18nT(moves
-                  ? 'pages.developer.kiroSignInCard.using_kiro_cli_body_moves'
-                  : 'pages.developer.kiroSignInCard.using_kiro_cli_body', { account: cli })
-                : i18nT(moves
-                  ? 'pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed_moves'
-                  : 'pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed')}
-          </p>
-          <AccountNameError sources={sources} />
-        </div>
-      </div>
-    )
-  }
   const signedOut = kind === 'kiro_cli_harness_signed_out'
   return (
     <div
