@@ -134,11 +134,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   reducedRef.current = reduced
   const jump = useJumpToMemories()
   /** The memory a tap or Enter opened, shown over the graph (MemoryGraphDetail). */
-  const [opened, setOpened] = useState<(Pick<GraphNodeRow, 'id' | 'ref' | 'record' | 'cluster'> & { at?: string }) | null>(null)
+  const [opened, setOpened] = useState<(Pick<GraphNodeRow, 'id' | 'ref' | 'record' | 'cluster' | 'label'> & { at?: string }) | null>(null)
   /** The opened memory's focus on the canvas (clickFocus), set with `opened`; null while none is open. */
   const clickRef = useRef<ClickFocus | null>(null)
   /** Its lines growing out of it on the open (linkGrow); the patched line shader reads it each draw. */
   const [growth] = useState(() => new LinkGrowth(() => { const g = cosmosRef.current; if (g) queueDraw(g) }, () => motionRef.current.running))
+  /** The memory whose card opened at a tap and waits for the tap's read: set with that
+   *  card, cleared once the card shown is any other (closed, replaced, or its record in).
+   *  A late answer opens only a card still waiting, so one the person closed stays closed. */
+  const waitingTap = useRef<string | null>(null)
+  useEffect(() => { if (!opened || opened.ref || opened.id !== waitingTap.current) waitingTap.current = null }, [opened])
   /** The opened detail's edit box is open: its typed text outlives a drop, a new build or a gone memory. */
   const editingRef = useRef(false)
   /** The one way a page event closes the opened detail: when `drops` says so, and never
@@ -1620,39 +1625,51 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const openNode = useCallback((node: GraphNodeRow, retried = false) => {
     // The latest tap wins: an answer to an earlier, slower one opens nothing. A retry is the same tap.
     const seq = retried ? tapSeq.current : ++tapSeq.current
-    // A dot whose record a view already read opens at once: the detail reads the
-    // exact record again before it shows any text, and one gone since closes and
-    // leaves the picture (onForgotten).
-    if (node.ref) { setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster, at: layoutRef.current }); return }
+    // The title the graph already draws for the dot (its name, its hover line), if a view read one.
+    const label = node.label || picRef.current.detail(node.id)?.label || ''
+    // A dot whose record a view already read opens at once with that title; the detail
+    // reads the exact record again before it shows the record's own text, and one gone
+    // since closes and leaves the picture (onForgotten).
+    if (node.ref) { setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster, label, at: layoutRef.current }); return }
     // Read where the current picture places it, at the moment of the read, in the
     // build's frame (not where its disc is drawn): the pressed row may be from
-    // before a swap that moved it. A dot the picture no longer holds opens nothing.
+    // before a swap that moved it. A dot the picture no longer holds opens nothing,
+    // and a card still waiting for an earlier tap closes.
     const at = placeOf(picRef.current.picture, node.id)
-    if (!at) return
+    if (!at) { dropOpened(o => !o.ref); return }
+    // The card opens at once with what the graph holds (its kind, and that title); it
+    // asks for the record once the read below names it. An answer that opens nothing
+    // closes this card, and only this one; a card the person closed meanwhile stays closed.
+    setOpened({ id: node.id, ref: '', record: node.record, cluster: node.cluster, label, at: layoutRef.current })
+    waitingTap.current = node.id
+    const waiting = () => waitingTap.current === node.id
+    const unopen = () => dropOpened(o => o.id === node.id && !o.ref)
     const e = 0.01
     const stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(read => {
       const { rows, other } = checkReply(layoutRef.current, read.layouts, read.rows)
       liveFns.current.relayout(other)
-      if (seq !== tapSeq.current) return
+      if (seq !== tapSeq.current || !waiting()) return
       // Read before a forget: asked again.
       if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
-      if (!rows) return
+      if (!rows) { unopen(); return }
       const fresh = rows.find(r => r.id === node.id)
       // Only an answer for the layout that gave the place, lacking it, says it is gone;
       // a build under way or a layout that moved says nothing about it, and it stays.
       if (!fresh) {
-        if (checkReply(at.layout, read.layouts, rows).placed) gone(node.id)
+        const placed = checkReply(at.layout, read.layouts, rows).placed
         // A newer placement of this build moved the memory: the picture is read again, and
-        // when that read ends this tap is tried once more at the memory's new place.
-        else if (!retried) { movedTap.current = { seq, id: node.id }; picRef.current.refresh() }
+        // when that read ends this tap is tried once more at the memory's new place; the card waits.
+        if (!placed && !retried) { movedTap.current = { seq, id: node.id }; picRef.current.refresh(); return }
+        unopen()
+        if (placed) gone(node.id)
         return
       }
       // The record opens either way: it is the server's now. Only the picture it was read for keeps it.
       picRef.current.addDetails([fresh], stamp, swap)
-      setOpened({ id: fresh.id, ref: fresh.ref, record: fresh.record, cluster: node.cluster, at: layoutRef.current })
-    }, (error: unknown) => { if (seq === tapSeq.current) setLiveError({ error, retry: () => openNode(node) }) })
-  }, [gone, store])
+      setOpened({ id: fresh.id, ref: fresh.ref, record: fresh.record, cluster: node.cluster, label: fresh.label, at: layoutRef.current })
+    }, (error: unknown) => { if (seq === tapSeq.current && waiting()) { unopen(); setLiveError({ error, retry: () => openNode(node) }) } })
+  }, [gone, store, dropOpened])
   const openRef = useRef(openNode)
   openRef.current = openNode
   /** A memory as the picture holds it now: read for a view, drawn, or only placed (no title yet). */
@@ -1712,9 +1729,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const tap = movedTap.current
     if (!tap || pic.refreshing) return
     movedTap.current = null
-    const row = pic.picture && tap.seq === tapSeq.current ? pictureRows(pic.picture).find(r => r.id === tap.id) : undefined
+    // Tried again only while its card still waits: one the person closed stays closed.
+    const still = waitingTap.current === tap.id
+    const row = pic.picture && tap.seq === tapSeq.current && still ? pictureRows(pic.picture).find(r => r.id === tap.id) : undefined
     if (row) openRef.current(row, true)
-  }, [pic.picture, pic.refreshing])
+    // The memory is not in the picture read again: the card that waited for it closes.
+    // A newer tap owns the card now (it may be on the same dot): it is left to that tap's read.
+    else if (tap.seq === tapSeq.current) dropOpened(o => o.id === tap.id && !o.ref)
+  }, [pic.picture, pic.refreshing, dropOpened])
   /** A memory edited in the detail: its one row is read again at its place for
    *  its new title and links. The picture is not read again; the search, which
    *  the edit may no longer match, is asked again where it is opened. */
@@ -1769,7 +1791,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // which every state's layout holds in place (`anchorDetail`). A re-read, a failed
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
-  const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
+  const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} label={opened.label} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
     related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} onSelectAll={selectAllPick(opened) ? selectAll : undefined} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}

@@ -3063,16 +3063,23 @@ them), and while an asked read runs its stage and bar take the age's slot. Nothi
 topic shows as its dots and its name alone. A row that gains a vector is placed
 again and leaves its old slot empty until the next full build
 ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot
-whose record no view has read yet reads the memories at its place first: only
+whose record no view has read yet opens its card at the tap, waiting (the kind as
+its title, and the title the graph draws for the dot, if any), and reads the
+memories at its place first: only
 an answer at the layout that gave that place, lacking it, takes it out of the
-picture (and the stored record), and nothing opens; an answer while the layout
-builds, or at another layout, leaves the dot. Every read at a dot's place (a tap,
+picture (and the stored record) and closes the waiting card; an answer while the layout
+builds, or of another build, leaves the dot and closes the card; one at a newer
+placement of the same build keeps the card waiting while the picture is read again. A read error, a
+moved dot not found after the re-read and a later tap on a dot with no place close
+it too, each through the one closer (`dropOpened`); a waiting card the person
+closed stays closed when its read answers (`waitingTap`). Every read at a dot's place (a tap,
 a hover's or a focus's title, an edited dot's re-read, and their retries) takes
 the place and its layout from the current picture at the moment it reads
 (`placeOf`), never from the row pressed, hovered or focused earlier, which a swap
 may have moved; a dot the current picture no longer holds reads nothing. Only the latest tap opens. A dot whose record is
-read opens at once, and the detail reads that exact record again before it shows
-any text, closing and taking the dot out of the picture when the record is gone.
+read opens at once with the title the graph already draws for it, and the detail
+reads that exact record again before it shows the record's own text, closing and
+taking the dot out of the picture when the record is gone.
 A hover or a keyboard focus on a dot with no title yet (a far view) reads that
 dot's title and names it when it lands. A memory forgotten
 from the Graph tab's detail leaves the canvas with its name and links in the

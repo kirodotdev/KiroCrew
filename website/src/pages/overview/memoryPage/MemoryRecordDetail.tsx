@@ -4,6 +4,7 @@
  */
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
 import { Btn, IconButton } from '../../../components/ui'
 import Modal from '../../../components/Modal'
@@ -14,8 +15,26 @@ import { SCOPE_UNUSABLE, facetLabel, lessonFacts, recordTags, sourceGroup } from
 import { FilterChip, fmtScore, type ChipFilter } from './MemoryListParts'
 import { StrengthDetail } from './MemoryStrength'
 
-export function MemoryRecordDetail({ store, row, phone, topic, related, chip, fadeLine, onSaveAsLesson, onClose, onEdit, onForget, onRestore, onKeepCurrent, onProposal }: {
+/** The record's heading: its kind, and a lesson's category. */
+export function memoryRecordTitle(t: TFunction, row: MemoryRecord): string {
+  const lesson = row.kind === 'directive' ? lessonFacts(row) : null
+  return lesson ? t('memoryPage.lesson_category', { kind: t(MEMORY_RECORD_LABELS.directive), category: facetLabel('category', lesson.category) }) : t(MEMORY_RECORD_LABELS[row.kind])
+}
+
+/** Edit and Forget for one record. */
+export function MemoryRecordActions({ row, onEdit, onForget }: { row: MemoryRecord; onEdit: () => void; onForget: () => void }) {
+  const { t } = useTranslation()
+  return <div className="flex flex-wrap gap-2">
+    <Btn className="min-h-11" disabled={!row.revision} onClick={onEdit}>{t('memoryV2.edit_action')}</Btn>
+    <Btn danger className="min-h-11" disabled={!row.revision} onClick={onForget}>{t('memoryV2.forget')}</Btn>
+  </div>
+}
+
+export function MemoryRecordDetail({ store, row, phone, inSheet = false, topic, related, chip, fadeLine, onSaveAsLesson, onClose, onEdit, onForget, onRestore, onKeepCurrent, onProposal }: {
   store: string; row: MemoryRecord; phone: boolean
+  /** On a phone, inside a sheet its caller holds (with `memoryRecordTitle` and
+   *  `MemoryRecordActions`): the body alone, so that sheet stays as its content changes. */
+  inSheet?: boolean
   /** Opened from the graph: the topic it is drawn in, with that topic's count. */
   topic?: string | null
   /** Opened from the graph: the memories it has a line to (ConnectedMemories), under its fields. */
@@ -31,7 +50,7 @@ export function MemoryRecordDetail({ store, row, phone, topic, related, chip, fa
   const { t } = useTranslation()
   const lesson = row.kind === 'directive' ? lessonFacts(row) : null
   const score = typeof row.importance === 'number' ? row.importance : null
-  const title = lesson ? t('memoryPage.lesson_category', { kind: t(MEMORY_RECORD_LABELS.directive), category: facetLabel('category', lesson.category) }) : t(MEMORY_RECORD_LABELS[row.kind])
+  const title = memoryRecordTitle(t, row)
   const fields: [string, ReactNode][] = []
   if (topic) fields.push([t('memoryPage.field_topic'), topic])
   if (row.key) fields.push([t('memoryV2.memory_key'), <code className="break-all text-[12px]">{row.key}</code>])
@@ -57,10 +76,8 @@ export function MemoryRecordDetail({ store, row, phone, topic, related, chip, fa
     <RecordProvenance row={row} source={false} />
     <RecordHistory store={store} row={row} onRestore={onRestore} onKeepCurrent={onKeepCurrent} onProposal={onProposal} />
   </div>
-  const actions = <div className="flex flex-wrap gap-2">
-    <Btn className="min-h-11" disabled={!row.revision} onClick={onEdit}>{t('memoryV2.edit_action')}</Btn>
-    <Btn danger className="min-h-11" disabled={!row.revision} onClick={onForget}>{t('memoryV2.forget')}</Btn>
-  </div>
+  const actions = <MemoryRecordActions row={row} onEdit={onEdit} onForget={onForget} />
+  if (phone && inSheet) return body
   if (phone) return <Modal open title={title} onClose={onClose} footer={actions}>{body}</Modal>
   return <aside aria-label={title} className="w-full space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="memory-record-detail">
     <div className="flex items-center justify-between gap-2"><h3 className="m-0 text-[15px] font-semibold text-text">{title}</h3><IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>
