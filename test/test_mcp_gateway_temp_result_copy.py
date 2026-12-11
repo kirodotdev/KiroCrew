@@ -21,6 +21,11 @@ from kiro_crew.mcp_gateway import temp_result_copy as copy
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, FIFOs and paths")
 
 
+@pytest.fixture(autouse=True)
+def _free_disk_space(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: 1024**4)
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
@@ -167,6 +172,54 @@ class TestCopied:
             "then call the tool again.]"
         )
         assert _copies(home) == []
+
+    @pytest.mark.parametrize("omitted", [("z.bin",), ("0.bin", "z.bin")])
+    def test_a_folder_keeps_files_that_fit_the_disk_reserve(
+        self, home, temp_dir, monkeypatch, omitted
+    ):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        (folder / "a.txt").write_bytes(b"a")
+        for name in omitted:
+            (folder / name).write_bytes(b"zz")
+        monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: copy._DISK_RESERVE_BYTES + 1)
+
+        out = _run(_line(_text(f"saved to {folder}")), temp_dir)
+
+        (copied,) = _copies(home)
+        assert [p.name for p in copied.iterdir()] == ["a.txt"]
+        assert (copied / "a.txt").read_bytes() == b"a"
+        verb, pronoun = ("stays", "it") if len(omitted) == 1 else ("stay", "them")
+        assert _content(out) == [
+            _text(f"saved to {copied}"),
+            _text(
+                f"[Kiro Crew: {', '.join(omitted)} {verb} in the server's temp folder, "
+                f"which file tools cannot open: copying {pronoun} would leave less than "
+                "1 GiB of free disk. Free some space, then call the tool again.]"
+            ),
+        ]
+
+    def test_a_folder_with_no_files_that_fit_keeps_the_original_path(
+        self, home, temp_dir, monkeypatch
+    ):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name in ("a.txt", "z.bin"):
+            (folder / name).write_bytes(b"zz")
+        monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: copy._DISK_RESERVE_BYTES)
+        text = f"saved to {folder}"
+
+        out = _run(_line(_text(text)), temp_dir)
+
+        assert _copies(home) == []
+        assert _content(out) == [
+            _text(text),
+            _text(
+                "[Kiro Crew: doc stays in the server's temp folder, which file tools "
+                "cannot open: a copy would leave less than 1 GiB of free disk. Free some "
+                "space, then call the tool again.]"
+            ),
+        ]
 
     def test_a_file_that_grows_after_the_check_is_copied_as_it_was(
         self, home, temp_dir, monkeypatch

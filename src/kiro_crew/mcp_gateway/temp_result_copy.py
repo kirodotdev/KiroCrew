@@ -352,6 +352,8 @@ class _Copier:
     ) -> None:
         folder = dest.subfolder(name)
         left_out = 0
+        no_room: list[str] = []
+        copied = 0
         try:
             used: set[str] = set()
             for index, child_name in enumerate(names):
@@ -369,11 +371,24 @@ class _Copier:
                     _copy_regular(child, folder, copy_name)
                 except _Refused:
                     left_out += 1
+                except _NoRoom:
+                    no_room.append(child_name)
+                else:
+                    copied += 1
+            if no_room and not copied:
+                raise _NoRoom()
         except BaseException:
             folder.close()
             dest.remove_tree(name)
             raise
         folder.close()
+        if no_room:
+            verb, pronoun = ("stays", "it") if len(no_room) == 1 else ("stay", "them")
+            self.notes.append(
+                f"[Kiro Crew: {', '.join(no_room)} {verb} in the server's temp folder, "
+                f"which file tools cannot open: copying {pronoun} would leave less than "
+                "1 GiB of free disk. Free some space, then call the tool again.]"
+            )
         if left_out:
             entries = "entry" if left_out == 1 else "entries"
             self.notes.append(
