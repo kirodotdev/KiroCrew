@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import re
 import shutil
@@ -436,10 +437,46 @@ def _trusted_git() -> str:
     return shutil.which("git") or ""
 
 
-#: The exact scalar keys re-injected into an owner-designated transfer env so a
-#: host's system TLS still applies. NO ``http.<url>.*`` (that is where a
-#: followRedirects would live) and no proxy (env-var proxies still work).
-_OWNER_TLS_CONFIG_KEYS: tuple[str, ...] = ("http.sslCAInfo", "http.sslCAPath", "http.sslBackend")
+logger = logging.getLogger(__name__)
+
+#: The exact scalar keys re-injected into an owner-designated transfer env so the
+#: operator's TLS and proxy settings still apply. ``http.followRedirects`` is
+#: never in the list. The same names scoped to a URL (``http.<url>.<name>``) are
+#: read too, and kept only when the URL's host is the transfer's host (see
+#: :func:`_owner_url_scoped_applies`).
+_OWNER_HTTP_NAMES: tuple[str, ...] = (
+    "sslCAInfo",
+    "sslCAPath",
+    "sslBackend",
+    "sslVerify",
+    "sslCert",
+    "sslKey",
+    "proxy",
+)
+_OWNER_TLS_CONFIG_KEYS: tuple[str, ...] = tuple(f"http.{n}" for n in _OWNER_HTTP_NAMES)
+_OWNER_URL_SCOPED_RE = re.compile(
+    r"^http\.(?P<url>.+)\.(?P<name>" + "|".join(_OWNER_HTTP_NAMES) + r")$", re.IGNORECASE
+)
+#: The same keys as a POSIX ERE for ``git config --get-regexp`` (git lower-cases
+#: the variable name, so the names are matched in lower case).
+_OWNER_URL_SCOPED_ERE = r"^http\..+\.(" + "|".join(n.lower() for n in _OWNER_HTTP_NAMES) + r")$"
+
+
+def _owner_url_scoped_applies(key: str, git_url: str) -> bool:
+    """True for an ``http.<url>.<name>`` key whose URL names *git_url*'s host.
+
+    Plain keys (no URL scope) and ``credential.*`` keys return True unchanged.
+    """
+    match = _OWNER_URL_SCOPED_RE.match(key)
+    if match is None:
+        return True
+    from urllib.parse import urlsplit
+
+    try:
+        scoped, target = urlsplit(match["url"]), urlsplit(git_url)
+        return bool(scoped.hostname) and scoped.hostname == target.hostname
+    except ValueError:
+        return False
 
 
 def _append_git_config_pairs(env: dict[str, str], pairs: list[tuple[str, str]]) -> dict[str, str]:
@@ -475,9 +512,11 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
     subset is deliberately narrow: the credential helpers an owner configured
     (``credential.helper`` and per-URL ``credential.<url>.helper`` / ``.username``,
     plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
-    and the host's system TLS (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend``).
-    NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf``,
-    ``include`` / ``includeIf`` or git-config proxy -- so a redirect, an
+    the host's TLS and proxy (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend`` /
+    ``sslVerify`` / ``sslCert`` / ``sslKey`` / ``proxy``), also in their
+    ``http.<url>.<name>`` form (the caller keeps only the matching host).
+    NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf`` or
+    ``include`` / ``includeIf`` of its own -- so a redirect, an
     insteadOf rewrite or an include can never reach the transfer. Best-effort:
     returns ``[]`` on any failure. Index-originated fetches never call this.
     """
@@ -529,6 +568,14 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
                 tls[key] = proc.stdout.strip()
     pairs: list[tuple[str, str]] = list(tls.items())
     for scope in scopes:
+        proc = _config(scope, "--includes", "-z", "--get-regexp", _OWNER_URL_SCOPED_ERE)
+        if proc is None or proc.returncode != 0:
+            continue
+        for record in proc.stdout.split("\0"):
+            key, _, value = record.partition("\n")
+            if key.strip() and _OWNER_URL_SCOPED_RE.match(key.strip()):
+                pairs.append((key.strip(), value))
+    for scope in scopes:
         proc = _config(scope, "--includes", "-z", "--get-regexp", r"^credential\.")
         if proc is None or proc.returncode != 0:
             continue
@@ -575,7 +622,14 @@ async def _transfer_env(
         # ``PATH`` (an agent-writable directory may be listed there): only the git
         # from the fixed system folders, else no owner subset (``[]``).
         git_bin = await asyncio.to_thread(lambda: platform_compat.trusted_git_bin() or "")
+        if not git_bin:
+            logger.warning(
+                "Owner git config not applied: no git in the system folders, so the "
+                "operator's credential helper, proxy and TLS settings are ignored "
+                "for this transfer."
+            )
         pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env)
+        pairs = [(k, v) for k, v in pairs if _owner_url_scoped_applies(k, git_url)]
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
         base = _append_git_config_pairs(base, pairs)
@@ -1424,8 +1478,8 @@ async def _git_clone_or_pull(
         # IMPORTANT: Only move aside when a CONCRETE branch name was read AND
         # it differs from the requested branch. When the read returns None
         # (detached HEAD, unreadable .git/HEAD, gitfile layout) we fall
-        # through to the pull path — this is the pre-PR behavior for that
-        # checkout (non-destructive). Detached HEAD is the normal healthy
+        # through to the update below, which moves the checkout aside
+        # (restorable) and re-clones the checked URL. Detached HEAD is the normal healthy
         # state for tag-pinned entries (and for any commit-pinned checkout,
         # which is always fetched detached — see :func:`_git_fetch_commit`);
         # treating it as a confirmed mismatch would destroy a working

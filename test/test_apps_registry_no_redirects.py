@@ -676,6 +676,60 @@ def test_the_owner_config_read_keeps_use_http_path(monkeypatch, tmp_path):
     assert not any("followredirects" in k for k in keys)
 
 
+def test_the_owner_config_read_keeps_proxy_and_url_scoped_http_keys(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        "[http]\n\tproxy = http://proxy.example:3128\n\tsslVerify = true\n"
+        '[http "https://example.com/"]\n\tsslCAInfo = /ca.pem\n\tfollowRedirects = true\n',
+        encoding="utf-8",
+    )
+    env = {**minimal_env(), "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+    env.pop("GIT_CONFIG_GLOBAL", None)
+    env.pop("GIT_CONFIG_NOSYSTEM", None)
+    pairs = checkout._read_owner_transfer_config(_GIT, env)
+    keys = [k.lower() for k, _v in pairs]
+    assert "http.proxy" in keys
+    assert "http.sslverify" in keys
+    assert ("http.https://example.com/.sslcainfo", "/ca.pem") in [(k.lower(), v) for k, v in pairs]
+    assert not any("followredirects" in k for k in keys)
+
+
+@pytest.mark.asyncio
+async def test_a_url_scoped_owner_key_applies_only_to_its_own_host(monkeypatch):
+    owner = [
+        ("http.https://example.com/.sslCAInfo", "/mine.pem"),
+        ("http.https://other.example/.sslCAInfo", "/theirs.pem"),
+        ("http.proxy", "http://proxy.example:3128"),
+    ]
+    monkeypatch.setattr(checkout, "_read_owner_transfer_config", lambda git_bin, env: owner)
+    env = await checkout._transfer_env(
+        minimal_env(),
+        "https://example.com/o/r.git",
+        "https://example.com/o/r.git",
+        owner_designated=True,
+        forward_applied=[],
+    )
+    values = [v for _k, v in _config_pairs(env)]
+    assert "/mine.pem" in values
+    assert "/theirs.pem" not in values
+    assert "http://proxy.example:3128" in values
+
+
+@pytest.mark.asyncio
+async def test_a_missing_system_git_is_reported_for_the_owner_config(monkeypatch, caplog):
+    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: None)
+    with caplog.at_level("WARNING", logger=checkout.logger.name):
+        await checkout._transfer_env(
+            minimal_env(),
+            "https://example.com/o/r.git",
+            "https://example.com/o/r.git",
+            owner_designated=True,
+            forward_applied=[],
+        )
+    assert "Owner git config not applied" in caplog.text
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("proxy", "kept"),
