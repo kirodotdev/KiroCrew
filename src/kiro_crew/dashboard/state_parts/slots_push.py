@@ -879,10 +879,10 @@ def push_lineage_patch(self: DashboardState) -> None:
         }
         # An adoption or a release can move a row into or out of a Crew Mode tree;
         # its two stamps ride along only when they moved.
-        if crew != (before[2] if before is not None and len(before) > 2 else _NO_CREW):
+        if crew != (before.crew_stamps if before is not None else _NO_CREW):
             patch["crew_root"], patch["crew_mode_root"] = crew
         # The same for a mate tree's two stamps (inert: no client reads them yet).
-        if mate != (before[3] if before is not None and len(before) > 3 else _NO_MATE):
+        if mate != (before.mate_stamps if before is not None else _NO_MATE):
             patch["mate_root"], patch["mate_dispatched_by"] = mate
         changed.append(patch)
     if not changed:
