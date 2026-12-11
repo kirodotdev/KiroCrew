@@ -31,7 +31,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.agent_sdk import backends as _backends
 
@@ -589,11 +589,23 @@ def worker_spec_kas_detail(config: Any, crew: str) -> tuple[tuple[str, ...], Kas
     return _fresh_verdict(key)
 
 
-#: ``(crew, member_id, kiro_agent, inherited backend) -> (stamp, (fields, items))``; the stamp
-#: is ``(spec generation, Crew bot folder revision, agents folder revision)``.
+#: ``(crew, member_id, kiro_agent, inherited backend)``.
 _VerdictKey = tuple[str, str, str, str]
 _Verdict = tuple[tuple[str, ...], KasItems]
-_VERDICTS: dict[_VerdictKey, tuple[tuple[int, object, object], _Verdict]] = {}
+
+
+class _Stamp(NamedTuple):
+    spec_generation: int
+    bot_revision: object
+    agents_revision: object
+
+
+class _HeldVerdict(NamedTuple):
+    stamp: _Stamp
+    verdict: _Verdict
+
+
+_VERDICTS: dict[_VerdictKey, _HeldVerdict] = {}
 _VERDICT_LOCK = threading.Lock()
 _REFRESHING: set[_VerdictKey] = set()
 
@@ -614,7 +626,7 @@ def _held_verdict(key: _VerdictKey) -> _Verdict:
 
     with _VERDICT_LOCK:
         hit = _VERDICTS.get(key)
-        outdated = hit is None or hit[0][0] != spec_cache_generation()
+        outdated = hit is None or hit.stamp.spec_generation != spec_cache_generation()
         start = outdated and key not in _REFRESHING
         if start:
             _REFRESHING.add(key)
@@ -625,7 +637,7 @@ def _held_verdict(key: _VerdictKey) -> _Verdict:
             name="crewmate-worker-spec-verdict",
             daemon=True,
         ).start()
-    return hit[1] if hit is not None else ((), ())
+    return hit.verdict if hit is not None else ((), ())
 
 
 def _refresh_in_background(key: _VerdictKey) -> None:
@@ -654,15 +666,15 @@ def _fresh_verdict_in_scope(key: _VerdictKey) -> _Verdict:
     from kiro_crew.mate_worker import kas_only_worker_detail
 
     crew, member_id, _agent, inherited = key
-    stamp = (
-        spec_cache_generation(),
-        shared_agents_dir_revision(paths_mod.mate_agents_dir()),
-        shared_agents_dir_revision(paths_mod.kiro_agents_dir()),
+    stamp = _Stamp(
+        spec_generation=spec_cache_generation(),
+        bot_revision=shared_agents_dir_revision(paths_mod.mate_agents_dir()),
+        agents_revision=shared_agents_dir_revision(paths_mod.kiro_agents_dir()),
     )
     with _VERDICT_LOCK:
         hit = _VERDICTS.get(key)
-    if None not in stamp and hit is not None and hit[0] == stamp:
-        return hit[1]
+    if None not in stamp and hit is not None and hit.stamp == stamp:
+        return hit.verdict
     fields, items = kas_only_worker_detail(member_id, inherited)
     chat = _chat_tool_limits(crew, inherited)
     if chat:
@@ -671,7 +683,7 @@ def _fresh_verdict_in_scope(key: _VerdictKey) -> _Verdict:
     verdict = (fields, items)
     with _VERDICT_LOCK:
         # An unprovable revision is still held for the loop, never trusted off it.
-        _VERDICTS[key] = (stamp, verdict)
+        _VERDICTS[key] = _HeldVerdict(stamp, verdict)
     return verdict
 
 

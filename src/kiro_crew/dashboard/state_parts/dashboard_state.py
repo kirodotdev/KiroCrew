@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
+    from kiro_crew.dashboard.state_parts.slots_push import _LineageSent
     from kiro_crew.messaging.transport import MessagingTransport
     from kiro_crew.power import SleepInhibitor
     from kiro_crew.slack.outbound import PostedOptions
@@ -196,9 +197,8 @@ class DashboardState:
     _folders_lock: LoopBoundLock
     _folders_generation: int
     _tags_generation: int
-    #: Set lazily by ``push_lineage_patch``: key -> (parent, lineage_pending, crew
-    #: stamps, mate stamps).
-    _lineage_sent: dict[str, tuple[Any, bool, tuple[str, bool], tuple[str, str]]]
+    #: Set lazily by ``push_lineage_patch``.
+    _lineage_sent: dict[str, _LineageSent]
 
     # Class-level defaults, NOT just __init__ assignments. push_slots_update and
     # _persist_open_slots read these on every call, and a partially-constructed

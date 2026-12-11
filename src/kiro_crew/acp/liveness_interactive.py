@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.liveness_command import _command_text, bounded_command_text
@@ -84,34 +85,47 @@ _REPL_NONINTERACTIVE_OPTS = ("-c", "-e", "-f", "--command", "--eval", "--file", 
 _GIT_PAGED_SUBCOMMANDS = frozenset(
     {"log", "diff", "show", "blame", "reflog", "branch", "tag", "grep", "stash", "shortlog"}
 )
-# Package-manager confirmations: program -> (subcommands that confirm, flags that skip it).
-_CONFIRM_TABLE: dict[str, tuple[frozenset[str], tuple[str, ...], str]] = {
-    "apt": (
+
+
+class _Confirm(NamedTuple):
+    """A package manager's confirmation prompt."""
+
+    subcommands: frozenset[str]
+    skip_flags: tuple[str, ...]
+    hint: str
+
+
+_CONFIRM_TABLE: dict[str, _Confirm] = {
+    "apt": _Confirm(
         frozenset({"install", "remove", "purge", "upgrade", "dist-upgrade", "autoremove"}),
         ("-y", "--yes", "--assume-yes"),
         "apt-get -y … (or DEBIAN_FRONTEND=noninteractive)",
     ),
-    "apt-get": (
+    "apt-get": _Confirm(
         frozenset({"install", "remove", "purge", "upgrade", "dist-upgrade", "autoremove"}),
         ("-y", "--yes", "--assume-yes"),
         "apt-get -y … (or DEBIAN_FRONTEND=noninteractive)",
     ),
-    "yum": (
+    "yum": _Confirm(
         frozenset({"install", "remove", "erase", "update", "upgrade"}),
         ("-y", "--assumeyes"),
         "yum -y …",
     ),
-    "dnf": (
+    "dnf": _Confirm(
         frozenset({"install", "remove", "erase", "update", "upgrade"}),
         ("-y", "--assumeyes"),
         "dnf -y …",
     ),
-    "pacman": (frozenset({"-S", "-R", "-Syu", "-Su"}), ("--noconfirm",), "pacman --noconfirm …"),
-    "pip": (frozenset({"uninstall"}), ("-y", "--yes"), "pip uninstall -y …"),
-    "pip3": (frozenset({"uninstall"}), ("-y", "--yes"), "pip3 uninstall -y …"),
-    "conda": (frozenset({"install", "remove", "update", "create"}), ("-y", "--yes"), "conda -y …"),
-    "npm": (frozenset({"init", "create"}), ("-y", "--yes"), "npm init -y …"),
-    "yarn": (frozenset({"init", "create"}), ("-y", "--yes"), "yarn init -y …"),
+    "pacman": _Confirm(
+        frozenset({"-S", "-R", "-Syu", "-Su"}), ("--noconfirm",), "pacman --noconfirm …"
+    ),
+    "pip": _Confirm(frozenset({"uninstall"}), ("-y", "--yes"), "pip uninstall -y …"),
+    "pip3": _Confirm(frozenset({"uninstall"}), ("-y", "--yes"), "pip3 uninstall -y …"),
+    "conda": _Confirm(
+        frozenset({"install", "remove", "update", "create"}), ("-y", "--yes"), "conda -y …"
+    ),
+    "npm": _Confirm(frozenset({"init", "create"}), ("-y", "--yes"), "npm init -y …"),
+    "yarn": _Confirm(frozenset({"init", "create"}), ("-y", "--yes"), "yarn init -y …"),
 }
 # Credential / terminal prompts: program -> (flags that make it non-interactive, hint).
 #
@@ -410,14 +424,14 @@ def _classify_segment(segment: str, *, last: bool) -> InteractiveClassification:
             )
         return NOT_INTERACTIVE
     if program in _CONFIRM_TABLE:
-        subs, skip_flags, hint = _CONFIRM_TABLE[program]
+        confirm = _CONFIRM_TABLE[program]
         sub = next((a for a in args if not a.startswith("-") or program == "pacman"), "")
-        if sub in subs and not any(_has_flag(args, f) for f in skip_flags):
+        if sub in confirm.subcommands and not any(_has_flag(args, f) for f in confirm.skip_flags):
             return InteractiveClassification(
                 INTERACTIVE_CONFIRM,
                 program,
                 f"{program} {sub} asks for confirmation",
-                hint,
+                confirm.hint,
                 side_effecting=True,
             )
         return NOT_INTERACTIVE
