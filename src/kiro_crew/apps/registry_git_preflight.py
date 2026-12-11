@@ -7,21 +7,14 @@ failed``) or a refusal that blames a healthy checkout, after an update has
 stopped the app's backend. Asking once, up front, gives one plain sentence and a
 ``git_unavailable`` code instead, and leaves the app untouched.
 
-The question is the same ``shutil.which("git")`` lookup the former built-in
-adoption asks before it chooses between a git fetch and the pin archive, over
-the same ``PATH`` every registry git spawn inherits.
-
-On Windows that ``PATH`` is the one the gateway started with, and installing
-Git for Windows only changes the PATH stored for new processes. So a miss there
-also looks in Git for Windows' fixed install folders, and a hit is put at the front of
-this process's ``PATH``: the refusal's Retry then finds the git the user just
-installed, and every later spawn resolves the same one.
+The question is the same resolver every registry git spawn uses
+(``trusted_git_bin``): an absolute git from fixed system directories and, on
+Windows, Git for Windows' install folders. A git reachable only through ``PATH``
+is not one the pipeline would run, so it does not count.
 """
 
 from __future__ import annotations
 
-import os
-import shutil
 import sys
 from typing import Any
 
@@ -51,22 +44,15 @@ def git_download_url(platform: str | None = None) -> str:
     return _GIT_DOWNLOAD_PAGE + "linux"
 
 
-def git_on_path(platform: str | None = None) -> bool:
-    """Whether ``git`` resolves on this process's ``PATH``, after the Windows lookup.
+def git_on_path() -> bool:
+    """Whether the git every registry spawn runs exists on this host.
 
-    On Windows a miss asks :func:`~kiro_crew.platform_compat_trust.trusted_git_bin`,
-    the one Git for Windows resolver, and puts the folder of its hit at the
-    front of ``PATH``.
+    The pipeline runs :func:`~kiro_crew.platform_compat_trust.trusted_git_bin`, an
+    absolute git from fixed system directories (plus Git for Windows' install
+    folders), never whatever ``PATH`` names. Asking that same resolver keeps the
+    preflight from passing on a git the spawn then refuses.
     """
-    if shutil.which("git") is not None:
-        return True
-    if (sys.platform if platform is None else platform) != "win32":
-        return False
-    git = trusted_git_bin()
-    if git is None:
-        return False
-    os.environ["PATH"] = os.path.dirname(git) + os.pathsep + os.environ.get("PATH", "")
-    return True
+    return trusted_git_bin() is not None
 
 
 def git_unavailable_refusal(name: str) -> dict[str, Any] | None:
