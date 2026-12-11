@@ -382,6 +382,10 @@ The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at it
 
 `kirocrew cron add --managed-by <key>` registers a job for an external installer. The key is unique across the store: a second add with the same key is refused, so a re-install runs `kirocrew cron remove --managed-by <key>` first and then adds again. `kirocrew cron list` prints the key as `managed by: <key>`.
 
+### Where jobs are stored
+
+Kiro Crew keeps scheduled jobs in `~/.kiro/crew/cron-store/crons.json`. Before 0.15 they were in `~/.kiro/crew/crons.json`. The first time 0.15 or later starts, or changes a job, it moves the file to the new place, and nothing is left at the old one. A script that read the old path now finds no jobs, so point it at the new path. To go back to an older build, copy `~/.kiro/crew/cron-store/crons.json` to `~/.kiro/crew/crons.json`. When you upgrade again, Kiro Crew keeps `cron-store/crons.json` and sets the old-path file aside in `~/.kiro/crew/cron-history/migrated/`. To keep job changes made on the older build, copy `crons.json` over `cron-store/crons.json` before you start the new version.
+
 ### Which chat session owns a job
 
 A job's `session_key` names the chat session it belongs to, and that one field carries one meaning: it is also where the job's output is delivered (`session="origin"` sends and script results both resolve a slot from it). A job created outside a chat — `kirocrew cron add`, the dashboard Schedule page, an onboarding import — therefore has no owning session, which is truthful rather than a defect: there is no chat to deliver into.
