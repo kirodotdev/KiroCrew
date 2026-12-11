@@ -39,7 +39,7 @@ Two things to internalise before your first call:
 ### Which driver runs
 
 Kiro Crew drives the desktop with one of two drivers, chosen in Settings: its
-built-in macOS/Windows driver, or the open-source driver it downloads and checks
+built-in driver, or the open-source driver it downloads and checks
 when the owner installs it (the default on Linux; on Windows only when the owner
 chose it).
 The tools, element indexes and refusals are the same with either. What
@@ -52,10 +52,7 @@ differs:
   background, and `global` is refused for both, because it would send the input to
   whatever window is on top at that point. A field whose password status cannot be proven
   is treated as a password field (`<secure>`): you cannot type into it.
-- **Linux**: X11, or apps running under XWayland on a Wayland desktop. Native
-  Wayland windows are not visible. Without a virtual input device, background key
-  presses, scrolls and coordinate gestures are refused (element clicks, typing and
-  value changes still work), and there is no foreground route to fall back on.
+- **Linux**: read `references/linux.md` before acting.
 
 ## The loop
 

@@ -83,10 +83,6 @@ logger = logging.getLogger(__name__)
 #: client will not build, so this is the fallback for a failed driver IMPORT —
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
-LINUX_REASON = (
-    "Kiro Crew has no native Linux driver; set the computer-use driver to auto or "
-    "upstream to use the open-source driver"
-)
 MACOS_UPSTREAM_REASON = (
     "the open-source driver is not offered on macOS yet; set the computer-use "
     "driver to auto or native to use the built-in macOS driver"
@@ -874,10 +870,14 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
     if platform_compat.IS_LINUX:
         if choice != DRIVER_NATIVE:
             return _upstream_backend(PLATFORM_LINUX)
-        # Deferred + circular: linux_driver subclasses UnsupportedBackend.
-        from kiro_crew.computer_use.linux_driver import LinuxBackend
+        try:
+            # Deferred + circular: linux_driver subclasses ComputerUseBackend.
+            from kiro_crew.computer_use.linux_driver import LinuxBackend
 
-        return LinuxBackend()
+            return LinuxBackend()
+        except Exception as exc:
+            logger.warning("Linux computer-use driver unavailable: %s", exc)
+            return UnsupportedBackend(PLATFORM_LINUX, DRIVER_IMPORT_REASON.format(detail=exc))
     return UnsupportedBackend(PLATFORM_UNSUPPORTED, UNKNOWN_PLATFORM_REASON)
 
 

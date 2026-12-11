@@ -50,8 +50,9 @@ of the page. Nothing else turns it on or off, and an agent cannot.
 ## The driver
 
 Kiro Crew has two drivers: the **built-in driver** (its own, on macOS and
-Windows) and the **open-source driver** (the MIT-licensed cua-driver project). On
-Linux it uses the open-source driver. On Windows it uses the built-in driver
+Windows, and on Linux when you choose it) and the **open-source driver** (the
+MIT-licensed cua-driver project). On Linux it uses the open-source driver by
+default. On Windows it uses the built-in driver
 unless you set `"driver": "upstream"` in `computer_use.json` in Kiro Crew's data
 folder; the setup dialog then installs the open-source driver. On macOS Kiro Crew
 uses the built-in driver; the open-source driver is not offered on macOS yet, and choosing it there
@@ -127,6 +128,49 @@ they are refused by name rather than faked, and the agent can click the control
 itself instead (a drag has no such route). The Setup card lists what is not available on
 your desktop.
 
+### The built-in Linux driver
+
+Kiro Crew also has its own Linux driver. It is off unless you choose it: set
+`"driver": "native"` in `computer_use.json` in Kiro Crew's data folder. The
+setting `auto` keeps the open-source driver.
+
+The built-in driver works only on an X11 desktop session. On a Wayland desktop,
+including apps that run under XWayland, it refuses every call and says why; use
+the open-source driver there. It also needs the accessibility (AT-SPI) bus.
+
+- Reading an app's controls, clicking a button, typing into a text field and
+  setting a value go through the accessibility bus. Your pointer does not
+  move. Typing replaces selected text, as a key press would. If the app then
+  takes only part of the text, or none of it, the result says how many selected
+  characters were removed. The removed text is not put back.
+- Clicking a text field gives it keyboard focus, which can bring its window to
+  the front, and the result says so.
+- A click or drag at a point is posted to the app's own window, so your
+  pointer does not move. X11 cannot confirm a posted click arrived, and many
+  apps (GTK and Qt among them) ignore posted clicks.
+- A key press, and typing into a control that cannot take text directly, give
+  the app keyboard focus first, and the result says so, even when the call
+  then fails.
+- Giving a text field focus leaves its caret and any selected text as they
+  were, so the next key does not replace what it holds; a field that selects
+  all its text on focus and will not undo it gets no keys.
+- A key such as `@` is pressed as your keyboard layout types it. One your
+  layout reaches only with AltGr is refused, and nothing is sent.
+- Keys and `global` clicks are refused while another program holds the
+  keyboard or the pointer, such as a password prompt, a screen locker or an
+  open menu.
+- The `global` click method moves your real pointer, and the result says so,
+  even when the click fails after the pointer moved. The agent has to name it.
+- A screenshot is taken only when no other window covers the app's window,
+  including the app's own dialogs and menus and a window of another program
+  embedded in it.
+- A text field Kiro Crew cannot prove is not a password field (GTK 4 and Qt
+  apps, among others) is treated as one: it is not typed into, a click on it
+  by its element is refused, and the window is not captured.
+- A Flatpak app's controls cannot be read, because it reaches the
+  accessibility bus through a proxy. Clicks at a point still work.
+- A scaled desktop (a scale factor above 1) is not supported yet.
+
 If the driver cannot be used at all, every computer-use tool returns a "not
 supported on this platform" refusal that says why.
 
@@ -177,6 +221,10 @@ signed-in Windows desktop instead, then choose **Check again**.
 graphical session, so it sees `DISPLAY` or `WAYLAND_DISPLAY` and the
 accessibility bus. A gateway started over SSH or from a system service has
 neither.
+
+**The built-in Linux driver says this is a Wayland session.** Log in with an X11
+session (on the login screen, pick one such as "GNOME on Xorg"), or set the
+driver back to `auto`.
 
 **Setup keeps failing.** **Reset setup** removes the driver Kiro Crew installed
 and starts the walk over. It does not remove any permission you granted.
