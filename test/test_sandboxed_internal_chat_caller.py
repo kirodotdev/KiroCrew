@@ -651,6 +651,27 @@ async def test_a_cron_fork_child_of_its_own_slot_stays_the_crons(tmp_path, sourc
 
 
 @pytest.mark.asyncio
+async def test_an_app_cron_forking_its_id_stamped_chat_stamps_the_child_by_app_and_job(tmp_path):
+    """A chat from before app jobs recorded their name forks into one that does."""
+    from types import SimpleNamespace
+
+    state = _state_with_cron_slots(tmp_path)
+    job = SimpleNamespace(id="job1", name="coordinator", created_by="app:tracker")
+    state.crons = SimpleNamespace(list_jobs=lambda include_disabled=False: [job])
+    state._slots["cron-own"].messages.append({"role": "user", "content": "hello", "id": "m1"})
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/cron-own/fork",
+            {},
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert status == 200, data
+    assert state._slots[data["key"]]._created_by == "cron:app:tracker/coordinator"
+
+
+@pytest.mark.asyncio
 async def test_a_cron_is_refused_when_its_slot_is_replaced_under_the_same_key(tmp_path):
     state = _state_with_cron_slots(tmp_path)
     target = tmp_path / "proj"
