@@ -362,11 +362,11 @@ on it; its links stay guarded. One too long for `os.path.realpath` to follow is 
 nothing. None of these refuses a spawn.
 
 The kiro agents tree (`sandbox_tiers._resolved_kiro_agents_targets`) has the same gap and
-the same scan: kiro-cli follows a `*.json` agent spec that links out of the folder (a
+the same scan: kiro-cli and KAS both follow an agent spec that links out of the folder (a
 dotfiles repo, stow), so `_live_plan_host` runs `_linked_kiro_hook_files` over the agents
-tree too, with `suffixes=(".json",)`, and seals, pins and logs what it returns exactly as for
-a hook. The delegated-workspace guard still checks only the tree itself, not the files its
-links reach.
+tree too, with `is_scanned=agent_spec_format.is_agent_spec_name` (`*.json` and `*.md`, any
+case), and seals, pins and logs what it returns exactly as for a hook. The
+delegated-workspace guard still checks only the tree itself, not the files its links reach.
 
 The MCP registries are the person's, not the agent's
 ([decision](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md)).
