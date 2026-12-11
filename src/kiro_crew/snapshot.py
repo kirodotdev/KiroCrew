@@ -34,6 +34,7 @@ import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
 import sys
 import tarfile
+import zlib
 from contextlib import ExitStack, closing  # noqa: F401 - facade re-exports
 from dataclasses import dataclass  # noqa: F401 - facade re-exports
 from datetime import datetime, timezone
@@ -94,7 +95,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _bundle_carries_data,
     _bundle_carries_named_stores,
     _bundle_lacks_all,
-    _carried_document_is_empty,
+    _carried_document_grants,
     _chain_is_link_free,
     _copy_database_consistently,
     _copytree_safe,
@@ -945,7 +946,7 @@ def snapshot_main(
         )
         _audit("snapshot_rejected", f"{outfile} ({human}): {e}")
         return 1
-    except (tarfile.TarError, OSError, EOFError) as e:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as e:
         print(f"❌ The archive just written could not be read back ({e}).")
         print(f"   Left in place at {outfile}; nothing was pruned.")
         _audit("snapshot_rejected", f"{outfile} ({human}): unreadable: {e}")

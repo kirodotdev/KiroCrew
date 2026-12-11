@@ -1289,7 +1289,7 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
                 if rel in carried and not any(
                     rel == PurePath(p) or PurePath(p) in rel.parents for p in paths
                 ):
-                    if not _carried_document_is_empty(tf, member):
+                    if _carried_document_grants(tf, member) != {}:
                         return False
                     continue
                 if member.isfile() and any(rel == p or p in rel.parents for p in wanted):
@@ -1299,28 +1299,28 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
     return manifest_read
 
 
-def _carried_document_is_empty(archive: tarfile.TarFile, member: tarfile.TarInfo) -> bool:
-    """Is *member* a carried document whose bounded, readable JSON has an empty ``grants``?
+def _carried_document_grants(archive: tarfile.TarFile, member: tarfile.TarInfo) -> dict | None:
+    """The ``grants`` object of the carried document *member*, or None when unsure.
 
-    False for anything else (too big, unreadable, not an object, grants present), so a
-    caller that keeps bundles on doubt keeps them.
+    None for a member that is not a bounded regular file of JSON whose ``grants`` is an
+    object. Both `--keep` checks read None as doubt and keep older bundles on it.
     """
     limit = _MAX_CARRIED_BYTES
     if not member.isfile() or member.size > limit:
-        return False
+        return None
     handle = archive.extractfile(member)
     if handle is None:
-        return False
+        return None
     with closing(handle):
         raw = bounded_read(handle, limit + 1)
     if len(raw) > limit:
-        return False
+        return None
     try:
         document = json.loads(raw)
     except (ValueError, RecursionError):
-        return False
+        return None
     grants = document.get("grants") if isinstance(document, dict) else None
-    return isinstance(grants, dict) and not grants
+    return grants if isinstance(grants, dict) else None
 
 
 def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
@@ -1333,15 +1333,17 @@ def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
     counts such a bundle as a backup.
 
     A root carried document is written even when it carries nothing, so it counts as
-    data unless it is provably empty (`_carried_document_is_empty`), the same reading
-    `_bundle_lacks_all` applies to older bundles.
+    data only when it provably holds a grant (`_carried_document_grants`). One that
+    cannot be read does not, so doubt keeps the older bundles, as in `_bundle_lacks_all`.
     """
     carried = set(_CARRIED_DOCUMENT_COMPONENTS.values())
     for member in archive:
         parts = PurePosixPath(member.name).parts
         if not member.isfile() or len(parts) < 2 or parts[1:] == ("MANIFEST.json",):
             continue
-        if len(parts) == 2 and parts[1] in carried and _carried_document_is_empty(archive, member):
+        if len(parts) == 2 and parts[1] in carried:
+            if _carried_document_grants(archive, member):
+                return True
             continue
         return True
     return False

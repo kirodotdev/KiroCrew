@@ -16,6 +16,7 @@ clock steps one second per call so two runs never share a bundle name.
 from __future__ import annotations
 
 import itertools
+import json
 import tarfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -71,23 +72,24 @@ def _bundles(out: Path) -> list[Path]:
 
 
 def _data_members(bundle: Path) -> list[str]:
-    """Regular-file members other than the root manifest and an empty carried document.
+    """Regular-file members other than the root manifest and an empty grants document.
 
-    A carried document (``tag-grants-carried.json``) is written even when it carries
-    nothing, so only one that holds grants counts as data.
+    ``tag-grants-carried.json`` is written even when it carries nothing; read here with
+    plain ``json``, it counts only when its ``grants`` is not exactly ``{}``.
     """
-    carried = set(snap._CARRIED_DOCUMENT_COMPONENTS.values())
+    names = []
     with tarfile.open(bundle) as tf:
-        return [
-            m.name
-            for m in tf
-            if m.isfile()
-            and PurePosixPath(m.name).parts[1:] not in ((), ("MANIFEST.json",))
-            and not (
-                PurePosixPath(m.name).parts[1:] in {(c,) for c in carried}
-                and snap._carried_document_is_empty(tf, m)
-            )
-        ]
+        for m in tf:
+            rel = PurePosixPath(m.name).parts[1:]
+            if not m.isfile() or rel in ((), ("MANIFEST.json",)):
+                continue
+            if rel == ("tag-grants-carried.json",):
+                handle = tf.extractfile(m)
+                assert handle is not None
+                if json.loads(handle.read()).get("grants") == {}:
+                    continue
+            names.append(m.name)
+    return names
 
 
 def _older_bundle(home: Path, out: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
