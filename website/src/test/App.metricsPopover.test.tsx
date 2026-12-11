@@ -85,6 +85,7 @@ globalThis.ResizeObserver = class {
 } as unknown as typeof ResizeObserver
 
 import App from '../App'
+import { METRICS_STALE_MS } from '../shell/topbar/metricsReadout'
 import { api, isAuthBannerShown } from '../api/client'
 import { sseDisconnected } from '../store/dashboardSlice'
 
@@ -264,7 +265,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
       const readout = (await screen.findByText(/CPU 25%/)).closest('button')!
       await waitFor(() => expect(vi.mocked(api.system)).toHaveBeenCalled())
 
-      now.mockReturnValue(1_090_001)
+      now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
       fireEvent.mouseEnter(readout)
 
       const card = await screen.findByRole('tooltip', { name: /System metrics/ })
@@ -402,7 +403,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(card.textContent).not.toContain('Last updated more than 90 seconds ago')
     fireEvent.mouseLeave(readout)
 
-    now.mockReturnValue(1_090_001)
+    now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
     await repoll(queryClient)
     const notice = await screen.findByTestId('topbar-metrics-error')
     expect(notice.textContent).toContain('metrics unavailable')
@@ -426,7 +427,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
     expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
 
-    now.mockReturnValue(1_090_001)
+    now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
     await repoll(queryClient)
     const notice = await screen.findByTestId('topbar-metrics-error')
     expect(notice.getAttribute('role')).toBe('status')
@@ -474,7 +475,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
     if (how === 'offline') act(() => { store.dispatch(sseDisconnected(null)) })
 
-    now.mockReturnValue(1_090_001)
+    now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
     await repoll(queryClient)
     expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
   })
@@ -592,7 +593,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     const btn = await screen.findByRole('button', { name: 'System metrics' })
     expect(btn.getAttribute('aria-haspopup')).toBe('dialog')
 
-    now.mockReturnValue(1_090_001)
+    now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
     await repoll(queryClient)
     const notice = await screen.findByTestId('topbar-metrics-error')
     expect(notice.classList.contains('text-muted')).toBe(true)

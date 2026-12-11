@@ -164,9 +164,9 @@ describe('App top bar — metrics readout with no frame', () => {
   })
 
   it('keeps the same muted dashes and the toggle when the fetch fails', async () => {
-    // A settled failure draws what pending draws: the read fails only when the
-    // gateway is unreachable (the connection dot says so) or one collection
-    // raises (the next poll recovers), so no notice is added.
+    // Inside its first 90 s a failed read draws what pending draws;
+    // MetricsErrorNotice adds the notice only once the read has failed for
+    // longer (metricsReadout.tsx, METRICS_STALE_MS).
     systemMock.mockRejectedValue(new Error('nope'))
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await screen.findByLabelText(/Gateway connected/i)

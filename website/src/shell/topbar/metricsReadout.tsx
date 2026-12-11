@@ -68,7 +68,7 @@ export function readMetricsFrame(raw: SysMetricsFrame) {
 
 /** How old the last good frame may be before the readout is stale: three of
  *  the open readout's 30 s polls. */
-const METRICS_STALE_MS = 90_000
+export const METRICS_STALE_MS = 90_000
 
 /**
  * The readout capsule's own state: its collapse to the bare connection dot, and

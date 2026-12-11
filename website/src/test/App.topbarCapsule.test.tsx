@@ -87,6 +87,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 
 import App from '../App'
+import { METRICS_STALE_MS } from '../shell/topbar/metricsReadout'
 
 // Each test starts from the api mocks' own answers: a cleared mock keeps the
 // answer an earlier test set, and the next test would read it.
@@ -233,7 +234,7 @@ describe('App top bar — readout capsule collapse', () => {
       expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
       expect(screen.queryByTestId('topbar-metrics-error-fold')).toBeNull()
 
-      now.mockReturnValue(1_090_001)
+      now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
       await act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
       const inFold = await within(popover).findByTestId('topbar-metrics-error-fold')
       expect(inFold.textContent).toContain('metrics unavailable')

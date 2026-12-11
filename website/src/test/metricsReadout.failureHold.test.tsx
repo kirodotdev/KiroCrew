@@ -1,8 +1,8 @@
 /**
  * A metrics fetch that has never produced a frame refetches through react-query's
  * `pending` state, which clears `isError` while the request is in flight. The
- * readout must keep reporting the failure through that window, or the metrics
- * card's failed-update line blinks on every poll.
+ * readout must keep reporting the failure through that window, or the 90 s
+ * count behind the metrics notice restarts on every poll.
  */
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'

@@ -257,8 +257,9 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
   // track is already `auto`), and its layout is not this setting's to change.
   const searchHidden = !isMobile && (!topbarSearch || tabStripOnly)
   // Where the metrics failure notice may show: the agent its hand-off opens
-  // can run only with the socket up and the session valid.
-  const metricsNoticeAllowed = connected && !authRequired && !relayRetrying
+  // can run only with the socket up and the session valid. (A retrying relay
+  // window is a closed socket, offlineReason.ts.)
+  const metricsNoticeAllowed = connected && !authRequired
   // The search trigger names the gesture that opens search on this computer:
   // ⌘K on a Mac, Ctrl+K elsewhere, or whatever Settings → Shortcuts picked;
   // '' when no gesture opens it (shortcuts off, an unreachable custom chord).
