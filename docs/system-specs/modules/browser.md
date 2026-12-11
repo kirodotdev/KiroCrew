@@ -332,7 +332,12 @@ caller waits for the first), reports `status()` (`installed`, `version`,
 `connected|waiting_allow|disconnected|error`, `detail`, `agent_tabs`, `chromium`
 `{version, platform, build, present, executable}`),
 and stops all of it in `stop()`. `waiting_allow` has no deadline because the
-connection is what keeps Chrome's Allow sheet on screen. The gateway stops the
+connection is what keeps Chrome's Allow sheet on screen. When the relay's last
+daemon websocket closes while the relay is open (a keepalive ping timeout after a
+long idle or a host sleep closes it with 1011, and the daemon's CDP client does not
+reconnect), the session reads `disconnected` with a detail saying so, and the next
+`ensure()` starts a fresh session once, as Disconnect then Test does; a daemon that
+connects again before then keeps its session. The gateway stops the
 supervisor on shutdown, before an in-place restart's exec, and before the hard
 exit of a graceful shutdown that ran out of time (`server_runtime/browser_lifecycle.py`,
 registered with `pre_exec_stops`; the cleanup hook unregisters it once its own
