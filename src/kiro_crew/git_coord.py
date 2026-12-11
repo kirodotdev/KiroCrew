@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import uuid
+import weakref
 from ctypes import wintypes
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -153,6 +154,22 @@ def _git_runs_in_own_worktree(run: Project) -> bool:
     return False
 
 
+#: One lock per run's worktree, held for a whole ``commit_step``. Steps of one level run
+#: together in the run's worktree and share its index: a step whose ``git add`` met the
+#: index lock of another step's commit would be marked, and that commit, which never
+#: staged the step's files, would then clear the mark. Weak, so an entry goes once no
+#: commit holds or waits on its lock.
+_COMMIT_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _commit_lock(run: Project) -> asyncio.Lock:
+    """The lock the commits of *run* take in turn (:data:`_COMMIT_LOCKS`)."""
+    lock = _COMMIT_LOCKS.get(run.worktree_path)
+    if lock is None:
+        lock = _COMMIT_LOCKS[run.worktree_path] = asyncio.Lock()
+    return lock
+
+
 async def commit_step(run: Project, step: Task) -> str:
     """Stage all changes and commit. Returns sha or empty string.
 
@@ -161,9 +178,16 @@ async def commit_step(run: Project, step: Task) -> str:
     A commit that raises sets ``step.uncommitted_work`` while the worktree
     holds changes. ``git add -A`` stages all that git does not ignore, so a
     commit that succeeds, or finds nothing to commit, clears every mark.
+    One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
         return ""
+    async with _commit_lock(run):
+        return await _commit_in_turn(run, step)
+
+
+async def _commit_in_turn(run: Project, step: Task) -> str:
+    """Stage, commit and settle the marks, with the run's commit lock held."""
     try:
         await _git(run.work_dir, "add", "-A")
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
@@ -306,7 +330,11 @@ async def _worktree_has_changes(run: Project) -> bool:
     a folder, removing it could delete a step's work.
     """
     try:
-        status = await _git(run.work_dir, "status", "--porcelain", errors="replace")
+        # --untracked-files=all: a status.showUntrackedFiles=no config must never hide
+        # new files that ``git worktree remove`` would delete with the folder.
+        status = await _git(
+            run.work_dir, "status", "--porcelain", "--untracked-files=all", errors="replace"
+        )
     except Exception:
         logger.warning("could not read the status of %s", run.work_dir, exc_info=True)
         return True

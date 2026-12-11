@@ -68,7 +68,9 @@ def _turn(writes: dict[tuple[int, int], dict[str, str | None]], ask: bool = Fals
             if text is None:
                 path.unlink()
             else:
-                path.write_text(text, encoding="utf-8")
+                # newline="\n": a text write on Windows stores \r\n, and a test compares
+                # the bytes the commit took.
+                path.write_text(text, encoding="utf-8", newline="\n")
         task.result = f"step {task.index} done"
         if ask:
             # A reply that ends with an ask: execute_task pauses the run on it.
@@ -199,6 +201,31 @@ async def test_a_review_rerun_whose_commit_fails_keeps_its_work(
 
 @requires_git
 @pytest.mark.asyncio
+async def test_a_new_file_no_commit_took_is_kept_where_status_hides_untracked_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def turn(project, task, *_a, **_k) -> bool:
+        # The repository hides untracked files from `git status`, and a stale index
+        # lock makes the step's `git add -A` fail, so its new file stays untracked.
+        work = Path(project.work_dir)
+        await _git(work, "config", "status.showUntrackedFiles", "no")
+        (work / "cart.py").write_text("CART = []\n", encoding="utf-8", newline="\n")
+        git_dir = (await _git(work, "rev-parse", "--absolute-git-dir")).strip()
+        (Path(git_dir) / "index.lock").write_text("", encoding="utf-8")
+        task.result = "step 1 done"
+        return True
+
+    run, _base, _done = await _finish(monkeypatch, tmp_path, _one_step(), turn)
+
+    assert run.status == "completed"
+    worktree = Path(run.worktree_path)
+    assert worktree.is_dir(), "the run removed the only folder that holds the step's new file"
+    assert (worktree / "cart.py").read_text(encoding="utf-8") == "CART = []\n"
+    assert await _git(worktree, "status", "--porcelain") == ""  # the repository's own view
+
+
+@requires_git
+@pytest.mark.asyncio
 async def test_a_run_whose_commits_succeed_removes_its_worktree_and_notice_is_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -294,6 +321,62 @@ async def test_a_failed_commit_marks_its_step_and_the_next_commit_clears_it(
     checkout.status = StepStatus.PASSED
     run.worktree_path = ""
     assert git_coord.keeps_worktree(run) is False
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_two_steps_of_one_level_commit_one_after_the_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Steps of one level share the worktree. While the first is inside its commit, the
+    # second writes its file and starts its own commit: it has to wait its turn, or its
+    # `git add` meets the first one's index lock and the first one's success clears a
+    # mark for a file that commit never staged.
+    repo = await _repo(tmp_path)
+    cart, checkout = _two_steps()
+    run = _steps_run(repo, cart, checkout)
+    (repo / "cart.py").write_text("CART = []\n", encoding="utf-8", newline="\n")
+    real_git, real_own = git_coord._git, git_coord._git_runs_in_own_worktree
+    calls: list[str] = []
+    start_second, second_entered = asyncio.Event(), asyncio.Event()
+
+    def _who() -> str:
+        task = asyncio.current_task()
+        return task.get_name() if task else ""
+
+    def _own(project: TaskRun) -> bool:
+        if _who() == "checkout":
+            second_entered.set()
+        return real_own(project)
+
+    async def _recording_git(work_dir: str, *args: str, **kwargs: str) -> str:
+        calls.append(_who())
+        if _who() == "cart" and args[0] == "commit":
+            (repo / "checkout.py").write_text("PAID = False\n", encoding="utf-8", newline="\n")
+            start_second.set()
+            await second_entered.wait()
+        return await real_git(work_dir, *args, **kwargs)
+
+    async def _second() -> str:
+        await start_second.wait()
+        return await git_coord.commit_step(run, checkout)
+
+    monkeypatch.setattr(git_coord, "_git", _recording_git)
+    monkeypatch.setattr(git_coord, "_git_runs_in_own_worktree", _own)
+    first = asyncio.create_task(git_coord.commit_step(run, cart), name="cart")
+    # A first commit that fails before its `git commit` still lets the second one start.
+    first.add_done_callback(lambda _task: start_second.set())
+    second = asyncio.create_task(_second(), name="checkout")
+    shas = await asyncio.wait_for(
+        asyncio.gather(first, second, return_exceptions=True), timeout=_GENEROUS_DEADLINE
+    )
+
+    assert calls == sorted(calls), "the second step's git calls ran inside the first one's commit"
+    assert run.commit_hashes == shas
+    names = [await real_git(str(repo), "show", "--name-only", "--format=", sha) for sha in shas]
+    assert [n.split() for n in names] == [["cart.py"], ["checkout.py"]]
+    assert not cart.uncommitted_work and not checkout.uncommitted_work
+    assert await real_git(str(repo), "status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_the_mark_survives_a_restart_and_is_left_out_when_unset(tmp_path: Path) -> None:
