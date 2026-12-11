@@ -463,6 +463,9 @@ async def test_owner_designated_fetch_keeps_the_credential_helper(
 ):
     helper_ran = _plant_helper_config(monkeypatch, tmp_path, second_url=auth_demand)
     monkeypatch.setattr(checkout, "is_clone_host_trusted", lambda url: True, raising=False)
+    # The owner config read uses the system-folder git; pin it to the test's git so
+    # a host whose git is only on PATH runs the same read.
+    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: _GIT)
     await registry._git_clone_or_pull(
         auth_demand, "main", tmp_path / "demo", [], index_originated=False
     )
@@ -532,6 +535,7 @@ async def test_credential_store_is_read_only_for_an_owner_designated_transfer(
     url, auths = auth_recorder
     _plant_store_credentials(monkeypatch, tmp_path, url)
     monkeypatch.setattr(checkout, "is_clone_host_trusted", lambda u: True, raising=False)
+    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: _GIT)
     await registry._git_clone_or_pull(
         url, "main", tmp_path / "demo", [], index_originated=index_originated
     )
