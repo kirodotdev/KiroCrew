@@ -172,7 +172,14 @@ export function useSessionRename({ dispatch, store, queryClient }: {
       if (viaEnter) setRefocusTick(t => t + 1)
       return
     }
-    if (!cancelRenameRef.current && value.trim() && connected) {
+    // Online, an unchanged name sends no PATCH either: the save would mark an
+    // auto title as the person's own. While an earlier attempt on this slot is
+    // in flight or being recovered, or its refusal is still shown (a failed
+    // recovery read leaves the refused name on the row), the store title is
+    // that attempt's optimistic value, not the saved one, so the same name is
+    // a retry and goes.
+    const settledUnchanged = unchanged && !renameRecoveryRef.current.has(key) && renameError?.key !== key
+    if (!cancelRenameRef.current && value.trim() && connected && !settledUnchanged) {
       const refused = value.trim()
       // Take a generation for THIS attempt before any async work. A later
       // rename on the same slot bumps `rec.gen`, so a delayed recovery of an
@@ -244,7 +251,7 @@ export function useSessionRename({ dispatch, store, queryClient }: {
         targetRow?.focus({ preventScroll: true })
       })
     }
-  }, [dispatch, queryClient, store, connected, renameScope])
+  }, [dispatch, queryClient, store, connected, renameScope, renameError])
   // Input modality tracker for menu-close focus handling: true while the most
   // recent interaction was a keyboard press. Capture-phase listeners so Radix's
   // own handlers can't reorder around us.

@@ -485,3 +485,40 @@ describe('sidebar rename offline gate', () => {
     expect(titleInStore(store)).toBe(SERVER_TITLE)
   })
 })
+
+describe('sidebar rename with an unchanged name while connected', () => {
+  // A save of the name the session already has would mark an auto title as the
+  // person's own on the gateway, so the row sends no PATCH and just closes.
+  it('sends no rename request and closes the editor', async () => {
+    renameSlotMock.mockResolvedValue({})
+    const { store, container } = renderSidebar()
+    const wrap = container.querySelector(`[data-slot-key="${SLOT_KEY}"]`) as HTMLElement
+
+    commitRename(container, `  ${SERVER_TITLE} `)
+
+    await waitFor(() => {
+      expect(wrap.querySelector('textarea')).toBeNull()
+    })
+    expect(renameSlotMock).not.toHaveBeenCalled()
+    expect(titleInStore(store)).toBe(SERVER_TITLE)
+  })
+
+  // When the refusal AND its recovery read both fail, the row keeps the refused
+  // name as its optimistic value. Saving that name again is a retry, not an
+  // unchanged save, so it must still reach the gateway.
+  it('still retries a refused name the row kept after a failed recovery read', async () => {
+    const X = 'Kept Draft X'
+    renameSlotMock.mockRejectedValueOnce(new Error('rename refused')).mockResolvedValueOnce({})
+    chatSlotsMock.mockRejectedValue(new Error('gateway unreachable'))
+    const { store, container } = renderSidebar()
+
+    commitRename(container, X)
+    await waitFor(() => expect(container.querySelector('[data-testid="rename-error"]')).toBeTruthy())
+    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(titleInStore(store)).toBe(X)
+
+    commitRename(container, X)
+    await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(2, SLOT_KEY, X))
+  })
+})
