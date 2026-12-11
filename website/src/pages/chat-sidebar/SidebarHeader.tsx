@@ -2,8 +2,12 @@
  *  toggle, cleanup, model switch, tags, PR status refresh) and the split New
  *  button with its create menu (folders, private chats, import, chat in a folder
  *  or on a crew), then, on a team Crew, the identity row (`SidebarIdentityRow`). */
-import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2 } from 'lucide-react'
+import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2, Zap, ZapOff } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
+import { useCrewMode } from '../../hooks/usePreviewFlag'
+import { memoryModeAllowsCrewMode, newChatCrewModeOffered } from '../../lib/crewMode'
 import { isPermissionRefusal } from '../../api/apiError'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent } from '../../components/ui/dropdown-menu'
@@ -34,6 +38,38 @@ function AppSessionCreateRows({ connected, disabled, onPick }: { connected: bool
         </DropdownMenuItem>
       ))}
     </>
+  )
+}
+
+/** The New menu row that makes, in one click, the chat type a plain New does not:
+ *  a conductor mode chat when New chats start plain, a plain chat when they start
+ *  in conductor mode (`dashboard.new_chat_crew_mode`). The label and the create
+ *  both read the same render's setting, so the row makes what it names. Absent
+ *  while the setting is unread, in a build or gateway without conductor mode,
+ *  under a conductor default agent, and when New chats are Incognito or
+ *  Temporary, where conductor mode cannot run. */
+function InverseChatRow({ connected, disabled, onPick }: { connected: boolean; disabled: boolean; onPick: (conductor: boolean) => void }) {
+  const crewMode = useCrewMode()
+  const { data: cfg } = useQuery<{ new_chat_crew_mode?: boolean; default_memory_mode?: string }>({ queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000 })
+  // shortcut: the agent catalog is a module read with no subscription, so a menu
+  // opened before the first catalog lands shows no row until the next render;
+  // subscribe to it if a first-second open ever needs the row.
+  if (!cfg || !crewMode || !newChatCrewModeOffered() || !memoryModeAllowsCrewMode(cfg.default_memory_mode || undefined)) return null
+  const conductor = cfg.new_chat_crew_mode !== true
+  const label = conductor ? i18nT('pages.chatSidebar.new_conductor_mode_chat') : i18nT('pages.chatSidebar.new_plain_chat')
+  const hint = conductor ? i18nT('pages.chatSidebar.new_conductor_mode_chat_hint') : i18nT('pages.chatSidebar.new_plain_chat_hint')
+  // The bolt is the composer's Conductor mode chip, and the struck-out bolt says
+  // "without it": the row's icon names its type, never New chat's plus. The hint
+  // line has the private-mode rows' layout (PrivateChatRow).
+  const Icon = conductor ? Zap : ZapOff
+  return (
+    <DropdownMenuItem className="items-start" data-testid="new-inverse-chat" data-chat-type={conductor ? 'conductor' : 'plain'} disabled={disabled} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), label, () => { onPick(conductor) })}>
+      <Icon size={13} className="text-muted mt-[3px] shrink-0" aria-hidden="true" />
+      <span className="flex min-w-0 flex-col gap-px">
+        <span>{label}</span>
+        <span data-testid="new-inverse-chat-hint" className="whitespace-normal text-[11px] leading-snug text-muted">{hint}</span>
+      </span>
+    </DropdownMenuItem>
   )
 }
 
@@ -229,9 +265,11 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 <DropdownMenuItem data-testid="new-plain-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat'), () => { createChatMutation.mutate({ inNewTab: false }) })}>
                   <MessageSquarePlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_chat')}
                 </DropdownMenuItem>
-                {/* New folder sits right under New chat: the two everyday
-                 *  create actions come first, then a divider, then the less
-                 *  common kinds of session. */}
+                {/* The other chat type, one click, right under the default one. */}
+                <InverseChatRow connected={connected} disabled={creatingSlot} onPick={conductor => { createChatMutation.mutate({ inNewTab: false, conductor }) }} />
+                {/* New folder follows the chat rows: the everyday create
+                 *  actions come first, then a divider, then the less common
+                 *  kinds of session. */}
                 <DropdownMenuItem data-testid="new-folder" {...offlineMenuRow(connected, i18nT('utils.offline.create_folders'), i18nT('pages.chatSidebar.new_folder'), () => { setFolderModal({ mode: 'create', parentId: '' }) })} {...uiLocation('sessions.create-menu.new-folder')}>
                   <FolderPlus size={14} className="text-muted" /> {i18nT('pages.chatSidebar.new_folder')}
                 </DropdownMenuItem>
