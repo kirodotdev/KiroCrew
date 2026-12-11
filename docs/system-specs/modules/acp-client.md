@@ -6019,7 +6019,8 @@ applies it.
   `ensure_backend` waits in gatewayd's daemon-wide FIFO `SpawnGate`.
   A warm-pool refill (`session.pool_size > 0`) waits for its BACKGROUND permit
   with `_pool_fill_lock` released, so that lock's other waiters are not
-  held behind foreground load. Known residual: `get_bg_session`
+  held behind foreground load. A refill whose pool was turned off or whose
+  factory changed during that wait starts nothing. Known residual: `get_bg_session`
   (re)spawns the shared `_bg` runtime while holding `_bg_runtime_lock`, at the
   lock holder's priority: a FOREGROUND caller that arrives while a BACKGROUND
   caller's respawn is queued at the spawn admission waits on the lock for that
