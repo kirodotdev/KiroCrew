@@ -140,15 +140,17 @@ async def _call(
     raw: bytes | None = None,
     user: str | None = None,
     headers: dict[str, str] | None = None,
+    app_claim: str = "",
 ) -> tuple[int, dict]:
-    """Call the theme routes; ``user`` makes the caller that dashboard session."""
+    """Call the theme routes; ``user`` makes the caller that dashboard session
+    (``app_claim`` set: an app token acting for that user)."""
     middlewares: list[Any] = []
     if user is not None:
 
         @web.middleware
         async def _as_dashboard_user(request: web.Request, handler: Any) -> web.StreamResponse:
-            request["app"] = ""
-            request["is_dashboard_user"] = True
+            request["app"] = app_claim
+            request["is_dashboard_user"] = app_claim == ""
             request["user"] = user
             return await handler(request)
 
@@ -181,6 +183,9 @@ async def _install(source: dict[str, str]) -> dict:
 
 
 async def _refresh(slug: str = "lcars", **kw: Any) -> tuple[int, dict]:
+    """Refresh as the owner's dashboard session unless ``user`` says otherwise: the
+    owner is the caller who sees the recorded source in the response."""
+    kw.setdefault("user", _OWNER)
     return await _call("POST", f"/api/themes/{slug}/refresh", **kw)
 
 
@@ -343,12 +348,15 @@ class TestSourceRecord:
         monkeypatch: pytest.MonkeyPatch,
         route: str,
         failure: str,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """A's record cannot be cleared before the swap: no descriptor for the real
         ``.sources/`` that holds it, or its removal refused. The install (or
         refresh) is refused before the swap, so pack A and the record naming A stay
-        together. (A refresh with no descriptor at all never gets this far: its
-        own read of the record answers "not recorded".)"""
+        together. The refusal says the records directory is the cause and the log
+        names it, so an owner whose directory keeps failing can find it. (A refresh
+        with no descriptor at all never gets this far: its own read of the record
+        answers "not recorded".)"""
         src = _pack(tmp_path / "a", accent="#aaaaaa")
         await _install({"type": "local", "path": str(src)})
         before = _record_file(themes_dir).read_bytes()
@@ -374,6 +382,10 @@ class TestSourceRecord:
             _pack(src, accent="#cccccc")
             status, out = await _refresh()
         assert status == 503 and out["code"] == "theme_source_record_stuck", out
+        assert "theme records directory (themes/.sources)" in out["error"]
+        assert str(themes_dir / ".sources") not in out["error"]  # a relative name only
+        logged = [r.getMessage() for r in caplog.records if r.name == theme_sources.__name__]
+        assert any(str(themes_dir / ".sources") in m for m in logged), logged
         assert _accent(themes_dir) == "#aaaaaa"
         assert _record_file(themes_dir).read_bytes() == before
         assert not [p for p in themes_dir.iterdir() if p.name not in {"lcars", ".sources"}]
@@ -563,6 +575,95 @@ class TestListedSource:
         assert _installed_row(owner_body["themes"], "gh")["install_source"]["url"] == (
             "https://github.com/acme/gh-theme"
         )
+
+
+def _hidden_caller(kind: str) -> dict[str, Any]:
+    """``_call`` keywords for a caller the theme list hides the recorded source from."""
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
+    if kind == "owner-through-pane-relay":
+        return {"user": _OWNER, "headers": {PANE_RELAY_MARKER: "1"}}
+    if kind == "app-token":
+        return {"user": _OWNER, "app_claim": "some-app"}
+    return {"user": None}  # an internal caller: no dashboard identity at all
+
+
+def _json_text(value: str) -> str:
+    """*value* as it appears inside a JSON body (backslashes escaped on Windows)."""
+    return json.dumps(value)[1:-1]
+
+
+class TestRefreshHidesTheSourceFromWhomTheListHidesIt:
+    """The refresh response follows the list's rule: a caller that sees only the
+    source type in ``GET /api/themes`` gets no recorded path or URL from refresh
+    either, neither in the ``refresh`` block nor in a refusal's message."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["owner-through-pane-relay", "app-token", "internal-caller"])
+    async def test_a_local_refresh_and_its_moved_folder_refusal_name_no_path(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, kind: str
+    ) -> None:
+        src = _pack(tmp_path / "pack", accent="#111111")
+        await _install({"type": "local", "path": str(src)})
+        recorded = _record(themes_dir)["path"]
+        _pack(src, accent="#222222")
+
+        status, body = await _refresh(**_hidden_caller(kind))
+        assert status == 200, body
+        assert set(body["refresh"]) == {"type", "previous_commit", "commit", "changed"}
+        assert body["refresh"]["type"] == "local" and body["refresh"]["changed"] is True
+        assert _json_text(recorded) not in json.dumps(body)
+        assert _accent(themes_dir) == "#222222"
+
+        # The recorded folder is gone: the install's refusal quotes the path.
+        shutil.move(str(src), str(tmp_path / "moved"))
+        owner_status, owner_body = await _refresh()
+        assert owner_status == 400 and recorded in owner_body["error"]
+        status, body = await _refresh(**_hidden_caller(kind))
+        assert (status, body["code"]) == (owner_status, owner_body["code"])
+        assert body["error"] == th._THEME_REFRESH_SOURCE_REFUSED
+        assert _json_text(recorded) not in json.dumps(body)
+        assert _accent(themes_dir) == "#222222"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["owner-through-pane-relay", "app-token", "internal-caller"])
+    async def test_a_github_refresh_names_no_url(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        github_stub: dict[str, Any],
+        kind: str,
+    ) -> None:
+        url = "https://github.com/acme/gh-theme"
+        github_stub["repo"] = _pack(tmp_path / "upstream")
+        await _install({"type": "github", "url": url})
+        github_stub["commit"] = _SHA_B
+
+        status, body = await _refresh(**_hidden_caller(kind))
+        assert status == 200, body
+        assert body["refresh"] == {
+            "type": "github",
+            "previous_commit": _SHA_A,
+            "commit": _SHA_B,
+            "changed": True,
+        }
+        assert "acme" not in json.dumps(body)
+        owner_status, owner_body = await _refresh()
+        assert owner_status == 200 and owner_body["refresh"]["url"] == url
+
+    @pytest.mark.asyncio
+    async def test_a_fixed_refusal_keeps_its_message_for_every_caller(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, github_stub: dict[str, Any]
+    ) -> None:
+        """Only an install refusal that can quote the source is replaced: this
+        module's fixed messages (here the renamed-upstream one) name no locator."""
+        github_stub["repo"] = _pack(tmp_path / "upstream")
+        await _install({"type": "github", "url": "https://github.com/acme/gh-theme"})
+        github_stub["repo"] = _pack(tmp_path / "renamed", slug="other", name="Other")
+        status, body = await _refresh(**_hidden_caller("owner-through-pane-relay"))
+        assert (status, body["code"]) == (409, "theme_refresh_slug_changed")
+        assert body["error"] == th._THEME_REFRESH_SLUG_CHANGED
 
 
 # ── Refresh: happy paths ───────────────────────────────────────────────────

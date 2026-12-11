@@ -106,8 +106,16 @@ _THEME_REFRESH_SLUG_CHANGED = (
     "the source now holds a differently named theme; install it as a new theme instead"
 )
 _THEME_REFRESH_CONFLICT = "the theme was changed or removed while it was refreshing"
+# What a refresh refusal says to a caller the theme list hides the recorded
+# source from: the install's own message can quote the folder path or the URL.
+_THEME_REFRESH_SOURCE_REFUSED = (
+    "the theme's recorded source could not be installed again; "
+    "a refresh by the owner shows why"
+)
 _THEME_SOURCE_RECORD_STUCK = (
-    "the installed theme's source record could not be cleared; nothing was changed, try again"
+    "the theme records directory (themes/.sources) could not be opened, or the "
+    "theme's old record in it removed; nothing was changed. Try again; if it keeps "
+    "failing, the gateway log names the directory and the cause"
 )
 # An install/refresh error message -> its machine-readable code.
 _THEME_INSTALL_ERROR_CODES = {
@@ -1206,7 +1214,9 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
     return _install_response(theme, err, status, code)
 
 
-def _do_refresh(slug: str) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
+def _do_refresh(
+    slug: str, show_locator: bool = False
+) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
     """Re-run the install of ``themes/<slug>/`` from its recorded source.
 
     Returns ``(payload, error, status, code)``. The locator comes ONLY from the
@@ -1215,6 +1225,13 @@ def _do_refresh(slug: str) -> tuple[dict[str, Any] | None, str | None, int, str 
     the path ``_resolve_local_source``, so every source check an install applies
     applies here, and a failure before the swap leaves the old pack and its old
     record in place.
+
+    ``show_locator`` follows the theme list's rule (``_may_see_install_locator``).
+    Without it the response names neither the recorded URL nor the path: the
+    ``refresh`` block leaves them out, and an install refusal other than this
+    module's fixed messages (a source check's text can quote the path, a clone
+    failure the URL) is replaced by :data:`_THEME_REFRESH_SOURCE_REFUSED`, with
+    its status and code kept.
     """
     if not _installed_theme_dir(slug).is_dir():
         return None, "no installed theme has this name", 404, "theme_not_found"
@@ -1241,8 +1258,10 @@ def _do_refresh(slug: str) -> tuple[dict[str, Any] | None, str | None, int, str 
     )
     if err or theme is None:
         # An install refusal keeps its own code where it has one; the message
-        # names the cause either way.
+        # names the cause, except to a caller the list hides the locator from.
         code = _THEME_INSTALL_ERROR_CODES.get(err or "", "theme_refresh_failed")
+        if not show_locator and (err or "") not in _THEME_INSTALL_ERROR_CODES:
+            err = _THEME_REFRESH_SOURCE_REFUSED
         return None, err or "refresh failed", status, code
     current = theme.get("_source_record") or {}
     before, after = previous.get("commit"), current.get("commit")
@@ -1252,7 +1271,7 @@ def _do_refresh(slug: str) -> tuple[dict[str, Any] | None, str | None, int, str 
         changed = previous.get("content_sha256") != current.get("content_sha256")
     payload = _install_payload(theme)
     payload["refresh"] = {
-        **locator,
+        **(locator if show_locator else {}),
         "type": stype,
         "previous_commit": before,
         "commit": after,
@@ -1294,8 +1313,9 @@ async def api_themes_refresh(request: web.Request) -> web.Response:
                 },
                 status=400,
             )
+    show_locator = _may_see_install_locator(request)
     payload, err, status, code = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_refresh, safe_slug
+        discovery_executor(), _do_refresh, safe_slug, show_locator
     )
     if err or payload is None:
         return web.json_response(

@@ -204,13 +204,35 @@ def clear_record_before_swap(slug: str) -> bool:
             st = os.lstat(d)
         except FileNotFoundError:
             return True
-        except OSError:
+        except OSError as exc:
+            logger.warning(
+                "theme %r not installed: the theme records directory %s could not be read: %s",
+                slug,
+                d,
+                exc,
+            )
             return False
         # A link or a file reads as "no record" for as long as it stands there.
         # A real directory that did not open may open next time, with the old
         # record still in it; nothing in it is probed by name, since only the
         # pinned descriptor may reach inside `.sources/`.
-        return is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode)
+        if is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode):
+            return True
+        # Fail closed, but say where to look: the mode and whether this account
+        # owns it are the usual causes when it keeps failing (EMFILE is transient).
+        getuid = getattr(os, "getuid", None)
+        owner = (
+            "another account" if getuid is not None and st.st_uid != getuid() else "this account"
+        )
+        logger.warning(
+            "theme %r not installed: the theme records directory %s could not be opened "
+            "(mode %o, owned by %s); it must be a directory this account owns and can open",
+            slug,
+            d,
+            stat.S_IMODE(st.st_mode),
+            owner,
+        )
+        return False
     try:
         if IS_POSIX:
             os.unlink(name, dir_fd=fd)
@@ -219,7 +241,13 @@ def clear_record_before_swap(slug: str) -> bool:
     except FileNotFoundError:
         return True
     except OSError as exc:
-        logger.warning("could not clear the source record of theme %r: %s", slug, exc)
+        logger.warning(
+            "theme %r not installed: its old source record in the theme records directory %s "
+            "could not be removed: %s",
+            slug,
+            sources_dir(),
+            exc,
+        )
         return False
     finally:
         os.close(fd)
