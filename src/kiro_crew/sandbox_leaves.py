@@ -929,6 +929,14 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # mutators via the dashboard/CLI) runs unsandboxed. Absent-file coverage
     # mirrors the sidecar's own entry via the pre-create list.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record (``connections.alias_record``): the
+    # pairs it names are the ones the next spec rebuild may DELETE from the agent spec,
+    # so a sandboxed writer could forge a claim on an alias the user wrote and have
+    # Crew's own rebuild remove it. Read-only, not hidden: it holds tool names and a
+    # fingerprint, no secret. Its one writer is the default-spec write, which also
+    # writes the sealed ``~/.kiro/agents`` tree and so runs only outside the sandbox.
+    # A file seal needs a file to bind, so the leaf is also pre-created as ``{}``.
+    "connections-tool-aliases.json",
     # The operator's approved MCP launch fingerprints (``mcp_gateway.launch_approval``).
     # An input to a decision that runs a program OUTSIDE the sandbox: gatewayd
     # spawns a stubbed server's backend as the user, and this record is what says
@@ -1318,6 +1326,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # mapping, answered by the read-only seal. Off the read-gate floor, so the mask
     # never covered it.
     "skill-projection",
+    # The Connections tool-alias ownership record: tool names and a fingerprint, no
+    # credential. Its risk is the WRITE that would forge a claim, answered by the
+    # read-only seal. Off the read-gate floor, so the mask never covered it, and this
+    # classification keeps what a child could already open.
+    "connections-tool-aliases.json",
 )
 
 

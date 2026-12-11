@@ -4271,6 +4271,17 @@ and every change leaves an SEL record. Pinned by `test/test_safety_switches_rout
 
 **The embedding GGUF is checked at its loader too**, and needs it more than the whisper weights do: `embeddings.model_file_present` and `ensure_model` are size-only at load, with the sha256 pin anchoring the DOWNLOAD, so an existing second name in a writable tree is the only thing between a write through it and the next load. `embeddings._model_file_stamp_unaliased` opens the bundled GGUF `O_NOFOLLOW`, asks `sandbox.require_unaliased_model_file` about that descriptor and takes the load stamp from the same `fstat`, so the stamp comparison after the llama.cpp constructor proves the inode it mapped is the one judged. A hard-linked or symlinked GGUF fails the embedder load (logged, retried on the load cooldown), never a spawn; a custom model outside `models/` keeps the plain stamp. The decoder is covered elsewhere and needs nothing here either: `stt.decoder.DecoderStore._verified_on_disk` checks a pin, but the bytes that actually run are authenticated again by `transcribe._authenticated_ffmpeg`, which opens the candidate `O_NOFOLLOW`, hashes it while copying into a sealed memfd (Linux) or a gateway-owned snapshot, re-hashes that snapshot descriptor and compares, and then executes THAT descriptor — so a write through an alias either fails the digest or lands after the bytes to be executed were already captured.
 
+**The Connections tool-alias ownership record** (`<data home>/connections-tool-aliases.json`,
+`connections.alias_record`) names the `toolAliases` pairs the next spec rebuild may delete, so a
+forged claim would have Crew's own rebuild remove an alias the user wrote. It is in
+`_WRITE_PROTECTED_HOME_PATHS` for the file-edit tools and in `_CREW_READONLY_LEAVES` for a
+sandboxed shell, pre-created as `{}` (`_CREW_PRECREATE_READONLY_FILE_LEAVES`), which
+`load_claimed` reads as no claim, exactly as an absent file. Reads stay open. Its only writer is
+the default-spec write, which also writes the sealed `~/.kiro/agents` tree and so runs outside
+the sandbox. Residual, shared with the other file leaves: the writer publishes by rename, so
+the seal in an already-running sandbox lapses after the gateway's next write of the record, which
+happens only when the alias map changes.
+
 **App-sources checkouts** (`app-sources/`) — the persistent tree every installed app *executes*
 from (`apps.registry.app_source_dir` → `<data-home>/app-sources/{name}`). The entry is a whole
 DIRECTORY rather than a leaf, which `_path_in_home_dirs` already supports: it matches the entry
