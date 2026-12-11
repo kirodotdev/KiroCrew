@@ -1198,21 +1198,19 @@ started in a new process, runs on whatever account the vault holds then.
   back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
   (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
   NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
-- The card says which account sessions run as when kiro-cli is signed in too. It reads
+- While a sign-in stored in Kiro Crew is the one sessions use, the card names only
+  that account and says nothing about a kiro-cli sign-in on the same computer, on
+  any harness but Kiro CLI: it compares no accounts and offers no switch to kiro-cli's.
+- The card says which account sessions run as when they run on kiro-cli's sign-in. It reads
   `GET /api/kas-login/sources` (`dashboard/handlers/kas_login_sources.py`), which sits
   on the dashboard listener behind the same token check as `GET /api/kas-login` and
   the same owner gate as `GET /api/kas-login` (`is_owner_dashboard_request`: the owner
   and Shared Crew teammates with owner rights; anyone else gets an audited 403 `owner_only`,
   or 401 `stale_session_reauth` for a session signed before the owner was configured,
   before any store read or `whoami`), and changes nothing: it reports both stores by presence
-  (`lts_sign_in.stored_sign_ins`), which of the two a new session uses, and whether
-  they are one account (`lts_sign_in.same_account`, the one function that decides it:
-  different kinds, named account types or portal hosts mean different accounts,
-  even with equal ARNs. Otherwise two profile ARNs decide, except equal social ARNs
-  are unknown because different people can share one. Without both ARNs, a Builder
-  ID in the vault beside a kiro-cli sign-in that names its own profile is a different
-  account; anything else is unknown). The answer names an account by its kind, its
-  portal host and, for kiro-cli and the dashboard owner only, the e-mail
+  (`lts_sign_in.stored_sign_ins`) and which of the two a new session uses. It
+  compares no accounts. The answer names kiro-cli's account by its kind, its
+  portal host and, for the dashboard owner only, the e-mail
   `kiro-cli whoami` reports. It
   carries no token, ARN or other identifier, and the e-mail is never logged.
   `whoami` is slow, so it runs outside the request: the first answer for a stored
@@ -1220,11 +1218,15 @@ started in a new process, runs on whatever account the vault holds then.
   stored entry, and a read that fails names nothing and sets `name_unreadable`
   (whoami answering that it names no one is not a failure). Whether kiro-cli is signed in
   comes from the store read alone, so a slow or failed `whoami` is unknown, never
-  "signed out". With no vault sign-in and a usable kiro-cli one that the relay would run
-  on (`kas_route.relay_runs_on_kiro_cli_sign_in`), the card says Kiro Agent is using
-  the Kiro CLI sign-in; when signing in here would also move new chats to the built-in
-  engine (`sign_in_moves_to_engine` on `GET /api/kas-bundle`, the read behind the chat's
-  sign-in card), it says that too. When the main harness is Kiro CLI (`agent.acp_backend` loads
+  "signed out". With no vault sign-in and a kiro-cli one that the relay would run on
+  (`kas_route.relay_runs_on_kiro_cli_sign_in`), `active` is `kiro_cli` and the card
+  says Kiro Agent is using the Kiro CLI sign-in; when signing in here would also move
+  new chats to the built-in engine (`sign_in_moves_to_engine` on `GET /api/kas-bundle`,
+  the read behind the chat's sign-in card), it says that too. Usable follows
+  the edition: on oss a stored kiro-cli sign-in counts, the presence rule the relay
+  itself decides by (`kas_route.kiro_cli_signed_out`), because kiro-cli renews its own
+  access token when it runs; on an LTS build its access token must be live, because
+  the gate presents that token as stored and Kiro Crew never renews it. When the main harness is Kiro CLI (`agent.acp_backend` loads
   as `kiro`: a Kiro CLI pick the gateway has not moved onto KAS, so sessions start
   kiro-cli's v2 launch, which never asks Crew for a credential), the answer carries
   `kiro_cli_harness: true` and `active` follows kiro-cli's own login alone, whatever
@@ -1235,12 +1237,12 @@ started in a new process, runs on whatever account the vault holds then.
   holds a leftover login. No redirected credential path is read. Otherwise a login
   in the default store means `kiro_cli`, an unreadable store means `unknown`, and
   `none` is returned only when `kas_route.kiro_cli_signed_out` proves it signed out;
-  anything else is `unknown`. `can_use_kiro_cli` is false there. On this harness,
+  anything else is `unknown`. On this harness,
   the default stored login is named only when no `KIRO_API_KEY` reaches kiro-cli,
   its data home is not relocated, and the default store holds a login. An API key,
   relocated home or unknown login environment publishes no `account_type`,
   `portal_host` or `email` in `kiro_cli`, starts no `whoami` read, and leaves both
-  `name_pending` and `name_unreadable` false. The notice uses the existing unnamed
+  `name_pending` and `name_unreadable` false. The notice uses its unnamed
   body, and the header does not take an account name from the `kiro-usage` cache
   when sources names none. The KAS path keeps its existing name and usage reads.
   The relay check still runs on every harness and the answer reports it as
@@ -1251,23 +1253,9 @@ started in a new process, runs on whatever account the vault holds then.
   sign-in made on the card, and links to Agent Harness to switch; with kiro-cli
   signed out it says the agents cannot start, leads with choosing Kiro Agent (the
   dashboard way forward, which runs on the card's sign-in) and names `kiro-cli login`
-  second, since the dashboard has no control that signs kiro-cli in. It never
-  compares the two accounts on that harness.
-  Usable (`kiro_cli.usable`) follows the edition: on oss it
-  means stored, the presence rule the relay itself decides by
-  (`kas_route.kiro_cli_signed_out`), because kiro-cli renews its own access token when
-  it runs, so a token past its lifetime (about an hour) still runs sessions; on an
-  LTS build it means the access token is live, because the gate presents that token
-  as stored and Kiro Crew never renews it. With both stored and not provably one account, it names both
-  and offers **Use the Kiro CLI account**, which asks once in place and then runs the
-  card's own sign-out (`POST /api/kas-login/logout`, owner-only); signing in on the
-  card again undoes it. Only the owner is offered the button (`can_use_kiro_cli`), since
-  anyone else would get a 403 from that sign-out. When the two accounts cannot be compared, the notice says
-  that Kiro Agent may not be using the Kiro CLI account's quota; the button explains
-  before the first click that it removes the sign-in stored here. When a side has no
-  name, or both read the same (a Builder ID beside a Builder ID), the notice names
-  them by where they live ("the sign-in stored in Kiro Crew", "the Kiro CLI sign-in")
-  and leads with the quota. A `name_unreadable` answer renders an error notice
+  second, since the dashboard has no control that signs kiro-cli in. On that harness,
+  with nothing stored here, the header names the kiro-cli account and the Credits
+  card shows its reading. A `name_unreadable` answer renders an error notice
   beside the notice; the sign-in status and controls stay as they are. A kiro-cli
   store that cannot be read answers `kiro_cli.stored: null` (`false` means none is
   stored); the card then shows a "could not check the Kiro CLI sign-in" error of its
@@ -1277,17 +1265,10 @@ started in a new process, runs on whatever account the vault holds then.
   re-reads on every completed sign-in, including a switch that leaves the status
   unchanged and a completion found during cancellation. A failed sources request
   renders an error notice without disabling sign-in controls.
-  The button shows only where the relay would then run on
-  kiro-cli's sign-in, and only for a kiro-cli sign-in the resolver would then accept
-  (`lts_sign_in.profile_eligible`, the profile rule `select` refuses by as
-  `not_eligible`): an LTS build never offers a kiro-cli sign-in with no profile, so
-  the switch cannot close the gate; oss has no such rule. On an LTS build the button
-  is also withheld when the account lock has pinned a profile and kiro-cli's sign-in
-  names another (`lts_sign_in.account_lock_allows`, the comparison the gate closes by
-  as `ACCOUNT_CHANGED`); oss has no gate and no lock, and never asks. The `same_account` verdict
-  also drives the one oss log warning, so a Builder ID
-  in the vault beside another kiro-cli account is warned about too; the LTS refusal
-  still needs two profile ARNs that differ.
+  `lts_sign_in.same_account` drives the one oss log warning when the vault and
+  kiro-cli hold different accounts, so a Builder ID in the vault beside another
+  kiro-cli account is warned about too; the LTS refusal still needs two profile
+  ARNs that differ.
 - The product entry point for the flow is the **Kiro sign-in** card, the whole
   Settings > Kiro account tab (settings tab key `kiro-account`,
   `website/src/pages/developer/KiroSignInCard.tsx`). The tab shows on every

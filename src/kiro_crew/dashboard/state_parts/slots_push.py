@@ -51,10 +51,12 @@ from kiro_crew.dashboard.state_parts.slots_frame import (
     _SLOTS_BROADCAST_INTERVAL_S,
     _attach_slot_parents,
     _published_queued_by_slot,
+    _running_by_slot,
     _slots_broadcast_interval_for,
     _slots_serialization_note,
     _slots_ws_envelope,
     _slots_ws_frame,
+    _subagent_row_fields,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_frame
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG, WsPayload
@@ -69,7 +71,8 @@ logger = logging.getLogger("kiro_crew.dashboard.state")
 #: Fields a ``push_slot_patch`` row may carry. Each reads the same in a one-row
 #: patch as in the full frame because its projection is identical for every
 #: audience; per-audience fields such as ``source_links`` require a full frame.
-#: The sub-agent counts (``subagents_running`` / ``subagents_queued``)
+#: The sub-agent counts (``subagents_running`` / ``subagents_running_routed`` /
+#: ``subagents_queued``)
 #: are deliberately NOT here: they are derived from the sub-agent manager rather
 #: than the slot row, so ``push_subagent_patch`` re-states them on lifecycle flushes.
 _SLOT_PATCH_FIELDS = frozenset(
@@ -900,13 +903,19 @@ def push_subagent_patch(self: DashboardState) -> None:
     subs = getattr(self, "subagents", None)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
+    running_by_slot = _running_by_slot(subs)
     rows: list[dict[str, Any]] = []
     for s in self._slots.values():
         if s.key in under_construction:
             continue
-        running = bool(subs and subs.running_agents_for(effective_session_key(s)))
-        queued = queued_by_slot.get(s.key, 0)
-        rows.append({"key": s.key, "subagents_running": running, "subagents_queued": queued})
+        rows.append(
+            {
+                "key": s.key,
+                **_subagent_row_fields(
+                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
+                ),
+            }
+        )
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():

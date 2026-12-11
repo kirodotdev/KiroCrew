@@ -485,7 +485,9 @@ async def steer_notice_into_refused_turn(
 
     The probe-and-bounded-send half of :func:`steer_refusal_notice`, shared
     with callers that author their own text: ``kirocrew chat``'s ``o`` answer
-    steers the person's typed reply this way. Same ordering contract -- await it
+    steers the person's typed reply this way, and a sub-agent run steers its
+    turn-limit warning (``subagent_manager.limit_bail``) ahead of approving the
+    call it goes with. Same ordering contract -- await it
     while the ``session/request_permission`` is still unanswered -- and the same
     capability gate, ``supports_refusal_steer``. The caller owns redaction of
     whatever it put in *notice*. *origin* says who wrote it: Crew's own notice

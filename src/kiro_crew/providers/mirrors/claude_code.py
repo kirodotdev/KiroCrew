@@ -25,6 +25,7 @@ import logging
 from collections.abc import Collection
 from typing import Any, Mapping
 
+from kiro_crew.acp.mcp_session_report import WITHHELD_SETTINGS_UNGOVERNED
 from kiro_crew.acp.session_mcp import session_mcp_projection
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -296,20 +297,6 @@ class ClaudeCodeMirror(AgentConfigMirror):
         builtin_tools = _session_builtin_tools(
             agent, projection.agent_spec, str(kwargs.get("session_key") or "")
         )
-        if not permission_surface_owned:
-            logger.warning(
-                "session MCP: withholding the whole mcpServers array, pooled broker stubs "
-                "included -- Crew does not govern this session's .claude/settings.local.json, "
-                "and a tool approved in a file Crew does not govern would never reach Crew's "
-                "permission check. This session runs without Crew's MCP tools. The ACP "
-                "client's log lines for that file name the cause and its fix; removing the "
-                "file does not help while another Crew session holds it.",
-            )
-            return SessionProjection(
-                params={"mcpServers": []},
-                zero_tools=projection.zero_tools,
-                builtin_tools=builtin_tools,
-            )
         out: list[dict[str, Any]] = list(projection.servers)
         for stub in stub_elements:
             if not isinstance(stub, Mapping):
@@ -327,6 +314,27 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 )
                 continue
             out.append(dict(stub))
+        if not permission_surface_owned:
+            logger.warning(
+                "session MCP: withholding the whole mcpServers array, pooled broker stubs "
+                "included -- Crew does not govern this session's .claude/settings.local.json, "
+                "and a tool approved in a file Crew does not govern would never reach Crew's "
+                "permission check. This session runs without Crew's MCP tools. The ACP "
+                "client's log lines for that file name the cause and its fix; removing the "
+                "file does not help while another Crew session holds it.",
+            )
+            # Each server the array would have carried is named for the session's
+            # report; one the build already left out keeps its own reason.
+            held = dict(projection.withheld)
+            for element in out:
+                if isinstance(element.get("name"), str):
+                    held.setdefault(element["name"], WITHHELD_SETTINGS_UNGOVERNED)
+            return SessionProjection(
+                params={"mcpServers": []},
+                zero_tools=projection.zero_tools,
+                builtin_tools=builtin_tools,
+                withheld_servers=tuple(held.items()),
+            )
         return SessionProjection(
             params={"mcpServers": out},
             # Nothing is withheld here for a per-tool narrowing -- this backend

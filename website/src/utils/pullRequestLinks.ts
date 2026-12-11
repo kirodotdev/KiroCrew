@@ -3,6 +3,7 @@ import type { ChatMessage, ChatSlot, SourceProviderId } from '../types'
 import { reportSeamCollision } from '../apps/seamCollision'
 import { safeGetItem, safeSetItem } from './safeStorage'
 import { bitbucketServerHostSet, bitbucketServerLink, gerritHostSet, gerritLink } from './selfHostedForgeLinks'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** A provider brand glyph. Rendered by the chip / tab sites at THEIR size, so a
  *  descriptor supplies a component rather than an element: the same mark draws
@@ -275,6 +276,7 @@ export function sourceProviderDescriptor(
 export function resetSourceProvidersForTests(): void {
   SOURCE_PROVIDERS.clear()
 }
+registerModuleStateReset(resetSourceProvidersForTests)
 
 /** Validate a descriptor-returned link the same way the built-in parsers are
  *  validated by construction. A descriptor is edition code, not chat content, but
@@ -1240,6 +1242,7 @@ const MAX_DISMISSED_SOURCES = 2 * MAX_PULL_REQUEST_SOURCES
  *  every later read so the next change does not undo them. A write that lands
  *  drops them. Kept in memory only, so they last as long as the page. */
 const unsavedDismissals = new Map<string, Map<string, string | null>>()
+registerModuleStateReset(() => unsavedDismissals.clear())
 
 /** A session's closed pull requests, `sourceLinkKey` -> url, so a later revision
  *  of a closed review stays closed. Each stored url is re-parsed like every

@@ -1009,6 +1009,10 @@ class _CardWait(DeferredTool):
                 return _error_text("not_allowed", "the card was withdrawn before the user answered")
             self.next_due = mcp_core.time.monotonic() + 2
             return None
+        if answered in _CHAT_REPLY_TEXT:
+            # A reply typed in chat retires the card (``resolveAskAfterSend``) and is
+            # not a Deny: only Allow on the card runs the step, so it is not run.
+            return f"The browser {self.op} was not run. " + _CHAT_REPLY_TEXT[answered]
         if answered != "answered":
             return _error_text("not_allowed", f"the user's card ended unanswered ({answered})")
         status, payload = _post_command(
@@ -1030,6 +1034,22 @@ class _CardWait(DeferredTool):
 
 #: Failed wait round-trips (gateway restarting) before the parked call gives up.
 _CARD_WAIT_MAX_ERRORS = 6
+
+#: What the agent is told when the user replied in chat instead of on the card, by
+#: the reason the card was retired with (``composer``: the message comes next;
+#: ``queued``: it arrives once this turn ends).
+_CHAT_REPLY_TEXT = {
+    "composer": (
+        "The user replied in chat instead of answering the step's card. Their message follows "
+        "as the next user message: read it, and if they want the step, call it again so "
+        "they can press Allow on the new card."
+    ),
+    "queued": (
+        "The user replied in chat instead of answering the step's card. Their message is queued "
+        "and arrives once this turn ends: finish what you can without the step, then read "
+        "it, and if they want the step, call it again so they can press Allow."
+    ),
+}
 
 
 def _options_arg(raw: Any) -> list[str]:

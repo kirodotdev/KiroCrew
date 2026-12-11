@@ -17,10 +17,8 @@ vi.mock('../api/client', async importOriginal => {
       kasLoginSources: vi.fn(async () => ({
         active: 'none',
         kiro_crew: { stored: false },
-        kiro_cli: { stored: false, usable: false },
+        kiro_cli: { stored: false },
         name_pending: false,
-        same_account: null,
-        can_use_kiro_cli: false,
       })),
     },
   }
@@ -72,11 +70,9 @@ const noSignInControl = () => {
 const NOTHING_STORED: KasLoginSources = {
   active: 'none',
   kiro_crew: { stored: false },
-  kiro_cli: { stored: false, usable: false },
+  kiro_cli: { stored: false },
   name_pending: false,
   name_unreadable: false,
-  same_account: null,
-  can_use_kiro_cli: false,
 }
 /** The words that offer a sign-in on this card, which a teammate cannot make. */
 const SIGN_IN_OFFERS = ["You don't need to sign in here", 'If you sign in below']
@@ -240,7 +236,7 @@ describe("A Shared Crew teammate's Kiro account view", () => {
     vi.mocked(api.kasLoginSources).mockResolvedValue({
       ...NOTHING_STORED,
       active: 'kiro_cli',
-      kiro_cli: { stored: true, usable: true, account_type: 'BuilderId' },
+      kiro_cli: { stored: true, account_type: 'BuilderId' },
     })
     renderWithProviders(<KiroSignInCard />)
     expect(await screen.findByTestId('kas-login-owner-only')).toHaveTextContent(OWNER_ONLY)

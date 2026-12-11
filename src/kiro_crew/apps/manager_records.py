@@ -967,6 +967,10 @@ def _disabled_before_upgrade(name: str, meta_path: Path) -> bool:
 
 
 def _import_app_tree_grants_locked() -> None:
+    # Deferred, as ``approved_manifest_permissions`` defers it: the MCP servers' listing
+    # path imports this module.
+    from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED  # noqa: PLC0415
+
     root = apps_dir()
     entries = sorted(root.iterdir()) if root.is_dir() else []
     for entry in entries:
@@ -1014,8 +1018,11 @@ def _import_app_tree_grants_locked() -> None:
                 continue
             grants = nothing
         # The owner approves these families only on the app's page, so a file in the
-        # app's tree never carries one over.
-        grants = {**grants, **{family: [] for family in _OWNER_APPROVED_FAMILIES}}
+        # app's tree never carries one over. Nor an unattended grant, for any app: no
+        # build wrote this family to an app tree, so a file there that names it is not
+        # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
+        never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
+        grants = {**grants, **{family: [] for family in never_carried}}
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1069,7 +1076,9 @@ def _freeze_declared(
     write to the agent-writable ``app.json`` is held back like any other widening.
     An explicit-only family takes nothing even then: no owner saw it in a prompt
     before approved sets existed, so it waits for the owner's approval.
-    Built-ins never get here: they store their shipped set at every start.
+    A built-in gets here only when its start reads a legacy set, to carry the owner's
+    unattended approval (``manager.builtin_approved_grants``); that start then stores
+    its shipped set over the result.
 
     Nothing is stored inside a sandbox, during an update's tree swap, without a
     readable manifest, or when the stored set changed since *text* was read; each

@@ -451,6 +451,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "note_tool_call_activity": ("function", False, "79fea74e472a", "session_handle_tool_silence"),
     "note_tool_heartbeat": ("function", False, "7879d661dde4", "session_handle_tool_silence"),
     "observe_turn": ("function", "agen", "5369c83d3f6a", "session_handle_turn"),
+    "first_event_wait_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
+    "first_event_due_since": ("property", False, "c2eec8a41739", "session_handle_class"),
     "parked_for_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
     "parked_since": ("property", False, "c2eec8a41739", "session_handle_class"),
     "pop_pending_oauth_requests": ("function", False, "92d6193dbe19", "session_handle_mcp"),

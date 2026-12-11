@@ -1262,6 +1262,9 @@ def test_the_shared_runtime_withholds_the_array_when_the_seed_lags(tmp_path, wor
     assert out is not None and out.servers == []
     # Record must reflect the withheld array.
     assert tools._MOUNTED.get("atlas") == {}
+    # Each server of the withheld array is named failed on the report, and why.
+    assert {s.name for s in out.spec_dropped} == {"kirocrew-core", f"{APP}:team"}
+    assert all("new session" in s.reason for s in out.spec_dropped)
 
 
 def test_the_shared_runtime_offloads_the_seed_check_so_the_lock_does_not_block_the_loop(

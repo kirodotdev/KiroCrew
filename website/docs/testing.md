@@ -524,7 +524,9 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   - Before fixing a spec that passed only on a retry, read its `Received` value and
     name who wrote it. It is usually the page, after the action: a replace navigation
     from a stale render, a read applied after the spec's API write, or a real layout
-    miss. A longer wait or a looser assertion hides those. Worked cases are in
+    miss. A longer wait or a looser assertion hides those. When Received is nothing
+    at all on the first assertion after `goto`, check whether the route was still
+    loading its lazy chunks; then wait for the first request only that route sends. Worked cases are in
     `docs/system-specs/common/testing-conventions.md` § A Playwright spec that passed
     only on a retry.
   - A spec that changes a slot after `goto('/chat')` and then asserts the page shows
