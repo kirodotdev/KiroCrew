@@ -131,9 +131,11 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _estimate_selected_bytes,
     _fsize,
     _report_named_workspaces_left_out,
+    _staged_files,
     _staged_trees,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
+    _APP_DATA_TREES,
     _BOM_TOLERANT_JSON_OBJECTS,
     _BYTES_PARSED_JSON_OBJECTS,
     _CONFIG_SETTINGS_DOCUMENTS,
@@ -152,6 +154,8 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
+    APP_DATA,
+    APPS_DIR,
     COMPONENT_HELP,
     COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
@@ -180,6 +184,8 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _tree_roots_replace_clears,
     _want,
     adopt_archive_crons_name,
+    app_data_trees,
+    app_mask_record,
     archive_member_path,
     component_trees,
     is_named_workspace_tree,
@@ -188,6 +194,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     named_workspace_scope,
     resolve_components,
     safe_tree_root,
+    set_app_data_trees,
     set_named_workspace_trees,
 )
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
@@ -1493,6 +1500,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # in a bundle that declares the component: an older one restores none of them.
             # Extraction already dropped every link, so a directory here is the bundle's own.
             set_named_workspace_trees(tuple(d.name for d in snap.iterdir() if d.is_dir()))
+        if declared is not None and APP_DATA in declared:
+            # Likewise the bundle's own `apps/<name>/data/` folders.
+            set_app_data_trees(app_data_trees(snap))
         if partial_root and declared is None and components is None:
             # A partial root with no component map would fall through to all-components,
             # so replace would displace live components it never held. Only a COMPLETE
@@ -1696,6 +1706,37 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 print(f"❌ Could not write the project MCP approvals record: {exc}")
                 print("   Nothing was restored; your current state is unchanged.")
                 return 1
+        # Each app's credential-masks record lands BEFORE its data, so a credential the
+        # data holds is masked here before it is on disk. Like the seal above, a record
+        # stays if the restore then stops: it only ever adds masks.
+        if _want(components, APP_DATA) and component_trees(APP_DATA):
+            from kiro_crew.apps.credential_masks import adopt_restored_record
+
+            try:
+                skips = _recorded_skips(snap)
+                for tree in component_trees(APP_DATA):
+                    rel = app_mask_record(tree)
+                    # Inside the loop: `test_each_trees_loop_is_guarded` requires it here.
+                    if safe_tree_root(mc / APPS_DIR, what="destination root", home=mc) is None:
+                        raise OSError(f"{APPS_DIR}/ does not resolve inside {mc}")
+                    if _records_omission_of(skips, rel):
+                        # On its source host a record that could not be staged (a link, a
+                        # directory, unreadable) fenced the whole data folder.
+                        raise OSError(
+                            f"the snapshot could not carry {_safe_name(rel)}, which guards "
+                            "that app's data"
+                        )
+                    if adopt_restored_record(PurePosixPath(tree).parts[1], snap / rel, mc / rel):
+                        print(f"  🔒 {_safe_name(rel)}")
+            except OSError as exc:
+                _audit("state_restore_rejected", f"reason=masks_record_failed detail={exc}")
+                print(f"❌ Could not install an app's credential-masks record: {exc}")
+                print(
+                    "   Nothing was restored; your app data is unchanged (masks records "
+                    "already added stay). Leave app-data out with --components to restore "
+                    "the rest."
+                )
+                return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
@@ -1795,6 +1836,17 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 f"reason=io_failure from={snap_path.name}: {e}",
             )
             return 1
+        if _want(components, "crons"):
+            # Only a restore that installed the bundle's crons trusts its job ids.
+            from kiro_crew.restored_app_chats import reassign_app_chats
+
+            try:
+                reassigned = reassign_app_chats(snap, mc)
+            except Exception as e:  # noqa: BLE001 - the restore itself has already landed
+                print(f"⚠  Could not give app chats back to their app's schedules: {e}")
+            else:
+                if reassigned:
+                    print(f"  ✅ {reassigned} app chat(s) given back to their app's schedules")
 
     # Integrity check
     if _want(components, "memory") and (mc / "memory.db").is_file():

@@ -109,7 +109,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -297,15 +297,21 @@ def valid_entries(value: object, *, kind: DeclarationKind = CREDENTIAL_MASKS) ->
     """
     if not isinstance(value, list) or len(value) > MAX_ENTRIES:
         return ()
-    entries = list(
-        dict.fromkeys(e for e in value if isinstance(e, str) and entry_error(e, kind=kind) is None)
+    return _without_covered(
+        e for e in value if isinstance(e, str) and entry_error(e, kind=kind) is None
     )
-    directories = {entry_path(e) for e in entries if is_directory_entry(e)}
-    # An entry an overlapping directory entry already covers is dropped; the directory
-    # stays, so the whole tree is still masked.
+
+
+def _without_covered(entries: Iterable[str]) -> tuple[str, ...]:
+    """*entries* deduplicated in order, less each one an overlapping directory entry covers.
+
+    The directory stays, so the whole tree is still masked.
+    """
+    unique = list(dict.fromkeys(entries))
+    directories = {entry_path(e) for e in unique if is_directory_entry(e)}
     return tuple(
         e
-        for e in entries
+        for e in unique
         if is_directory_entry(e)
         or not any(e == d or e.startswith(d + ENTRY_SEPARATOR) for d in directories)
     )
@@ -899,6 +905,70 @@ def _remember_declaration(app: str, kind: DeclarationKind) -> None:
         atomic_write(record, body, restrict_to_owner=True)
     else:
         record.unlink(missing_ok=True)
+
+
+def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> bool:
+    """Add the masks a restored bundle's record for *app* declares to *live_record*.
+
+    A restore calls this before it moves the app's data, so a credential the data holds is
+    masked on this host before it lands, the app's own ``app.json`` there or not. Tightening
+    only, like every record: the live record's entries stay and the bundle's are added after
+    them; a live record that does not read cleanly is left as it is, since it already
+    fences the whole data folder. True when the record was written. Raises ``OSError``
+    when it cannot be written, or when the bundle's record is there but does not read
+    cleanly: on its source host that record fences the whole data folder, and the sandbox
+    masks no entry of it, so the data must not land without it. Raises it too when the
+    union would not read cleanly (past :data:`MAX_ENTRIES`), since the sandbox would then
+    mask none of it. The caller refuses before any data moves.
+
+    shortcut: the masks last until the app's install here rewrites the record from its own
+    ``app.json`` (:func:`remember_declaration`), as an update does; carry them past that
+    only if an install that declares fewer masks than the source ever needs to.
+    """
+    if not _APP_NAME_RE.fullmatch(app):
+        # Not a name the sandbox reads masks for either (`_installed_manifests`).
+        return False
+    try:
+        live_st = os.lstat(live_record)
+    except FileNotFoundError:
+        live_st = None
+    if live_st is not None and not stat.S_ISREG(live_st.st_mode):
+        # A directory or link at the record's name is listed as neither an app nor a
+        # record (`_installed_manifests`), so it fences nothing: the data must not land,
+        # whatever the bundle brings.
+        raise OSError(f"{live_record.name} here is not a regular file")
+    if not os.path.lexists(bundle_record):
+        return False
+    incoming = _clean_declaration(bundle_record, app)
+    if incoming is None:
+        raise OSError(f"the bundle's credential-masks record for {app} does not read cleanly")
+    if not incoming:
+        return False
+    live, clean = _read_declaration(live_record, app)
+    if not clean:
+        # A record that does not read cleanly fences the app's whole data folder; a list
+        # written over it would narrow that fence, so it stays as it is.
+        logger.warning("app %s: kept its unreadable %s as it is", app, live_record)
+        return False
+    # Both sides are valid already, so the union drops duplicates and any entry a
+    # directory entry now covers, and only then meets the entry cap: past it a record
+    # declares nothing, so the restore refuses instead.
+    merged = list(_without_covered((*live, *incoming)))
+    if not merged or declaration_errors(merged):
+        raise OSError(
+            f"{app}'s credential masks here and in the bundle together exceed "
+            f"{MAX_ENTRIES} entries or overlap"
+        )
+    if merged == list(live):
+        return False
+    body = json.dumps({"name": app, MANIFEST_KEY: merged}, indent=2) + "\n"
+    try:
+        # A host that has never installed an app has no `apps/` yet.
+        live_record.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(live_record, body, restrict_to_owner=True)
+    finally:
+        _bump_generation()
+    return True
 
 
 def clear_cache() -> None:

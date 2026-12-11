@@ -38,11 +38,14 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
+    APP_DATA,
     COMPONENTS,
     NAMED_WORKSPACES,
     Purpose,
     UnsafeComponentRoot,
     _facade,
+    app_data_trees,
+    app_mask_record,
     is_named_workspace_tree,
     name_crons_for_archive,
     safe_tree_root,
@@ -106,7 +109,21 @@ def _staged_trees(mc: Path, comp: str) -> tuple[str, ...]:
     """The trees component *comp* stages from the data home *mc*."""
     if comp == NAMED_WORKSPACES:
         return _configured_named_workspace_trees(mc)
+    if comp == APP_DATA:
+        return app_data_trees(mc)
     return COMPONENTS[comp].trees
+
+
+def _staged_files(mc: Path, comp: str) -> tuple[str, ...]:
+    """The files component *comp* stages from the data home *mc*.
+
+    ``app-data`` carries each app's retained credential-masks record
+    (``apps/.<name>-credential-masks.json``) with its data, so the restored data is masked
+    on the target before its app is installed there.
+    """
+    if comp == APP_DATA:
+        return tuple(app_mask_record(tree) for tree in app_data_trees(mc))
+    return COMPONENTS[comp].files
 
 
 def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
@@ -300,7 +317,7 @@ def _build_snapshot(
         mc_fd = pinned_fs.open_dir_pinned(mc, what="data home") if pinned else None
         try:
             for comp in selected:
-                for f in COMPONENTS[comp].files:
+                for f in _staged_files(mc, comp):
                     # Where the file is READ from: a home whose cron store could not be
                     # moved still holds the jobs at the old location. Staged under ``f``.
                     read_as = component_source(mc, f)
@@ -317,6 +334,10 @@ def _build_snapshot(
                             continue
                     else:
                         if not src.is_file():
+                            if comp == APP_DATA and os.path.lexists(src):
+                                # A masks record that does not ride must say so: restore
+                                # refuses that app's data without it.
+                                _record_skip(pinned_fs.SKIP_NOT_REGULAR, str(src))
                             continue
                         # Fallback without a descriptor: `is_file()` and `os.open` follow
                         # links, so screen explicitly; `is_reparse_point` also catches a
@@ -371,7 +392,7 @@ def _build_snapshot(
                 if safe_tree_root(mc / tree, what="component root", home=mc) is None:
                     # A named workspace kept on another disk behind a link is a supported
                     # placement too, so it is left out the same way `members/` is.
-                    linkable = tree in _LINKABLE_TREE_ROOTS or comp == NAMED_WORKSPACES
+                    linkable = tree in _LINKABLE_TREE_ROOTS or comp in (NAMED_WORKSPACES, APP_DATA)
                     if linkable and platform_compat.is_link_or_junction(mc / tree):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still

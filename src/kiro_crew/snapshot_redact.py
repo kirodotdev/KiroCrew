@@ -27,13 +27,14 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterator
 
-from kiro_crew import memory_record_metadata
+from kiro_crew import memory_record_metadata, platform_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import config_dir
 from kiro_crew.memory import INDEX_DB_FILE
@@ -1180,6 +1181,17 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     report = RedactionReport()
     opaque: list[str] = []
     unprovable_payload: list[str] = []
+    # Each app's data folder (`app-data`) holds whatever the app was given, in formats no
+    # redactor reads (an app's own earlier export is a gzip), so no copy leaving the host
+    # carries it; `_stamp_manifest` drops the component too, so a restore of this copy
+    # leaves the target's app data alone. The local bundle keeps it.
+    # Through the facade, the only way into the snapshot owners from outside the family.
+    from kiro_crew.snapshot import APPS_DIR  # noqa: PLC0415
+
+    apps = stage / APPS_DIR
+    if apps.is_dir() and not platform_compat.is_link_or_junction(apps):
+        shutil.rmtree(apps)
+        report.dropped.append(f"{APPS_DIR}/")
     # Directory members carry names too, and the archive stores them. A directory holding
     # files is already covered by those files' own paths, but an EMPTY one is a member no
     # file names -- so scanning only files let a credential written into a directory name
@@ -1291,4 +1303,18 @@ def _stamp_manifest(stage: Path, report: RedactionReport) -> None:
     if not isinstance(data, dict):
         return
     data["redaction"] = report.as_manifest_entry()
+    from kiro_crew.snapshot import APP_DATA, APPS_DIR  # noqa: PLC0415
+
+    if isinstance(data.get("components"), dict):
+        data["components"].pop(APP_DATA, None)
+    if isinstance(data.get("skipped"), list):
+        # The copy carries no `apps/`, so it names no app path either.
+        data["skipped"] = [
+            s
+            for s in data["skipped"]
+            if not (
+                isinstance(s, dict)
+                and PurePosixPath(str(s.get("path", ""))).parts[:1] == (APPS_DIR,)
+            )
+        ]
     mf.write_text(json.dumps(data, indent=2), encoding="utf-8")
