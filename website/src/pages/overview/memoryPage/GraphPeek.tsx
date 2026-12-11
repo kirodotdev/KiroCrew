@@ -23,13 +23,13 @@ export function GraphPeek({ title, topic, text, waiting, onExpand, onClose }: {
   const { t } = useTranslation()
   // Covers the controls' box exactly (its parent is that box), so the canvas never moves.
   return <section aria-label={title} aria-busy={waiting || undefined} data-testid="memory-graph-peek"
-    className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden rounded-md border border-border bg-card pb-2 pl-3">
+    className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden rounded-md border border-border bg-card py-1.5 pl-3 pr-1.5">
     <div className="flex shrink-0 items-center gap-2">
       <p className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5"><span className="font-semibold text-text">{title}</span>{topic && <span className="text-muted"> · {topic}</span>}</p>
       <Btn className="min-h-11 shrink-0" onClick={onExpand}>{t('memoryPage.graph_details')} <ChevronDown className="lucide-inline" aria-hidden="true" /></Btn>
       <IconButton aria-label={t('components.modal.close')} className={`${THUMB} shrink-0`} onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
     </div>
     {/* Read out as it changes: the tap leaves the focus on the canvas, and this is what it opened. */}
-    <p aria-live="polite" className="m-0 line-clamp-3 min-h-0 whitespace-pre-wrap break-words pr-3 text-[14px] leading-5 text-text [overflow-wrap:anywhere]">{text}</p>
+    <p aria-live="polite" className="m-0 line-clamp-3 min-h-0 whitespace-pre-wrap break-words pr-1.5 text-[14px] leading-5 text-text [overflow-wrap:anywhere]">{text}</p>
   </section>
 }
