@@ -449,6 +449,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/usage/kiro"),
         ("GET", "/api/usage/series"),
         ("GET", "/api/usage/turns"),
+        ("GET", "/api/usage/wrapped"),
         ("GET", "/api/voice/config"),
         ("GET", "/api/voice/system-voices"),
         ("GET", "/api/voice/voices"),

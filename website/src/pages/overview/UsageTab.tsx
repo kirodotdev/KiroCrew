@@ -5,6 +5,7 @@ import { Btn, Card, CardTitle, Badge } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useProvider } from '../../providers'
 import { providerUsageQuery } from '../../api/providerUsageQuery'
+import { WrappedUsageCard } from '../wrapped/WrappedHost'
 import { api } from '../../api/client'
 import { configuredAcpBackend, reportsCredits, reportsDollars } from '../../api/acpBackend'
 import { failedWithNoData } from '../../api/queryState'
@@ -101,6 +102,7 @@ export default function UsageTab() {
 
   return (
     <div className="space-y-4">
+      <WrappedUsageCard />
       {err && <ErrorNotice title={i18nT('pages.sessionsTab.could_not_refresh')} message={err} askAgent />}
       {/* The account plan windows Codex reports, apart from the token and
           cost totals below, which count only this install's turns. */}
