@@ -441,42 +441,28 @@ logger = logging.getLogger(__name__)
 
 #: The exact scalar keys re-injected into an owner-designated transfer env so the
 #: operator's TLS and proxy settings still apply. ``http.followRedirects`` is
-#: never in the list. The same names scoped to a URL (``http.<url>.<name>``) are
-#: read too, and kept only when the URL's host is the transfer's host (see
-#: :func:`_owner_url_scoped_applies`).
-_OWNER_HTTP_NAMES: tuple[str, ...] = (
-    "sslCAInfo",
-    "sslCAPath",
-    "sslBackend",
-    "sslVerify",
-    "sslCert",
-    "sslKey",
-    "proxy",
+#: never in the list. Each is read with ``git config --get-urlmatch`` for the
+#: transfer URL, so git's own URL matching (wildcards included) picks the
+#: ``http.<url>.<key>`` form that applies.
+_OWNER_TLS_CONFIG_KEYS: tuple[str, ...] = (
+    "http.sslCAInfo",
+    "http.sslCAPath",
+    "http.sslBackend",
+    "http.sslVerify",
+    "http.sslCert",
+    "http.sslKey",
+    "http.proxy",
 )
-_OWNER_TLS_CONFIG_KEYS: tuple[str, ...] = tuple(f"http.{n}" for n in _OWNER_HTTP_NAMES)
-_OWNER_URL_SCOPED_RE = re.compile(
-    r"^http\.(?P<url>.+)\.(?P<name>" + "|".join(_OWNER_HTTP_NAMES) + r")$", re.IGNORECASE
-)
-#: The same keys as a POSIX ERE for ``git config --get-regexp`` (git lower-cases
-#: the variable name, so the names are matched in lower case).
-_OWNER_URL_SCOPED_ERE = r"^http\..+\.(" + "|".join(n.lower() for n in _OWNER_HTTP_NAMES) + r")$"
 
 
-def _owner_url_scoped_applies(key: str, git_url: str) -> bool:
-    """True for an ``http.<url>.<name>`` key whose URL names *git_url*'s host.
+def _config_record(record: str) -> tuple[str, str]:
+    """Split one ``git config -z`` record into ``(key, value)``.
 
-    Plain keys (no URL scope) and ``credential.*`` keys return True unchanged.
+    A record with no newline is a bare boolean key (``[http] sslVerify``),
+    which git reads as true. An empty value after the newline stays empty.
     """
-    match = _OWNER_URL_SCOPED_RE.match(key)
-    if match is None:
-        return True
-    from urllib.parse import urlsplit
-
-    try:
-        scoped, target = urlsplit(match["url"]), urlsplit(git_url)
-        return bool(scoped.hostname) and scoped.hostname == target.hostname
-    except ValueError:
-        return False
+    key, newline, value = record.partition("\n")
+    return key.strip(), value if newline else "true"
 
 
 def _append_git_config_pairs(env: dict[str, str], pairs: list[tuple[str, str]]) -> dict[str, str]:
@@ -502,7 +488,9 @@ def _append_git_config_pairs(env: dict[str, str], pairs: list[tuple[str, str]]) 
     return out
 
 
-def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list[tuple[str, str]]:
+def _read_owner_transfer_config(
+    git_bin: str, clone_env: dict[str, str], git_url: str
+) -> list[tuple[str, str]]:
     """The vetted subset of the OPERATOR's real git config to re-inject into an
     owner-designated transfer env.
 
@@ -513,8 +501,8 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
     (``credential.helper`` and per-URL ``credential.<url>.helper`` / ``.username``,
     plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
     the host's TLS and proxy (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend`` /
-    ``sslVerify`` / ``sslCert`` / ``sslKey`` / ``proxy``), also in their
-    ``http.<url>.<name>`` form (the caller keeps only the matching host).
+    ``sslVerify`` / ``sslCert`` / ``sslKey`` / ``proxy``) as they apply to
+    *git_url* (``--get-urlmatch``).
     NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf`` or
     ``include`` / ``includeIf`` of its own -- so a redirect, an
     insteadOf rewrite or an include can never reach the transfer. Best-effort:
@@ -560,21 +548,23 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
     # repository config is ever read: a ``.git`` an agent planted in the temp
     # directory, or above it, cannot add a helper or a CA to the owner's transfer.
     scopes = ("--system", "--global")
-    tls: dict[str, str] = {}
+    # ``--get-urlmatch`` applies git's own URL matching (wildcard hosts, the most
+    # specific URL wins) inside one scope. A key the global scope sets, even to an
+    # empty value, replaces the system one, as git's own scope order does.
+    # shortcut: a system URL-scoped key loses to a global plain key here, where
+    # git would keep the more specific one; read both scopes in one call if a
+    # host needs that.
+    http: dict[str, tuple[str, str]] = {}
+    wanted = {key.lower(): key for key in _OWNER_TLS_CONFIG_KEYS}
     for scope in scopes:
-        for key in _OWNER_TLS_CONFIG_KEYS:
-            proc = _config(scope, "--includes", "--get", key)
-            if proc is not None and proc.returncode == 0 and proc.stdout.strip():
-                tls[key] = proc.stdout.strip()
-    pairs: list[tuple[str, str]] = list(tls.items())
-    for scope in scopes:
-        proc = _config(scope, "--includes", "-z", "--get-regexp", _OWNER_URL_SCOPED_ERE)
+        proc = _config(scope, "--includes", "-z", "--get-urlmatch", "http", git_url)
         if proc is None or proc.returncode != 0:
             continue
         for record in proc.stdout.split("\0"):
-            key, _, value = record.partition("\n")
-            if key.strip() and _OWNER_URL_SCOPED_RE.match(key.strip()):
-                pairs.append((key.strip(), value))
+            key, value = _config_record(record)
+            if key.lower() in wanted:
+                http[key.lower()] = (wanted[key.lower()], value)
+    pairs: list[tuple[str, str]] = list(http.values())
     for scope in scopes:
         proc = _config(scope, "--includes", "-z", "--get-regexp", r"^credential\.")
         if proc is None or proc.returncode != 0:
@@ -582,10 +572,10 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
         for record in proc.stdout.split("\0"):
             if not record:
                 continue
-            key, _, value = record.partition("\n")
-            low = key.strip().lower()
+            key, value = _config_record(record)
+            low = key.lower()
             if low == "credential.helper" or low.endswith((".helper", ".username", ".usehttppath")):
-                pairs.append((key.strip(), value))
+                pairs.append((key, value))
     return pairs
 
 
@@ -628,8 +618,7 @@ async def _transfer_env(
                 "operator's credential helper, proxy and TLS settings are ignored "
                 "for this transfer."
             )
-        pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env)
-        pairs = [(k, v) for k, v in pairs if _owner_url_scoped_applies(k, git_url)]
+        pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env, git_url)
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
         base = _append_git_config_pairs(base, pairs)

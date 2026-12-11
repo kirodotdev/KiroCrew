@@ -580,7 +580,9 @@ async def test_the_owner_config_read_never_runs_a_git_found_on_path(monkeypatch)
     monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: None)
     monkeypatch.setattr(checkout.shutil, "which", lambda name: "/home/u/.local/bin/git")
     monkeypatch.setattr(
-        checkout, "_read_owner_transfer_config", lambda git_bin, env: seen.append(git_bin) or []
+        checkout,
+        "_read_owner_transfer_config",
+        lambda git_bin, env, url: seen.append(git_bin) or [],
     )
 
     async def _step(env, url, *, forward_applied):
@@ -641,7 +643,7 @@ async def test_the_owner_subset_keeps_use_http_path_and_yields_to_an_embedded_cr
         ("credential.usehttppath", "true"),
         ("http.sslCAInfo", "/etc/ca.pem"),
     ]
-    monkeypatch.setattr(checkout, "_read_owner_transfer_config", lambda git_bin, env: owner)
+    monkeypatch.setattr(checkout, "_read_owner_transfer_config", lambda git_bin, env, url: owner)
     url = "https://example.com/o/r.git"
     target = "https://user:tok@example.com/o/r.git" if embedded else url
     env = await checkout._transfer_env(
@@ -670,50 +672,61 @@ def test_the_owner_config_read_keeps_use_http_path(monkeypatch, tmp_path):
     env = {**minimal_env(), "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
     env.pop("GIT_CONFIG_GLOBAL", None)
     env.pop("GIT_CONFIG_NOSYSTEM", None)
-    keys = [k.lower() for k, _v in checkout._read_owner_transfer_config(_GIT, env)]
+    url = "https://example.com/o/r.git"
+    keys = [k.lower() for k, _v in checkout._read_owner_transfer_config(_GIT, env, url)]
     assert "credential.helper" in keys
     assert "credential.usehttppath" in keys
     assert not any("followredirects" in k for k in keys)
 
 
-def test_the_owner_config_read_keeps_proxy_and_url_scoped_http_keys(tmp_path):
+def _owner_env(tmp_path, global_text, system_text=""):
     home = tmp_path / "home"
     home.mkdir()
-    (home / ".gitconfig").write_text(
-        "[http]\n\tproxy = http://proxy.example:3128\n\tsslVerify = true\n"
-        '[http "https://example.com/"]\n\tsslCAInfo = /ca.pem\n\tfollowRedirects = true\n',
-        encoding="utf-8",
-    )
+    (home / ".gitconfig").write_text(global_text, encoding="utf-8")
+    system = tmp_path / "system.gitconfig"
+    system.write_text(system_text, encoding="utf-8")
     env = {**minimal_env(), "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
     env.pop("GIT_CONFIG_GLOBAL", None)
     env.pop("GIT_CONFIG_NOSYSTEM", None)
-    pairs = checkout._read_owner_transfer_config(_GIT, env)
-    keys = [k.lower() for k, _v in pairs]
-    assert "http.proxy" in keys
-    assert "http.sslverify" in keys
-    assert ("http.https://example.com/.sslcainfo", "/ca.pem") in [(k.lower(), v) for k, v in pairs]
-    assert not any("followredirects" in k for k in keys)
+    env["GIT_CONFIG_SYSTEM"] = str(system)
+    return env
 
 
-@pytest.mark.asyncio
-async def test_a_url_scoped_owner_key_applies_only_to_its_own_host(monkeypatch):
-    owner = [
-        ("http.https://example.com/.sslCAInfo", "/mine.pem"),
-        ("http.https://other.example/.sslCAInfo", "/theirs.pem"),
-        ("http.proxy", "http://proxy.example:3128"),
-    ]
-    monkeypatch.setattr(checkout, "_read_owner_transfer_config", lambda git_bin, env: owner)
-    env = await checkout._transfer_env(
-        minimal_env(),
-        "https://example.com/o/r.git",
-        "https://example.com/o/r.git",
-        owner_designated=True,
-        forward_applied=[],
+def test_the_owner_config_read_keeps_proxy_and_wildcard_scoped_http_keys(tmp_path):
+    """Git's own URL matching picks the scoped keys: a wildcard host matches one
+    level, another host's key is not applied, and followRedirects never is."""
+    env = _owner_env(
+        tmp_path,
+        "[http]\n\tproxy = http://proxy.example:3128\n"
+        '[http "https://*.example.com/"]\n\tsslCAInfo = /wild.pem\n\tfollowRedirects = true\n'
+        '[http "https://other.example/"]\n\tsslCert = /theirs.pem\n',
     )
-    values = [v for _k, v in _config_pairs(env)]
-    assert "/mine.pem" in values
-    assert "/theirs.pem" not in values
-    assert "http://proxy.example:3128" in values
+    pairs = dict(checkout._read_owner_transfer_config(_GIT, env, "https://git.example.com/o/r.git"))
+    assert pairs["http.proxy"] == "http://proxy.example:3128"
+    assert pairs["http.sslCAInfo"] == "/wild.pem"
+    assert "http.sslCert" not in pairs
+    assert not any("followredirects" in k.lower() for k in pairs)
+
+
+def test_a_bare_boolean_owner_key_is_read_as_true(tmp_path):
+    """A bare ``sslVerify`` or ``useHttpPath`` line means true; passing it on as an
+    empty value would make git read false and turn TLS verification off."""
+    env = _owner_env(
+        tmp_path,
+        '[http "https://example.com/"]\n\tsslVerify\n[credential]\n\tuseHttpPath\n',
+    )
+    pairs = checkout._read_owner_transfer_config(_GIT, env, "https://example.com/o/r.git")
+    assert ("http.sslVerify", "true") in pairs
+    assert [v for k, v in pairs if k.lower() == "credential.usehttppath"] == ["true"]
+
+
+def test_an_empty_global_proxy_overrides_the_system_proxy(tmp_path):
+    env = _owner_env(
+        tmp_path, "[http]\n\tproxy =\n", system_text="[http]\n\tproxy = http://sys:1\n"
+    )
+    pairs = checkout._read_owner_transfer_config(_GIT, env, "https://example.com/o/r.git")
+    assert ("http.proxy", "") in pairs
+    assert not any(v == "http://sys:1" for _k, v in pairs)
 
 
 @pytest.mark.asyncio
@@ -784,7 +797,7 @@ def test_the_owner_config_read_ignores_a_repository_planted_in_the_temp_dir(monk
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(planted))
     env = {**minimal_env(), "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
     env.pop("GIT_CONFIG_GLOBAL", None)
-    pairs = checkout._read_owner_transfer_config(_GIT, env)
+    pairs = checkout._read_owner_transfer_config(_GIT, env, "https://example.com/o/r.git")
     assert ("credential.helper", "store") in pairs
     assert not any("planted" in value for _key, value in pairs), pairs
 
@@ -798,7 +811,7 @@ async def test_a_branch_fetch_reads_the_owner_subset_only_when_told_it_is_owner_
     say (an index-chosen manifest fetch, say) never gets the operator's helpers."""
     reads: list = []
 
-    def _spy(git_bin, env):
+    def _spy(git_bin, env, url):
         reads.append(git_bin)
         return []
 

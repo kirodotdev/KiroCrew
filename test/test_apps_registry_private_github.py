@@ -125,7 +125,7 @@ def fake_git(monkeypatch: pytest.MonkeyPatch) -> _FakeGit:
     monkeypatch.setattr(registry, "_resolve_gh_git", lambda: _GIT)
     # Every spawn is faked, so read no host git config: a Windows runner's system
     # ``credential.helper=manager`` would otherwise join the owner subset.
-    monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda git_bin, env: [])
+    monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda git_bin, env, url: [])
     monkeypatch.setattr(
         github_runner,
         "gh_env",
