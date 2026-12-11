@@ -3203,8 +3203,9 @@ session, in the chat's MCP panel and for every other reader.
   each list left out, so it is not a number of servers. Names only: a
   failure reason stays in `failures`.
 - **A change is announced, not polled for.** `fold_frame` calls the report's
-  `on_change` when the fold changed it, and `forget_reported` when it dropped
-  something. A reader sets it through
+  `on_change` when the fold changed it, `forget_reported` when it dropped
+  something, and `record_not_mounted` when the mount check recorded a server.
+  A reader sets it through
   `LLMProvider.set_mcp_report_changed_hook(hook)`. The hook follows the session:
   where a transport re-opens a session and so gets a new report (a fresh
   conversation, a re-sent server set, a respawned dedicated client), the old
@@ -6152,7 +6153,8 @@ task. It asks gatewayd's `session-mounts` frame, for up to `MOUNT_WINDOW_SECS`
 still absent when the window closes gets a WARNING line, an SEL event
 (`mcp_session_mount_missing`: backend, session id, server names; never the token,
 an env value or a command line) and a FAILED row on the report with
-`NOT_MOUNTED_REASON`. Nothing is recorded before the window closes, so a stub not
+`NOT_MOUNTED_REASON`, announced once through the report's `on_change`, so a chat
+following the session shows it without waiting for the next turn. Nothing is recorded before the window closes, so a stub not
 seen yet reads as not reported, never as missing. A broker that cannot prove
 absence records nothing and logs at INFO: no socket, an older daemon, a ledger
 that began after this session opened or evicted this session's entry since, or more stubs than

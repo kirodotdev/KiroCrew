@@ -1425,6 +1425,8 @@ class McpSessionReport:
         reader of that bucket (the MCP panel, :meth:`problem_summary`) shows it
         with no new field. A server that already reported (:meth:`has_reported`)
         is left alone: its own frame is better evidence than the broker's silence.
+        The finding lands outside any frame, after a reader may already follow
+        the report, so a change is announced through :attr:`on_change` here.
         Returns the names recorded.
         """
         recorded: list[str] = []
@@ -1438,6 +1440,8 @@ class McpSessionReport:
                 continue
             if self._record(_ACTION_INIT_FAILURE, name, NOT_MOUNTED_REASON):
                 recorded.append(name)
+        if recorded:
+            self._announce()
         return recorded
 
     def record_sign_in_asked(self, names: Any) -> list[str]:
