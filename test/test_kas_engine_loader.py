@@ -142,14 +142,15 @@ class _Gate:
     """The gate's inputs, every row clear unless a test changes one."""
 
     @pytest.fixture(autouse=True)
-    def _clear(self, _floor_monkeypatch, monkeypatch):
+    def _clear(self, _floor_monkeypatch):
         from kiro_crew.acp import kas_engine_subagents, kas_env_launch
         from kiro_crew.apps import manager
 
-        _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
-        monkeypatch.setattr(kas_env_launch, "crew_connection_slug", lambda n, e, b: "")
-        monkeypatch.setattr(manager, "owning_app_for_agent", lambda agent, **_: None)
-        monkeypatch.setattr(kas_engine_subagents, "kas_subagents_preview_on", lambda cfg: False)
+        mp = _floor_monkeypatch
+        mp.delenv(MANDATORY_MCPS_ENV, raising=False)
+        mp.setattr(kas_env_launch, "crew_connection_slug", lambda n, e, b: "")
+        mp.setattr(manager, "owning_app_for_agent", lambda agent, **_: None)
+        mp.setattr(kas_engine_subagents, "kas_subagents_preview_on", lambda cfg: False)
 
     @staticmethod
     def spec(**extra):
@@ -405,9 +406,8 @@ class TestADeferringProcessTakesNoOneElse:
         assert "defers MCP tools" in subagent_host_refusal(rt)
 
     def test_a_task_run_s_bootstrap_provider_passes_no_founder(self):
-        from kiro_crew.providers.acp_runtime_start import _founder_session_key
-
         from kiro_crew.providers.acp import AcpProvider
+        from kiro_crew.providers.acp_runtime_start import _founder_session_key
 
         provider = object.__new__(AcpProvider)
         provider._client = type("C", (), {"_session_key": _CHAT})()
