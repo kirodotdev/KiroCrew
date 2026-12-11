@@ -1,6 +1,5 @@
 """Contract tests for Google Antigravity's standalone ACP harness."""
 
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from __future__ import annotations
 
 import json
@@ -63,6 +62,7 @@ from kiro_crew.agent_sdk.backends_routing import (
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.providers.mirrors.base import Concern
 from kiro_crew.providers.mirrors.registry import mirror_for
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _cold_resolution_cache(monkeypatch: pytest.MonkeyPatch) -> None:
