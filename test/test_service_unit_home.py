@@ -131,6 +131,47 @@ def test_a_wildcard_overrides_file_is_refused_not_skipped(
     assert "not a plain absolute path" in capsys.readouterr().err
 
 
+def _deny_stat(monkeypatch, denied: Path) -> None:
+    """``os.stat`` of *denied* fails as under a root-only ``0700`` directory."""
+    import os
+
+    real = os.stat
+
+    def _stat(path, *a, **kw):
+        if Path(path) == denied:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "stat", _stat)
+
+
+def test_an_optional_overrides_file_that_cannot_be_checked_is_refused(
+    run, tmp_path, monkeypatch, capsys
+) -> None:
+    hidden = tmp_path / "root-only" / "kirocrew.env"
+    _systemd(
+        monkeypatch,
+        {
+            "Id": ID,
+            "Environment": _env("HOME=/h", f"KIROCREW_HOME={run.caller}"),
+            "EnvironmentFiles": [f"{hidden} (ignore_errors=yes)"],
+        },
+    )
+    _deny_stat(monkeypatch, hidden)
+    assert run() == 1
+    assert "cannot be checked (PermissionError)" in capsys.readouterr().err
+    run.disable.assert_not_called()
+
+
+def test_a_plist_that_cannot_be_checked_is_refused(run, tmp_path, monkeypatch, capsys) -> None:
+    plist = tmp_path / "x.plist"
+    monkeypatch.setattr(controller, "current_platform", lambda: Platform.LAUNCHD)
+    monkeypatch.setattr(macos, "PLIST_PATH", plist)
+    _deny_stat(monkeypatch, plist)
+    assert run() == 1
+    assert "cannot be checked" in capsys.readouterr().err
+
+
 def test_the_callers_environment_is_not_the_proof(run, monkeypatch) -> None:
     _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/svc")})
     monkeypatch.setenv("HOME", "/home/svc")  # looks like the unit's; must not matter
