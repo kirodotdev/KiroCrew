@@ -497,7 +497,7 @@ def _append_git_config_pairs(env: dict[str, str], pairs: list[tuple[str, str]]) 
 
 
 def _read_owner_transfer_config(
-    git_bin: str, clone_env: dict[str, str], git_url: str, *, system_http_only: bool = False
+    git_bin: str, clone_env: dict[str, str], git_url: str
 ) -> list[tuple[str, str]]:
     """The vetted subset of the OPERATOR's real git config to re-inject into an
     owner-designated transfer env.
@@ -510,9 +510,7 @@ def _read_owner_transfer_config(
     plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
     the host's TLS and proxy (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend`` /
     ``sslVerify`` / ``sslCert`` / ``sslKey`` / ``proxy``) as they apply to
-    *git_url* (``--get-urlmatch``). With *system_http_only* those keys come from
-    the system config alone: the fetch that carries the ``gh`` token must not take
-    a proxy or a CA from the global config, which an agent can write.
+    *git_url* (``--get-urlmatch``).
     NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf`` or
     ``include`` / ``includeIf`` of its own -- so a redirect, an
     insteadOf rewrite or an include can never reach the transfer. Best-effort:
@@ -564,8 +562,6 @@ def _read_owner_transfer_config(
     # that does not exist, so no repository config is read in that call.
     http_env = {k: v for k, v in read_env.items() if k not in _GIT_REPO_ENV_KEYS}
     http_env["GIT_DIR"] = os.path.join(neutral_cwd, f"kirocrew-no-repo-{uuid.uuid4().hex}")
-    if system_http_only:
-        http_env["GIT_CONFIG_GLOBAL"] = os.devnull
     http: dict[str, tuple[str, str]] = {}
     wanted = {key.lower(): key for key in _OWNER_TLS_CONFIG_KEYS}
     proc = _config("--includes", "-z", "--get-urlmatch", "http", git_url, env=http_env)
@@ -596,7 +592,6 @@ async def _transfer_env(
     *,
     owner_designated: bool,
     forward_applied: list[bool],
-    gh_signed: bool = False,
 ) -> dict[str, str]:
     """Environment for a network TRANSFER (``clone --no-checkout`` / ``fetch``).
 
@@ -611,8 +606,7 @@ async def _transfer_env(
     ``forward_ssh_auth_sock_out`` for the same spawn: the transfer keeps (and
     repairs) the operator's ssh-agent socket only when the wrap actually applied
     the forward, and starts with neither ``SSH_AUTH_SOCK`` nor ``SSH_AGENT_PID``
-    otherwise. *gh_signed* marks the fetch that carries the ``gh`` token: its
-    proxy and TLS keys come from the system config only.
+    otherwise.
     """
     base = clone_env
     if owner_designated:
@@ -630,9 +624,7 @@ async def _transfer_env(
                 "operator's credential helper, proxy and TLS settings are ignored "
                 "for this transfer."
             )
-        pairs = await asyncio.to_thread(
-            _read_owner_transfer_config, git_bin, clone_env, git_url, system_http_only=gh_signed
-        )
+        pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env, git_url)
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
         base = _append_git_config_pairs(base, pairs)
@@ -908,7 +900,9 @@ async def _git_fetch_ref(
         sandboxed = cgroup_scope_argv(sandboxed)
         if network:
             # TRANSFER env: isolated, plus the owner-config subset for an
-            # owner-designated fetch (never for an index-originated one). The ssh
+            # owner-designated fetch (never for an index-originated one, and never
+            # for the fetch that signs in through ``gh``, which reads no system or
+            # global git config at all, as on base). The ssh
             # agent socket is kept and repaired only when the wrap actually applied
             # the forward (``forward_applied``). The LOCAL steps below keep
             # *clone_env* so Git LFS and filter drivers still run.
@@ -916,9 +910,8 @@ async def _git_fetch_ref(
                 clone_env,
                 git_url,
                 credential_target,
-                owner_designated=not index_originated,
+                owner_designated=not index_originated and not gh_path,
                 forward_applied=forward_applied,
-                gh_signed=bool(gh_path),
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)

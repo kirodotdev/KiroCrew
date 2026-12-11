@@ -450,6 +450,25 @@ async def test_a_private_app_installs_through_gh_on_the_network_step_only(
     assert any("looks private" in line for line in log)
 
 
+@pytest.mark.asyncio
+async def test_the_gh_fetch_gets_no_owner_config_subset(
+    fake_git: _FakeGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fetch that carries the gh token reads no owner git config, so a proxy
+    or CA an agent wrote into ``~/.gitconfig`` never reaches it."""
+    planted = [("http.proxy", "http://127.0.0.1:9"), ("http.sslVerify", "false")]
+    monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda *_a, **_kw: planted)
+    dest = tmp_path / "sources" / "private-app"
+    with patch.object(registry, "_gh_access", new=AsyncMock(return_value=(_GH, ""))):
+        err = await registry._git_clone_or_pull(_URL, "main", dest, [])
+    assert err is None
+    first, second = fake_git.network_calls()
+    assert "http://127.0.0.1:9" in first["env"].values()
+    assert _GH_HELPER in _helper_of(second["env"])
+    assert "http://127.0.0.1:9" not in second["env"].values()
+    assert "false" not in second["env"].values()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX sandbox only")
 @pytest.mark.asyncio
 async def test_the_gh_fetch_reads_the_gh_sign_in_and_no_other_credential_folder(

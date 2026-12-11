@@ -754,24 +754,6 @@ def test_a_specific_system_key_beats_a_plain_global_key(tmp_path):
     assert pairs["http.proxy"] == "http://global:1"
 
 
-def test_the_gh_signed_read_takes_no_http_key_from_the_global_config(tmp_path):
-    """The fetch that signs in through gh takes its proxy and TLS keys from the
-    system config only; a global ``~/.gitconfig`` proxy or CA is not applied."""
-    env = _owner_env(
-        tmp_path,
-        "[http]\n\tproxy = http://127.0.0.1:9\n\tsslVerify = false\n"
-        "[credential]\n\thelper = store\n",
-        system_text="[http]\n\tsslCAInfo = /system.pem\n",
-    )
-    url = "https://github.com/o/r.git"
-    pairs = dict(checkout._read_owner_transfer_config(_GIT, env, url, system_http_only=True))
-    assert pairs["http.sslCAInfo"] == "/system.pem"
-    assert "http.proxy" not in pairs
-    assert "http.sslVerify" not in pairs
-    full = dict(checkout._read_owner_transfer_config(_GIT, env, url))
-    assert full["http.proxy"] == "http://127.0.0.1:9"
-
-
 def test_a_repository_in_the_read_directory_adds_no_http_key(monkeypatch, tmp_path):
     env = _owner_env(tmp_path, "")
     planted = tmp_path / "tmp"
