@@ -241,6 +241,29 @@ and starts the walk over. It does not remove any permission you granted.
   system shows for it, such as Calculator. A path or a web address is refused on
   every platform, before anything is looked up. A command line is never run
   either: it matches no installed app's name, so nothing starts.
+- **An allowed-apps list matches installed programs.** When `allowed_apps` is not
+  empty, an entry on Windows covers a window only when the program file Windows
+  reports for it is under Program Files, System32, directly in the Windows folder
+  or in the Store package folder, the path to it goes through no link, and your
+  Windows account cannot change it or any folder that holds it, up to that install
+  folder. A folder your account owns, or could rename or give new permissions,
+  counts as one it can change, and so does one whose permissions cannot be checked.
+  Where Windows does not let your account read a folder's permissions, as with the
+  Store package folder, Kiro Crew asks Windows directly whether your account could
+  change it, without changing anything. A
+  per-user install, a copy in another folder or on another drive, a gateway running
+  with administrator rights or as 32-bit Python on 64-bit Windows, and the
+  downloaded driver are refused with a reason that says what to do: install the app
+  for all users, fix the permissions of the folder the reason names, restore the
+  default permissions of the system program that shows a window such as Settings,
+  start the app from its install folder rather than through a link, run the gateway
+  as a standard user on 64-bit Python, use the built-in driver, or empty
+  `allowed_apps` and block apps with `extra_denied_apps` instead. Under a non-empty
+  list the downloaded driver on Windows starts no app. When the built-in driver
+  cannot load, the refusal says so rather than suggesting another driver. On a
+  32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
+  listed under their host's name rather than their title, whatever the list holds.
+  On macOS and Linux an entry still matches the app's name for now.
 
 ## How it drives a window
 

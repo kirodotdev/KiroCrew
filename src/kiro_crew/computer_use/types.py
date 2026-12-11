@@ -659,6 +659,13 @@ REFUSAL_DISABLED = (
     "Settings -> Computer Use; it cannot be enabled by an agent."
 )
 REFUSAL_DENIED_APP = "'{app}' is a blocked target for computer use ({reason})."
+
+# ── App identity anchors: the two kinds this module builds; the rest are in ``app_identity`` ──
+#: The platform did not anchor this ref: macOS and Linux refs, and refs a downloaded
+#: driver builds from its own name fields.
+ANCHOR_UNSET = ""
+#: A launch target before its process exists, named by the catalog.
+ANCHOR_LAUNCH_TARGET = "launch_target"
 REFUSAL_SECURE_TARGET = (
     "refusing to send input to a secure (password) field: element {index} of "
     "'{app}' has subrole {subrole}."
@@ -1074,6 +1081,12 @@ class AppRef:
     ``kAXErrorCannotComplete`` to every attribute read while the real browser
     had a different pid). The pid that owns a visible, layer-0 window is the
     one whose accessibility tree is populated.
+
+    ``anchor`` says what the identity rests on (an ``ANCHOR_*`` kind) and
+    ``image_path`` is the program file a Windows window's process was created from,
+    as the kernel reports it. An ``allowed_apps`` entry matches an anchored ref only
+    when the driver vouches for that anchor (see ``app_identity``); ``key``,
+    ``window_key`` and ``label`` do not read either field.
     """
 
     name: str
@@ -1081,6 +1094,8 @@ class AppRef:
     bundle_id: str = ""
     window_id: int = 0
     window_title: str = ""
+    anchor: str = ANCHOR_UNSET
+    image_path: str = ""
 
     @property
     def key(self) -> str:
@@ -1158,13 +1173,15 @@ class LaunchIdentity:
 
         ``window_title`` carries the display name so the self-target title rule (which
         is a substring test, and the only reason the field is consulted) can still fire
-        on a launch. ``pid`` is 0 because there is no process yet.
+        on a launch. ``pid`` is 0 because there is no process yet, and the anchor is
+        ``ANCHOR_LAUNCH_TARGET``, so an allowed-apps match also asks the driver.
         """
         return AppRef(
             name=self.display,
             pid=0,
             bundle_id=self.key or self.display,
             window_title=self.display,
+            anchor=ANCHOR_LAUNCH_TARGET,
         )
 
 
@@ -1342,7 +1359,9 @@ class PolicyConfig:
     """The operator-controlled target policy, read from the keystone state file.
 
     ``allowed_apps`` is an optional allow-list (empty = every app that is not
-    denied). ``extra_denied_apps`` can only ADD to the built-in denylist —
+    denied). An entry matches a name, and on Windows it covers a window only when the
+    program file Windows reports for it is installed where this account cannot change
+    it (``app_identity``). ``extra_denied_apps`` can only ADD to the built-in denylist;
     there is deliberately no mechanism to remove a built-in entry, so the
     floor in ``policy.py`` cannot be edited away from the dashboard.
 

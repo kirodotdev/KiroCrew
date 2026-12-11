@@ -460,6 +460,9 @@ class TestPlatformSelection:
           "can I make this call here", and answers ``None`` — "ownership unknown", which
           the caller treats as untrusted — rather than raising on a Linux CI runner where
           the module is imported but never used;
+        * ``windows_program_identity.py`` guards its program-path and gateway reads
+          (``GetLongPathNameW``, ``IsWow64Process``, ``TokenElevation``) the same way,
+          answering ``None`` off Windows, which every caller treats as unchecked;
         * ``permissions.py`` is a public probe a caller can reach WITHOUT loading a
           driver, so it must answer ``unsupported`` on its own;
         * ``overlay.py`` / ``overlay_proc.py`` are Cursor Motion, a COSMETIC
@@ -512,6 +515,8 @@ class TestPlatformSelection:
             "overlay_proc.py": {"IS_MACOS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
+            "windows_program_identity.py": {"IS_WINDOWS"},
+            "windows_rights_by_open.py": {"IS_WINDOWS"},
         }
         assert set(readers) <= {"backend.py"} | set(guards), readers
         # The selector must read all three (it is the exhaustive branch).

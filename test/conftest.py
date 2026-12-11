@@ -439,6 +439,7 @@ from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound fo
 )
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_driver_runtime,
+    _fresh_computer_use_gateway_facts,
     _fresh_computer_use_warning,
 )
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
