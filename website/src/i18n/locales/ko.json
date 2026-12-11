@@ -18726,7 +18726,8 @@
         "language": "언어",
         "language_for_spoken_replies": "음성으로 읽어 주는 답변의 언어",
         "language_provider_default": "제공자 기본값",
-        "no_engine_teammate": "Crew의 컴퓨터에 기본 음성 엔진이 없습니다. 다른 제공자를 선택하거나 Crew 소유자에게 설치를 요청하세요."
+        "no_engine_teammate": "Crew의 컴퓨터에 기본 음성 엔진이 없습니다. 다른 제공자를 선택하거나 Crew 소유자에게 설치를 요청하세요.",
+        "auto_speak_only_replies_to_dictated_messages": "받아쓰기한 메시지에 대한 답변만 자동으로 읽기"
       },
       "weComPanel": {
         "allow_all_bypass_note": "모두 허용이 켜져 있어 위의 userid 목록은 무시됩니다. 다시 되돌릴 때를 위해 그대로 보관됩니다.",

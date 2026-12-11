@@ -18726,7 +18726,8 @@
         "language": "语言",
         "language_for_spoken_replies": "朗读回复的语言",
         "language_provider_default": "提供方默认",
-        "no_engine_teammate": "这个 Crew 的计算机没有内置语音引擎。请选择其他提供方，或请 Crew 所有者安装一个。"
+        "no_engine_teammate": "这个 Crew 的计算机没有内置语音引擎。请选择其他提供方，或请 Crew 所有者安装一个。",
+        "auto_speak_only_replies_to_dictated_messages": "仅自动朗读对语音输入消息的回复"
       },
       "weComPanel": {
         "allow_all_bypass_note": "已开启全部允许：上方的 userid 列表不再生效。它会保留下来，方便你切换回去。",

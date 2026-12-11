@@ -82,6 +82,7 @@ _CLIENT_FALLBACK_CODES = frozenset({"voice_unavailable", "voice_polly_rejected"}
 _VOICE_ATTR_TO_CONFIG_KEY: dict[str, str] = {
     "global_enabled": "enabled",
     "auto_speak": "auto_speak",
+    "auto_speak_after_dictation": "auto_speak_after_dictation",
     "provider": "provider",
     "default_voice": "voice_id",
     "default_engine": "engine",
@@ -288,6 +289,7 @@ async def api_voice_config(request: web.Request) -> web.Response:
                 "rate": _vc.default_rate,
                 "pitch": _vc.default_pitch,
                 "autoSpeak": _vc.auto_speak,
+                "autoSpeakAfterDictation": _vc.auto_speak_after_dictation,
                 "aws_profile": _vc.aws_profile,
                 "region": _vc.region,
                 "system_voice": _vc.system_voice,
@@ -368,7 +370,11 @@ async def api_voice_config(request: web.Request) -> web.Response:
         pending["default_rate"] = _validate_rate(body["rate"])
     if "pitch" in body:
         pending["default_pitch"] = _validate_pitch(body["pitch"])
-    for _flag, _flag_attr in (("enabled", "global_enabled"), ("autoSpeak", "auto_speak")):
+    for _flag, _flag_attr in (
+        ("enabled", "global_enabled"),
+        ("autoSpeak", "auto_speak"),
+        ("autoSpeakAfterDictation", "auto_speak_after_dictation"),
+    ):
         if _flag in body:
             _flag_value = validated_config_bool(body[_flag])
             if _flag_value is None:

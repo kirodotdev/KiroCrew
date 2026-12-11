@@ -19660,7 +19660,8 @@
         "language": "Idioma",
         "language_for_spoken_replies": "Idioma das respostas faladas",
         "language_provider_default": "Padrão do provedor",
-        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um."
+        "no_engine_teammate": "O computador da Crew não tem um mecanismo de voz integrado. Escolha outro provedor ou peça ao dono da Crew para instalar um.",
+        "auto_speak_only_replies_to_dictated_messages": "Falar automaticamente só as respostas a mensagens ditadas"
       },
       "weComPanel": {
         "allow_all_bypass_note": "“Permitir todos” está ativado: a lista de userids acima é ignorada. Ela é mantida para quando você voltar atrás.",

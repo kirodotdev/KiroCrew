@@ -4303,6 +4303,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "skills.approval_required"
   },
   {
+    "id": "voice.auto-speak-only-replies-to-dictated-messages",
+    "label": "Auto-speak only replies to dictated messages",
+    "labelKey": "pages.settings.voicePanel.auto_speak_only_replies_to_dictated_messages",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "voice.auto-speak-responses",
     "label": "Auto-speak Responses",
     "labelKey": "pages.settings.voicePanel.auto_speak_responses",

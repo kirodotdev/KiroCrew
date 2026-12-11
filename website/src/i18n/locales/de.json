@@ -19193,7 +19193,8 @@
         "language": "Sprache",
         "language_for_spoken_replies": "Sprache für gesprochene Antworten",
         "language_provider_default": "Standard des Anbieters",
-        "no_engine_teammate": "Der Computer der Crew hat keine integrierte Sprachausgabe. Wähle einen anderen Anbieter oder bitte den Besitzer der Crew, eine zu installieren."
+        "no_engine_teammate": "Der Computer der Crew hat keine integrierte Sprachausgabe. Wähle einen anderen Anbieter oder bitte den Besitzer der Crew, eine zu installieren.",
+        "auto_speak_only_replies_to_dictated_messages": "Nur Antworten auf diktierte Nachrichten automatisch vorlesen"
       },
       "weComPanel": {
         "allow_all_bypass_note": "„Alle erlauben“ ist aktiv: Die Liste der userids oben wird übergangen. Die Liste bleibt erhalten, falls du zurückwechselst.",
