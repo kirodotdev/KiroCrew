@@ -209,20 +209,23 @@ def test_a_failed_launchd_launcher_repair_is_only_logged(
     assert "live-gateway launcher" in caplog.text
 
 
-def test_the_desktop_bundle_only_repoints_the_launchd_launcher(monkeypatch) -> None:
-    calls: list[tuple[dict[str, object], bool]] = []
+def test_the_desktop_bundle_restores_no_missing_launcher_but_adopts_the_app(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[object, bool]] = []
     monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
     monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
     monkeypatch.setattr(
         svc_macos, "ensure_live_program", lambda **kw: calls.append((kw, on_event_loop()))
     )
     monkeypatch.setattr(
-        svc_macos, "adopt_app_launch", lambda: calls.append(("adopt", on_event_loop())) or True
+        svc_macos, "adopt_app_launch", lambda: calls.append(("adopt", on_event_loop())) or False
     )
     asyncio.run(cli_server._repair_launchd_launcher())
-    assert calls == [({"restore_missing": False}, False)]
+    assert calls == [({"restore_missing": False}, False), ("adopt", False)]
 
 
+@pytest.mark.parametrize("restore_allowed", [True, False])
 @pytest.mark.parametrize(
     ("adopted", "expected"),
     [
@@ -230,10 +233,12 @@ def test_the_desktop_bundle_only_repoints_the_launchd_launcher(monkeypatch) -> N
         (False, ["ensure", "adopt"]),
     ],
 )
-def test_a_launcher_moved_onto_the_app_restarts_the_job(monkeypatch, adopted, expected) -> None:
+def test_a_launcher_moved_onto_the_app_restarts_the_job(
+    monkeypatch, adopted, expected, restore_allowed
+) -> None:
     calls: list[str] = []
     monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
-    monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: True)
+    monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed)
     monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
     monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
     monkeypatch.setattr(svc_macos, "restart_into_app_launch", lambda: calls.append("restart"))

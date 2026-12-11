@@ -4560,7 +4560,8 @@ Toolbox version folder to the Toolbox launcher, and one that execs the installer
 `crew-venv/bin/kirocrew`, as a service installed by an older version does, to `crew-venv-current`
 under the same conditions as `service install`. Its path is compared as text, so a start
 looks into no other folder. A Dev Fleet cutover, a hand-edited
-launcher and any other target are left alone. This repoint runs on
+launcher and any other target are left alone. This repoint, and
+adding the app hop to an existing launcher (`macos.adopt_app_launch`), run on
 the desktop bundle's interpreter too, which is what a Toolbox install on macOS
 runs, so opening the app or starting a gateway by hand after an update heals the
 service; the bundle never restores a missing launcher, since that launcher would
