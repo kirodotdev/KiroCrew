@@ -1339,6 +1339,7 @@ async def _finish_create_session(
     )
     handle.memory_mode = memory_mode
     handle.kas_memory_mode = kas_memory_mode
+    handle.minted_session_id = session_id
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token

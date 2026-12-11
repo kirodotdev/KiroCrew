@@ -1334,8 +1334,8 @@ to the conversation the next workflow reuse ends.
 - **Entry first.** Before the close is sent, `released_sessions.schedule` writes
   `released-sessions/<session id>.json` under the data home: the session, its backend and
   when its record is due, and optionally the `owner` transcript key it belongs to, which
-  `released_sessions.expedite` makes due at once when that transcript is deleted. Two
-  other writers schedule a persistent KAS session's delete, whose teardown keeps the
+  `released_sessions.expedite` makes due at once when that transcript is deleted. Other
+  writers schedule a persistent KAS session's delete, whose teardown keeps the
   record (`kas_record_retirement`, #48691): a stateless cron run, owned by its run key;
   a persistent cron job's session once the reset after its run ended it, due now; and a
   session that never ran, due now: every session-manager teardown verb ends its provider
@@ -1347,8 +1347,23 @@ to the conversation the next workflow reuse ends.
   record, and the delete is scheduled only after a confirmed shutdown, with the flag read
   again after the kill. An unclaimed warm-pool process takes the same delete when
   `_discard_pool_provider` ends it (TTL, health, identity or deferral discard) and when
-  `close_all` drains the pool; no session key maps it, so no marker is written. A gateway that exits between the two leaves an entry the next
-  gateway's sweep finds, never a record nothing deletes.
+  `close_all` drains the pool; no session key maps it, so no marker is written. A
+  deleted KAS chat (`DELETE /api/sessions/{key}` and "Delete all", both through
+  `slot_teardown._remove_slot_for_history_key`) deletes its own records, due now. The
+  session map is agent-writable, so it supplies only candidates (the ids its keys of the
+  chat's transcript stem map, plus the torn-down slot's id when `destroy_if` succeeded);
+  before the teardown, after a crew-log flush, `kas_record_retirement.proven_chat_records`
+  keeps an id only when its crew-log opening names one of the chat's keys and records
+  `minted`. After the teardown `retire_deleted_chat` keeps it, writing nothing, when any
+  key outside the chat maps it, the map is unreadable or its unit is trash-held, the
+  torn-down provider's shutdown is unconfirmed, a live session serves it or an own key
+  has a start in flight (one synchronous check, no `await` between its two reads); then
+  marks every own key still mapping it unlanded, flushes and reads the mark back, runs
+  the live and in-flight check again, and only then schedules the delete. A keep after
+  the mark (a mark that did not read back, the second check, a delete that could not be
+  scheduled) removes the markers it wrote, so a kept record stays resumable under its
+  key. A gateway that exits between the two leaves an entry the next gateway's sweep
+  finds, never a record nothing deletes.
 - **Sweep.** The `released_sessions` cleanup hook (`released_sessions.sweep_on_tick`, which
   runs `released_sessions.sweep`) deletes the due records through the shared `_bg`
   runtime with `AcpRuntime.delete_session_record`,

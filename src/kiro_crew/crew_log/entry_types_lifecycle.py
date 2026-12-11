@@ -174,6 +174,16 @@ TYPES: tuple[EntryType, ...] = (
                 ),
             ),
             Field(
+                "minted",
+                JSON_BOOL,
+                note=(
+                    "True when the opener's live provider handle got this session id "
+                    "from its own ``session/new``, the proof a chat delete needs before "
+                    "it deletes the engine record (``kas_record_retirement``). Absent "
+                    "when not stated: a loaded session, another backend, an older entry."
+                ),
+            ),
+            Field(
                 "model",
                 JSON_STRING,
                 required=True,
