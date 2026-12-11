@@ -23,7 +23,7 @@ from app_bridges_helpers import _stub_venv_probe  # noqa: F401
 from app_bridges_helpers import app_env_fixture  # noqa: F401
 from app_bridges_helpers import _make_app_source
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps import host_exec_grants, official_catalog, sandboxed_child_host, teardown
 from kiro_crew.apps.backend_sdk import children
@@ -95,8 +95,8 @@ def granted(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         children,
-        "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        "supervised_tree",
+        _Rebound(supervised_tree, can_stop_a_tree=lambda: True),
     )
 
 
@@ -174,8 +174,8 @@ def test_a_host_that_cannot_pin_a_signal_is_refused_with_one_row(
     )
     monkeypatch.setattr(
         children,
-        "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: False),
+        "supervised_tree",
+        _Rebound(supervised_tree, can_stop_a_tree=lambda: False),
     )
     with pytest.raises(children.SandboxedChildRefused) as refused:
         _run(children.start_child(APP, ["tool"], source="app_backend"))
@@ -501,8 +501,8 @@ def can_reap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sandboxed_child_host, "_REGISTRY", sandboxed_child_host._Registry())
     monkeypatch.setattr(
         children,
-        "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        "supervised_tree",
+        _Rebound(supervised_tree, can_stop_a_tree=lambda: True),
     )
 
 

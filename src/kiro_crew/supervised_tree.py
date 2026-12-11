@@ -1,0 +1,152 @@
+"""A command under the process-group supervisor, owned by the one process that started it.
+
+The supervisor (:mod:`kiro_crew._process_group_supervisor`) runs as ``python -I -c`` with
+the source captured here once, at import, as :data:`SUPERVISOR_CODE`: loading it from the
+package path at spawn time would let a same-user process rewrite it in between. Every
+module that starts it reads that one copy.
+
+In control mode (:func:`supervisor_argv`) the supervisor leads a session of its own and
+holds the read end of a pipe whose write end only the starter keeps. The starter closing
+that end, or exiting for any reason, SIGKILL included, makes the supervisor end every
+member of its group, each pinned by a pidfd before it is signalled, and once the command
+exits it ends what the command left in the group. The starter itself signals nothing.
+Two opt-in flags tie the command closer to it:
+
+* ``parent_death``: the command gets SIGKILL when its supervisor dies (``PR_SET_PDEATHSIG``,
+  set in the supervisor's forked child before it execs; Linux only). It reaches the command
+  alone, not what the command started, and the kernel drops it when the command's
+  credentials change, as when it execs a set-user-ID, set-group-ID or file-capability
+  program: such a command outlives a killed supervisor.
+* ``exec_path``: the supervisor execs that absolute program while the command keeps its own
+  ``argv[0]``, so a bare name stays a bare name without a ``PATH`` lookup. The options then
+  end with ``--``, so an ``argv[0]`` that starts with ``--`` is still the command's own.
+
+:func:`spawn_supervised` starts such a tree; :func:`can_stop_a_tree` says whether this host
+can (POSIX with Linux pidfd, and the source captured). A host that cannot is refused,
+never given a tree it could only stop by number.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import IO, Any
+
+from kiro_crew import _process_group_supervisor
+
+__all__ = [
+    "MAX_STOP_GRACE_SECS",
+    "STOP_GRACE_SECS",
+    "SUPERVISOR_CODE",
+    "can_stop_a_tree",
+    "spawn_supervised",
+    "supervisor_argv",
+]
+
+try:
+    SUPERVISOR_CODE = Path(_process_group_supervisor.__file__).read_text(encoding="utf-8")
+except OSError:  # pragma: no cover - only if the install is truncated
+    SUPERVISOR_CODE = ""
+
+#: The longest ``--stop-grace`` the supervisor accepts.
+MAX_STOP_GRACE_SECS = _process_group_supervisor._MAX_STOP_GRACE_SECONDS
+#: Between SIGTERM and SIGKILL when a tree :func:`spawn_supervised` started is ended.
+STOP_GRACE_SECS = 2.0
+
+
+def can_stop_a_tree() -> bool:
+    """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
+    return bool(SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
+
+
+def supervisor_argv(
+    command: Sequence[str],
+    *,
+    control_fd: int,
+    stop_grace: float,
+    exec_path: str | None = None,
+    parent_death: bool = False,
+) -> list[str]:
+    """The supervisor in control mode around *command*, reading the pipe end *control_fd*.
+
+    With *exec_path* the options end with ``--``: ``command[0]`` is then only a name, and
+    one that starts with ``--`` must not be read as an option.
+    """
+    return [
+        sys.executable,
+        "-I",
+        "-c",
+        SUPERVISOR_CODE,
+        "--reap-survivors",
+        f"--control-fd={control_fd}",
+        f"--stop-grace={stop_grace:g}",
+        *(["--parent-death-signal"] if parent_death else []),
+        *([f"--exec-path={exec_path}", "--"] if exec_path is not None else []),
+        *command,
+    ]
+
+
+def spawn_supervised(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    pass_fds: Sequence[int],
+    log: int | IO[Any],
+    exec_path: str | None = None,
+    parent_death: bool = False,
+) -> tuple[subprocess.Popen[bytes], int]:
+    """Start *argv* under the supervisor; ``(supervisor process, control write end)``.
+
+    Blocking (a fork and an exec): call it off the event loop. *env* is the whole
+    environment of the supervisor and the command, never this process's own one, and
+    *pass_fds* are the descriptors the command inherits besides the control pipe. The
+    supervisor holds them open too, for as long as it runs, so end of file on a pipe
+    passed this way arrives only once the supervisor has exited as well. Its stdin is
+    the null device, and stdout and stderr both go to *log* (a descriptor, a file, or
+    ``subprocess.DEVNULL``). The program is *exec_path* when given, else ``argv[0]``;
+    either must be absolute. With *exec_path*, ``argv[0]`` is only the command's name
+    and may be any non-empty string.
+
+    The caller owns the returned write end: closing it ends the tree within
+    :data:`STOP_GRACE_SECS` and a poll, and so does this process exiting. The caller
+    also reaps the supervisor through the returned ``Popen``.
+
+    Raises ``OSError`` (``ENOTSUP``) where :func:`can_stop_a_tree` is False, and
+    ``ValueError`` for an empty *argv* or ``argv[0]``, or a program that is not absolute.
+    """
+    command = list(argv)
+    if not command or not command[0]:
+        raise ValueError("a supervised tree needs a command")
+    program = command[0] if exec_path is None else exec_path
+    if not os.path.isabs(program):
+        raise ValueError("a supervised tree's program must be an absolute path")
+    if not can_stop_a_tree():
+        raise OSError(errno.ENOTSUP, "this host cannot stop a supervised tree")
+    read_end, write_end = os.pipe()
+    try:
+        proc = subprocess.Popen(
+            supervisor_argv(
+                command,
+                control_fd=read_end,
+                stop_grace=STOP_GRACE_SECS,
+                exec_path=exec_path,
+                parent_death=parent_death,
+            ),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            env=dict(env),
+            pass_fds=(*pass_fds, read_end),
+            close_fds=True,
+            start_new_session=True,
+        )
+    except BaseException:
+        os.close(write_end)
+        raise
+    finally:
+        os.close(read_end)
+    return proc, write_end

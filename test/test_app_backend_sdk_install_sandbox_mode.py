@@ -28,7 +28,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import _process_group_supervisor, edition_locks, sandbox
+from kiro_crew import edition_locks, sandbox, supervised_tree
 from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps import sandboxed_child_host
 from kiro_crew.apps.backend_sdk import children
@@ -432,8 +432,8 @@ def granted(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         children,
-        "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        "supervised_tree",
+        _Rebound(supervised_tree, can_stop_a_tree=lambda: True),
     )
 
 

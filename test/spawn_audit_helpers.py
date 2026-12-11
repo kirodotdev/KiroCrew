@@ -157,6 +157,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # process-group supervisor and spawns through create_subprocess_limited
         # in a new session. Nothing agent-influenced reaches the argv here.
         "kiro_prerequisite_process.py::spawn_supervised_oneshot",
+        # The spawn primitive for a tree its starter owns (``supervised_tree``): it only
+        # puts the immutable process-group supervisor, in control mode, in front of the
+        # caller's argv, with the caller's whole environment and no shell. Its name is
+        # in the audit's bare-name list, so every caller is a spawn site of its own,
+        # routed or allowlisted there.
+        "supervised_tree.py::spawn_supervised",
         # The Windows off-loop one-shot for provider CLI reads. Its only caller,
         # dashboard/source_providers/runner.py::_run_provider, has already
         # OS-isolated and env-scrubbed the argv (through its own routed sandbox

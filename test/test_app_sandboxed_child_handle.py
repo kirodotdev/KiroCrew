@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import children, spawn
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -114,8 +114,8 @@ def _granted(_floor_monkeypatch):
     )
     _floor_monkeypatch.setattr(
         children,
-        "_process_group_supervisor",
-        _Rebound(_process_group_supervisor, can_reap=lambda: True),
+        "supervised_tree",
+        _Rebound(supervised_tree, can_stop_a_tree=lambda: True),
     )
     # The POSIX side of the handle, whatever this host is; the Windows cases rebind it.
     _floor_monkeypatch.setattr(
@@ -477,7 +477,7 @@ def test_the_launch_runs_the_supervisor_with_a_control_pipe_only_the_handle_hold
     assert prepared == [
         (["tool", "--flag"], "strict", False, {"extra_hidden_dirs": ("hidden-dir",)})
     ]
-    assert argv[:4] == (sys.executable, "-I", "-c", children._SUPERVISOR_CODE)
+    assert argv[:4] == (sys.executable, "-I", "-c", supervised_tree.SUPERVISOR_CODE)
     assert argv[4:] == (
         "--reap-survivors",
         f"--control-fd={read_end}",

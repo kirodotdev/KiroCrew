@@ -231,12 +231,25 @@ def test_exit_code_is_the_status_or_128_plus_the_signal_or_1_if_stopped(monkeypa
     assert supervisor._exit_code(status) == code
 
 
-_SEAMS = "_bias_oom_score _apply_rlimits can_reap _terminate_survivors _group_members"
+_SEAMS = (
+    "_bias_oom_score _apply_rlimits can_reap _terminate_survivors _group_members _die_with_parent"
+)
 
 
-def _run_main(monkeypatch, argv, *, fork=4321, pgid=900, pinnable=True, members=(set(),)):
+def _run_main(
+    monkeypatch,
+    argv,
+    *,
+    fork=4321,
+    pgid=900,
+    pinnable=True,
+    members=(set(),),
+    platform=None,
+    tie_error=None,
+):
     """Run ``main()`` over scripted syscalls; return the recorder, the clock and the SystemExit."""
     host = mock.Mock()
+    host._die_with_parent.side_effect = tie_error
     host.fork.return_value = fork
     host.waitpid.return_value = (fork, 3 << 8)  # the command exited with status 3
     host.getpid.return_value, host.getpgrp.return_value = 900, pgid
@@ -246,7 +259,7 @@ def _run_main(monkeypatch, argv, *, fork=4321, pgid=900, pinnable=True, members=
     _use(monkeypatch, host, "fork waitpid getpid getpgrp execve _exit")
     _fake(monkeypatch, "os", **_STATUS)
     _fake(monkeypatch, "signal", signal=host.signal)
-    _fake(monkeypatch, "sys", argv=["supervisor", *argv])
+    _fake(monkeypatch, "sys", argv=["supervisor", *argv], platform=platform or sys.platform)
     for name in _SEAMS.split():
         monkeypatch.setattr(supervisor, name, getattr(host, name))
     clock = ManualClock(monotonic_start=0.0)
@@ -294,8 +307,34 @@ def test_main_applies_leading_flags_before_it_forks_and_reaps_only_where_it_can(
 
 @pytest.mark.parametrize(
     "argv",
-    [[], ["--no-such-flag", _COMMAND], ["--reap-survivors"], ["relative/command"]],
-    ids=["no-command", "unknown-flag", "flag-only", "relative-command"],
+    [
+        [],
+        ["--no-such-flag", _COMMAND],
+        ["--reap-survivors"],
+        ["relative/command"],
+        ["bare-name"],
+        ["--exec-path=relative/command", "--", "bare-name"],
+        ["--exec-path=", "--", "bare-name"],
+        ["--exec-path=" + _COMMAND],
+        ["--exec-path=" + _COMMAND, "--"],
+        ["--exec-path=" + _COMMAND, "bare-name"],
+        ["--exec-path=" + _COMMAND, "--", "", "-c", "pass"],
+        ["--", "bare-name"],
+    ],
+    ids=[
+        "no-command",
+        "unknown-flag",
+        "flag-only",
+        "relative-command",
+        "bare-command",
+        "relative-exec-path",
+        "empty-exec-path",
+        "exec-path-and-no-command",
+        "exec-path-and-nothing-after-the-end-of-options",
+        "exec-path-without-the-end-of-options",
+        "exec-path-and-an-empty-name",
+        "end-of-options-then-a-bare-command",
+    ],
 )
 def test_main_refuses_a_bad_command_line_with_127_before_it_forks(monkeypatch, argv):
     host, _, done = _run_main(monkeypatch, argv)
@@ -305,9 +344,109 @@ def test_main_refuses_a_bad_command_line_with_127_before_it_forks(monkeypatch, a
     host.signal.assert_not_called()
 
 
+@pytest.mark.parametrize("platform", ["darwin", "freebsd14", "win32"])
+def test_main_refuses_the_parent_death_signal_off_linux_before_it_forks(monkeypatch, platform):
+    host, _, done = _run_main(monkeypatch, ["--parent-death-signal", _COMMAND], platform=platform)
+    assert done.code == 127
+    host.fork.assert_not_called()
+    host._die_with_parent.assert_not_called()
+
+
 def test_main_child_restores_sigterm_and_execs_the_command_or_exits_127(monkeypatch) -> None:
     host, _, _ = _run_main(monkeypatch, [_COMMAND, "-c", "pass"], fork=0)
     assert host.signal.call_args_list[1] == mock.call(signal.SIGTERM, signal.SIG_DFL)
     host.execve.assert_called_once_with(_COMMAND, [_COMMAND, "-c", "pass"], os.environ)
     host._exit.assert_called_once_with(127)
     host.waitpid.assert_not_called()
+    # Without the new flags nothing reads the supervisor's own pid or ties the command.
+    host.getpid.assert_not_called()
+    host._die_with_parent.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("flags", "argv"),
+    [
+        (["--exec-path=" + _COMMAND, "--"], ["kc-bare-name", "-c", "pass"]),
+        (["--exec-path=" + _COMMAND, "--"], ["--control-fd=5", "-c", "pass"]),
+        (["--exec-path=" + _COMMAND, "--"], ["--", "-c", "pass"]),
+        (["--"], [_COMMAND, "-c", "pass"]),
+    ],
+    ids=["bare-name", "name-read-as-an-option", "name-read-as-the-end", "end-of-options-alone"],
+)
+def test_main_child_execs_the_program_and_keeps_the_commands_own_argv(
+    monkeypatch, flags, argv
+) -> None:
+    # After the "--" every argument is the command's, even one that names an option.
+    host, _, _ = _run_main(monkeypatch, [*flags, *argv], fork=0)
+    host.execve.assert_called_once_with(_COMMAND, argv, os.environ)
+    host._die_with_parent.assert_not_called()
+
+
+def test_main_child_ties_itself_to_the_supervisor_before_it_execs(monkeypatch) -> None:
+    host, _, _ = _run_main(
+        monkeypatch, ["--parent-death-signal", _COMMAND], fork=0, platform="linux"
+    )
+    # The supervisor reads its own pid before the fork and hands it to the child.
+    order = [c[0] for c in host.mock_calls]
+    assert order.index("getpid") < order.index("fork") < order.index("_die_with_parent")
+    assert order.index("_die_with_parent") < order.index("execve")
+    host._die_with_parent.assert_called_once_with(900)
+
+
+def test_main_child_exits_127_without_an_exec_when_it_cannot_be_tied(monkeypatch) -> None:
+    host, _, _ = _run_main(
+        monkeypatch,
+        ["--parent-death-signal", _COMMAND],
+        fork=0,
+        platform="linux",
+        tie_error=OSError("the supervisor ended before the command was tied to it"),
+    )
+    host.execve.assert_not_called()
+    host._exit.assert_called_once_with(127)
+
+
+def _libc(result: int = 0) -> tuple[SimpleNamespace, list[tuple[Any, ...]]]:
+    """A C library whose ``prctl`` records its arguments' values and returns *result*."""
+    calls: list[tuple[Any, ...]] = []
+
+    def prctl(*args: Any) -> int:
+        calls.append(tuple(getattr(arg, "value", arg) for arg in args))
+        return result
+
+    return SimpleNamespace(prctl=prctl), calls
+
+
+def test_tying_to_the_parent_sets_the_parent_death_signal_then_checks_the_parent(
+    monkeypatch,
+) -> None:
+    libc, calls = _libc()
+    monkeypatch.setattr(supervisor, "_libc", libc)
+    _fake(monkeypatch, "signal", SIGKILL=9)
+    _fake(monkeypatch, "os", getppid=lambda: 900)
+    assert supervisor._die_with_parent(900) is None
+    # PR_SET_PDEATHSIG (1), SIGKILL, and three unused unsigned longs.
+    assert calls == [(1, 9, 0, 0, 0)]
+
+
+def test_a_parent_that_changed_before_the_tie_raises(monkeypatch) -> None:
+    libc, calls = _libc()
+    monkeypatch.setattr(supervisor, "_libc", libc)
+    _fake(monkeypatch, "signal", SIGKILL=9)
+    _fake(monkeypatch, "os", getppid=lambda: 1)  # the supervisor already died
+    with pytest.raises(OSError):
+        supervisor._die_with_parent(900)
+    assert calls == [(1, 9, 0, 0, 0)]  # the check runs after the prctl took effect
+
+
+@pytest.mark.parametrize("libc", [_libc(-1)[0], SimpleNamespace()], ids=["refused", "absent"])
+def test_a_prctl_that_fails_or_is_missing_raises_before_the_parent_is_read(
+    monkeypatch, libc
+) -> None:
+    asked: list[int] = []
+    monkeypatch.setattr(supervisor, "_libc", libc)
+    _fake(monkeypatch, "signal", SIGKILL=9)
+    _fake(monkeypatch, "ctypes", get_errno=lambda: errno.EINVAL)
+    _fake(monkeypatch, "os", getppid=lambda: asked.append(1) or 900)
+    with pytest.raises(OSError):
+        supervisor._die_with_parent(900)
+    assert asked == []

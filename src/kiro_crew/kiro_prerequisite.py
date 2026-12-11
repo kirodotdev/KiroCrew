@@ -326,6 +326,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         identity_stores,
         platform_compat,
         sandbox,
+        supervised_tree,
     )
     from kiro_crew._facade_bindings import (  # noqa: F401
         own_methods,

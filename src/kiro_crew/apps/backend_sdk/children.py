@@ -29,12 +29,12 @@ ruling allows):
   stops the reads, so the pipe's own flow control holds the child back; memory never
   grows with the output. Past ``max_output_bytes`` in all, the child is stopped.
 * **A stop that ends only its own tree.** On Linux the child runs under the
-  process-group supervisor (``_process_group_supervisor``), which leads a group of its
-  own and holds the read end of a control pipe whose write end only this handle has.
-  Closing it, or this process exiting for any reason, makes the supervisor end every
-  member of its group, each pinned by a ``pidfd`` before it is signalled (SIGTERM,
-  ``stop_grace``, SIGKILL), and once the command exits it ends what the command left
-  in the group. On Windows the child starts suspended in a Job with
+  process-group supervisor in control mode (``supervised_tree.supervisor_argv``), which
+  leads a group of its own and holds the read end of a control pipe whose write end only
+  this handle has. Closing it, or this process exiting for any reason, makes the
+  supervisor end every member of its group, each pinned by a ``pidfd`` before it is
+  signalled (SIGTERM, ``stop_grace``, SIGKILL), and once the command exits it ends what
+  the command left in the group. On Windows the child starts suspended in a Job with
   ``KILL_ON_JOB_CLOSE`` that only this handle holds: a stop terminates the Job, and
   this process exiting closes it. Where neither holds (macOS, or a Linux host that
   refuses ``pidfd_open``), the start is refused with ``unsupported_host``.
@@ -55,13 +55,11 @@ import collections
 import contextlib
 import logging
 import os
-import sys
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import _platform, spawn
 from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, spawned_app_name
@@ -88,7 +86,7 @@ MAX_BUFFERED_CHARS = 16 * 1024 * 1024
 DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024 * 1024
 DEFAULT_STOP_GRACE = 5.0
-MAX_STOP_GRACE = _process_group_supervisor._MAX_STOP_GRACE_SECONDS
+MAX_STOP_GRACE = supervised_tree.MAX_STOP_GRACE_SECS
 
 #: After the grace, how long a stop waits for the tree to be gone before it reports
 #: the stop unconfirmed.
@@ -105,13 +103,6 @@ TIMED_OUT = "timeout"
 OUTPUT_LIMIT = "output_limit"
 REDACTION_FAILED = "redaction_failed"
 TEARDOWN = host.TEARDOWN
-
-try:
-    # Captured once, at import, and run as ``python -I -c``: loading it from the
-    # package path at spawn time would let a same-user process rewrite it in between.
-    _SUPERVISOR_CODE = Path(_process_group_supervisor.__file__).read_text(encoding="utf-8")
-except OSError:  # pragma: no cover - only if the install is truncated
-    _SUPERVISOR_CODE = ""
 
 
 @dataclass(frozen=True)
@@ -629,11 +620,6 @@ def _checked_resolvable(program: str, cwd: str | None) -> None:
         _this_directory(program)
 
 
-def _can_stop_a_tree() -> bool:
-    """Whether the supervisor is here and can pin a member before it signals one (POSIX)."""
-    return bool(_SUPERVISOR_CODE) and _process_group_supervisor.can_reap()
-
-
 def _rlimit_profile(app_name: str) -> str:
     """The rlimit profile the app's own backend spawns with; ``tool`` when unreadable."""
     try:
@@ -722,14 +708,9 @@ async def _launch(
         read_end, write_end = os.pipe()
         try:
             proc = await sandbox.create_subprocess_limited(
-                sys.executable,
-                "-I",
-                "-c",
-                _SUPERVISOR_CODE,
-                "--reap-survivors",
-                f"--control-fd={read_end}",
-                f"--stop-grace={stop_grace:g}",
-                *wrapped,
+                *supervised_tree.supervisor_argv(
+                    wrapped, control_fd=read_end, stop_grace=stop_grace
+                ),
                 profile=profile,
                 start_new_session=True,
                 pass_fds=(read_end,),
@@ -877,7 +858,7 @@ async def start_child(
     cause = await asyncio.to_thread(host.denial_cause, app_name)
     if cause is not None:
         raise host.refusal(app_name, cause, source=source)
-    if platform_compat.IS_POSIX and not await asyncio.to_thread(_can_stop_a_tree):
+    if platform_compat.IS_POSIX and not await asyncio.to_thread(supervised_tree.can_stop_a_tree):
         raise host.refusal(app_name, host.UNSUPPORTED_HOST, source=source)
     pending = _PendingStart()
     if not host.register(app_name, pending, stop_state):

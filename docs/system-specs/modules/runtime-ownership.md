@@ -489,6 +489,24 @@ and the gateway's shutdown, which stop the children with their grace; a start th
 refused through the app's stop fence, read before the grant and again as it registers;
 it is not what keeps them from outliving their owner.
 
+Any other tree with one owner is started the POSIX way, through
+`supervised_tree.spawn_supervised`: the supervisor in control mode with
+`--reap-survivors`, a session of its own, an environment the starter names in full, and
+the control pipe's write end handed back to the starter alone; a host where
+`can_stop_a_tree()` is False is refused, Windows and macOS included, so such a tree has
+no Job path. Two opt-in flags tie the command closer, and neither gives the starter a
+signal to send. With `--parent-death-signal` the kernel sends the command SIGKILL when
+its supervisor dies, so a supervisor that is itself killed does not leave the command
+running; the tie is set in the supervisor's forked child before it execs, and a child
+whose parent is no longer the supervisor once the tie is set exits 127 without running
+the command. It reaches the command alone, not what the command started, and the kernel
+drops it when the command's credentials change, as when it execs a set-user-ID,
+set-group-ID or file-capability program: such a command outlives a killed supervisor.
+With `--exec-path` the supervisor execs that absolute program while the command keeps its
+own `argv[0]`; the options then end with `--`, so a name that starts with `--` is still
+the command's. The starter still signals nothing, and these trees add no kill site to the
+ratchet below.
+
 ## A death is a process event
 
 `runtime_death.announce` is called ONCE, where the death is detected, and records

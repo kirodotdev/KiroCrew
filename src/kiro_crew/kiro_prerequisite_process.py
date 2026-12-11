@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import _process_group_supervisor, platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat, supervised_tree
 from kiro_crew.executors import kiro_spawn_executor
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
@@ -52,10 +52,7 @@ _NOT_IN_CREW_SANDBOX_ERROR = "not run: the spawn would not be inside Kiro Crew's
 
 _PROCESS_GROUP_SUPERVISOR = str(Path(__file__).with_name("_process_group_supervisor.py"))
 _PROCESS_GROUP_SUPERVISOR_ERROR = "Kiro process-group supervisor is unavailable"
-try:
-    _PROCESS_GROUP_SUPERVISOR_CODE = Path(_PROCESS_GROUP_SUPERVISOR).read_text(encoding="utf-8")
-except OSError:
-    _PROCESS_GROUP_SUPERVISOR_CODE = ""
+_PROCESS_GROUP_SUPERVISOR_CODE = supervised_tree.SUPERVISOR_CODE
 
 
 @functools.cache
