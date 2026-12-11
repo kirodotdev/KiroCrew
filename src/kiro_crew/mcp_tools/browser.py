@@ -66,7 +66,7 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage
+from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage, format_ask_answers
 
 logger = logging.getLogger(__name__)
 
@@ -1023,6 +1023,14 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
+        typed = _typed_answer(status, payload)
+        if typed is not None:
+            # The route refused the step: words typed in the card's answer box are not
+            # a choice. The agent gets the person's words instead of a plain Deny.
+            return (
+                f"The browser {self.op} was not run. {_TYPED_ANSWER_TEXT}\n"
+                + format_ask_answers([(f"Browser {self.op}", typed)])
+            )
         text = _settle(self.op, status, payload)
         if text is None:
             return (
@@ -1050,6 +1058,26 @@ _CHAT_REPLY_TEXT = {
         "it, and if they want the step, call it again so they can press Allow."
     ),
 }
+
+#: What the agent is told when the user typed an answer in the card's own answer box
+#: instead of picking one of its choices. Their words follow it.
+_TYPED_ANSWER_TEXT = (
+    "The user typed an answer on the step's card instead of picking a choice. Typed words "
+    "never run a step or trust a site: read their answer below, and if they want the step, "
+    "call it again so they can press Allow on the new card."
+)
+
+
+def _typed_answer(status: int | None, payload: Any) -> str | None:
+    """The person's words when the route refused the step as a typed card answer.
+
+    ``browser_card_ask.take_approval`` answers ``typed_answer`` with the words in
+    ``answer`` when the card's answer is none of its choices.
+    """
+    if status != 200 or not isinstance(payload, dict) or payload.get("code") != "typed_answer":
+        return None
+    words = payload.get("answer")
+    return words if isinstance(words, str) and words.strip() else None
 
 
 def _options_arg(raw: Any) -> list[str]:
