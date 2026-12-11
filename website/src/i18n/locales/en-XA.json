@@ -7347,6 +7347,7 @@
       "conductor_mode_ms_search_label": "[Şèàŕçĥ ɱìĺèşţøñèş ···············]",
       "conductor_mode_ms_search_placeholder": "[Şèàŕçĥ ɱìĺèşţøñèş… ················]",
       "conductor_mode_ms_search_none": "[Ñø ɱìĺèşţøñè ɱàţçĥèş. ···············]",
+      "conductor_mode_ms_search_count": "[Ṁìĺèşţøñèş · {{shown}} øƒ {{total}} şĥøẁñ ················]",
       "conductor_mode_recap_wait": "[{{names}} ẁàìţ øñ ýøù ···········]",
       "conductor_mode_recap_wait_one": "[{{names}} ẁàìţş øñ ýøù ············]",
       "conductor_mode_recap_stuck_one": "[{{names}} ìş şţùçķ ··············]",

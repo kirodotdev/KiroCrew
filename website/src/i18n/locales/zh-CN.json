@@ -7186,6 +7186,7 @@
       "conductor_mode_ms_search_label": "搜索里程碑",
       "conductor_mode_ms_search_placeholder": "搜索里程碑…",
       "conductor_mode_ms_search_none": "没有匹配的里程碑。",
+      "conductor_mode_ms_search_count": "里程碑 · 显示 {{shown}}/{{total}}",
       "conductor_mode_recap_wait": "{{names}}在等你",
       "conductor_mode_recap_wait_one": "{{names}}在等你",
       "conductor_mode_recap_stuck_one": "{{names}}卡住了",

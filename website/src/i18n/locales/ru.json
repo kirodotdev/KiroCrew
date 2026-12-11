@@ -7536,6 +7536,7 @@
       "conductor_mode_ms_search_label": "Поиск этапов",
       "conductor_mode_ms_search_placeholder": "Поиск этапов…",
       "conductor_mode_ms_search_none": "Нет подходящих этапов.",
+      "conductor_mode_ms_search_count": "Этапы · показано {{shown}} из {{total}}",
       "conductor_mode_recap_wait": "{{names}} ждут тебя",
       "conductor_mode_recap_wait_one": "{{names}} ждёт тебя",
       "conductor_mode_recap_stuck_one": "{{names}} — застряло",

@@ -7311,6 +7311,7 @@
       "conductor_mode_ms_search_label": "माइलस्टोन खोजो",
       "conductor_mode_ms_search_placeholder": "माइलस्टोन खोजो…",
       "conductor_mode_ms_search_none": "कोई माइलस्टोन मेल नहीं खाता।",
+      "conductor_mode_ms_search_count": "माइलस्टोन · {{total}} में से {{shown}} दिख रहे हैं",
       "conductor_mode_recap_wait": "{{names}} तुम्हारे इंतज़ार में हैं",
       "conductor_mode_recap_wait_one": "{{names}} तुम्हारे इंतज़ार में है",
       "conductor_mode_recap_stuck_one": "{{names}} अटका है",

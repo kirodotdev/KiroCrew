@@ -7436,6 +7436,7 @@
       "conductor_mode_ms_search_label": "Cerca traguardi",
       "conductor_mode_ms_search_placeholder": "Cerca traguardi…",
       "conductor_mode_ms_search_none": "Nessun traguardo corrisponde.",
+      "conductor_mode_ms_search_count": "Traguardi · {{shown}} di {{total}} mostrati",
       "conductor_mode_recap_wait": "{{names}} ti aspettano",
       "conductor_mode_recap_wait_one": "{{names}} ti aspetta",
       "conductor_mode_recap_stuck_one": "{{names}} è bloccato",

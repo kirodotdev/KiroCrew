@@ -3902,6 +3902,7 @@
       "conductor_mode_ms_search_label": "Search milestones",
       "conductor_mode_ms_search_placeholder": "Search milestones…",
       "conductor_mode_ms_search_none": "No milestone matches.",
+      "conductor_mode_ms_search_count": "Milestones · {{shown}} of {{total}} shown",
       "conductor_mode_recap_wait": "{{names}} wait on you",
       "conductor_mode_recap_wait_one": "{{names}} waits on you",
       "conductor_mode_recap_stuck_one": "{{names}} is stuck",

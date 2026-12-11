@@ -7311,6 +7311,7 @@
       "conductor_mode_ms_search_label": "মাইলস্টোন খুঁজুন",
       "conductor_mode_ms_search_placeholder": "মাইলস্টোন খুঁজুন…",
       "conductor_mode_ms_search_none": "কোনো মাইলস্টোন মেলেনি।",
+      "conductor_mode_ms_search_count": "মাইলস্টোন · {{total}}টির মধ্যে {{shown}}টি দেখানো হচ্ছে",
       "conductor_mode_recap_wait": "{{names}} তোমার অপেক্ষায়",
       "conductor_mode_recap_wait_one": "{{names}} তোমার অপেক্ষায়",
       "conductor_mode_recap_stuck_one": "{{names}} আটকে আছে",

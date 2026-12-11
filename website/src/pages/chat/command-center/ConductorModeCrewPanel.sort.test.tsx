@@ -2,8 +2,8 @@
  * Conductor mode Board > Status > Milestones: the sort menu and the search box.
  * By default open milestones keep dispatch order and the done fold lists the
  * latest finished first; a picked sort applies to every group and is kept per
- * browser; a search narrows the rows, opens the folds, and never changes the
- * header count.
+ * browser; a search narrows the rows, opens the folds, and makes the header
+ * read how many of all milestones are shown, while the Recap still reads all.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -86,27 +86,41 @@ describe('Conductor mode: sort and search the milestones', () => {
     expect(titles(doneFold())).toEqual(['CI guardrails', 'Market research', 'Plan review', 'Vision doc'])
   })
 
-  it('narrows the rows by title, summary or PR, opens the fold, and keeps the header count', async () => {
+  it('narrows the rows by title, summary or PR, opens the fold, and shows N of M in the header', async () => {
     const u = userEvent.setup()
     renderPanel()
     await screen.findByText('Wizard UI')
+    const count = () => screen.getByTestId('conductor-mode-milestones-count')
+    const recap = screen.getByTestId('conductor-mode-recap').textContent
+    expect(count()).toHaveTextContent('Milestones · 4 of 6')
     expect(doneFold()).not.toHaveAttribute('open')
     const box = screen.getByTestId('conductor-mode-milestones-search')
     await u.type(box, '#2')
     await waitFor(() => expect(titles(doneFold())).toEqual(['Vision doc']))
     expect(doneFold()).toHaveAttribute('open')
     expect(titles(openList())).toEqual([])
-    expect(screen.getByTestId('conductor-mode-milestones')).toHaveTextContent('Milestones · 4 of 6')
+    expect(count()).toHaveTextContent('Milestones · 1 of 6 shown')
+    // The Recap still reads every milestone.
+    expect(screen.getByTestId('conductor-mode-recap').textContent).toBe(recap)
+    await u.clear(box)
+    await u.type(box, 'i')
+    await waitFor(() => expect(count()).toHaveTextContent('Milestones · 5 of 6 shown'))
     await u.clear(box)
     await u.type(box, 'runner')
     await waitFor(() => expect(titles(openList())).toEqual(['Benchmark suite']))
+    expect(count()).toHaveTextContent('Milestones · 1 of 6 shown')
     expect(screen.queryByTestId('conductor-mode-milestones-done')).toBeNull()
     await u.clear(box)
     await u.type(box, 'nothing like this')
     expect(await screen.findByTestId('conductor-mode-milestones-no-match')).toHaveTextContent('No milestone matches.')
+    expect(count()).toHaveTextContent('Milestones · 0 of 6 shown')
     // Cleared, the fold goes back to the person's own choice: folded.
     await u.clear(box)
     await waitFor(() => expect(doneFold()).not.toHaveAttribute('open'))
+    expect(count().textContent).toBe('Milestones · 4 of 6')
+    // Blank space is no search: the done count stays.
+    await u.type(box, '   ')
+    expect(count().textContent).toBe('Milestones · 4 of 6')
   })
 
   it('lets the person fold and unfold during a search, and keeps their own choice for after', async () => {

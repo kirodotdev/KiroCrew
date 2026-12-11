@@ -1174,8 +1174,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   }
   // One folded row for a closed group: done milestones above the open ones,
   // dropped ones below, so what is open stays on screen. No rows, no fold.
-  // Search and sort change only the rows on screen: the header count, the Recap
-  // and the Overview still read every milestone.
+  // Search and sort change only the rows on screen: the Recap and the Overview
+  // still read every milestone, and a search makes the header read "3 of 12 shown".
   const shownRows = (rows: typeof milestones, group: 'open' | 'closed') => sortMilestones(searchMilestones(rows, msQuery), msSort, group)
   const shownListMs = shownRows(listMs.filter(m => !hidden.has(m.item.item_id)), 'open')
   const shownDoneMs = shownRows(doneMs, 'closed')
@@ -1183,7 +1183,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   // Read at render, never copied into a module-level constant: CrewWorkerList
   // imports this module before it defines the value.
   const showMsSearch = msSearching || items.length >= CREW_WORKER_SEARCH_MIN
-  const noMsMatch = msSearching && shownListMs.length + shownDoneMs.length + shownDroppedMs.length === 0
+  const shownMsCount = shownListMs.length + shownDoneMs.length + shownDroppedMs.length
+  const noMsMatch = msSearching && shownMsCount === 0
   // The done fold's bottom rule already divides it from the dropped fold when no open row sits between them.
   const dropTopRule = shownListMs.length > 0 || shownDoneMs.length === 0
   // A search opens both folds so every match is on screen; the person's own fold choice comes back after.
@@ -1282,7 +1283,9 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
           {/* (3) Milestones: one row per ledger item, as outcomes. */}
           <section data-testid="conductor-mode-milestones">
             <div className="flex items-center gap-2">
-              <h3 ref={milestonesHeading} tabIndex={-1} className="text-[11px] font-semibold uppercase tracking-[1px] text-muted focus:outline-none">{i18nT('components.crewMode.conductor_mode_milestones', { done: msDone, total: items.length })}</h3>
+              <h3 ref={milestonesHeading} tabIndex={-1} className="text-[11px] font-semibold uppercase tracking-[1px] text-muted focus:outline-none" data-testid="conductor-mode-milestones-count">{msSearching
+                ? i18nT('components.crewMode.conductor_mode_ms_search_count', { shown: shownMsCount, total: items.length })
+                : i18nT('components.crewMode.conductor_mode_milestones', { done: msDone, total: items.length })}</h3>
               {(stuck || quiet || (moving && lastReport)) && (
                 <span className={`ml-auto text-[11px] inline-flex items-center gap-1 ${stuck || quiet ? 'text-muted' : 'crew-tone-ok'}`} data-testid="conductor-mode-pulse">
                   <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-current" />

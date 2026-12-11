@@ -7436,6 +7436,7 @@
       "conductor_mode_ms_search_label": "Rechercher des jalons",
       "conductor_mode_ms_search_placeholder": "Rechercher des jalons…",
       "conductor_mode_ms_search_none": "Aucun jalon ne correspond.",
+      "conductor_mode_ms_search_count": "Jalons · {{shown}} sur {{total}} affichés",
       "conductor_mode_recap_wait": "{{names}} t’attendent",
       "conductor_mode_recap_wait_one": "{{names}} t’attend",
       "conductor_mode_recap_stuck_one": "{{names}} est bloqué",
