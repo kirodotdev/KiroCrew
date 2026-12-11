@@ -24,7 +24,7 @@ from kas_workflow_helpers import ChatProvider, FakeRuntime, chat_resolves_as
 from test_kas_workflows_parity_routes import kas  # noqa: F401 -- the routes' fixture
 from test_kas_workflows_parity_routes import _app_with, _Chat, _kas_session, _launch, _own_start
 from test_project_hooks_consent import layout  # noqa: F401 -- a folder agent with hooks
-from test_project_hooks_consent import _project
+from test_project_hooks_consent_cron import _project
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
