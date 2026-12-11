@@ -788,16 +788,18 @@ def refused_aws_message() -> RefusedAws:
 
     A refused ``aws`` keeps its whole install dir off the ssh child's PATH, so a
     ProxyCommand program in that dir is not found either. Reads what the last
-    ``ssh_spawn_argv_env`` sweep recorded and scans nothing, but waits for the
-    trust lock a sweep holds: call it off the event loop.
+    ``ssh_spawn_argv_env`` sweep recorded, waiting for the trust lock a sweep holds,
+    and for an ownership refusal reads every folder on the way to name each one the
+    check refuses: call it off the event loop.
     """
     refusal = refused_aws_tool("aws")
     if refusal is None:
         return _NO_REFUSED_AWS
     directory = os.path.dirname(refusal.path)
+    refused_list = cloud_ssm.refused_components_sentence(refusal.path, refusal.reason)
     return RefusedAws(
         directory,
-        f"aws is installed at {refusal.path} but was refused: {refusal.reason}. "
+        f"aws is installed at {refusal.path} but was refused: {refusal.reason}.{refused_list} "
         "The gateway leaves that folder off ssh's PATH, so a program the ProxyCommand "
         f"runs from it is not found. {cloud_ssm.refusal_next_step(refusal.reason)}",
         _executables_in(directory),
