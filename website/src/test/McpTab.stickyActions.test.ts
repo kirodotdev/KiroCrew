@@ -71,13 +71,14 @@ describe('McpTab servers table sticky Actions column', () => {
     expect(src).toMatch(/<tbody key=\{s\.name\} className="group\/mcprow">\s*<tr className=\{`\$\{zebra\} transition-colors align-top`\}/)
     // …its rows carry the zebra on even rows and the group's hover on odd rows,
     // the server row and its open tool list alike…
-    expect(src).toContain("const zebra = i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'")
+    // (a row a link named wears the accent tint instead)…
+    expect(src).toContain("const zebra = marked ? 'bg-accent/10' : i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'")
     expect(src).toMatch(/<tr key="tools" className=\{`\$\{zebra\} transition-colors`\}/)
     expect(src).not.toContain('table-striped')
-    // …and the overlay mirrors zebra on even rows, hover on odd rows.
+    // …and the overlay re-applies the row's own zebra.
     const overlay = src.match(/<div aria-hidden className=\{`absolute inset-0 -z-10 transition-colors ([^`]*)`\} \/>/)
     expect(overlay, 'the row-state overlay is gone from the Actions cell').toBeTruthy()
-    expect(overlay![1]).toContain("i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'")
+    expect(overlay![1]).toBe('${zebra}')
   })
 
   it('paints the seam and fade cues only while columns are hidden', async () => {
@@ -85,13 +86,13 @@ describe('McpTab servers table sticky Actions column', () => {
     const seamRe = /\{mcpTableEdges\.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" \/>\}/g
     expect(src.match(seamRe)?.length, 'both pinned cells carry the gated 1px seam child (a border-l never travels under border-collapse)').toBe(2)
     // The header fade blends into the card; the body fade ramps toward the
-    // surface it abuts — hover tint on odd rows (even rows' `zebra` has no
-    // hover tint, so those keep from-card).
+    // surface it abuts — hover tint on odd rows (even rows' and a marked
+    // row's `zebra` have no hover tint, so those keep from-card).
     expect(src).toMatch(/\{mcpTableEdges\.right && <div aria-hidden="true" className="pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent" \/>\}/)
     const bodyFade = src.match(/\{mcpTableEdges\.right && <div aria-hidden="true" className=\{`([^`]*)`\} \/>\}/)
     expect(bodyFade, 'the body cell fade is gone or lost its row-state conditional').toBeTruthy()
     expect(bodyFade![1]).toContain('right-full')
     expect(bodyFade![1]).toContain('from-card')
-    expect(bodyFade![1]).toContain("i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'")
+    expect(bodyFade![1]).toContain("marked || i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'")
   })
 })
