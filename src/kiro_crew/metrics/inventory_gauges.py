@@ -726,10 +726,16 @@ def read_mcp_server_classes() -> Optional[dict[str, int]]:
         _load_agent_config,
         _load_mcp_json_by_source,
     )
+    from kiro_crew.mcp_utils import mcp_server_alias
 
-    names: set[str] = set(_load_agent_config().get("mcpServers", {}) or {})
+    # Folded to the alias first, as ``list_servers`` does: the rebuild mounts a
+    # slash-keyed source entry (``npm:@playwright/mcp``) under its alias
+    # (``playwright-mcp``) in the agent config, and the two are one server.
+    names: set[str] = {
+        mcp_server_alias(name) for name in (_load_agent_config().get("mcpServers", {}) or {})
+    }
     for entries in (_load_mcp_json_by_source() or {}).values():
-        names.update(entries or {})
+        names.update(mcp_server_alias(name) for name in (entries or {}))
     if not names:
         return None
     first_party = len(names & set(_MANAGED_SERVER_NAMES))
