@@ -6857,8 +6857,6 @@
       "recap_no_report": "No report yet",
       "recap_status": "Status",
       "recap_last_report": "Last report",
-      "recap_last_task": "Last task given",
-      "recap_task_sent": "Task sent",
       "recap_pr": "Pull request",
       "recap_decision": "Decision",
       "recap_last_update": "Updated",
