@@ -319,9 +319,23 @@ field (`_screen_local_path`, then `is_sensitive_canonical_path`).
   themes directory.
 - **Apply**: the owner's press sends the plan's one step, `POST /api/themes/install`, with
   the card headers. `change_card_middleware` requires the dashboard owner and an exact
-  match to the previewed body, then the real handler runs unchanged, including the
+  match to the previewed body, then the real handler runs, including the
   governance admission and the SEL audit. A `zip` source is read through
   `safe_read_file_bytes_nolink` and unpacked by the same `_do_install_zip` an upload uses.
+- **The press installs the previewed pack**: the source stays writable (or, for GitHub,
+  pushable) between the preview and the press, so the body match alone does not say which
+  pack is installed. The preview records the staged snapshot's `slug`, `level` and a
+  SHA-256 `digest` over every file's path and bytes (`_staged_theme_identity`) in the
+  card's private context. On a card step `api_themes_install` reads that record
+  (`_card_previewed_pack`), and `_do_install` compares it with the snapshot it has staged
+  and validated, before promotion. The comparison is made on the staged bytes, the ones
+  promotion moves into place, never on a second read of the source. A source that changed
+  since the preview (file content, level, or a manifest slug now naming another installed
+  pack) is refused with `409` and `code: "changed_since_preview"`: nothing is promoted and
+  the installed packs are untouched. The card records the failure and offers a refresh; a
+  new preview shows the changed pack and binds the next press to it. A card whose context
+  holds no digest matches no pack, so it is refused the same way. An install that no card
+  sent (Settings → Display → Install theme) carries no such record and is not compared.
 - **Selection**: the install never changes the selected theme. With **Select it after
   install** ticked, the browser selects `custom-<slug>` after the install route returns the
   slug and the catalog refresh succeeds; the gateway has no part in that step.

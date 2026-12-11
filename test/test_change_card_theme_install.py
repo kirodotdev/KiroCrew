@@ -505,3 +505,227 @@ def test_a_failed_install_records_the_routes_own_error(tmp_path, monkeypatch):
         assert "not a directory" in stored["error"]["message"]
 
     _run(state, go, monkeypatch, tmp_path)
+
+
+# ── the press installs the previewed pack ──
+#
+# The source stays writable after the preview. Whoever proposed the card can
+# rewrite it before the owner presses, so the press is held to the pack the
+# preview staged: its slug, its level and a digest of its files.
+
+OWNER = {"X-Test-Auth": "owner"}
+
+
+def _edit_manifest(pack: Path, **fields: Any) -> None:
+    manifest = json.loads((pack / "theme.json").read_text(encoding="utf-8"))
+    manifest.update(fields)
+    _write(pack / "theme.json", manifest)
+
+
+def _change_content(src: Path) -> None:
+    _write(
+        src / "variables.json",
+        {"dark": {**_VALID_VARS["dark"], "--accent": "#ff0000"}, "light": _VALID_VARS["light"]},
+    )
+
+
+def _raise_level(src: Path) -> None:
+    # Script-capable overlay HTML added to a pack the card showed as Level 0.
+    (src / "overlays").mkdir()
+    (src / "overlays" / "scanner.html").write_text("<div>scan</div>", encoding="utf-8")
+    _edit_manifest(src, level=2, overlays=[{"id": "scanner", "src": "overlays/scanner.html"}])
+
+
+def _take_installed_slug(src: Path) -> None:
+    # The manifest now names a pack that is already installed.
+    _edit_manifest(src, slug="victim")
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _install_victim(tmp_path: Path) -> dict[str, bytes]:
+    """Install a second pack at slug ``victim``; returns the themes tree after it."""
+    victim = _make_theme(tmp_path / "victim-src", name="Victim")
+    _edit_manifest(victim, slug="victim")
+    theme, err, status = theme_handlers._do_install("local", {"path": str(victim)})
+    assert (err, status) == (None, 200)
+    return _tree(tmp_path / "themes")
+
+
+@pytest.mark.parametrize(
+    "mutate,level_after",
+    [(_change_content, 0), (_raise_level, 2), (_take_installed_slug, 0)],
+    ids=["content", "level", "slug"],
+)
+def test_a_source_changed_after_the_preview_is_refused(tmp_path, monkeypatch, mutate, level_after):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+
+    async def go(c):
+        installed_before = _install_victim(tmp_path)
+        r = await _propose(c, {"source": {"type": "local", "path": str(src)}})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        # The identity the press is held to stays in the gateway.
+        assert "digest" not in json.dumps(card)
+
+        mutate(src)
+        # The changed source is still a pack the installer accepts, so the
+        # refusal below is the identity check and not the validator.
+        changed = theme_handlers.preview_theme_install({"type": "local", "path": str(src)})
+        assert changed.get("error") is None
+        assert changed["level"] == level_after
+
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 409, await r.text()
+        assert (await r.json())["code"] == "changed_since_preview"
+        # Nothing was promoted, no staging or displaced tree is left behind,
+        # and the installed pack is byte-for-byte what it was.
+        assert _tree(tmp_path / "themes") == installed_before
+        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["victim"]
+        stored = state._change_card_store.get(card["id"])
+        assert stored["status"] == "failed"
+        assert stored["error"]["code"] == "changed_since_preview"
+
+        # Pressing the same card again is refused the same way: only a new
+        # preview binds the card to the changed pack.
+        again = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert again.status == 409, await again.text()
+        assert _tree(tmp_path / "themes") == installed_before
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_a_new_preview_binds_the_press_to_the_changed_pack(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+
+    async def go(c):
+        params = {"source": {"type": "local", "path": str(src)}, "select": False}
+        card = await (await _propose(c, params)).json()
+        _raise_level(src)
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 409, await r.text()
+
+        # The owner previews the card again and sees what the source is now.
+        r = await c.post(
+            f"/api/cards/{card['id']}/preview",
+            json={"revision": card["revision"], "params": params},
+            headers=OWNER,
+        )
+        assert r.status == 200, await r.text()
+        revised = await r.json()
+        assert revised["revision"] == card["revision"] + 1
+        rows = {row["label"]: row for row in revised["changes"]}
+        assert rows["Level"]["after"] == "L2"
+        assert revised["risk"] == "code_exec"
+
+        r = await c.post(
+            revised["plan"]["apply"][0]["path"],
+            json=revised["plan"]["apply"][0]["body"],
+            headers=_step(revised),
+        )
+        assert r.status == 200, await r.text()
+        assert (tmp_path / "themes" / "lcars" / "overlays" / "scanner.html").is_file()
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_a_zip_rewritten_after_the_preview_is_refused(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Zip Card Pack")
+    archive = tmp_path / "pack.zip"
+
+    def pack() -> None:
+        with zipfile.ZipFile(archive, "w") as zf:
+            for entry in src.rglob("*"):
+                zf.write(entry, entry.relative_to(src).as_posix())
+
+    pack()
+    state = _State()
+
+    async def go(c):
+        r = await _propose(c, {"source": {"type": "zip", "path": str(archive)}})
+        assert r.status == 200, await r.text()
+        card = await r.json()
+        _raise_level(src)
+        pack()
+        r = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert r.status == 409, await r.text()
+        assert (await r.json())["code"] == "changed_since_preview"
+        assert list((tmp_path / "themes").iterdir()) == []
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_an_install_no_card_sent_is_not_held_to_a_preview(tmp_path, monkeypatch):
+    src = _make_theme(tmp_path / "src", name="Card Pack")
+    state = _State()
+
+    async def go(c):
+        r = await _propose(c, {"source": {"type": "local", "path": str(src)}})
+        assert r.status == 200, await r.text()
+        _change_content(src)
+        # The owner's own Install Theme sends no card headers: it installs the
+        # source as it is now, whatever an open card previewed.
+        r = await c.post(
+            "/api/themes/install",
+            json={"source": {"type": "local", "path": str(src)}},
+            headers=OWNER,
+        )
+        assert r.status == 200, await r.text()
+        installed = json.loads(
+            (tmp_path / "themes" / "lcars" / "variables.json").read_text(encoding="utf-8")
+        )
+        assert installed["dark"]["--accent"] == "#ff0000"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, monkeypatch):
+    themes_root = _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="LCARS")
+    source = {"type": "local", "path": str(src)}
+    previewed = theme_handlers.preview_theme_install(source)
+    assert len(previewed["digest"]) == 64
+    # The same source read twice is the same pack.
+    assert theme_handlers.preview_theme_install(source)["digest"] == previewed["digest"]
+
+    # A record with no digest, or one field off, matches no staged pack.
+    for expect in (
+        {},
+        {k: v for k, v in previewed.items() if k != "digest"},
+        {**previewed, "level": 2},
+        {**previewed, "slug": "other"},
+        {**previewed, "digest": "0" * 64},
+    ):
+        theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, expect)
+        assert (theme, status) == (None, 409)
+        assert err == theme_handlers._THEME_CHANGED_SINCE_PREVIEW
+        assert list(themes_root.iterdir()) == []
+
+    theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, previewed)
+    assert (err, status) == (None, 200)
+    assert theme is not None and theme["slug"] == "lcars"
+    assert _tree(themes_root / "lcars") == _tree(src)

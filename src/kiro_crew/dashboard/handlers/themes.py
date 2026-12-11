@@ -96,6 +96,8 @@ from kiro_crew.user_json import loads_user_json
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
+#: A ``theme.install`` card's press found a different pack than its preview staged.
+_THEME_CHANGED_SINCE_PREVIEW = "this theme changed since the card was shown; preview it again"
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -617,7 +619,9 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
-def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, int]:
+def _do_install(
+    stype: Any, source: dict[str, Any], expect: dict[str, Any] | None = None
+) -> tuple[dict[str, Any] | None, str | None, int]:
     """Blocking theme-install worker — fetch → staged copy → validate the
     snapshot → promote. Runs OFF the
     event loop (discovery pool): ``_clone_github`` (subprocess), ``_validate_theme_dir``
@@ -627,6 +631,11 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
     Returns ``(theme, error, status)``: on success ``theme`` is the descriptor
     dict and ``error`` is ``None``; on failure ``error`` is the message and
     ``status`` the HTTP code. Manages its own temp dir lifecycle.
+
+    *expect* is the pack a ``theme.install`` card previewed
+    (:func:`_card_previewed_pack`), ``None`` when no card sent the install. A
+    validated snapshot that is not that pack (:func:`_staged_theme_identity`)
+    answers ``409`` and is not promoted.
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
@@ -693,6 +702,14 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
             # the UI font, so a pack installed before that rule keeps loading on
             # the read path (see _validate_overrides_css).
             summary, err = _validate_theme_dir(stage, installing=True)
+            # A card's press installs the pack its preview showed and no other.
+            # The source stays writable in between, so THIS snapshot is compared:
+            # the bytes promotion moves into place, never a second read of the source.
+            changed = (
+                expect is not None
+                and summary is not None
+                and _staged_theme_identity(stage, summary) != {k: expect.get(k) for k in _PACK_ID}
+            )
         except ValueError as ve:
             shutil.rmtree(stage, ignore_errors=True)
             return None, str(ve), 400
@@ -704,6 +721,9 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
         if err or summary is None:
             shutil.rmtree(stage, ignore_errors=True)
             return None, err or "invalid theme", 400
+        if changed:
+            shutil.rmtree(stage, ignore_errors=True)
+            return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
         slug = summary["slug"]
         identity = summary["identity"]
@@ -918,6 +938,9 @@ def _install_response(
         payload = {"error": err or "install failed"}
         if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
             payload["code"] = "theme_install_sandbox_unavailable"
+        elif err == _THEME_CHANGED_SINCE_PREVIEW:
+            # The card hook's own code for a stale preview: the card offers a refresh.
+            payload["code"] = "changed_since_preview"
         elif code:
             payload["code"] = code
         return web.json_response(payload, status=status)
@@ -949,6 +972,8 @@ async def api_themes_install(request: web.Request) -> web.Response:
     if not isinstance(source, dict):
         return web.json_response({"error": "missing 'source' object"}, status=400)
     stype = source.get("type")
+    # The pack a card's preview staged, which its press must still find; else ``None``.
+    expect = _card_previewed_pack(request)
 
     # Offload the blocking fetch/validate/copy to the discovery pool so the
     # coroutine never runs subprocess/os.walk/copytree on the event loop —
@@ -958,17 +983,43 @@ async def api_themes_install(request: web.Request) -> web.Response:
         # The card's archive source: a path on this host, unpacked through the
         # same ``_do_install_zip`` an uploaded archive uses.
         theme, err, status, code = await asyncio.get_running_loop().run_in_executor(
-            discovery_executor(), _do_install_zip_path, source.get("path", "")
+            discovery_executor(), _do_install_zip_path, source.get("path", ""), expect
         )
         return _install_response(theme, err, status, code)
     theme, err, status = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install, stype, source
+        discovery_executor(), _do_install, stype, source, expect
     )
     return _install_response(theme, err, status)
 
 
+def _card_previewed_pack(request: web.Request) -> dict[str, Any] | None:
+    """The pack a ``theme.install`` card previewed, when its press sent *request*.
+
+    ``None`` for an install no card sent (the dashboard's own Install Theme):
+    nothing binds it. For a step ``change_card_middleware`` admitted, the card's
+    private preview context, whose slug, level and file digest
+    :func:`preview_theme_install` read from the snapshot it validated. Fails
+    closed: an unreadable card, or a context with no digest, matches no pack.
+    """
+    from kiro_crew.dashboard.handlers.change_cards import (
+        HEADER_CARD_ID,
+        CardError,
+        card_store_for,
+        is_admitted_card_step,
+    )
+
+    if not is_admitted_card_step(request):
+        return None
+    try:
+        rec = card_store_for(request.app["state"]).get(request.headers.get(HEADER_CARD_ID))
+    except CardError:
+        return {}
+    context = rec.get("context")
+    return context if isinstance(context, dict) else {}
+
+
 def _do_install_zip(
-    data: bytes,
+    data: bytes, expect: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
     """Unpack an uploaded archive privately, then run the local install on it.
 
@@ -982,7 +1033,7 @@ def _do_install_zip(
             root = extract_theme_zip(data, unpacked)
         except ValueError as exc:
             return None, str(exc), 400, "theme_zip_invalid"
-        theme, err, status = _do_install("local", {"path": str(root)})
+        theme, err, status = _do_install("local", {"path": str(root)}, expect)
         return theme, err, status, None
     finally:
         rmtree_force(tmp_root)
@@ -1010,7 +1061,7 @@ def _read_zip_bytes(path: Path) -> bytes:
 
 
 def _do_install_zip_path(
-    path_str: Any,
+    path_str: Any, expect: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
     """Install from a ``.zip`` path: the card's zip source, same code as upload."""
     src, err = _resolve_zip_source(path_str)
@@ -1026,7 +1077,7 @@ def _do_install_zip_path(
         data = _read_zip_bytes(src)
     except ValueError as exc:
         return None, str(exc), 400, "theme_zip_invalid"
-    return _do_install_zip(data)
+    return _do_install_zip(data, expect)
 
 
 def _stage_theme_source(
@@ -1104,6 +1155,23 @@ def _theme_tree_digests(root: Path) -> dict[str, str]:
     return out
 
 
+#: The keys of :func:`_staged_theme_identity`, which a card's preview records.
+_PACK_ID = ("slug", "level", "digest")
+
+
+def _staged_theme_identity(stage: Path, summary: dict[str, Any]) -> dict[str, Any]:
+    """Which pack a staged, validated snapshot is: its slug, level and file digest.
+
+    The digest covers every file's path and bytes (the manifest included).
+    *stage* is the gateway's own copy, which nothing else writes, so the
+    identity read here is the identity of the bytes that are promoted.
+    """
+    tree = hashlib.sha256()
+    for rel, digest in sorted(_theme_tree_digests(stage).items()):
+        tree.update(os.fsencode(rel) + b"\0" + digest.encode("ascii") + b"\n")
+    return {"slug": summary["slug"], "level": summary["level"], "digest": tree.hexdigest()}
+
+
 def _diff_theme_files(installed: Path, staged: Path) -> dict[str, Any]:
     """A short added/changed/removed summary of a reinstall, for the card."""
     old = _theme_tree_digests(installed)
@@ -1129,6 +1197,9 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
     the source cannot be read or the pack is refused — the same verdict the
     install itself would give, since both run ``_validate_theme_dir`` on a
     staged snapshot.
+
+    ``digest`` (:func:`_staged_theme_identity`) with ``slug`` and ``level`` names
+    this pack: the card's press installs only a snapshot matching all three.
     """
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-preview-"))
     try:
@@ -1154,6 +1225,7 @@ def preview_theme_install(source: Any) -> dict[str, Any]:
             "files": files,
             "bytes": total,
             "replaces": replaces,
+            "digest": _staged_theme_identity(stage, summary)["digest"],
         }
         if replaces:
             out["diff"] = _diff_theme_files(installed, stage)

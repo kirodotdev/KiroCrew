@@ -687,8 +687,10 @@ def _sync_read_state(
     p = params
     ev0 = evidence[0] if evidence else {}
     if kind == catalog.KIND_THEME_INSTALL:
-        # Nothing to snapshot: the install route re-validates the source at
-        # apply time, and the pack it replaces is named in the card's context.
+        # No state is read here. The pack the card shows is recorded in its
+        # context (slug, level and file digest, ``_theme_install_context``), and
+        # the install route promotes only a staged snapshot that matches it: a
+        # source changed since the preview is refused there, on the bytes staged.
         return {}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = resolve_setting(p)
@@ -1269,6 +1271,10 @@ def _theme_install_context(params: dict[str, Any], state: Any, slot_key: str) ->
     apply step re-runs the same validation in the real install route. The
     selected theme is the chat slot's own ``color_theme``, the value the
     dashboard sends with each message.
+
+    The result's ``slug``, ``level`` and ``digest`` are also what the press is
+    held to: the install route reads them from this stored context and refuses
+    (``409 changed_since_preview``) a staged pack that differs in any of them.
     """
     from kiro_crew.dashboard.handlers.themes import (
         preview_theme_install,
