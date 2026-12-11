@@ -524,6 +524,17 @@ def test_launcher_scrub_keeps_the_other_entries_of_a_search_path_list(tmp_path) 
     assert "LD_LIBRARY_PATH" not in run.environ
 
 
+def test_launcher_scrub_keeps_a_surviving_empty_search_path_entry(tmp_path) -> None:
+    """An empty ``PATH`` entry is the working directory: removing the runtime entry beside
+    it leaves that entry, not an unset ``PATH``."""
+    root = str(tmp_path / "run-user")
+    run = launch(tmp_path, payload(user_runtime_roots=[root]), environ={"PATH": "%s/bin:" % root})
+
+    program.scrub_env(run)
+
+    assert run.environ["PATH"] == ""
+
+
 def test_launcher_skips_a_runtime_root_nested_in_one_already_covered(tmp_path) -> None:
     root = _runtime_root(tmp_path)
     aside = tmp_path / "aside"

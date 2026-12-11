@@ -60,7 +60,8 @@ def _drop_bus_locators(launch):
             kept = [e for e in entries if e == "" or not _entry_hidden(e)]
             if kept == entries:
                 continue
-            if any(kept):
+            if kept:
+                # An empty entry that survives is the working directory, and stays.
                 environ[key] = ":".join(kept)
             else:
                 del environ[key]
