@@ -1585,6 +1585,15 @@ section 5.2.1. The launch records the lifetime its environment named as
 ([session.md](session.md), *Idle compaction before cache expiry*). Contract tests:
 `test/test_claude_prompt_cache_ttl.py`.
 
+claude-agent-acp also arms an idle timer of its own that sends `/compact` on an idle
+session by itself (its `IdleCompaction` class), whatever
+`session.idle_compaction` says, as a turn no Crew prompt started. Every claude
+session envelope therefore carries `idleCompaction: false` in its flag-tier
+`settings` (`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY` in `acp/client_claude_session.py`),
+which outranks every settings file: Crew's `session.idle_compaction` is the one idle
+compaction a claude chat runs. Contract tests:
+`test/test_claude_adapter_idle_compaction.py`.
+
 ### Claude's notices and mode changes
 
 `AcpClient` declares `clientCapabilities.session.notices` on this backend

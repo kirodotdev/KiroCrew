@@ -151,6 +151,12 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
 #: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
 _CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
 
+#: claude-agent-acp's own switch for its idle ``/compact`` timer, which every claude
+#: session envelope turns off in its flag tier (``_claude_session_meta``). Crew owns
+#: idle compaction (``session.idle_compaction``), and a ``/compact`` the adapter starts
+#: by itself runs with no Crew prompt behind it.
+_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY = "idleCompaction"
+
 #: The file tools whose calls on a host credential path ask
 #: (:func:`_claude_credential_ask_rules`). Claude Code applies a ``Read`` rule to
 #: Grep and Glob as well, and an ``Edit`` rule to every built-in that edits a file.
@@ -782,8 +788,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     not govern it, as far as they fit the command line
     (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`), the write-protected ones left out first.
 
-    Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
-    unless this session leaves a project-owned ``settings.local.json`` out: then
+    Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``) and
+    the idle compaction switch (below), unless this session leaves a project-owned ``settings.local.json`` out: then
     ``settingSources`` is ``user`` alone, Crew's payload rides ``settings``, and
     ``allowDangerouslySkipPermissions`` is off so no settings file can start the
     session in ``bypassPermissions``. The exclusion is read from the
@@ -826,6 +832,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     sets there is lost; ``settings.env`` is the flag tier, which Claude Code
     applies after the user, project and local tiers' ``env``, so none of those
     can set the switch back.
+
+    Every session's ``settings`` turn the adapter's own idle compaction off
+    (:data:`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY`): Crew's ``session.idle_compaction``
+    is the one idle compaction a claude chat runs.
 
     Beside ``options``, a backend in ``ACP_BACKENDS_RAW_SDK_TASKS`` asks for the raw SDK
     messages of its background tasks and API retries, ``emitRawSDKMessages``
@@ -1019,6 +1029,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         flag = dict(options.get("settings") or {})
         flag["env"] = {**dict(flag.get("env") or {}), _CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"}
         options["settings"] = flag
+    # The adapter's idle timer fires ``/compact`` on its own, whatever
+    # ``session.idle_compaction`` says, as a turn Crew never started. The flag tier
+    # outranks every settings file, so no file can turn it back on.
+    options["settings"] = {
+        **dict(options.get("settings") or {}),
+        _CLAUDE_ADAPTER_IDLE_COMPACTION_KEY: False,
+    }
     claude_mod.name_settings_delivery(options)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
