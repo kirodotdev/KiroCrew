@@ -86,7 +86,11 @@ from kiro_crew.acp.session_handle_native_children import (
     _is_claude_subagent_update,
     _keep_working_claude_redactors,
 )
-from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError, host_checks_sessions
+from kiro_crew.acp.session_handle_runtime_contract import (
+    AcpRuntimeDead,
+    AcpRuntimeError,
+    host_checks_sessions,
+)
 from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
 from kiro_crew.acp.types import (
@@ -1194,6 +1198,25 @@ async def _run_turn(
         else self._dispatch_events(req_id, timeout, observe_idle=observe_idle)
     )
     try:
+        if self._cancelled and self._prompt_written:
+            # A Stop that landed while this prompt was being built wrote its
+            # session/cancel before the engine held the prompt, so that cancel
+            # ended nothing. Say it again now that the prompt is out. Here, not
+            # before the write's guard: a consumer cancelled during this write
+            # leaves the prompt recorded as abandoned. A Stop that lands inside
+            # the write itself can send a second cancel, which the engine
+            # ignores once the prompt is cancelled.
+            # shortcut: the grace still runs from the first cancel, so a build
+            # that outlasts it after the Stop ends unacked; restart the clock
+            # here if slow builds show up as Stop hard resets.
+            try:
+                await self._runtime.send_notification(
+                    METHOD_CANCEL, {"sessionId": self._session_id}
+                )
+            except AcpRuntimeDead:
+                # A process that died after the prompt went out is the dispatch
+                # loop's to report, with the prompt's delivery as it stands.
+                logger.debug("re-sent session/cancel for %s failed", self._session_id)
         # Surface any drain-time rejections (see the pre-turn drain above)
         # as crew-card activity before the turn's own events — the user
         # sees WHY a child's tool failed instead of an unexplained error.

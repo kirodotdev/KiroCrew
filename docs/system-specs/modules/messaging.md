@@ -2953,7 +2953,7 @@ stopped and the queue is kept, and the caller is told so. The same caller's repe
 within `STOP_DECLINED_ESCALATION_SECS` (60 s) forces a hard stop, which still drops
 only that caller's queued messages and keeps other principals'. The decline marker is
 keyed by caller and session, and a decline warning that was not delivered arms
-nothing.
+nothing, nor does one whose send ends after its compaction ended.
 A message that still waits in Shared Crew fair admission (`turn_gate.run_channel_turn`)
 holds no session, so the Stop finds nothing running and answers that. The Stop ends
 that message's work at once instead (`turn_gate.cancel_waiting_channel_turns`, awaited

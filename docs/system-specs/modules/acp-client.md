@@ -4873,7 +4873,7 @@ When the ACP agent acknowledges a cancel, the `session/prompt` response carries 
 
 Setting `_cancelled = True` does not short-circuit `_read_message`. Instead, a 10-second grace window (`_CANCEL_GRACE_SECS = 10.0`) allows the agent to deliver its `stopReason` acknowledgement. If no response arrives within the window, `_read_message` raises `AcpError("Cancel grace window exceeded; agent unresponsive")`. This preserves the escape hatch for broken agents without sabotaging cooperative cancels. The idle reader reads with this check off (`check_cancel=False`): it starts only after the cancelled turn has ended. So does `_wait_for_response`: `_cancelled` stays set until the next prompt, and a config write or command sent after the Stop (an effort or model change) waits on its own deadline, not on the cancelled turn's window.
 
-`_cancel_ts` is set to `time.monotonic()` inside `cancel_session()`.
+`_cancel_ts` is set to `time.monotonic()` inside `cancel_session()`. On the shared runtime `AcpSessionHandle.cancel` writes `session/cancel` at once, so a Stop recorded while the turn's prompt is still being built (after the per-turn reset, before `session/prompt` is written) reaches an engine that holds no prompt yet: `_run_turn` sends `session/cancel` again once the prompt is written, and the grace still runs from the first cancel's `_cancel_ts` (`test_stop_during_prompt_build_reaches_engine.py`).
 
 ### Tool-Interruption Auto-Complete
 
