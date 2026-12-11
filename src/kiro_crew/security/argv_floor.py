@@ -553,6 +553,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GIT_DENY,
         _GIT_SUB,
         _GROUP,
+        _N,
         _PLAIN,
         _REBIND,
         _RUNS_TEXT,

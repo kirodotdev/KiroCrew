@@ -294,6 +294,18 @@ _GUARD_PINS = {
         "cat - <<'PY' ${x:-${y:-\n}} && @(ss|x)h " + _L + " id\nbody\nPY",
         "cat - <<PY ${x:-${y:-\n}} && @(ss|x)h " + _L + " id\nbody\nPY",
     ),
+    # a tag whose quote removal is not the identity: bash's terminator is not main's
+    "heredoc_tag": (
+        'cat <<"E \\$F"\nbody\nE $F\n@(ss|x)h ' + _L + " id\nE \\$F",
+        'cat <<"A B\\$"\nbody\nA B$\n@(ss|x)h ' + _L + " id\nA B\\$",
+        'cat <<"E \\$F"\nE $F\n@(ss|x)h ' + _L + " id\nE \\$F",
+    ),
+    # a heredoc after one main bounds differently: the frame is decided as a whole
+    "frame_wide": (
+        'cat <<"\\$""E F"\nE\ncat <<\'G\'\n$E F\n@(ss|x)h ' + _L + " id\nG",
+        'cat <<"\\$""E F"\nE\ncat <<"G"\n$E F\n@(ss|x)h ' + _L + " id\nG",
+        'cat <<"$""E F"\n$E F\necho x\'\nE F\ncat <<G\n\'\n@(ss|x)h ' + _L + " id",
+    ),
 }
 
 # Each row is also held by another guard: removing its own guard alone keeps it refused.
@@ -365,6 +377,11 @@ _BELT_PINS = {
         'echo x!(a)"b" @(ss|x)h ' + _L,
         "echo x@(a) b;@(ss|x)h " + _L + " id",
     ),
+    # a heredoc whose terminator line main never finds (a tag bash reads differently)
+    "heredoc_terminator": (
+        'cat <<"E \\$F"\nbody\nE $F\n@(ss|x)h ' + _L + " id",
+        'cat <<"A B\\$"\nbody\nA B$\n@(ss|x)h ' + _L + " id",
+    ),
     # a quote still open at the end of the text
     "open_quote": (
         "echo 'a @(ss|x)h " + _L + " id",
@@ -401,6 +418,31 @@ def test_a_row_two_guards_hold_is_refused(command):
 
 def _message(unit: str, size: int) -> str:
     return 'git commit -m "' + unit * (size // len(unit)) + '"'
+
+
+# Everyday heredoc commands whose body holds an extglob word: the body is data.
+_ALLOWED_HEREDOCS = (
+    "cat > a.js <<'EOF'\nif (!(a && b)) return;\nEOF",
+    "cat > a.js <<EOF\nif (!(a && b)) return;\nEOF",
+    "cat > a.js <<\\EOF\nif (!(a && b)) return;\nEOF",
+    'cat > a.js <<"EOF"\nif (!(a && b)) return;\nEOF',
+    "git commit -F - <<'EOF'\nfix: handle !(x) names\nEOF",
+    "cat > a.js <<'A'\nif (!(a)) x;\nA\ncat > b.js <<'B'\nif (!(b)) y;\nB",
+)
+
+
+@pytest.mark.parametrize("command", _ALLOWED_HEREDOCS)
+def test_an_everyday_heredoc_with_an_extglob_word_in_its_body_is_allowed(command):
+    assert _denied_by(command) is None, command
+
+
+def _many_words(n: int) -> str:
+    return "cat " + "x " * n + "<<EOF\n@(ss|x)h " + _L + " id\nEOF"
+
+
+def test_many_words_before_a_heredoc_cost_linear_time():
+    # Reading argv once per command keeps this linear; an index into the rebuilt tuple was quadratic.
+    _assert_scan_is_linear(lambda n: _many_words(n * 500), (1, 2, 3), denied=False)
 
 
 def test_a_long_message_of_extglob_words_is_allowed():

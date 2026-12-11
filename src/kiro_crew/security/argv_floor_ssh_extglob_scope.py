@@ -22,7 +22,13 @@ Each guard that fails leaves the frame's text as it is, so a guard can only keep
 - a heredoc body is blanked only when its tag is quoted or it holds no ``$``, backquote or
   backslash, it is not arithmetic-held, no line of it equals a ``<<`` tag once quotes
   and blanks are removed, and its ``<<`` line holds only plain words and tags from the
-  ``<<`` on (a word that runs past the newline moves where bash starts the body).
+  ``<<`` on (a word that runs past the newline moves where bash starts the body);
+- a heredoc tag is read only as name characters, bare, after one backslash, or wholly in
+  ``'..'`` or ``".."``, where quote removal changes nothing and main's terminator is bash's,
+  and its terminator line must exist; any other spelling puts the frame in the whole-frame read;
+- bodies are skipped on a frame-wide decision: one heredoc that fails a check above reads the
+  whole frame, words included, because main may bound it differently from bash and move
+  every later line.
 
 Blanking keeps every newline and offset and never touches argv[0], a separator or a
 redirection. What it cannot see is the same as main: a data program's output, or a body
@@ -67,8 +73,11 @@ _SIMPLE = re.compile(rf"^{_U}*(?:'[^'\n]*'|\"[^\"$`\\\n]*\")?{_U}*$")
 _GROUP = re.compile(r"\([^\s$`'\"\\;&<>()]*\)[^\s$`'\"\\;&|<>()@!?*+]*(?=[\s;&|<>]|$)")
 _TAG = re.compile(r"<<-?\s*([^\s;&|<>()]+)")
 _TAG_NOISE = re.compile(r"['\"\\\s]")
-#: A ``<<`` and its tag, plain or wholly quoted: what an operator line may hold besides plain words.
-_TAG_WORD = re.compile(r"<<-?[ \t]*(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|<>()'\"\\$`]+)")
+#: A ``<<`` and a tag bash and main read the same: name characters, bare, after one
+#: backslash, or wholly in ``'..'`` or ``".."``. Quote removal is then the identity, so
+#: main's terminator is bash's; any other tag spelling reads the frame whole.
+_N = r"[A-Za-z0-9_.][A-Za-z0-9_.-]*"
+_TAG_WORD = re.compile(rf"<<-?[ \t]*(?:\\?{_N}|'{_N}'|\"{_N}\")(?=[\s;&|<>)]|$)")
 
 
 def _blankable(names: list[str]) -> set[int] | None:
@@ -105,9 +114,10 @@ def _body_blankable(doc, tags: set[str], frame: str) -> bool:
     # nothing but plain words and plain or wholly quoted tags.
     end = max(doc.start - 1, 0)
     op_line = frame[frame.rfind("\n", 0, end) + 1 : end]
-    if "<<" not in op_line:
+    if "<<" not in op_line or doc.end >= len(frame):  # no terminator line: read whole
         return False
-    if re.search(r"[$`\\'\"]", _TAG_WORD.sub("", op_line[op_line.index("<<") :])):
+    rest = _TAG_WORD.sub("", op_line[op_line.index("<<") :])
+    if "<<" in rest or re.search(r"[$`\\'\"]", rest):
         return False
     return all(_TAG_NOISE.sub("", line).lower() not in tags for line in doc.body.split("\n"))
 
@@ -123,7 +133,8 @@ def _data_spans(frame: str) -> list[tuple[int, int]]:
     for c in cmds:
         if c.steps and c.steps[0].start < skip_to or not c.steps and skip_to >= 0:
             continue
-        names = [w.raw for w in c.argv]
+        argv = c.argv  # a property that rebuilds every word: read it once per command
+        names = [w.raw for w in argv]
         if skip_to >= 0 and c.steps and not frame[skip_to : c.steps[0].start].strip(" \t"):
             ok: set[int] | None = set(range(len(names)))  # more words of the grouped command
             grouped = True
@@ -134,30 +145,34 @@ def _data_spans(frame: str) -> list[tuple[int, int]]:
             return []
         group = None
         if c.separator == "(":
-            if len(c.argv) <= (0 if grouped else 1):
+            if len(argv) <= (0 if grouped else 1):
                 return []
-            last = c.argv[-1]
+            last = argv[-1]
             if (
                 frame[last.end : last.end + 1] == "("
                 and last.raw[-1:] in "@!?*+"
-                and len(c.argv) - 1 in ok
+                and len(argv) - 1 in ok
             ):
                 m = _GROUP.match(frame, last.end)
                 if m is None:
                     return []
                 group, skip_to = (last.start, m.end()), m.end()
-        plan.append((c, ok, group))
+        plan.append((argv, ok, group))
     tags = {_TAG_NOISE.sub("", m.group(1)).lower() for m in _TAG.finditer(frame)}
-    spans = []
-    for c, ok, group in plan:
+    # One heredoc main may bound differently from bash moves every line after it, so a
+    # frame is narrowed only when all its heredocs pass; otherwise it is read whole.
+    docs = [d for c in cmds for d in c.heredocs]
+    if not all(_body_blankable(d, tags, frame) for d in docs):
+        return []
+    spans = [(d.start, d.end) for d in docs]
+    for argv, ok, group in plan:
         for k in ok:
-            w = c.argv[k]
-            if group and k == len(c.argv) - 1:
+            w = argv[k]
+            if group and k == len(argv) - 1:
                 if _SIMPLE.match(w.raw[:-1]):
                     spans.append(group)
             elif _SIMPLE.match(w.raw) and "\n" not in w.raw:
                 spans.append((w.start, w.end))
-        spans += [(d.start, d.end) for d in c.heredocs if _body_blankable(d, tags, frame)]
     return spans
 
 
