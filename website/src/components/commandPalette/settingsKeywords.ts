@@ -302,6 +302,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
+  'developer.link-peeks': ['link peeks', 'file link hover', 'hover a file link', 'preview lines on hover', 'peek at a file'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],

@@ -11236,6 +11236,8 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
         "visual_refresh": "Visual refresh",
         "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+        "link_peeks": "Link peeks",
+        "link_peeks_desc": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
         "worker_grill": "Quick worker check before a hard choice",
         "worker_grill_desc": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
         "crew_client": "Kiro Managed Environments",

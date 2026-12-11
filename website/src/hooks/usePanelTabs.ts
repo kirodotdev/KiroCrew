@@ -802,9 +802,10 @@ export function evictDocumentBodies(): number {
 }
 
 /** Everything a change of the owner's credential-redaction switch must drop in
- *  THIS document: the react-query file bodies (`['file-read', path]` and the
- *  `['file-diff', path]` the panel compares them against) and the open tab
- *  bodies (`evictDocumentBodies`). The queries are RESET, not removed and not
+ *  THIS document: the react-query file bodies (`['file-read', path]`, the
+ *  `['file-diff', path]` the panel compares them against, and the
+ *  `['file-peek', path, ...]` windows a file link's hover shows) and the open
+ *  tab bodies (`evictDocumentBodies`). The queries are RESET, not removed and not
  *  invalidated: an invalidate keeps the raw body on screen while revalidating,
  *  and a remove drops the cache entry but leaves a MOUNTED observer (the
  *  Library's `SessionDocPreview`, a `useQuery` on the same key) holding its
@@ -820,6 +821,10 @@ export function evictDocumentBodies(): number {
 export function purgeDocumentBodiesForRedactionChange(qc: { resetQueries: (f: { queryKey: unknown[] }) => unknown }): void {
   void qc.resetQueries({ queryKey: ['file-read'] })
   void qc.resetQueries({ queryKey: ['file-diff'] })
+  // A file link's hover peek (`markdown/filePeekRead.ts`) caches its window of
+  // the file under its own prefix; a peek read while redaction was off holds
+  // the raw lines the same way a file tab does.
+  void qc.resetQueries({ queryKey: ['file-peek'] })
   evictDocumentBodies()
 }
 

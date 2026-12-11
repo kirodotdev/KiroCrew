@@ -8,7 +8,7 @@
  * live under `./markdown/`, and this module re-exports their public surface
  * unchanged. The owner map is in website/docs/frontend-conventions.md.
  */
-import React, { createContext, useSyncExternalStore, useContext, memo, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
+import React, { createContext, useSyncExternalStore, useContext, memo, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
@@ -82,6 +82,7 @@ import {
   BasePathCtx,
   ChatProjectDirCtx,
   GatewayPlatformCtx,
+  ChatSlotCtx,
   PathActionCtx,
   PathProbeCtx,
   QuotedContentCtx,
@@ -101,6 +102,7 @@ import { activatePath, isFileLinkDest, isPathCandidate, splitLineRef, usePathRes
 import { ELEMENT_OVERRIDES, sp, textOf } from './markdown/elements'
 import { wearsRefusedLinkCue } from './markdown/refusedLinkCue'
 import { linkAddress, useLinkAddressTip } from './markdown/linkAddressTip'
+import { useFilePeek } from './markdown/filePeek'
 import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './markdown/typography'
 import { InlineCode } from './markdown/InlineCode'
 import { MarkdownTable } from './markdown/MarkdownTable'
@@ -435,6 +437,25 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   const addressTip = useLinkAddressTip(
     href && !sessionHrefNamesSession ? linkAddress(href) : undefined,
   )
+  // The file peek (`markdown/filePeek.tsx`): a link the probe confirmed as a
+  // local FILE, carrying a line reference, shows the lines around that line
+  // when the pointer rests on it or keyboard focus lands on it, behind the
+  // `link_peeks` feature preview. A path has no address for the bubble to
+  // show, so the two never meet on one link; the peek's handlers replace the
+  // bubble's below all the same, so one link has one pop-up. The click is
+  // `onPathClick`, unchanged.
+  const peekId = useId()
+  const peekFile = useMemo(
+    () => (pathResolution.candidate && pathResolution.kind === 'file' && pathResolution.line != null
+      ? { path: pathResolution.path, line: pathResolution.line, endLine: pathResolution.endLine }
+      : null),
+    [pathResolution.candidate, pathResolution.kind, pathResolution.path, pathResolution.line, pathResolution.endLine],
+  )
+  // The read is made on behalf of the chat (`ChatSlotCtx`), as the side
+  // panel's own read of the file is, so a chat on a remote environment is
+  // refused the gateway host's copy by the server, not only by the client.
+  const chatSlot = useContext(ChatSlotCtx)
+  const filePeek = useFilePeek(peekFile, `${peekId}-file-peek`, chatSlot)
   // The inert label carries the refused-link cue: a muted dotted underline and
   // a generic reason, as the hover title and as visually-hidden generated
   // content for touch, keyboard and screen-reader users. The reason lives in a
@@ -607,7 +628,13 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
       // link, so neither pair overrides the other.
       onPointerDown={pathMenuKind ? leaveToNestedMenu : undefined}
       onContextMenu={pathMenuKind ? leaveToNestedMenu : undefined}
-      {...addressTip.handlers}
+      // One pop-up per link: the file peek's handlers when it has one, else the
+      // address bubble's. The peek's pointer-down runs after the nested-menu
+      // guard above, so neither shadows the other on a path link.
+      ref={filePeek.ref}
+      {...(filePeek.active
+        ? { ...filePeek.handlers, onPointerDown: (e: React.PointerEvent<HTMLAnchorElement>) => { if (pathMenuKind) leaveToNestedMenu(e); filePeek.handlers.onPointerDown?.(e) } }
+        : addressTip.handlers)}
     >
       <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
       {/* The not-open explanation reaches touch / keyboard / AT users as a
@@ -625,6 +652,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
       )}
     </a>)}
     {addressTip.bubble}
+    {filePeek.panel}
     {/* The sentence's own punctuation, before the notice: "See the old run."
         keeps its full stop beside the link, and the notice follows the
         sentence instead of splitting it. */}
@@ -1374,7 +1402,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
   }
 }
 
-export default memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string }) {
+export default memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot, peekSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string; /** The LOCAL chat a file link's hover peek reads on behalf of, and nothing else: a host passes it when it cannot pass that chat as `slotKey` or `redactionSlot`, which also key folds, widgets and the Blocked link card's Allow (the completion cards). Absent, the peek reads for `slotKey`, then `redactionSlot`. */ peekSlot?: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // One message = one config-rule scan pool. The blocks below each mount their
   // OWN remark tree, so the rearm cannot live at the plugin's tree entry — a
@@ -1667,6 +1695,11 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
           and which of their cards is open. A Provider renders no DOM node, so
           the scoping on the wrapper div above is unaffected. */}
       <TextPreviewsCtx.Provider value={scanText ? textPatternGen + 1 : 0}>
+      {/* ChatSlotCtx: the local chat this transcript belongs to, for the file
+          peek's read of a local file, which the gateway refuses for a remote
+          chat. `redactionSlot` is that chat on a host that passes no
+          `slotKey` (a split-view pane, a Bot's chat, the Side Chat). */}
+      <ChatSlotCtx.Provider value={peekSlot ?? slotKey ?? redactionSlot ?? null}>
       <RedactionProvider credentials={credentialRecords} blockedLinks={blockedRecords} slotKey={redactionSlot ?? slotKey} replyKey={replyKey} messageTs={messageTs} coached={redactionCoach && credentialRecords.length > 0}>
         {blocks.map((block, i) => (
           // Key on startLine (stable across streaming) instead of block.type, so
@@ -1701,6 +1734,7 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
           />
         ))}
       </RedactionProvider>
+      </ChatSlotCtx.Provider>
       </TextPreviewsCtx.Provider>
       </ImageVersionCtx.Provider>
       </CompactImagesCtx.Provider>

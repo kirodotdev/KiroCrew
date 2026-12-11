@@ -12226,6 +12226,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.link_peeks",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: link_peeks",
+      "help": "Turn on the 'link_peeks' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.pod_host_sign_in",
       "kind": "core",
       "type": "boolean",
