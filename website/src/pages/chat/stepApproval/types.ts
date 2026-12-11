@@ -34,7 +34,13 @@ const OPS: ReadonlySet<string> = new Set(['js', 'cdp', 'http_get', 'upload'])
 const NO_TRUST: ReadonlySet<string> = new Set(['cdp', 'hidden', 'operator', 'card_turn'])
 /** The gateway refuses a call longer than this before it asks (`SHOWN_MAX` plus an upload's summary). */
 const SHOWN_MAX = 4000
-const HOST_RE = /^[a-z0-9.\-[\]:]{1,262}$/
+/**
+ * A host the gateway's `browser_host_trust.page_host` can name: printable ASCII in
+ * lower case (punycode for a Unicode name), with no slash, backslash or percent sign, its port when
+ * given, and an IPv6 address in brackets.
+ */
+const HOST_RE = /^[!-$&-.0-[\]-~]{1,262}$/
+const isPageHost = (v: unknown): v is string => typeof v === 'string' && HOST_RE.test(v) && v === v.toLowerCase()
 
 const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 1)
 
@@ -45,7 +51,7 @@ export function readStepApproval(raw: unknown): StepApproval | null {
   if (typeof d.id !== 'string' || !d.id) return null
   if (typeof d.op !== 'string' || !OPS.has(d.op)) return null
   if (typeof d.shown !== 'string' || d.shown.length > SHOWN_MAX) return null
-  const trustHost = typeof d.trust_host === 'string' && HOST_RE.test(d.trust_host) ? d.trust_host : undefined
+  const trustHost = isPageHost(d.trust_host) ? d.trust_host : undefined
   return {
     id: d.id,
     op: d.op as StepOp,

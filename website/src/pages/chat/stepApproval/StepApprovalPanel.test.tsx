@@ -64,5 +64,12 @@ describe('readStepApproval', () => {
     expect(readStepApproval({ id: 's', op: 'cdp', shown: 'x', upto: '7' })?.upto).toBe(0)
     expect(readStepApproval({ id: 's', op: 'navigate', shown: 'x' })).toBeNull()
     expect(readStepApproval({ id: 's', op: 'js', shown: 'x', trust_host: 'evil.example/<b>' })?.trustHost).toBeUndefined()
+    // Every host the gateway's page_host can name keeps its Trust button.
+    for (const host of ['my_app.test:8080', 'app.example', 'xn--bcher-kva.example', '[::1]:9000', '10.0.0.2']) {
+      expect(readStepApproval({ id: 's', op: 'js', shown: 'x', trust_host: host })?.trustHost, host).toBe(host)
+    }
+    for (const host of ['a b.example', 'a%2f.example', 'a\\b.example', 'App.Example', 'é.example', '']) {
+      expect(readStepApproval({ id: 's', op: 'js', shown: 'x', trust_host: host })?.trustHost, host).toBeUndefined()
+    }
   })
 })
