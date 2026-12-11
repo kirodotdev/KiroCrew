@@ -30,12 +30,12 @@
  * Registration is module-load, like every other frontend seam (see
  * `extensions.ts`); registering later is not reactive.
  */
-import type { ComponentType, ReactNode } from 'react'
+import { useId, type ComponentType, type ReactNode } from 'react'
 import { ExternalLink, MoreHorizontal } from 'lucide-react'
 import type { Artifact } from '../../types'
 import { reportSeamCollision } from '../../apps/seamCollision'
 import ErrorBoundary from '../ErrorBoundary'
-import ErrorNotice from '../ErrorNotice'
+import ErrorNotice, { ErrorNoticeMenuItem } from '../ErrorNotice'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
 import { IconButton } from '../ui'
 import { openPopout } from '../../utils/artifactPopout'
@@ -95,11 +95,25 @@ export function ArtifactActionMenuItems({ artifact, surface }: ArtifactActionPro
   return (
     <>
       {CONTRIBUTIONS.map((c) => c.menuItems && (
-        // A broken item drops out of the menu; the boundary still records it.
-        <ErrorBoundary key={c.id} scope={`artifact-actions-menu:${c.id}`} fallback={null}>
+        // A broken contribution says so in the menu instead of vanishing.
+        <ErrorBoundary key={c.id} scope={`artifact-actions-menu:${c.id}`} fallback={(error) => <MenuItemsError error={error} />}>
           <c.menuItems artifact={artifact} surface={surface} />
         </ErrorBoundary>
       ))}
+    </>
+  )
+}
+
+/** A contribution's menu items failed to render: the notice in the menu, then
+ *  its hand-off as a menu item. The hand-off is on: these menus hold no unsaved
+ *  input (the viewer offers contributed items only outside edit mode). */
+function MenuItemsError({ error }: { error: Error }) {
+  const id = useId()
+  const message = error.message || error.name
+  return (
+    <>
+      <ErrorNotice id={id} variant="inline" className="px-2 py-1.5" title={i18nT('components.errorBoundary.something_went_wrong')} message={message} messageClassName="sr-only" />
+      <ErrorNoticeMenuItem Item={DropdownMenuItem} message={message} describedBy={id} />
     </>
   )
 }
@@ -121,10 +135,10 @@ export function ArtifactActionDetails({ artifact, surface, overOpenButton = surf
           // the hand-off finds the journalled report for this exception.
           fallback={(error) => surface === 'list'
             // The hand-off is on: a list entry holds no unsaved input.
-            ? <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message} messageClassName="sr-only" askAgent />
+            ? <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message || error.name} messageClassName="sr-only" askAgent />
             // No hand-off: the viewer header also renders while the artifact is
             // being edited, and leaving for chat would drop that unsaved buffer.
-            : <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message} messageClassName="sr-only" />}
+            : <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message || error.name} messageClassName="sr-only" />}
         >
           <c.detail artifact={artifact} surface={surface} />
         </ErrorBoundary>

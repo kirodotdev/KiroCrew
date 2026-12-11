@@ -80,6 +80,11 @@ async function pickFromEntryMenu(scope: HTMLElement) {
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
   // The pop-out stays reachable, now in the same menu.
   expect(await screen.findByRole('menuitem', { name: 'Pop out to window' })).toBeInTheDocument()
+  // The broken contribution says so in the menu, with its hand-off, instead
+  // of silently dropping out.
+  const menu = screen.getByRole('menu')
+  expect(within(menu).getByText('Something went wrong')).toBeInTheDocument()
+  expect(within(menu).getByRole('menuitem', { name: 'Ask the agent' })).toBeInTheDocument()
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Example action' }))
 }
 
