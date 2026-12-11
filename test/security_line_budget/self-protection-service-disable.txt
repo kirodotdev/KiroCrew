@@ -1,2 +1,2 @@
-+47
-The self-protection-service-disable floor: kirocrew service disable stops this gateway and keeps it down at boot or login, so an agent shell is refused it like stop and service uninstall, while its help form alone stays allowed. One matcher with its help-form list, an optional per-invocation allow hook on the shared subcommand matcher, the service uninstall matcher moved unchanged beside it because argv_floor_self is at its line cap, floor wiring, exports and refusal text.
++44
+The self-protection-service-disable floor: kirocrew service disable stops this gateway and keeps it down at boot or login, so an agent shell is refused it like stop and service uninstall, while its help form alone stays allowed. One matcher with its help forms, an optional per-invocation allow hook on the shared subcommand matcher, the service uninstall matcher moved unchanged beside it because argv_floor_self is at its line cap, floor wiring, exports and refusal text.
