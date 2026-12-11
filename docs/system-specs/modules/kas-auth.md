@@ -1198,10 +1198,18 @@ started in a new process, runs on whatever account the vault holds then.
   back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
   (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
   NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
-- While a sign-in stored in Kiro Crew is the one sessions use, the card names only
-  that account and says nothing about a kiro-cli sign-in on the same computer, on
-  any harness but Kiro CLI: it compares no accounts and offers no switch to kiro-cli's.
-- The card says which account sessions run as when they run on kiro-cli's sign-in. It reads
+- The Kiro account tab is about the account signed in to Kiro Crew. On any harness
+  but Kiro CLI the card names only that sign-in and says nothing about a kiro-cli
+  sign-in on the same computer, whether sessions run on it or not: with a sign-in
+  stored here it shows that account, and with none it is the plain "Sign in to
+  Kiro" chooser. The Credits card is then hidden too
+  (`website/src/pages/developer/kiroCreditsVisibility.ts`), since its reading would
+  be kiro-cli's login. A `KIRO_API_KEY` the built-in engine signs in with counts as
+  Kiro Crew's sign-in there, so Credits still shows the key account's balance. Kiro Agent sessions still run on that login, and spend its
+  credits, when nothing is stored here; the top bar's credits and the account
+  avatar still show that login, and the Kiro Agent row on Agent Harness still says
+  "Using your Kiro CLI sign-in".
+- The card reads
   `GET /api/kas-login/sources` (`dashboard/handlers/kas_login_sources.py`), which sits
   on the dashboard listener behind the same token check as `GET /api/kas-login` and
   the same owner gate as `GET /api/kas-login` (`is_owner_dashboard_request`: the owner
@@ -1219,10 +1227,7 @@ started in a new process, runs on whatever account the vault holds then.
   (whoami answering that it names no one is not a failure). Whether kiro-cli is signed in
   comes from the store read alone, so a slow or failed `whoami` is unknown, never
   "signed out". With no vault sign-in and a kiro-cli one that the relay would run on
-  (`kas_route.relay_runs_on_kiro_cli_sign_in`), `active` is `kiro_cli` and the card
-  says Kiro Agent is using the Kiro CLI sign-in; when signing in here would also move
-  new chats to the built-in engine (`sign_in_moves_to_engine` on `GET /api/kas-bundle`,
-  the read behind the chat's sign-in card), it says that too. Usable follows
+  (`kas_route.relay_runs_on_kiro_cli_sign_in`), `active` is `kiro_cli`. Usable follows
   the edition: on oss a stored kiro-cli sign-in counts, the presence rule the relay
   itself decides by (`kas_route.kiro_cli_signed_out`), because kiro-cli renews its own
   access token when it runs; on an LTS build its access token must be live, because
