@@ -4,6 +4,8 @@ Decided by: @buluoray (maintainer)
 Date: 2026-12-11
 Supersedes: 2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md (in part: where the ask shows, the Allow / Deny card on the caller's dashboard slot, and the choices it offers)
 Supersedes: 2026-11-20-browser-upload-takes-folders-globs-pickers-and-drops.md (in part: the upload's card and the choices it offers)
+Supersedes: 2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md (in part: where the ask shows)
+Supersedes: 2026-12-07-browser-steps-need-no-card-under-yolo-or-trust-all-tools.md (in part: where the ask shows)
 
 ## Decision
 
