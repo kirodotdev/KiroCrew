@@ -1,7 +1,8 @@
 """A browser step on the live view, over its two routes (``browser_step_ask``).
 
 Pinned: only the dashboard owner presses Allow once, Trust or Deny, never the
-internal secret the agent's tool holds; ``chat_reply`` ends every waiting step;
+internal secret the agent's tool holds; ``chat_reply`` ends the steps that
+waited when the person pressed send, never one opened after;
 the parked poll reads only its own session's step and may withdraw it; the live
 card carries the oldest waiting step and nothing typed.
 """
@@ -94,7 +95,7 @@ async def test_the_owner_presses_and_the_parked_poll_reads_the_outcome() -> None
     step = await _open(trust_host="app.example")
     wire = lh.live_event(lh.get_live_hub().get(KEY))["approval"]  # type: ignore[arg-type]
     assert wire["id"] == step.id and wire["trust_host"] == "app.example"
-    assert set(wire) == {"id", "op", "shown", "hidden", "position", "count", "trust_host"}
+    assert set(wire) == {"id", "op", "shown", "hidden", "position", "count", "upto", "trust_host"}
     assert await _answer({"ask_id": step.id, "action": "trust"}) == (
         200,
         {"ok": True, "outcome": sa.TRUSTED},
@@ -124,9 +125,30 @@ async def test_a_press_that_is_not_one_of_the_three_is_refused() -> None:
 @pytest.mark.parametrize("reason", ["composer", "queued"])
 async def test_a_chat_message_ends_every_waiting_step(reason: str) -> None:
     first, second = await _open(), await _open()
-    status, out = await _answer({"action": "chat_reply", "reason": reason})
+    upto = lh.live_event(lh.get_live_hub().get(KEY))["approval"]["upto"]  # type: ignore[arg-type,index]
+    status, out = await _answer({"action": "chat_reply", "reason": reason, "upto": upto})
     assert (status, out) == (200, {"ok": True, "ended": 2})
     assert first.outcome == second.outcome == reason
+
+
+async def test_a_late_send_receipt_leaves_the_step_its_own_turn_opened() -> None:
+    # The view's upto at the press names the step that waited then; the message's
+    # own turn opens a second before the receipt comes back.
+    waited = await _open()
+    upto = lh.live_event(lh.get_live_hub().get(KEY))["approval"]["upto"]  # type: ignore[arg-type,index]
+    opened_after = await _open()
+    status, out = await _answer({"action": "chat_reply", "reason": "composer", "upto": upto})
+    assert (status, out) == (200, {"ok": True, "ended": 1})
+    assert waited.outcome == sa.COMPOSER and not opened_after.outcome
+
+
+@pytest.mark.parametrize("upto", [None, "3", -1, True])
+async def test_a_chat_reply_without_a_press_time_bound_is_refused(upto: Any) -> None:
+    step = await _open()
+    body = {"action": "chat_reply", "reason": "composer"}
+    if upto is not None:
+        body["upto"] = upto
+    assert (await _answer(body))[0] == 400 and not step.outcome
 
 
 async def test_the_poll_reads_only_its_own_session_and_may_withdraw() -> None:

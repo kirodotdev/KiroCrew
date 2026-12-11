@@ -68,9 +68,9 @@ export function createBrowserLiveEndpoints({ get, post, j }: ClientTransport) {
       browserAskAnswer: (body: { session_key: string; ask_id: string; action: QuickAskAction; values?: QuickAskValues } & QuickAskVaultChoice) =>
         post('/api/browser/ask/answer', body).then(j) as Promise<unknown>,
       /** Answer a browser step waiting on the view (owner only): Allow once, Trust
-       *  its site, Deny; or `chat_reply`, which ends every waiting step of the session
-       *  after the person sent a chat message instead. */
-      browserStepAnswer: (body: { session_key: string; ask_id?: string; action: 'allow' | 'trust' | 'deny' | 'chat_reply'; reason?: 'composer' | 'queued' }) =>
+       *  its site, Deny; or `chat_reply`, which ends the session's steps up to `upto` (the
+       *  view's when the person pressed send) after a chat message instead. */
+      browserStepAnswer: (body: { session_key: string; ask_id?: string; action: 'allow' | 'trust' | 'deny' | 'chat_reply'; reason?: 'composer' | 'queued'; upto?: number }) =>
         post('/api/browser/ask/answer', body).then(j) as Promise<unknown>,
       /** Fold a reopened view back to its done line. */
       browserLiveClose: (sessionKey: string) =>

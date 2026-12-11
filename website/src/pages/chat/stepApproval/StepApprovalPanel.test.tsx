@@ -13,6 +13,7 @@ const step = (over: Partial<StepApproval> = {}): StepApproval => ({
   trustHost: 'app.gather.town',
   position: 1,
   count: 1,
+  upto: 1,
   ...over,
 })
 
@@ -57,9 +58,10 @@ describe('StepApprovalSlot', () => {
 
 describe('readStepApproval', () => {
   it('keeps only what the view may act on', () => {
-    expect(readStepApproval({ id: 's', op: 'cdp', shown: 'x', no_trust: 'cdp', position: 1, count: 2 })).toEqual(
-      { id: 's', op: 'cdp', shown: 'x', hidden: false, noTrust: 'cdp', position: 1, count: 2 },
+    expect(readStepApproval({ id: 's', op: 'cdp', shown: 'x', no_trust: 'cdp', position: 1, count: 2, upto: 7 })).toEqual(
+      { id: 's', op: 'cdp', shown: 'x', hidden: false, noTrust: 'cdp', position: 1, count: 2, upto: 7 },
     )
+    expect(readStepApproval({ id: 's', op: 'cdp', shown: 'x', upto: '7' })?.upto).toBe(0)
     expect(readStepApproval({ id: 's', op: 'navigate', shown: 'x' })).toBeNull()
     expect(readStepApproval({ id: 's', op: 'js', shown: 'x', trust_host: 'evil.example/<b>' })?.trustHost).toBeUndefined()
   })

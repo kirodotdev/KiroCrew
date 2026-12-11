@@ -77,6 +77,8 @@ export interface SteerVars {
   auto?: boolean
   quote?: MessageQuote | null
   askId?: string | null
+  /** The browser steps waiting at the press (`captureBrowserStepsAtSend`). */
+  stepsAtSend?: number
   files?: string[]
   baseAtPress?: number
   /** `text` without the dictation note a composer steer added; a hand-back
@@ -151,7 +153,7 @@ export function useSteerDelivery({
         ...(sendId ? { meta: { sendId, ...(files?.length ? { files } : {}), ...(quote ? { quote } : {}) } } : {}),
         race: { baseRevision: await baseRevisionForPress(slot, baseAtPress), ...(sendId ? { idempotencyKey: sendIdempotencyKey(sendId) } : {}) },
       }),
-    onSuccess: (receipt, { text, sendId, slot, quote, askId, typedText, dictated, recovered }) => {
+    onSuccess: (receipt, { text, sendId, slot, quote, askId, stepsAtSend, typedText, dictated, recovered }) => {
       // Receipt policy for a steer, owned once in chat-core (issue #9457):
       // applySteerReceipt decides WHICH ruling applies; the adapter below is
       // ChatPage's HOW. The composer was cleared at submit and the optimistic
@@ -247,7 +249,7 @@ export function useSteerDelivery({
         stashDemoted: () => undefined,
       })
       // Release a blocking card only once the gateway accepted the steer, so the agent is told to read a message that arrived.
-      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slot)
+      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slot, stepsAtSend ?? 0)
       if (askId && (receipt.status === 'dispatched' || receipt.status === 'queued')) {
         void resolveAskAfterSend(receipt.body, askId, dispatch, slot)
       }

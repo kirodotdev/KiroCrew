@@ -215,13 +215,18 @@ def settle_covered(session_key: str, host: str) -> int:
     return settled
 
 
-def release_for_chat(key: str, reason: str) -> int:
-    """End every step waiting on *key* unrun, after a chat message; how many ended."""
+def release_for_chat(key: str, reason: str, upto: int) -> int:
+    """End unrun every step waiting on *key* when the person sent a chat message.
+
+    Only steps up to *upto* end (the view's ``upto`` when they pressed send). A
+    step that the message's own turn opened, before the send's receipt came back,
+    keeps waiting. Returns how many ended.
+    """
     outcome = reason if reason in sa.CHAT_REPLY_OUTCOMES else sa.COMPOSER
     sess = get_live_hub().get(key)
     ended = 0
     for step in list(getattr(sess, "approvals", None) or ()):
-        if step.settle(outcome):
+        if step.seq <= upto and step.settle(outcome):
             ended += 1
     if ended:
         _audit(_ANSWER_OP, outcome, str(ended))

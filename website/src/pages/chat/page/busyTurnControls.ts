@@ -11,6 +11,7 @@ import { isNonInteractiveQueued, isSystemDelivery } from '../../../components/Qu
 import { useQueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 import { useSteerRetract } from '../../../hooks/useSteerRetract'
 import { drainPendingChunks } from '../../../lib/pendingChunkDrain'
+import { captureBrowserStepsAtSend } from '../../../lib/resolveAskAfterSend'
 import { store, type AppDispatch } from '../../../store'
 import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage, ChatSlot } from '../../../types'
@@ -188,6 +189,7 @@ export function useBusyTurnControls({
       return false
     }
     const askAtSteer = capturePendingAskId(store.getState().chat.pendingQuestions, activeSlot)
+    const stepsAtSteer = captureBrowserStepsAtSend(activeSlot)
     const raw = inputRef.current.trim()
     const files = pendingFilesRef.current
     // Dropped session references ride the steer as links, exactly as on a
@@ -304,7 +306,7 @@ export function useBusyTurnControls({
     const steerSlot = activeSlot
     const recovered = takeDraftApplied(steerSlot, drafts.current[steerSlot] ?? '')
     markSendRecoveryResent(steerSlot, recovered, steerSendId)
-    const verdict = steerMutation.mutateAsync({ text: llmTxt, sendId: steerSendId, slot: steerSlot, auto: opts?.auto === true, quote: steerQuote, askId: askAtSteer, files: steerFiles, baseAtPress: baseRevisionFor(steerSlot), typedText: typedTxt, dictated: wasDictated, recovered })
+    const verdict = steerMutation.mutateAsync({ text: llmTxt, sendId: steerSendId, slot: steerSlot, auto: opts?.auto === true, quote: steerQuote, askId: askAtSteer, stepsAtSend: stepsAtSteer, files: steerFiles, baseAtPress: baseRevisionFor(steerSlot), typedText: typedTxt, dictated: wasDictated, recovered })
       .then(
         receipt => {
           const landed = receipt.status === 'dispatched' || receipt.status === 'queued' || selectSendConfirmed(store.getState(), steerSlot, steerSendId)

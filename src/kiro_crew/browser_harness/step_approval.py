@@ -14,6 +14,7 @@ Stdlib only.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import secrets
 from collections.abc import Callable
@@ -51,6 +52,9 @@ NO_TRUST_OPERATOR = "operator"
 NO_TRUST_CARD_TURN = "card_turn"
 NO_TRUST_REASONS = frozenset({NO_TRUST_CDP, NO_TRUST_HIDDEN, NO_TRUST_OPERATOR, NO_TRUST_CARD_TURN})
 
+#: Each step's place in the order steps open, gateway-wide (see ``StepApproval.seq``).
+_SEQ = itertools.count(1)
+
 
 @dataclass(eq=False)
 class StepApproval:
@@ -75,6 +79,10 @@ class StepApproval:
     #: Whether the step is an upload of a file the sandbox hides (for the notice).
     hidden: bool = False
     id: str = field(default_factory=lambda: secrets.token_hex(16))
+    #: Rises with every step opened. The view carries the newest waiting one's
+    #: (``upto``), so a chat send ends only the steps that waited when it was
+    #: pressed, never one its own turn opened before the send's receipt came back.
+    seq: int = field(default_factory=lambda: next(_SEQ))
     #: Epoch ms the step was opened at, for ordering on the view.
     opened_ms: int = 0
     outcome: str = ""
@@ -107,8 +115,9 @@ class StepApproval:
         """Whether the outcome runs the step."""
         return self.outcome in (ALLOWED, TRUSTED)
 
-    def wire(self, position: int, count: int) -> dict[str, Any]:
-        """The live card's ``approval`` field: this step, its place, how many wait."""
+    def wire(self, position: int, count: int, upto: int) -> dict[str, Any]:
+        """The live card's ``approval`` field: this step, its place, how many wait,
+        and *upto*, the newest waiting step's :attr:`seq`."""
         out: dict[str, Any] = {
             "id": self.id,
             "op": self.op,
@@ -116,6 +125,7 @@ class StepApproval:
             "hidden": self.hidden,
             "position": position,
             "count": count,
+            "upto": upto,
         }
         if self.trust_host:
             out["trust_host"] = self.trust_host

@@ -214,8 +214,9 @@ Several waiting steps show one at a time; trusting the site answers every one
 waiting that offers it. Trust is not offered for a file in a folder the sandbox
 hides, when your operator's settings ask before each browser step, or for a step
 a Dashboard card started. With no dashboard chat to show the step (a channel, a
-Crew Mode worker), or no dashboard window open at all, the step is not run; it
-is not run either while the live browser view is turned off. They work only on the agent's own tabs: naming one of your tabs is
+Crew Mode worker), or no dashboard window open at all, the step is not run. With
+the live browser view turned off, the step still asks: the chat shows the same
+panel by itself, with no picture. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
 refused too (use `upload`). `iframe_target` finds an embedded frame from another site inside the
 agent's tab, so `js` can run in it. The security log records which one ran, the DevTools command's name or

@@ -135,7 +135,7 @@ async def test_cdp_waits_on_the_browser_view_and_runs_only_on_allow(
     [step] = state.opened
     assert step.shown == "cdp Storage.getCookies {}"
     # A DevTools method that reaches other sites offers no Trust, and says why.
-    wire = step.wire(1, 1)
+    wire = step.wire(1, 1, step.seq)
     assert "trust_host" not in wire and wire["no_trust"] == sa.NO_TRUST_CDP
     assert _press(first["ask_id"], sa.ACTION_ALLOW) == ""
     ran = await _run(state, "cdp", _CDP, approval=first["ask_id"])
@@ -161,7 +161,7 @@ async def test_every_ending_but_allow_or_trust_runs_nothing(
     if ending == "deny":
         assert _press(first["ask_id"], sa.ACTION_DENY) == ""
     elif ending in ("composer", "queued"):
-        assert steps.release_for_chat(key, ending) == 1
+        assert steps.release_for_chat(key, ending, step.seq) == 1
     elif ending == "withdraw":
         assert (await steps.poll(_SESSION, step, withdraw=True))["outcome"] == sa.CANCELLED
     else:
@@ -226,21 +226,6 @@ async def test_with_no_dashboard_window_open_the_step_is_refused_not_left_waitin
     await asyncio.sleep(0)
     # The phone hears only of a step someone can answer.
     assert state.marks == []
-
-
-@pytest.mark.asyncio
-async def test_with_the_live_view_turned_off_the_step_is_refused_and_says_why(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sup = _Supervisor()
-    _install(monkeypatch, sup)
-    _no_stream(monkeypatch)
-    state = _State()
-    hub = hub_mod.get_live_hub()
-    monkeypatch.setattr(hub, "_config", SimpleNamespace(enabled=False))
-    answer = await _run(state, "cdp", _CDP)
-    assert answer["code"] == "needs_person" and answer["error"] == card.VIEW_OFF_TEXT
-    assert _raw(sup) == []
 
 
 @pytest.mark.asyncio

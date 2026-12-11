@@ -240,6 +240,9 @@ class LiveSession:
     approvals: list[Any] = field(default_factory=list)
     #: The op of the last step whose window ran out unanswered, until another opens.
     approval_lapsed: str = ""
+    #: With the live view off, whether the chat was last sent a waiting step: the
+    #: event that takes it away must go out too (:meth:`LiveHub._publishable`).
+    steps_shown: bool = False
     #: A scoped takeover's rect (x, y, w, h) in viewport CSS pixels: while set, card
     #: input outside it is dropped (:meth:`LiveHub.input_event`). Cleared on release.
     input_rect: tuple[float, float, float, float] | None = None
@@ -366,7 +369,9 @@ def live_event(sess: LiveSession) -> dict[str, Any]:
 def _approval_wire(sess: LiveSession) -> dict[str, Any] | None:
     """The oldest step still waiting for a person, with its place among them, or ``None``."""
     waiting = [a for a in sess.approvals if not a.outcome]
-    return waiting[0].wire(1, len(waiting)) if waiting else None
+    if not waiting:
+        return None
+    return waiting[0].wire(1, len(waiting), max(a.seq for a in waiting))
 
 
 def redact_wire(value: Any) -> Any:
@@ -1654,9 +1659,24 @@ class LiveHub:
         """A state to show, a sender to show it through, and the live view turned on.
 
         ``browser.live.enabled=false`` is "no card": with no event the dashboard never
-        mounts one, while the browser ops keep running underneath.
+        mounts one, while the browser ops keep running underneath. The one exception
+        is a step waiting for a person's yes: its event goes out marked ``view_off``,
+        and the chat draws the step alone, with no picture. So does the event after
+        the last one settles, which takes it away.
         """
-        return self._publish is not None and bool(sess.state) and self._config.enabled
+        if self._publish is None or not sess.state:
+            return False
+        if self._config.enabled:
+            return True
+        return sess.steps_shown or any(not a.outcome for a in sess.approvals)
+
+    def _event(self, sess: LiveSession) -> dict[str, Any]:
+        """:func:`live_event`, marked ``view_off`` when the live view is turned off."""
+        event = live_event(sess)
+        if not self._config.enabled:
+            event["view_off"] = True
+            sess.steps_shown = event["approval"] is not None
+        return event
 
     def snapshot_events(self) -> list[dict[str, Any]]:
         """Every session's current ``browser_live`` payload, redacted, as published.
@@ -1670,7 +1690,7 @@ class LiveHub:
             if not self._publishable(sess):
                 continue
             try:
-                out.append(redact_wire(live_event(sess)))
+                out.append(redact_wire(self._event(sess)))
             except Exception:
                 # As ``_emit_now``: this chat's card waits for its next change, and
                 # every other chat's still goes out.
@@ -1683,7 +1703,7 @@ class LiveHub:
         if publish is None or not self._publishable(sess):
             return 0
         try:
-            reached = await publish(LIVE_EVENT, redact_wire(live_event(sess)))
+            reached = await publish(LIVE_EVENT, redact_wire(self._event(sess)))
         except Exception:
             logger.debug("browser_live publish failed", exc_info=True)
             return 0

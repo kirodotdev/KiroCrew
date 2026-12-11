@@ -16,6 +16,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { clearTopOverlay, holdPinnedPromptAside } from './browserLiveClearance'
 import { BrowserLiveAllowView, BrowserLiveDoneRow, BrowserLiveLiveView, BrowserLiveStagedRow, hostOf } from './BrowserLiveCardViews'
+import { StepApprovalPanel } from './stepApproval/StepApprovalPanel'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
@@ -217,6 +218,19 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         >
           <ShieldOff size={14} className="shrink-0" aria-hidden />
           {i18nT('pages.settings.browserPanel.policy_off')}
+        </div>
+      </div>
+    )
+  }
+  if (turn.viewOff) {
+    // The live view is turned off: no picture, only the step waiting for the
+    // person, the same panel the view draws under its picture. It goes once the
+    // step settles.
+    if (!turn.approval) return null
+    return (
+      <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+        <div data-testid="browser-step-alone" className="overflow-hidden rounded-xl border border-border bg-card text-text shadow-sm [&>section]:border-t-0">
+          <StepApprovalPanel key={turn.approval.id} sessionKey={sessionKey} approval={turn.approval} />
         </div>
       </div>
     )

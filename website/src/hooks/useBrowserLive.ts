@@ -108,6 +108,9 @@ export interface BrowserLiveEvent {
   approval?: StepApproval | null
   /** The op of a step that ran out unanswered, or null. */
   approval_lapsed?: StepOp | null
+  /** The live view is turned off: the event carries only the waiting step, which
+   *  the chat draws alone, with no picture. */
+  view_off?: boolean
   /** When the turn began and ended on the gateway's clock (epoch ms; 0: not yet). */
   started_at_ms?: number
   ended_at_ms?: number
@@ -160,6 +163,8 @@ export interface BrowserLiveTurn {
   approval: StepApproval | null
   /** The op of a step whose window ran out unanswered, else null. */
   approvalLapsed: StepOp | null
+  /** The live view is turned off: the card is the waiting step alone, or nothing. */
+  viewOff: boolean
 }
 
 interface SessionRecord {
@@ -304,6 +309,7 @@ export function readBrowserLiveEvent(raw: unknown): BrowserLiveEvent | null {
     ask: d.ask === undefined ? undefined : readQuickAsk(d.ask),
     approval: d.approval === undefined ? undefined : readStepApproval(d.approval),
     approval_lapsed: d.approval_lapsed === undefined ? undefined : readLapsed(d.approval_lapsed),
+    view_off: d.view_off === true,
     started_at_ms: epochMs(d.started_at_ms),
     ended_at_ms: epochMs(d.ended_at_ms),
   }
@@ -484,6 +490,7 @@ class BrowserLiveStore {
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
       approval: isEnded(ev.state) ? null : ev.approval !== undefined ? ev.approval : prev?.approval ?? null,
       approvalLapsed: isEnded(ev.state) ? null : ev.approval_lapsed !== undefined ? ev.approval_lapsed : prev?.approvalLapsed ?? null,
+      viewOff: ev.view_off === true,
     }
     s.turns.set(next.turnId, next)
     this.endHandBackSpell(ev.session_key, s.current, next)
@@ -934,14 +941,20 @@ class BrowserLiveStore {
     }
   }
 
+  /** The view's `upto` now: what a chat send pressed now may end (0: no step waits). */
+  stepsUpto(sessionKey: string): number {
+    return this.sessions.get(sessionKey)?.current?.approval?.upto ?? 0
+  }
+
   /**
-   * The person sent a chat message while a browser step waited on this chat's view:
-   * end every waiting step unrun, so the agent reads the message. Sends nothing
-   * when no step waits. Best effort: a step left waiting still has its buttons.
+   * The person sent a chat message while browser steps waited on this chat's view:
+   * end unrun the ones that waited at the press (*upto*, from `stepsUpto`), so the
+   * agent reads the message. A step the message's own turn opened keeps waiting.
+   * Sends nothing when none waited. Best effort: a step left waiting keeps its buttons.
    */
-  releaseStepsAfterSend(sessionKey: string, reason: 'composer' | 'queued'): void {
-    if (!this.sessions.get(sessionKey)?.current?.approval) return
-    void this.writes.answerStep({ session_key: sessionKey, action: 'chat_reply', reason }).catch(() => undefined)
+  releaseStepsAfterSend(sessionKey: string, reason: 'composer' | 'queued', upto: number): void {
+    if (!upto) return
+    void this.writes.answerStep({ session_key: sessionKey, action: 'chat_reply', reason, upto }).catch(() => undefined)
   }
 
   /** Fold a reopened view back to its done line (the server's event does the folding). */

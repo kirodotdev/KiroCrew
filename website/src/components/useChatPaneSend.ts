@@ -22,7 +22,7 @@ import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../lib/resolveAskAfterSend'
+import { captureBrowserStepsAtSend, releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../lib/resolveAskAfterSend'
 import type { ComposerHandle } from '../chat-core/composer/Composer'
 import { isComposerSendHeld } from '../utils/composerSendHolds'
 import { i18nT } from '../i18n/t'
@@ -297,6 +297,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // no capture: the server retires it when this send's user row lands and
     // announces it with `question_card_resolved`.
     const askAtSend = capturePendingAskId(store.getState().chat.pendingQuestions, slotKey)
+    const stepsAtSend = captureBrowserStepsAtSend(slotKey)
     // Staged text and files belong to the COMPOSER, so only a send that
     // consumes the composer may clear or carry them. An `optionText` send (the
     // follow-up bar's direct-send gesture) supplies its own text and leaves the
@@ -487,7 +488,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       // Blocking ask resolution, owned by doSend and run on every accepted
       // receipt. Guarded independently of the rulings above so a `steered` or
       // `queued` receipt still settles the ask correctly.
-      releaseBrowserStepsAfterSend(receipt.body, slotKey)
+      releaseBrowserStepsAfterSend(receipt.body, slotKey, stepsAtSend)
       if (!askAtSend) return delivered
       void resolveAskAfterSend(receipt.body, askAtSend, dispatch, slotKey)
       return delivered
@@ -530,6 +531,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     if (interceptPaneSlash()) return
     const raw = input.trim()
     const askAtSteer = capturePendingAskId(store.getState().chat.pendingQuestions, slotKey)
+    const stepsAtSteer = captureBrowserStepsAtSend(slotKey)
     const files = pendingFiles
     const sentQuote = consumeQuote('').quote
     // A steer cannot restore what it cleared on an empty payload, so refuse a
@@ -613,7 +615,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       // A steer parks no replacement record, so the records it carried away retire on proof the server holds the text, or on an `unknown` answer, which accepted it and restores nothing.
       if (landed || receipt.status === 'unknown') for (const id of recovered?.ids ?? []) forgetSendRecovery(slotKey, id)
       // Release a blocking card only once the gateway accepted the steer, so the agent is told to read a message that arrived.
-      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slotKey)
+      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slotKey, stepsAtSteer)
       if (askAtSteer && (receipt.status === 'dispatched' || receipt.status === 'queued')) void resolveAskAfterSend(receipt.body, askAtSteer, dispatch, slotKey)
       return landed
     })

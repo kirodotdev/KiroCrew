@@ -70,11 +70,6 @@ NOBODY_TEXT = (
     "dashboard chat, or no dashboard window is open to show the ask, so the step was not run"
 )
 DENIED_TEXT = "the user denied this step on the browser view, so it was not run"
-#: ``needs_person`` when the operator turned the live browser view off.
-VIEW_OFF_TEXT = (
-    "js, cdp, http_get and upload ask the user on the chat's live browser view, and the "
-    "view is turned off (browser.live.enabled), so the step was not run; tell the user"
-)
 
 
 def _digest(op: str, args: dict[str, Any]) -> bytes:
@@ -346,10 +341,7 @@ async def open_card(
         hidden=hidden,
     )
     if not step_id:
-        from kiro_crew.browser_harness.live_hub import get_live_hub
-
-        off = not get_live_hub().config.enabled
-        return harness_ops.refusal("needs_person", VIEW_OFF_TEXT if off else NOBODY_TEXT)
+        return harness_ops.refusal("needs_person", NOBODY_TEXT)
     return {"ok": False, "code": "needs_approval", "ask_id": step_id}
 
 

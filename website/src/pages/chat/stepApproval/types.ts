@@ -25,6 +25,9 @@ export interface StepApproval {
   noTrust?: StepNoTrust
   position: number
   count: number
+  /** The newest waiting step's place in the gateway's open order: a chat send
+   *  pressed now ends only the steps up to it. */
+  upto: number
 }
 
 const OPS: ReadonlySet<string> = new Set(['js', 'cdp', 'http_get', 'upload'])
@@ -52,6 +55,7 @@ export function readStepApproval(raw: unknown): StepApproval | null {
     ...(!trustHost && typeof d.no_trust === 'string' && NO_TRUST.has(d.no_trust) ? { noTrust: d.no_trust as StepNoTrust } : {}),
     position: count(d.position),
     count: count(d.count),
+    upto: typeof d.upto === 'number' && Number.isInteger(d.upto) && d.upto > 0 ? d.upto : 0,
   }
 }
 

@@ -292,8 +292,10 @@ async def api_browser_ask_answer(request: web.Request) -> web.Response:
 
     if key is not None and body.get("action") == "chat_reply":
         # The person sent a chat message while steps waited: each ends unrun.
-        reason = body.get("reason")
-        return _ok(ended=browser_step_ask.release_for_chat(key, str(reason or "")))
+        reason, upto = body.get("reason"), body.get("upto")
+        if isinstance(upto, bool) or not isinstance(upto, int) or upto < 0:
+            return _fail(400, "bad_action")
+        return _ok(ended=browser_step_ask.release_for_chat(key, str(reason or ""), upto))
     step = browser_step_ask.find(key, body.get("ask_id")) if key else None
     if key is not None and step is not None:
         # Allow once, Trust the site, or Deny, pressed on the view.

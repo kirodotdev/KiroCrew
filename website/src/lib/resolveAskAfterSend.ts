@@ -95,13 +95,20 @@ export async function resolveAskAfterSend(
   return settled
 }
 
+/** The browser steps waiting on *slot*'s live view at a send's press, for `releaseBrowserStepsAfterSend`. */
+export function captureBrowserStepsAtSend(slot: string | null | undefined): number {
+  return slot ? browserLiveStore.stepsUpto(slot) : 0
+}
+
 /**
- * End every browser step waiting on *slot*'s live view after an accepted send, so
- * the agent reads the message instead of waiting out the step's window. A step is
- * no pending question, so every send site calls this whatever its `askAtSend`.
+ * End the browser steps that waited on *slot*'s live view at the press (*stepsAtSend*,
+ * from `captureBrowserStepsAtSend`) after an accepted send, so the agent reads the
+ * message instead of waiting out the step's window. A step the message's own turn
+ * opened before the receipt came back keeps waiting. A step is no pending question,
+ * so every send site calls this whatever its `askAtSend`.
  */
-export function releaseBrowserStepsAfterSend(accepted: SendAcceptance | null | undefined, slot: string | null | undefined): void {
-  if (slot && (accepted?.ok || accepted?.queued)) browserLiveStore.releaseStepsAfterSend(slot, accepted.queued ? 'queued' : 'composer')
+export function releaseBrowserStepsAfterSend(accepted: SendAcceptance | null | undefined, slot: string | null | undefined, stepsAtSend: number): void {
+  if (slot && (accepted?.ok || accepted?.queued)) browserLiveStore.releaseStepsAfterSend(slot, accepted.queued ? 'queued' : 'composer', stepsAtSend)
 }
 
 /** Hand the released card's unsent picks back to its slot's composer, with the restored-answer notice. */
