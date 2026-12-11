@@ -118,7 +118,7 @@ per-chat copy does there, so sharing narrows nothing.
 | Condition | Why |
 |---|---|
 | `mcp_gateway.enabled` is true | Sharing off keeps today's per-chat topology, so the switch stays the one way back. |
-| `stub_overrides` has no entry for `kirocrew-core` (or its alias) | An operator's on or off is theirs; an off written by MCP Management holds. |
+| `stub_overrides` has no entry for `kirocrew-core` | An operator's on or off is theirs; an off written by MCP Management holds. |
 | `cwd_use` does not answer `kirocrew-core` `uses_cwd` | The existing last-step drop in `_resolve_stub_servers` keeps working. |
 
 The followers then join through the existing `_resolve_stub_base` path, with every
@@ -176,7 +176,10 @@ backend per managed follower.
 Compatible. No key is renamed or removed and nothing a config accepts is refused. An
 install that stored a decision about `kirocrew-core` keeps it. An install with sharing
 off sees no change. The only change is the topology of an install that has made no
-decision, and switching `kirocrew-core` off in MCP Management restores it.
+decision, and switching `kirocrew-core` off in MCP Management restores it. A
+gateway that fails to start costs nothing either: while it is down, every routed
+server's stub runs its own per-chat copy (`stub_fallback`), Kiro Crew's servers
+included, which is today's topology.
 
 ## 8. Security considerations
 
@@ -187,6 +190,15 @@ source (`rewriter_launch._repair_control_plane_entry`), and `gatewayd` keeps
 `kirocrew-core` and `kirocrew-cron` under its control-plane checks
 (`_spawns_own_control_plane`). `kirocrew-computer` and `kirocrew-secrets` are not
 affected.
+
+The one change in confinement is on macOS and Linux. A shared backend whose launch the
+daemon attests as Kiro Crew's own runs by direct exec, outside the per-session OS
+sandbox (`backend._sandboxed_backend_argv` with `managed_control_plane`), because it is
+first-party and needs the owner port. A per-chat copy started by the session runs
+inside that session's sandbox, when the session has one. Routing therefore moves these
+servers out of the per-session sandbox, as it already does for every operator who
+routes `kirocrew-core` today. On Windows nothing changes, since no backend is sandboxed
+there (section 2.3).
 
 ## 9. Alternatives considered
 
@@ -203,5 +215,3 @@ affected.
 
 1. Does Phase 0 show a net saving at one chat, or only from two chats on? If only from
    two, is that enough, given a single chat still pays for the daemon?
-2. Should a broker that fails to start fall back per chat for the managed servers as it
-   does today for stubbed servers (`stub_fallback`), or is that already guaranteed?
