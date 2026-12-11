@@ -345,6 +345,18 @@ def _tmp_clone_dir(monkeypatch, tmp_path, name: str = "clone") -> Path:
     return target
 
 
+def _lfs_network_keys() -> dict[str, str]:
+    """The password-free proxy and CA variables the local checkout keeps for LFS."""
+    from kiro_crew import platform_compat
+    from kiro_crew.apps.registry_pipeline.subprocess_env import _GIT_NETWORK_ENV_KEYS
+
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if platform_compat.env_key_allowed(key, _GIT_NETWORK_ENV_KEYS)
+    }
+
+
 class TestFetchAppManifest:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mark", [b"", codecs.BOM_UTF8], ids=["plain", "bom"])
@@ -497,6 +509,9 @@ class TestFetchAppManifest:
         grants: list[str] = []
         monkeypatch.setattr(registry, "_sel_credential_grant", lambda op, url: grants.append(op))
         monkeypatch.setattr(registry, "_context_clone_sandbox_mode", lambda url: "standard")
+        # Read no host git config: a Windows runner's system config names a
+        # ``credential.helper`` that would join the owner subset.
+        monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda git_bin, env: [])
         monkeypatch.setattr(registry, "minimal_env", lambda **kw: {"SENTINEL": "owner"})
 
         seen_env: list[dict[str, str]] = []
@@ -533,7 +548,11 @@ class TestFetchAppManifest:
         }
         # The LOCAL checkout runs under the NORMAL builder env, not the isolated
         # transfer env: the smudge/filter drivers resolve from the operator's config.
-        assert seen_env[1] == {"SENTINEL": "owner", "LC_ALL": registry._GIT_CLONE_LOCALE}
+        assert seen_env[1] == {
+            "SENTINEL": "owner",
+            "LC_ALL": registry._GIT_CLONE_LOCALE,
+            **_lfs_network_keys(),
+        }
         assert grants == ["fetch_app_manifest"]
 
     @pytest.mark.asyncio
@@ -574,7 +593,11 @@ class TestFetchAppManifest:
             "LC_ALL": registry._GIT_CLONE_LOCALE,
         }
         # The LOCAL checkout runs under the NORMAL (anonymous) env, not isolated.
-        assert seen_env[1] == {"SENTINEL": "anon", "LC_ALL": registry._GIT_CLONE_LOCALE}
+        assert seen_env[1] == {
+            "SENTINEL": "anon",
+            "LC_ALL": registry._GIT_CLONE_LOCALE,
+            **_lfs_network_keys(),
+        }
         # Both the network transfer and the local checkout are wrapped strict for
         # an anonymous fetch (the default posture).
         assert modes == ["strict", "strict"]

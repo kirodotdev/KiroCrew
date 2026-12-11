@@ -27,6 +27,7 @@ import shlex
 import shutil
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
 from urllib.parse import quote
@@ -452,6 +453,9 @@ def _plant_helper_config(monkeypatch, tmp_path, second_url=""):
     return helper_ran
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the planted credential helper is a /bin/sh script"
+)
 @pytest.mark.asyncio
 async def test_owner_designated_fetch_keeps_the_credential_helper(
     auth_demand, monkeypatch, tmp_path
@@ -513,6 +517,9 @@ def _plant_store_credentials(monkeypatch, tmp_path, url):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the planted credential helper is a /bin/sh script"
+)
 @pytest.mark.parametrize("index_originated", [False, True], ids=["owner", "index"])
 @pytest.mark.asyncio
 async def test_credential_store_is_read_only_for_an_owner_designated_transfer(
