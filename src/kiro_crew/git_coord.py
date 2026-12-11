@@ -328,6 +328,12 @@ async def _files_changed_base(run: Project) -> str:
     return base
 
 
+# The most files the Files Changed section lists. ``git`` ends a longer listing with a
+# `` ...`` line and still prints the totals line, so a run that committed a vendored
+# tree adds a bounded block to every later step prompt, not one line per file.
+_SUMMARY_STAT_FILES = 50
+
+
 async def get_state_summary(run: Project) -> str:
     """Build context from git log + diff stat. Empty when git-disabled."""
     if not _git_runs_in_own_worktree(run):
@@ -342,7 +348,15 @@ async def get_state_summary(run: Project) -> str:
             errors="replace",
         )
         since = await _files_changed_base(run)
-        stat = await _git(run.work_dir, "diff", "--stat", since, "--", errors="replace")
+        stat = await _git(
+            run.work_dir,
+            "diff",
+            "--stat",
+            since,
+            f"--stat-count={_SUMMARY_STAT_FILES}",
+            "--",
+            errors="replace",
+        )
     except Exception:
         return ""
     parts = []
