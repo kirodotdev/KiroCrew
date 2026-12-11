@@ -148,7 +148,7 @@ export function deduplicateByMid(msgs: ChatMessage[]): ChatMessage[] {
  *  independent of it. Returns `merged` unchanged (same reference) when nothing
  *  is carried, so a caller can skip the write.
  */
-export function preserveSettledMcpOauth(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledMcpOauth(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   const oauthMid = (m: ChatMessage): string | undefined => {
     if (m.role !== 'mcp_oauth') return undefined
     const mid = m.meta?.mid
@@ -336,7 +336,7 @@ export function queueAfterSupersededDrain<Q extends { content: string; queueId?:
  *
  *  Deliberately scoped to these two in-place-upsert types; it is the sibling of
  *  the stop/mcp_oauth rules, not a general merge rewrite. */
-export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledUpsertRows(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // LIVE statuses a card row may hold — the backend's `_CHANGE_LIVE` +
   // `_GUIDE_LIVE` (`chat_cards.py`). A merged row in this set is "earlier" and
   // may be carried over by a settled prior copy of the same id.
@@ -475,7 +475,7 @@ export function preserveSettledUpsertRows(existing: ChatMessage[], merged: ChatM
  *  Scope is deliberately the stale-snapshot regression only: a backend that
  *  recorded two SEPARATE rows for one stop id is a backend-writer concern, not
  *  one this merge pass papers over. */
-export function preserveSettledStopState(existing: ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
+export function preserveSettledStopState(existing: readonly ChatMessage[], merged: ChatMessage[]): ChatMessage[] {
   // Reuse the one stop-event predicate (`lib/stopEvent.ts`) rather than
   // re-checking half of it; the id is the backend's upsert key.
   const stopId = (m: ChatMessage): string | undefined => {
@@ -1019,7 +1019,7 @@ export function hasUnidentifiedDurableRow(rows: ChatMessage[]): boolean {
  *       normalized to 'assistant' since finalization flips the role.
  *  Returns `incoming` unchanged (reference-equal) when nothing needs carrying. */
 export function mergePreservedClientTs<M extends { role: string; content: string; ts?: string; meta?: Record<string, unknown> }>(
-  existing: M[],
+  existing: readonly M[],
   incoming: M[],
 ): M[] {
   const norm = (r: string): string => (r === 'streaming' ? 'assistant' : r)
