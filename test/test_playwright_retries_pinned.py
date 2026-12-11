@@ -1,7 +1,8 @@
 """The Playwright retry count is pinned: a flaky spec gets fixed, never more retries.
 
 website/AGENTS.md (Frontend tests are deterministic): "A Playwright spec that passes
-only on a retry is flaky: fix it, never raise ``retries``." The E2E gate's
+only on a retry is flaky: fix it." This test is what keeps ``retries`` from
+being raised instead. The E2E gate's
 ``MAX_FLAKY_SPECS`` ceiling (test_playwright_e2e.py) fails a spec that needed a
 retry, but only in CI against a live gateway. This pins the setting itself, so a
 raised count fails on every machine: the config value, plus any ``retries:`` key a

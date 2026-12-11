@@ -3240,6 +3240,27 @@ ones (cron output, `send_message`, watchlist results) require
 change to the default lesson store, never its text, and no read grant with it
 ([learn-cron-dashboard](learn-cron-dashboard.md)).
 
+**`chat.turn.completed` is the one turn-end frame, ids only.** `_end_turn_tail`
+sends it (`dashboard/turn_end_event.py`) once for every turn that started, after
+the turn's rows are in the slot and before the queue hand-off starts the next turn:
+`{slot, turn, result}`, where `turn` is `slot._turn_generation` (what `chat_done`
+and the slot read call `turn`) and `result` is one of the four words the Crew API's
+`turn.completed` uses. A turn has started once `_turn_dispatch_gates` opened its
+crew-log turn (`turn/started`, `_crew_log_turn_open`); `_turn_close_crew_log`, the
+one place every started turn passes once, records the result. If the finally is cut
+short before the closer runs, `turn_exit.reached_provider` still identifies a
+started turn: it ends in `cancelled` for `asyncio.CancelledError`, or `failed`
+for another exception. A message refused,
+expired, cancelled or dropped before its turn started sends none: its sender gets
+the refusal from its send call, and `chat_done` still ends the cycle. A local
+command and an agent-started turn that ran nothing send nothing, and so does a
+turn the shutdown cuts off before it lands, because the shutdown skips its
+transcript save. It is a Tier 1 frame, so an app gets it for exactly the slots
+whose `chat_done` it gets; `chat_done` itself is unchanged.
+`test/test_chat_turn_end_event.py` holds the table of every way a turn ends
+(`TURN_EXITS`) with whether it started. Its behavioral tests check the frames each
+turn sends, and its source check fails when anything but the closer records a result.
+
 **An app backend subscribes the way its page does.** The gateway hands a backend
 it spawns `KIROCREW_GATEWAY_ORIGIN` and `KIROCREW_PROXY_SECRET`, which is the
 app's secret (kept in `member-records/app-secrets/<name>`, masked in every sandbox,
@@ -9348,7 +9369,8 @@ tier (§40);
 level 82 adds the keyword `reap_group` on the backend SDK's `run_sandboxed_async`, which
 kills the child's process group once the child exits normally too (§40);
 level 83 sets the app's name and its own data folder on every stdio MCP server its
-manifest declares (§40).
+manifest declares (§40);
+level 84 adds the `chat.turn.completed` WebSocket frame (§13).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77 and 81 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one

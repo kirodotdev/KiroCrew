@@ -884,6 +884,7 @@ def _hands_off_queue_on_exit(
             closing = True
             raise
         except Exception:
+            turn_exit.failed = True
             if turn_exit.outcome is None and not turn_exit.handed_off:
                 _note_failed_before_the_try(slot, turn_exit)
                 # A local command's handler failing is that entry's own failure;
@@ -1699,6 +1700,7 @@ async def _run_chat(
         # that landed inside the shutdown grace keeps its clear. Before the queue
         # drain below, so the successor's own marker is never overtaken by this
         # omission. Guarded so a failing save cannot skip the tail.
+        turn_exit.landed = turn._turn_landed
         if not (_gateway_shutdown_requested(state) and not turn._turn_landed):
             try:
                 await _clear_local_turn_marker(state, slot, _local_turn_marker_generation)

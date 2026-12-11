@@ -1228,7 +1228,12 @@ Launch and connect require the local AWS Session Manager plugin for
 official package for the current local platform (macOS `.pkg`, Debian/Ubuntu
 `.deb`, or RPM Linux `.rpm`) before the wizard reaches sign-in/dashboard
 tunneling. `--yes` accepts this installer prompt. `cloud connect` performs the
-same check and installer prompt before opening the dashboard tunnel. Where there
+same check and installer prompt before opening the dashboard tunnel. A plugin
+refused inside AWS's install tree (`/usr/local/sessionmanagerplugin`) gets no
+installer prompt, `--yes` included, when an install over it does not clear the
+refusal (the ownership fix is known) or may not (any account can change the file
+or a folder above it, whose step is to uninstall it first): the command prints
+the refusal with its step and exits non-zero. Where there
 is no built-in install (Windows, or Linux with neither `dpkg` nor `rpm`) neither
 command prompts; each says so. The install steps run as they are; when one fails
 with no terminal for sudo to ask on and `sudo -n true` fails too, the installer
@@ -1247,6 +1252,10 @@ answers "not reachable" stays a warning (⚠) and leaves the exit code at 0,
 because launch still tries it. A missing plugin's line shows the install
 command for this machine, the same one the dashboard's plugin row shows
 (`ssm.session_manager_plugin_install_command()`), and says to rerun `doctor`.
+A refused plugin's line names the reason the check gives, then, for an
+ownership refusal, one line per file and folder the check refuses on the way to
+it (`ssm.refused_components_to_name`), so the row names them all at once. Each
+path is terminal-escaped, because a link target's folder names are any bytes.
 When AWS is reachable and it checks the default Region `us-east-1` with no
 `--region` passed and no crew on record (`LaunchState.last_tag` empty), it reads
 the profile's own Region (`aws.configured_region`, `aws configure get region`);
@@ -4256,10 +4265,13 @@ cards, a chat typed into within 15 minutes; one confirm, `force: true` only afte
 (`kiro_crew.update_restart_ready`). Spec: [slack-gateway](slack-gateway.md) →
 "Update arms, the start applies".
 
-**A git update is applied by a person, and `version_newer` still gates it.**
+**A git update is applied by a person; `version_newer` gates only the restart case.**
 The check reports `version_newer` beside `available`. `available` is what the
-dashboard shows, and on commit distance alone that would mean any upstream
-commit. The gateway's loop does not reset a checkout at all (a reset rewrites
+dashboard shows, and it is `can_fast_forward or restart_pending`
+(`dashboard/handlers/updates_check.py`): any fast-forwardable upstream commit
+lights it, with or without a version bump. `version_newer` counts only through
+`restart_pending`, which also requires `local_sha == remote_sha` (the pull has
+landed and this process still runs the code from before it). The gateway's loop does not reset a checkout at all (a reset rewrites
 the tree it serves from), so both only decide what the badge and `POST
 /api/update` offer. Commit distance without a version bump lights the dashboard
 badge, and `POST /api/update` is the non-destructive way to apply it.

@@ -2974,7 +2974,8 @@
               "grant.revoked",
               "notice",
               "bot.reply",
-              "bot.turn.completed"
+              "bot.turn.completed",
+              "chat.turn.completed"
             ],
             "type": "string"
           }
@@ -3112,6 +3113,30 @@
               "type": "object"
             },
             "stream": "instance stream, only to the grant that woke this turn"
+          },
+          "chat.turn.completed": {
+            "data": {
+              "properties": {
+                "chat": {
+                  "pattern": "^chat_",
+                  "type": "string"
+                },
+                "result": {
+                  "enum": [
+                    "completed",
+                    "cancelled",
+                    "failed",
+                    "incomplete"
+                  ]
+                },
+                "turn": {
+                  "description": "The turn's number in the chat; a restart does not change it.",
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "stream": "instance stream, only to a caller that GET /v1/crew/chats lists this chat to (the chat turn events amendment, 2026-12-10, accepted on 2026-12-11)"
           },
           "conversation.created": {
             "data": {
@@ -7870,7 +7895,8 @@
                   "grant.revoked",
                   "notice",
                   "bot.reply",
-                  "bot.turn.completed"
+                  "bot.turn.completed",
+                  "chat.turn.completed"
                 ]
               }
             },

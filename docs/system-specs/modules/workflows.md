@@ -120,7 +120,11 @@ workflow gains no new time capability.
 
 `_RunContext` also exposes `agent_results` (`call_index -> result` for calls
 already settled in this run). It is in `validate.CORE_CTX_SURFACE`, so a script may
-read it.
+read it. A value `ctx.agent()` returns is the script's own deep copy of the stored
+result, so editing it in place does not change the result stored for that call, what
+a rerun replays, or the record of the run a rerun came from. Two cases hand over the
+stored value itself: a result that cannot be copied (one nested hundreds of levels
+deep), and a value read from `agent_results`.
 
 `owner_dm` doubles as the audit `runner` identity: the SEL records use `owner_dm or
 run_id`.

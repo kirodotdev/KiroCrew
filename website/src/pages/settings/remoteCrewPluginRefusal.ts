@@ -160,9 +160,12 @@ export type PluginRefusalCopy = {
 
 /** The next step when no command is known, chosen by the refusal's kind: a
  *  root gateway and the strict policy are not fixed by an ownership change, and
- *  another account's file must not be made trusted, so its step is AWS's copy. */
+ *  another account's file must not be made trusted, so its step is AWS's copy.
+ *  A file any account can change may have been changed, so its step is to
+ *  uninstall it before its folders are secured and install it again after. */
 function nextStep(code: string | undefined): string {
   if (code === 'other_owner') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_other_owner')
+  if (code === 'world_writable') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_world_writable')
   if (code === 'root_gateway') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_root_gateway')
   if (code === 'strict_policy') return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next_strict_policy')
   return i18nT('pages.settings.remoteCrewPanel.plugin_refused_next')

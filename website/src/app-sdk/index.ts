@@ -87,6 +87,7 @@ const WS_TIER0_EVENTS = new Set(['dashboard', 'refresh', 'update_progress', 'mod
 const WS_SLOT_SCOPED_EVENTS = new Set([
   // Chat content
   'chat_chunk', 'chat_thinking', 'chat_status', 'chat_message', 'chat_done',
+  'chat.turn.completed',
   'chat_segment', 'chat_append', 'chat_message_update', 'chat_variant_switch',
   'chat.side_result', 'chat.thread_reply', 'heartbeat', 'context_usage',
   // Tool / queue

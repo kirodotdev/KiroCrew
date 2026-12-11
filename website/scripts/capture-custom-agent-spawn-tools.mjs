@@ -8,7 +8,7 @@
  * Four states, each in dark and light, on the Custom agents tab:
  *   before-grant   an editable custom agent without the spawn tools: the Tools
  *                  section carries the one-click Allow background agents button
- *   draft-unsaved  right after the click: the six spawn chips, each asking
+ *   draft-unsaved  right after the click: the seven spawn chips, each asking
  *                  first, and the Save bar, with nothing saved yet
  *   after-grant    the same agent after saving: the server answers with the
  *                  tools granted and `kirocrew-core` declared, so the MCP
@@ -18,8 +18,8 @@
  *                  shows the server's sentence beside Save, the draft kept
  *
  * SELF-CHECKS (throw = no stale frame): the hint is visible before and its
- * button's tooltip names the spawn_* family; the draft shows all six chips and
- * no kirocrew-core yet; the PATCH carried all six spawn tools; after the save
+ * button's tooltip names the spawn_* family; the draft shows all seven chips and
+ * no kirocrew-core yet; the PATCH carried all seven spawn tools; after the save
  * the hint is gone and the MCP servers list names kirocrew-core; the refusal
  * shows its sentence and keeps the draft.
  *
@@ -37,7 +37,7 @@ mkdirSync(OUT, { recursive: true })
 
 const HINT = /run other agents in the background/
 const FAMILY = '@kirocrew-core/spawn_*'
-const SPAWN_REFS = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'].map(t => `@kirocrew-core/${t}`)
+const SPAWN_REFS = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'].map(t => `@kirocrew-core/${t}`)
 
 const CREWS = [
   { name: 'default', kiro_agent: 'kirocrew', workspace: 'default', memory_store: 'default', description: 'Used for all new chats', source: 'user', model: '', triggers: '', session_color: '' },
@@ -140,7 +140,7 @@ const capture = async (theme, scenario) => {
   // Centred, so the floating Save bar never covers the last chip.
   const centreChips = () => lastChip.evaluate(el => el.scrollIntoView({ block: 'center' }))
   if (scenario === 'grant') {
-    // The draft before saving: six chips and the Save bar, and no
+    // The draft before saving: seven chips and the Save bar, and no
     // kirocrew-core under MCP servers yet.
     if (await main.getByText('kirocrew-core', { exact: true }).count()) throw new Error(`${theme} draft: kirocrew-core listed before the save`)
     await centreChips()

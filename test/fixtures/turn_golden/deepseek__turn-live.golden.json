@@ -258,6 +258,14 @@
         }
       },
       {
+        "type": "chat.turn.completed",
+        "data": {
+          "slot": "chat-golden-1",
+          "turn": 0,
+          "result": "completed"
+        }
+      },
+      {
         "type": "slots",
         "data": [
           {

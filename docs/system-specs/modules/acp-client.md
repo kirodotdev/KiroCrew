@@ -2951,7 +2951,15 @@ servers that are still starting (`acp/crew_servers_wait.wait_crew_servers`), at
 most `MCP_SERVER_WAIT_SECS`: the drain can end while `kirocrew-core`, where
 `mcp_server_wait` lives, has not reported, and that turn would have no tool to
 wait with. It holds only once the host has reported some declared server this
-session, and not under a declared registry mode. A mode-switched session gets the
+session, and not under a declared registry mode: kiro-cli sends nothing for a
+server its registry dropped, nor for one it is still starting. There, if none of
+Crew's own servers has reported once `MCP_SERVER_WAIT_SECS` has passed, each one
+still unreported is recorded failed with `GOVERNED_DROP_REASON`, as the KAS
+barrier does, and the report's reader is told; otherwise they would read as
+still starting for the whole session. Past that bound `McpSessionReport.given_up`
+already counts a server still connecting as given up, so a sub-agent's wait for
+one is unchanged. Once one of Crew's own servers has reported, nothing is
+recorded. A mode-switched session gets the
 same check: the switch has already dropped what reported before it was
 requested (`McpSessionReport.forget_reported`). A session with no MCP servers
 at all is the one case that pays the
