@@ -462,11 +462,32 @@ Found while building the implementation PR (#51114), on `origin/main` `ec7179bc7
   `excludedTools` entries, run through each engine's own filter, matches Crew's
   predicate on every case (`[` is a literal to the engine).
 - **Process sharing** stays on the authored grant: `agent_pins_tool_surface` cannot
-  know which engine a founder process runs, so it cannot apply the gate. A spec that
-  names no loader keeps sharing only with its own agent's sessions, as today.
-- **Session refusal.** `neverDefer` is set at spawn from one spec, so a session that
-  keeps the engine loader is admitted only when its own picks and the tools of each
-  Connection its projection bridged are on that list, the operator set no list, and
-  no entry denies `mcp` by capability. Otherwise it gets a runtime of its own.
+  know which engine a founder process runs. A process that defers is published
+  closed to other chats instead (`chat_joinable`), and its sub-agents and run steps
+  take a process of their own.
+- **No session refusal.** Four review rounds found inputs that made the spawn and a
+  session-time check disagree (an engine-registered sub-agent, a target's capability
+  deny, another session's Connection bridge, a projection-only transform), and each
+  refused the agent's own session. The build removes the check. A deferring spawn
+  sends `enabled: false` with the short `neverDefer`: KAS ignores `enabled` and
+  defers by `neverDefer` alone, and the one reader of the sent value lets every
+  session start.
+- **The spawn defers only when a closed list is sure** (`GATE_ROWS`): a dashboard
+  chat's own process, no operator `ASBX_KIRO_MANDATORY_MCPS`, an engine at or above
+  0.66.104, an `excludedTools` that leaves the loader and no `mcp`/`all` deny, no
+  sub-agent tool, `availableAgents` or `kas_subagents` preview, no Crew-owned
+  Connection server, no app. Anything else, or a check that raises, keeps every tool
+  loaded as before. This replaces the sub-agent rule of section 2.
+- **Stated limits.** Each lasts until the chat's process next starts (a new chat, a
+  gateway restart, or the idle reset after `session.timeout_secs`, one hour by
+  default): an edit mid-chat that drops the loader in `excludedTools`, adds a
+  sub-agent, or turns a server into a Connection (signing in to it through Crew
+  included) leaves the deferred tools behind a loader that session may not reach.
+  With the `chat_runtime_sharing` preview on, each chat of a deferring agent runs its
+  own process.
+- **Ask to the engine owners.** The engine reads `toolSearch` once, at `initialize`,
+  and applies it to every session on the process. A per-session `toolSearch` (sent
+  with `session/new` or `session/load`) would let Crew defer for each session's own
+  spec, lift every limit above, and let a deferring process be shared again.
 - **3.B, capability denies.** Not run against the engine. The build takes the RFC's
   fallback: a spec whose `permissions` deny `mcp` or `all` keeps today's pinning.
