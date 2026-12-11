@@ -209,11 +209,28 @@ def _is_self_service_manager_stop(text_lower: str) -> bool:
     return False
 
 
+#: The exact words of ``service disable``'s help form: argparse prints the help and
+#: exits before any action runs. Anything else after ``disable`` is not this form.
+_DISABLE_HELP_FORMS = (["service", "disable", "--help"], ["service", "disable", "-h"])
+
+
+def _disable_words_stop_service(words: "list[str]") -> bool:
+    """Whether the CLI's *words* (``-`` words kept) lead with ``service disable``
+    and are not its exact help form."""
+    operands = [w for w in words if w and not w.startswith("-")]
+    return operands[:2] == ["service", "disable"] and words not in _DISABLE_HELP_FORMS
+
+
 def _is_self_service_disable(text_lower: str) -> bool:
     """``kirocrew service disable`` behind interposed shell dressing.
 
     It stops the gateway's service and keeps it from starting at boot or login,
-    so it belongs with the stop family, beside ``service uninstall``. Kept here,
-    next to the manager floor, because ``argv_floor_self`` is at its line cap.
+    so it belongs with the stop family, beside ``service uninstall``. Its help form
+    alone (``kirocrew service disable --help`` or ``-h``, nothing else) stops
+    nothing and is allowed, per invocation: a refused invocation beside it in the
+    same command is still refused. Kept here because ``argv_floor_self`` is at its
+    line cap.
     """
-    return _matches_self_subcommand(text_lower, ("service", "disable"))
+    return _matches_self_subcommand(
+        text_lower, ("service", "disable"), _disable_words_stop_service
+    )

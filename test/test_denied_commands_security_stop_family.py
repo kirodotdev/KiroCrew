@@ -82,6 +82,27 @@ class TestCliStopFamilyIsRefused:
         # It stops this gateway and keeps it down at boot or login.
         assert _floor_rule(command) == "self-protection-service-disable"
 
+    @pytest.mark.parametrize(
+        "command",
+        [f"{_NAME} service disable --help", f"{_NAME} service disable -h"],
+    )
+    def test_the_service_disable_help_form_alone_stays_allowed(self, command):
+        # argparse prints the help and exits before any action runs.
+        assert _floor_rule(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            f"{_NAME} service disable --help; {_NAME} service disable",
+            f"{_NAME} service disable && {_NAME} service disable --help",
+            f"{_NAME} service disable --help extra",
+            f"{_NAME} service disable --helpx",
+            f"{_NAME} -v service disable --help",
+        ],
+    )
+    def test_the_help_form_does_not_carry_a_real_disable(self, command):
+        assert _floor_rule(command) == "self-protection-service-disable"
+
 
 class TestStopFamilyDoesNotOverRefuse:
     @pytest.mark.parametrize(
