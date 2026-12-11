@@ -1378,7 +1378,7 @@ one. What stays in every request: each tool you name one by one (`@server/tool`)
 `mcp_server_wait` and the agent's job tools. Every tool stays loaded instead, as before,
 when your `excludedTools` takes the loader away (such as `read`, `@builtin` or
 `tool_*`), your `permissions` deny `mcp` or `all`, the agent can start sub-agents, a
-server is a Connection Crew signs in to for you, an app owns the agent, the operator set
+server is a Connection Crew signs in to for you (or one you could sign in to through Crew), an app owns the agent, the operator set
 `ASBX_KIRO_MANDATORY_MCPS`, or Crew cannot tell the engine's version
 (`acp/kas_engine_loader.py`). An edit made mid-chat applies when the chat's process
 next starts: a new chat, a restart, or an hour idle.

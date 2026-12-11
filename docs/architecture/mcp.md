@@ -6180,7 +6180,8 @@ in `acp/kas_engine_loader.GATE_ROWS` and defers only when every row is clear (th
 own process, no operator `ASBX_KIRO_MANDATORY_MCPS`, an engine at or above
 `ENGINE_LOADER_MIN_ENGINE_VERSION`, an `excludedTools` that leaves the loader and no
 `permissions` deny on `mcp`, no sub-agent tool, `availableAgents` or `kas_subagents`
-preview, no Crew-owned Connection server, no app). Any other answer, or a check that
+preview, no server that is, or a sign-in through Crew could make, a Crew-owned
+Connection, no app). Any other answer, or a check that
 raises, keeps every tool loaded as above. A deferring spawn sends `enabled: false` with a
 short `neverDefer` (one-by-one picks, `mcp_server_wait`, job tools), so no session is
 refused, and the process takes no other chat, sub-agent or run step

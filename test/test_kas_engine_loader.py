@@ -251,6 +251,24 @@ class TestEachRowPins(_Gate):
         )
         assert self.defers() is False
 
+    def test_a_server_a_sign_in_through_crew_could_bridge_pins(self, monkeypatch):
+        """No grant yet, so it is not a Connection at spawn; a sign-in mid-chat would
+        make it one, with its tools deferred behind a loader that refuses them."""
+        from kiro_crew.acp import kas_app_identity
+        from kiro_crew.connections import crew_oauth
+
+        monkeypatch.setattr(kas_app_identity, "gateway_bound_port", lambda: 7000)
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        monkeypatch.setattr(crew_oauth, "_card_claims", lambda name, entry: False)
+        remote = {"type": "http", "url": "https://mcp.example.invalid/mcp"}
+        spec = self.spec(mcpServers={"srv": {}, "mine": remote})
+        assert crew_oauth.holds_grant(crew_oauth.custom_key("mine", remote["url"])) is not True
+        assert self.defers(spec) is False
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: False)
+        assert self.defers(spec) is True
+        monkeypatch.setattr(crew_oauth, "enabled", lambda: True)
+        assert self.defers(self.spec(mcpServers={"srv": {"command": "/bin/srv"}})) is True
+
     def test_an_owning_app_pins(self, monkeypatch):
         from kiro_crew.apps import manager
 
@@ -332,6 +350,7 @@ class TestHandshake(_Gate):
             "denies_mcp",
             "_has_sub_agents",
             "_names_connection_server",
+            "_could_sign_in",
             "_has_app",
             "_gate_rows",
         ],

@@ -144,8 +144,8 @@ def _has_sub_agents(spec: dict[str, Any]) -> bool:
 
 
 def _names_connection_server(spec: dict[str, Any], backend: str) -> bool:
-    """Whether a server *spec* declares is one Crew serves as a Connection on *backend*
-    (``kas_env_launch.crew_connection_slug``): a Connection tool called through the
+    """Whether a server *spec* declares is, or could become by a sign-in through Crew,
+    one Crew serves as a Connection on *backend*: a Connection tool called through the
     loader is refused today, so such a spec keeps every tool loaded."""
     from kiro_crew.acp.kas_env_launch import crew_connection_slug  # noqa: PLC0415
 
@@ -153,8 +153,26 @@ def _names_connection_server(spec: dict[str, Any], backend: str) -> bool:
     if servers is not None and not isinstance(servers, dict):
         return True
     return any(
-        not isinstance(entry, dict) or bool(crew_connection_slug(str(name), entry, backend))
+        not isinstance(entry, dict)
+        or bool(crew_connection_slug(str(name), entry, backend))
+        or _could_sign_in(str(name), entry, backend)
         for name, entry in (servers or {}).items()
+    )
+
+
+def _could_sign_in(name: str, entry: dict[str, Any], backend: str) -> bool:
+    """Whether a sign-in through Crew mid-chat would bridge *entry* on *backend*: the
+    entry checks ``crew_oauth.routed_slug`` makes, without a held grant
+    (``bridge_serves_entry``), behind the sign-in preview and a bridged backend."""
+    from kiro_crew.acp.kas_app_identity import gateway_bound_port  # noqa: PLC0415
+    from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+    from kiro_crew.connections.oauth_clients import provider_for_server  # noqa: PLC0415
+
+    return (
+        bool(gateway_bound_port())
+        and crew_oauth.enabled()
+        and crew_oauth.serves_backend(backend)
+        and crew_oauth.bridge_serves_entry(name, entry, provider_for_server)
     )
 
 
