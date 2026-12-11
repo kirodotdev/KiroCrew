@@ -3153,7 +3153,13 @@ session, in the chat's MCP panel and for every other reader.
   frames, would otherwise have every server read as starting
   for ever. A status frame is the host's whole list,
   so what the host calls disabled or pending is replaced by each snapshot, never
-  added to. The sources are each bounded, so they are joined whole and a name
+  added to. A server the host reports `disabled` is switched off, not failed: it
+  leaves the `ready` and `failed` buckets and `failures`, so the payload's
+  `failed`, `problem_summary()` and the Capabilities pane never call it a failed
+  start, while `has_reported` and `unreported` still count it as reported. One
+  the host also marks as needing a sign-in stays in `awaiting_auth`, and the
+  readers that go by bucket (the session-options MCP ring, `/mcp`) keep its
+  sign-in reading. The sources are each bounded, so they are joined whole and a name
   is placed by what is true of it; `not_ready()` cuts nothing, so servers that
   are ready never crowd a connecting one out and no server leaves every state
   without a word. Empty states are left out. Each source holds at most
