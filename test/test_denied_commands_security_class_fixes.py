@@ -562,6 +562,15 @@ class TestASeparatorInsideABracedExpansionIsNotSpaced:
         lead = self._PAD if past_cap else ""
         assert is_denied(f"{lead}true&&T=token&&echo {default}&&{P} $T{tail}") is not None
 
+    @pytest.mark.parametrize("pattern", ["${T%\\;}", "${T//\\;/}", "${T%\\&}", "${T%\\|}"])
+    @pytest.mark.parametrize("sep", [";", "&&"])
+    @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
+    def test_an_escaped_separator_in_a_pattern_is_refused(self, pattern, sep, past_cap):
+        # The naive twin spaces a backslash-escaped separator too, which breaks the pattern, so
+        # it counts inside the span wherever the naive twin is read (Opus 5.5 on 2cee73138c).
+        lead = self._PAD if past_cap else ""
+        assert is_denied(f"{lead}true{sep}T=token{sep}{P} {pattern}") is not None
+
     @pytest.mark.parametrize("word", ["${a}", '"${a}"', "${a}x", "'${a}'", "${a:-${b}}"])
     @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
     def test_an_and_glued_to_a_word_after_an_expansion_is_refused(self, word, past_cap):

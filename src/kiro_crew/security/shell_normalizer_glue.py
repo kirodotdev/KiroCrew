@@ -1137,6 +1137,10 @@ def _expansion_span_kind(text: str, *, quote_blind: bool) -> "str | None":
                 if body.count("(") <= body.count(")") and body.count("`") % 2 == 0:
                     held.pop()
                     popped_at = step.offset
+            elif len(step.text) == 2 and step.char in ";&|":
+                # A backslash-escaped separator: the quote-blind naive twin spaces it too.
+                if quote_blind and (held or unproven):
+                    return "span"
             elif step.char in ";&|" and _TWIN_SPACED_SEPARATOR.match(view, step.offset):
                 if unproven or (held and (quote_blind or step.active)):
                     return "span"
