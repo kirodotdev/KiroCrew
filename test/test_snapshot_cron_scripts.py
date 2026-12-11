@@ -504,31 +504,48 @@ def test_a_restore_that_changes_crons_is_refused_while_the_gateway_runs(
     assert "kirocrew stop" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("lock", ["held", "unknown"])
 def test_a_gateway_that_serves_no_port_still_refuses_a_crons_restore(
-    tmp_path, monkeypatch, capsys, lock
+    tmp_path, monkeypatch, capsys
 ):
     """A Slack-only gateway answers no port probe, but it holds the home's instance lock."""
-    from types import SimpleNamespace
-
-    from kiro_crew import gateway_lock
+    from kiro_crew.gateway_lock import GatewayLock
 
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
-
-    def lock_holder(_home):
-        if lock == "unknown":
-            raise gateway_lock.LockProbeError(_home / "gateway.lock", OSError(5, "I/O error"))
-        return SimpleNamespace(pid=4242, alive=True, source="flock_owner")
-
-    monkeypatch.setattr(gateway_lock, "lock_holder", lock_holder)
     capsys.readouterr()
 
-    assert _restore(bundle, "merge") != 0
+    with GatewayLock(dst):
+        assert _restore(bundle, "merge") != 0
 
     assert not (dst / "crons" / "digest.py").exists()
     assert _jobs(dst) == {"digest": True, "other": True}
     assert "kirocrew stop" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_no_gateway_can_start_while_a_crons_restore_installs(tmp_path, monkeypatch, mode):
+    """The check and the install are one hold: a gateway started in between is refused."""
+    from kiro_crew.gateway_lock import GatewayLock, GatewayLockError
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+    real_pause = snap._pause_jobs_on_restored_scripts
+    started: list[bool] = []
+
+    def gateway_starts_then_pause(mc, held):
+        try:
+            GatewayLock(mc).acquire().release()
+            started.append(True)
+        except GatewayLockError:
+            started.append(False)
+        real_pause(mc, held)
+
+    monkeypatch.setattr(snap, "_pause_jobs_on_restored_scripts", gateway_starts_then_pause)
+
+    assert _restore(bundle, mode) == 0
+
+    assert started == [False]
+    GatewayLock(dst).acquire().release()  # released once the restore returns
 
 
 def test_an_unreadable_live_script_refuses_the_restore_by_name(tmp_path, monkeypatch, capsys):

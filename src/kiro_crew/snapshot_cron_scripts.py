@@ -76,17 +76,19 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
         _pause_one(svc, job, held)
 
 
-def _gateway_holds_home(mc: Path) -> bool:
-    """Whether a gateway holds *mc*'s instance lock, whatever port it serves, if any.
+def _hold_home_for_script_restore(mc: Path) -> Any:
+    """Take *mc*'s gateway instance lock, or ``None`` when a gateway holds it.
 
-    A lock whose state cannot be established counts as held.
+    Held by the caller through the install, so no gateway can start and claim a run
+    before the restored scripts are in place and their jobs paused. Any failure to take
+    the lock reads as held.
     """
-    from kiro_crew import gateway_lock
+    from kiro_crew.gateway_lock import GatewayLock, GatewayLockError
 
     try:
-        return gateway_lock.lock_holder(mc).pid is not None
-    except gateway_lock.LockProbeError:
-        return True
+        return GatewayLock(mc).acquire()
+    except (GatewayLockError, OSError):
+        return None
 
 
 def _runs_its_own_app_script(job: Any, mc: Path) -> bool:

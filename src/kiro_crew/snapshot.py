@@ -186,7 +186,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     set_named_workspace_trees,
 )
 from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
-    _gateway_holds_home,
+    _hold_home_for_script_restore,
     _pause_jobs_on_restored_scripts,
     _pause_one,
     _report_script_pauses,
@@ -1682,14 +1682,6 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             _audit("state_restore_rejected", "reason=cron_script_unreadable")
             print(f"❌ Could not read {_safe_name(str(exc.filename))}: {exc.strerror or exc}")
             return 1
-        # Not even with --force: a run the gateway already claimed starts the restored
-        # script after its delay, and pausing the job in the store cannot reach it. The
-        # instance lock also finds a gateway that serves no dashboard port.
-        if changes_scripts and (_is_gateway_running() or _gateway_holds_home(mc)):
-            _audit("state_restore_rejected", "reason=gateway_running_cron_scripts")
-            print("❌ This restore changes the scripts in crons/, and the gateway is running.")
-            print("   Stop it first (kirocrew stop), then restore again. --force does not apply.")
-            return 1
         # The first project-MCP scan treats every folder in the recent list as approved,
         # so a bundle's list must not become this install's before that record exists.
         # The record stays even if the restore then fails: removing it again cannot be
@@ -1723,6 +1715,19 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 raise ScriptJobPauseFailed()
 
         pause = pause_or_refuse if changes_scripts else None
+        # Not even with --force: a run the gateway already claimed starts the restored
+        # script after its delay, and pausing the job in the store cannot reach it. The
+        # restore takes the gateway's own instance lock and holds it through the install,
+        # so a gateway serving no dashboard port is refused too, and none can start
+        # until the install has finished.
+        home_lock = _hold_home_for_script_restore(mc) if changes_scripts else None
+        if changes_scripts and (home_lock is None or _is_gateway_running()):
+            if home_lock is not None:
+                home_lock.release()
+            _audit("state_restore_rejected", "reason=gateway_running_cron_scripts")
+            print("❌ This restore changes the scripts in crons/, and the gateway is running.")
+            print("   Stop it first (kirocrew stop), then restore again. --force does not apply.")
+            return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
@@ -1830,6 +1835,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             )
             return 1
         finally:
+            if home_lock is not None:
+                home_lock.release()
             # However the install ends, name the jobs its pause switched off.
             _report_script_pauses(held_back)
 
