@@ -45,6 +45,7 @@ from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_COMPACTED,
     COMPACT_OUTCOME_COMPACTED_IDLE,
     COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_RESET,
     COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
 )
@@ -172,6 +173,15 @@ _AUTO_RECYCLE_NOTICE = (
 _AUTO_RESTART_UNCOMPACTABLE_NOTICE = (
     "♻️ Context reached {pct:.0f}% and this backend cannot compact at all, so "
     "the session was restarted. " + _RESTART_MEMORY_TAIL
+)
+
+
+#: The compaction ran but freed too little, so the session was reset with its
+#: conversation cleared. No excerpt is replayed (the reset suppresses replay), so
+#: unlike the restart notices this one promises no memory of the conversation.
+_AUTO_COMPACT_RESET_NOTICE = (
+    "♻ Compaction at {pct:.0f}% freed too little room, so the session was reset. "
+    "The conversation above is still here, but the agent's next reply starts without it."
 )
 
 
@@ -383,6 +393,8 @@ def wire_session_compact_callback(self: DashboardState) -> None:
             template = _AUTO_RESTART_UNCOMPACTABLE_NOTICE
         elif outcome == COMPACT_OUTCOME_RECYCLED:
             template = _AUTO_RECYCLE_NOTICE
+        elif outcome == COMPACT_OUTCOME_RESET:
+            template = _AUTO_COMPACT_RESET_NOTICE
         elif outcome == COMPACT_OUTCOME_COMPACTED_IDLE:
             template = _AUTO_COMPACT_IDLE_NOTICE
         else:

@@ -79,6 +79,13 @@ COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS = "waiting_for_subagents"
 #: succeed, so the session was restarted": the session is not recycled on this
 #: outcome, the cooldown is armed and the next threshold reading retries.
 COMPACT_OUTCOME_CANCELLED = "cancelled"
+#: The compaction ran but freed too little and the reading stayed critical, so
+#: ``_reset_still_critical`` reset the session with its conversation cleared: the
+#: successor's replay is suppressed and its next turn starts without the history.
+#: Sent with ``success=True`` (the session has headroom again). Separate from
+#: ``compacted`` because no summary is kept, and from ``recycled`` because no
+#: excerpt of the transcript is replayed.
+COMPACT_OUTCOME_RESET = "reset"
 
 #: Why a compaction started, the ``trigger`` label on ``kirocrew.context.compactions``.
 #: ``threshold``: context use crossed the session's auto-compact threshold.
@@ -1103,7 +1110,9 @@ class CompactionCoordinator:
                         expect=claude_session,
                     )
                 self._deps.logger.info("Compacted session %s (context overflow)", key)
-                await owner._fire_compact_callback(key, pct, success=True)
+                await owner._fire_compact_callback(
+                    key, pct, success=True, outcome=COMPACT_OUTCOME_RESET if did_reset else None
+                )
                 return "reset" if did_reset else "ok"
 
             if session is None:
@@ -1579,7 +1588,9 @@ class CompactionCoordinator:
             did_reset = await self._owner._reset_still_critical(
                 key, pct, session.provider.context_usage_pct(), expect=session
             )
-        await self._owner._fire_compact_callback(key, pct, success=True)
+        await self._owner._fire_compact_callback(
+            key, pct, success=True, outcome=COMPACT_OUTCOME_RESET if did_reset else None
+        )
         return "reset" if did_reset else "ok"
 
     def _settle_compact_cooldown(self, key: str, provider: LLMProvider, pct_before: float) -> bool:
@@ -1714,9 +1725,9 @@ class CompactionCoordinator:
         """Mark reinjection and invoke the compact callback, swallowing errors.
 
         *outcome* names the verdict when the caller knows something this method
-        cannot derive from the recycling marker: a user-cancelled compaction, and
-        an uncompactable restart whose successor did not start. Left ``None`` on
-        every other path, where the marker decides.
+        cannot derive from the recycling marker: a user-cancelled compaction, the
+        still-critical reset, and an uncompactable restart whose successor did not
+        start. Left ``None`` on every other path, where the marker decides.
 
         The counter's ``trigger`` label is the one the in-flight compaction
         recorded, which is ``threshold`` unless it said otherwise.

@@ -39,6 +39,7 @@ from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_CANCELLED,
     COMPACT_OUTCOME_COMPACTED,
     COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_RESET,
     COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
 )
@@ -105,6 +106,16 @@ CHANNEL_RESTART_UNCOMPACTABLE_NOTICE = (
     "Context reached {pct:.0f}% and this backend cannot compact at all, so this "
     "session was restarted. " + _CHANNEL_RESTART_MEMORY_TAIL
 )
+#: The compaction ran but freed too little, so the session was reset with its
+#: conversation cleared. No excerpt is replayed, so unlike the restart notices this
+#: one promises no memory of the conversation. The reset ends the conversation, so
+#: it drops what was queued during the compaction: the sender is asked to resend.
+CHANNEL_COMPACT_RESET_NOTICE = (
+    "Context reached {pct:.0f}% and compaction freed too little room, so this session "
+    "was reset. The agent's next reply starts without the earlier conversation, and a "
+    "message sent while it was compacting may not have been delivered: if it got no "
+    "answer, send it again."
+)
 
 #: Manual fallbacks differ per channel: the bang-prefixed transports own their
 #: commands locally, while the reply-token channels use slash commands. Keyed by
@@ -154,6 +165,8 @@ def notice_text(
     if outcome == COMPACT_OUTCOME_RECYCLED:
         _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_RESTART_NOTICE.format(pct=pct, new_cmd=new_cmd)
+    if outcome == COMPACT_OUTCOME_RESET:
+        return CHANNEL_COMPACT_RESET_NOTICE.format(pct=pct)
     return CHANNEL_COMPACT_NOTICE.format(pct=pct)
 
 

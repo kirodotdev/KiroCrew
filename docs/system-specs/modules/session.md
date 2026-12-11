@@ -2372,6 +2372,9 @@ against sweep completeness, and are torn down at `close_all`.
   declined reset maps back to `"ok"`; the still-critical session re-attempts
   the whole compact-and-escalate cycle at its next threshold crossing after
   the cooldown, with the mid-stream overflow guard covering the interim).
+  The callback then reports the `reset` outcome (`success=True`), and both
+  surfaces say the session was reset and starts without the conversation; a
+  declined reset reports `compacted`.
   There is no prompt-count fallback on this path — the 40-prompt blind backstop
   belongs to `recycle_background()` alone (see "Context Overflow Protection").
 - **Circuit breaker**: force-resets session after 5 consecutive failures.
