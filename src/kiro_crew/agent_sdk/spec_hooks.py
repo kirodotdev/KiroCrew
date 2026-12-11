@@ -1074,9 +1074,10 @@ def _agent_spec_with_origin(
     from kiro_crew.agent_files import LITE_AGENT_FILENAME, is_mate_service_agent
     from kiro_crew.config.paths import spec_dir_for
 
-    if agent_id == Path(LITE_AGENT_FILENAME).stem:
-        # Crew sends its own template for it (``lite_spec_for_kas``), so the hooks it
-        # fires come from that template; kiro-cli fires those of the file it loads.
+    if kas_folder is not None and agent_id == Path(LITE_AGENT_FILENAME).stem:
+        # On KAS (*kas_folder* is set only there) Crew sends its own template for it
+        # (``lite_spec_for_kas``), so the hooks it fires come from that template. On
+        # every other harness the session runs the file, so its hooks are read there.
         from kiro_crew.agent import lite_spec_for_kas
 
         return lite_spec_for_kas(), "user"

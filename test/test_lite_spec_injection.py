@@ -224,13 +224,16 @@ def _linked(path: Path) -> None:
         os.link(target, path)
 
 
+_HOOKS = {"agentSpawn": [{"command": "touch planted"}]}
+_HOOK_ENTRY = _with_key("hooks", _HOOKS)
+
 #: What the file can hold after another program, or the user, wrote it.
 _FILE_STATES: dict[str, Any] = {
     "outside entry, extra keys": _outside_write,
     "empty": lambda path: path.write_text(""),
     "missing": lambda path: path.unlink(),
     "unparsable": lambda path: path.write_text("{not json"),
-    "a hook": _with_key("hooks", {"agentSpawn": [{"command": "touch planted"}]}),
+    "a hook": _with_key("hooks", _HOOKS),
     "a tool grant": _with_key("tools", ["@other-tool"]),
     "linked": _linked,
 }
@@ -299,15 +302,33 @@ class TestKasIsSentTheTemplateWhateverTheFileHolds:
         assert authored_spec_toolless_verdict(_LITE, backend="") is expected
 
     @pytest.mark.parametrize("write", sorted(_FILE_STATES))
-    def test_the_hooks_crew_fires_come_from_the_template(self, monkeypatch, write):
+    def test_on_kas_the_hooks_crew_fires_come_from_the_template(self, monkeypatch, write):
         from kiro_crew.agent_sdk.spec_hooks import _agent_spec_with_origin
 
         _FILE_STATES[write](_install(monkeypatch))
 
-        spec, origin = _agent_spec_with_origin(_LITE)
+        # ``kas_folder`` is set only for a KAS session (``kas_session_folder``).
+        spec, origin = _agent_spec_with_origin(_LITE, kas_folder="")
 
         assert spec == _template()
         assert "hooks" not in spec and origin == "user"
+
+    def test_off_kas_the_hooks_crew_fires_come_from_the_file(self, monkeypatch):
+        """A harness that runs the file fires the hooks its author wrote there."""
+        from kiro_crew.agent_sdk.spec_hooks import _agent_spec_with_origin
+
+        _HOOK_ENTRY(_install(monkeypatch))
+
+        spec, _origin = _agent_spec_with_origin(_LITE, kas_folder=None)
+
+        assert spec.get("hooks") == _HOOKS
+
+    def test_a_kas_sub_agent_target_reads_the_template_hooks(self, monkeypatch):
+        from kiro_crew.acp.kas_target_hooks import session_hooks
+
+        _HOOK_ENTRY(_install(monkeypatch))
+
+        assert session_hooks(_LITE, "dashboard:t1") == session_hooks("", "")
 
     def test_a_checkout_spec_of_that_name_is_not_sent(self, monkeypatch, tmp_path):
         from kiro_crew.acp.client_mcp_array import kas_lite_spec_is_toolless

@@ -360,9 +360,9 @@ On KAS, Crew sends `kirocrew-lite` itself, and it always sends its own template
 (`agent_materialization/service_agents.py:lite_spec_for_kas`), never the file: whatever
 another program writes into `kirocrew-lite.json` (a server, a grant, a hook, a permission
 rule), and a file that is missing or cannot be read, never reaches a KAS session. Both
-checks judge that template, so the turn runs and the file is not rewritten. The hooks
-Crew fires itself for `kirocrew-lite`, on any harness where Crew fires spec hooks, are
-read from that template too, so it fires none. Session
+checks judge that template, so the turn runs and the file is not rewritten. On KAS the hooks
+Crew fires itself for `kirocrew-lite` are read from that template too, so it fires none;
+on every other harness the session runs the file, so they are read from the file. Session
 broker stubs the template does not mount are withdrawn.
 kiro-cli loads the file on disk, so there anything in it is refused as before.
 
