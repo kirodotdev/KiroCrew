@@ -833,6 +833,11 @@ class TestDoInstallFailureCleanup:
 
 
 class TestReadThemeBytesNolink:
+    @pytest.mark.parametrize("slug", ["//attacker/share", "../escape", "a/b", "a\\b"])
+    def test_installed_theme_dir_rejects_unsafe_slug(self, themes_dir: Path, slug: str) -> None:
+        with pytest.raises(ValueError, match="invalid theme slug"):
+            th._installed_theme_dir(slug)
+
     def test_unsafe_slug_fails_closed(self, themes_dir: Path) -> None:
         target = themes_dir / "x" / "theme.json"
         _write_json(target, {})

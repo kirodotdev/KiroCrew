@@ -526,8 +526,14 @@ _THEME_AUDIO_SRC_RE = re.compile(r"^(?:audio/)?([a-z0-9_-]{1,64}\.(?:mp3|ogg|wav
 
 
 def _installed_theme_dir(slug: str) -> Path:
-    """Directory for an *installed* theme: ``_themes_dir()/<slug>/``."""
-    return _themes_dir() / slug
+    """Directory for a validated installed-theme slug.
+
+    This helper is the final fence before any caller turns a slug into a path.
+    """
+    safe = _safe_theme_slug(slug)
+    if safe is None:
+        raise ValueError("invalid theme slug")
+    return _themes_dir() / safe
 
 
 def _read_json_file(path: Path, max_bytes: int) -> tuple[Any, str | None]:

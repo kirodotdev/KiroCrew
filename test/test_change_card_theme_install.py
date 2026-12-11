@@ -208,8 +208,48 @@ def test_read_context_validates_the_pack_and_reads_the_selected_theme(tmp_path, 
     assert ctx["files"] == 2
     assert ctx["bytes"] > 0
     assert ctx["replaces"] is False
+    assert ctx["destination_slug"] == "lcars"
+    assert ctx["destination_digest"] == "absent"
     assert ctx["selected_theme"] == "custom-matrix"
     assert ctx["selected_theme_label"] == "matrix"
+
+
+@pytest.mark.parametrize(
+    "unsafe_slug",
+    ["//attacker.example/share", "../outside", "nested/name", "..\\outside"],
+)
+def test_selected_theme_unsafe_slug_never_opens_a_path(tmp_path, monkeypatch, unsafe_slug):
+    _isolate_themes(tmp_path, monkeypatch)
+    src = _make_theme(tmp_path / "src", name="Safe Pack")
+    state = MagicMock()
+    slot = _ChatSlot(SLOT)
+    slot.color_theme = f"custom-{unsafe_slug}"
+    state.get_slot.return_value = slot
+
+    def fail_reader(*_args):
+        raise AssertionError("unsafe selected theme reached the filesystem reader")
+
+    monkeypatch.setattr(theme_handlers, "_read_listed_theme", fail_reader)
+    ctx = asyncio.run(
+        readers.read_context(
+            KIND,
+            {"source": {"type": "local", "path": str(src)}, "select": False},
+            {},
+            state=state,
+            app=None,
+            slot_key=SLOT,
+        )
+    )
+
+    assert ctx["selected_theme_label"] == ""
+    preview = catalog.build_preview(
+        KIND,
+        {"source": {"type": "local", "path": str(src)}, "select": False},
+        {},
+        ctx,
+    )
+    rows = {row["label"]: row for row in preview["changes"]}
+    assert rows["Current theme"]["after"] == "built-in default (unchanged)"
 
 
 def test_read_context_refuses_an_invalid_pack(tmp_path, monkeypatch):
@@ -522,6 +562,23 @@ def _edit_manifest(pack: Path, **fields: Any) -> None:
     _write(pack / "theme.json", manifest)
 
 
+def _legacy_pack(root: Path, *, accent: str = "#3366ff") -> Path:
+    """Build the same no-explicit-slug, non-ASCII legacy pack at *root*."""
+    root.mkdir(parents=True, exist_ok=True)
+    _write(
+        root / "theme.json",
+        {"name": "主题", "emoji": "x", "level": 0, "formatVersion": 1},
+    )
+    _write(
+        root / "variables.json",
+        {
+            "dark": {**_VALID_VARS["dark"], "--accent": accent},
+            "light": _VALID_VARS["light"],
+        },
+    )
+    return root
+
+
 def _change_content(src: Path) -> None:
     _write(
         src / "variables.json",
@@ -608,6 +665,83 @@ def test_a_source_changed_after_the_preview_is_refused(tmp_path, monkeypatch, mu
         assert _tree(tmp_path / "themes") == installed_before
 
     _run(state, go, monkeypatch, tmp_path)
+
+
+def test_destination_changed_after_preview_is_refused_and_preserved(tmp_path, monkeypatch):
+    source_a = _make_theme(tmp_path / "source-a", name="Card Pack A")
+    source_b = _make_theme(tmp_path / "source-b", name="Settings Pack B")
+    _change_content(source_b)
+    state = _State()
+
+    async def go(c):
+        card = await (
+            await _propose(c, {"source": {"type": "local", "path": str(source_a)}})
+        ).json()
+
+        # Settings installs a different same-slug pack after the card preview.
+        installed = await c.post(
+            "/api/themes/install",
+            json={"source": {"type": "local", "path": str(source_b)}},
+            headers=OWNER,
+        )
+        assert installed.status == 200, await installed.text()
+        destination_before_press = _tree(tmp_path / "themes" / "lcars")
+
+        pressed = await c.post(
+            card["plan"]["apply"][0]["path"],
+            json=card["plan"]["apply"][0]["body"],
+            headers=_step(card),
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert _tree(tmp_path / "themes" / "lcars") == destination_before_press
+        manifest = json.loads(
+            (tmp_path / "themes" / "lcars" / "theme.json").read_text(encoding="utf-8")
+        )
+        assert manifest["name"] == "Settings Pack B"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_legacy_destination_preview_replaces_and_press_installs_there(tmp_path, monkeypatch):
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    _legacy_pack(themes / "custom")
+    source = _legacy_pack(tmp_path / "source", accent="#00aa00")
+
+    previewed = theme_handlers.preview_theme_install({"type": "local", "path": str(source)})
+
+    assert previewed["slug"].startswith("custom-")
+    assert previewed["destination_slug"] == "custom"
+    assert previewed["replaces"] is True
+    assert previewed["diff"]["changed"] == ["variables.json"]
+    theme, err, status = theme_handlers._do_install("local", {"path": str(source)}, previewed)
+    assert (err, status) == (None, 200)
+    assert theme is not None and theme["slug"] == "custom"
+    assert not (themes / previewed["slug"]).exists()
+    installed = json.loads((themes / "custom" / "variables.json").read_text("utf-8"))
+    assert installed["dark"]["--accent"] == "#00aa00"
+
+
+def test_legacy_destination_changed_after_preview_is_refused(tmp_path, monkeypatch):
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    _legacy_pack(themes / "custom")
+    source_a = _legacy_pack(tmp_path / "source-a", accent="#00aa00")
+    source_b = _legacy_pack(tmp_path / "source-b", accent="#ff0000")
+    previewed = theme_handlers.preview_theme_install({"type": "local", "path": str(source_a)})
+    assert previewed["destination_slug"] == "custom"
+
+    installed, err, status = theme_handlers._do_install("local", {"path": str(source_b)})
+    assert (err, status) == (None, 200)
+    assert installed is not None and installed["slug"] == "custom"
+    destination_before_press = _tree(themes / "custom")
+
+    theme, err, status = theme_handlers._do_install("local", {"path": str(source_a)}, previewed)
+    assert (theme, err, status) == (
+        None,
+        theme_handlers._THEME_CHANGED_SINCE_PREVIEW,
+        409,
+    )
+    assert _tree(themes / "custom") == destination_before_press
 
 
 def test_a_new_preview_binds_the_press_to_the_changed_pack(tmp_path, monkeypatch):
@@ -716,9 +850,12 @@ def test_the_worker_promotes_only_the_snapshot_the_preview_recorded(tmp_path, mo
     for expect in (
         {},
         {k: v for k, v in previewed.items() if k != "digest"},
+        {k: v for k, v in previewed.items() if k not in ("destination_slug", "destination_digest")},
         {**previewed, "level": 2},
         {**previewed, "slug": "other"},
         {**previewed, "digest": "0" * 64},
+        {**previewed, "destination_slug": "other"},
+        {**previewed, "destination_digest": "0" * 64},
     ):
         theme, err, status = theme_handlers._do_install("local", {"path": str(src)}, expect)
         assert (theme, status) == (None, 409)
