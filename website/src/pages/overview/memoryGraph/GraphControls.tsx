@@ -21,7 +21,7 @@ export function GraphControls({ phone, hidden = false, mode, onMode, search, onS
   counts: Record<string, number>
   onKind: (kind: KindTab) => void
 }) {
-  return <fieldset className={`m-0 mb-3 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0 ${hidden ? 'invisible' : ''}`} data-testid="memory-graph-controls">
+  return <fieldset className={`m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0 ${hidden ? 'invisible' : ''}`} data-testid="memory-graph-controls">
     {/* The Memories list's mode switch, in the same place: flush at the box's end, or on its own row on a phone. */}
     {/* 22rem, as the list keeps: room for the typed words beside the switch; the kind pills wrap below instead. */}
     <div className={`relative flex-1 ${phone ? 'min-w-0 basis-full' : 'min-w-[22rem]'}`}>

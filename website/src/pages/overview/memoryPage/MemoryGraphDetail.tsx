@@ -2,9 +2,12 @@
  * One memory opened from the Graph tab, over the graph: the same detail view
  * the Memories tab shows (MemoryRecordDetail: a side panel on a wide screen, a
  * sheet on a phone), with the same edit, forget and history actions. The graph
- * stays mounted behind it, so closing returns to the same zoom and place.
+ * stays mounted behind it, so closing returns to the same zoom and place. On a
+ * phone a tap first shows only a small card in the controls' box (GraphPeek),
+ * so the canvas and the memory's lines stay in sight; its Details opens the sheet.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
@@ -16,8 +19,9 @@ import Modal from '../../../components/Modal'
 import { fmtNumber } from '../../../i18n/format'
 import type { MemoryRecordRef } from '../../../types/memoryEditing'
 import { MEMORY_QUERY_PREFIXES, memoryQueryRetry, storeDisplayName, useMemoryStores } from '../MemoryStoreCard'
-import { MEMORY_RECORD_LABELS, errorText } from '../memoryRecordParts'
+import { MEMORY_RECORD_LABELS, errorText, memoryRecordBody } from '../memoryRecordParts'
 import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecordEdit'
+import { GraphPeek } from './GraphPeek'
 import { MemoryRecordActions, MemoryRecordDetail, memoryRecordTitle } from './MemoryRecordDetail'
 import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
@@ -25,7 +29,7 @@ import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 export const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, top, onClose, onEdited, onForgotten, onEditing }: {
+export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, peekHost, onPeek, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
@@ -38,6 +42,10 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
   /** Opened from another card's list: this card takes the focus once it shows, so the keyboard keeps its place. */
   focusOnOpen?: boolean
   phone: boolean
+  /** A phone's controls box above the canvas: the small card covers it until Details opens the sheet. None: the sheet at once. */
+  peekHost?: HTMLElement | null
+  /** Whether that small card covers the controls now. */
+  onPeek?: (shown: boolean) => void
   /** A wide screen's panel top, in px from the graph area's, when notices stand above it; else 12. */
   top?: number
   onClose: () => void
@@ -152,11 +160,20 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
     onEdit={onEdit} onForget={onForget}
     onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
     onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
-  if (phone) {
+  // A phone's sheet opened from the small card; closing it goes back to that card.
+  const [expanded, setExpanded] = useState(false)
+  const peeking = phone && !!peekHost && !expanded && (waiting || !!row)
+  useEffect(() => { onPeek?.(peeking) }, [peeking, onPeek])
+  useEffect(() => () => onPeek?.(false), [onPeek])
+  if (peeking) {
+    // The card changes in place as the record arrives: the graph's label first, then its text.
+    content = createPortal(<GraphPeek title={row ? memoryRecordTitle(t, row) : kindTitle} topic={topic} text={row ? memoryRecordBody(row) : cutLabel}
+      waiting={waiting} onExpand={() => setExpanded(true)} onClose={onClose} />, peekHost)
+  } else if (phone) {
     // One sheet from the tap to the record: its title, body and actions change in place,
     // so the dialog never leaves and comes back when the record arrives.
     if (waiting || row) {
-      content = <Modal open title={row ? memoryRecordTitle(t, row) : kindTitle} onClose={onClose}
+      content = <Modal open title={row ? memoryRecordTitle(t, row) : kindTitle} onClose={peekHost ? () => setExpanded(false) : onClose}
         footer={row ? <MemoryRecordActions row={row} onEdit={onEdit} onForget={onForget} /> : undefined}>
         {row ? recordBody : <div data-testid="memory-graph-detail-pending" aria-busy="true">{waitingBody}</div>}
       </Modal>
