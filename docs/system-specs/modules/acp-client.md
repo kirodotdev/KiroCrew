@@ -2837,7 +2837,8 @@ the `availableModels` its own `session/new` answered as `available_models()`.
 That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
 which opens a throwaway minimal session (no MCP servers, no mode) on the same
-process and ends it before returning: `refresh_available_models` before an
+process and ends it before returning (or, when its `session/new` outlives the
+probe's budget, once the late answer lands): `refresh_available_models` before an
 explicit `set_model` pick is refused, and `maybe_refresh_available_models(catalog_ids)`
 on the model-picker read path. The read-path call probes only when the snapshot
 would drop a catalog row by `catalog_row_would_drop` (the dashboard filter's own
