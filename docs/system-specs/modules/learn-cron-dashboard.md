@@ -7371,6 +7371,18 @@ resizes it. Until the first drag there it opens at the page's default width
 collects it. Pinned by `website/src/test/sidePanelWidthPerChat.test.tsx`
 ("a host width key").
 
+**Side panel resting width.** A width the user dragged (the chat's own key, then
+the bare seed, or the host's `widthKey`) always wins. Without one, a host's
+`defaultWidth` is used; the chat page passes none, so it rests at
+`sidePanelDefaultWidth` of its row (the window minus the live nav rail and the
+session sidebar): 40% of the row, capped at 460 px (`SIDE_PANEL_DEFAULT_MAX_W`),
+and never leaving the chat under 560 px (`CHAT_PANE_DEFAULT_MIN_W`), so on a
+laptop-sized window the panel gives way first. It never goes under
+`SIDE_PANEL_MIN_W`, so on a row too narrow for both the chat keeps less than
+560 px, and a drag may still fold the chat to `CHAT_PANE_MIN_W`. The resting
+width follows window resizes. Pinned by `website/src/test/sidePanelFillWidth.test.ts`
+("sidePanelDefaultWidth") and `sidePanelWidthPerChat.test.tsx` ("laptop-sized").
+
 **Closing the chat side panel with Escape** — the panel closes on Escape from
 inside its views, and a bare Escape in the main chat's message box also closes
 it, last: the composer's Escape gate (`optimizeEscape.ts`) first yields to IME
