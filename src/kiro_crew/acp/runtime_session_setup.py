@@ -14,7 +14,7 @@ Instance fields written: ``_session_start_timeout``, ``_start_collect_timeout``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_bound_workspace_fd``, ``_child_env_names``, ``_expect_mcp_reports``, ``_extra_env``,
-``_governance_scope``, ``_kiro_native_spec_lookup``, ``_launch_agent``,
+``_governance_scope``, ``_harness_resolved``, ``_kiro_native_spec_lookup``, ``_launch_agent``,
 ``_launch_copy_spec``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``,
 ``_member_context``, ``_native_launch_resources``, ``_native_launch_sources``,
 ``_native_launch_view_alias``, ``_native_skill_projection``, ``_remote_workspace``,
