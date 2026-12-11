@@ -634,7 +634,7 @@ async def test_binding_claimed_during_header_edit_is_not_overwritten() -> None:
 
 @pytest.mark.asyncio
 async def test_resumed_turn_lands_in_live_dashboard_window() -> None:
-    """A resumed turn is projected user-first without a new user-row broadcast."""
+    """A resumed turn is projected user-first, and the open tab is sent the user's row."""
     log = _log()
     log.messages["dashboard:chat-1"] = [{"role": "assistant", "content": "prior"}]
     dispatcher, client, sessions = _dispatcher({"u1"}, log)
@@ -690,7 +690,7 @@ async def test_resumed_turn_lands_in_live_dashboard_window() -> None:
         ("user", "continue here"),
         ("assistant", "Answer: continue here"),
     ]
-    assert state.slot.broadcasts == [("user", False), ("assistant", False)]
+    assert state.slot.broadcasts == [("user", True), ("assistant", False)]
     assert durable == [
         ("user", "continue here", "m-0000000000000001"),
         ("assistant", "Answer: continue here", "m-0000000000000002"),
