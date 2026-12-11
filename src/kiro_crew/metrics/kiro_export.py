@@ -10,10 +10,13 @@ When it exports (:func:`exported`, called by the recorder build):
 whenever local recording is on, by default or by choice. It is the one
 destination that exports under the recording default: an operator's own entries
 still need ``telemetry.enabled: true`` written or ``KIROCREW_TELEMETRY=1``
-(``consent_pins.outbound_consented``). No acknowledgement is waited for: the data
-points carry a hash of the install id and nothing that names a person (see
-"Identity" below). Settings > Privacy and the start-up line in
-``metrics/notice.py`` say it is on and how to turn it off.
+(``consent_pins.outbound_consented``). No acknowledgement is waited for: its
+batches carry a hash of the install id and nothing that names a person (see
+"Identity" below). The one sign-in event (``metrics/signin_event.py``, see the
+end of "Identity") does name the person, by its bearer token, and runs under
+this same default; whether that needs a consent step of its own is an open
+decision. Settings > Privacy and the start-up line in ``metrics/notice.py`` say
+it is on, name the sign-in event, and say how to turn it off.
 
 Every switch that stops recording stops it: ``telemetry.enabled: false`` or any
 non-bool, ``kirocrew telemetry disable``, ``KIROCREW_TELEMETRY=0``,

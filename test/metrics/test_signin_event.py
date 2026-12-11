@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -90,7 +92,69 @@ def wire(monkeypatch):
     monkeypatch.setattr(signin_event, "_session", _session)
     monkeypatch.setattr(signin_event, "enabled", lambda: True)
     monkeypatch.setattr(kiro_export, "machine_id_hash", lambda: _MACHINE)
+    # A platform context with no policy: the real governance check runs and permits.
+    _install_policy(monkeypatch, None)
     return capture
+
+
+def _install_policy(monkeypatch, doc) -> None:
+    """Install *doc* as the policy in force now, as a runtime policy install would."""
+    from kiro_crew.platform import context as pc
+    from kiro_crew.platform.governance import parse_policy
+
+    ctx = SimpleNamespace(governance=parse_policy(doc) if doc is not None else None)
+    monkeypatch.setattr(pc, "current_context", lambda: ctx)
+    # ``metrics.provider`` binds the name at import, so it is patched there too.
+    monkeypatch.setattr(provider, "current_context", lambda: ctx)
+
+
+def _otlp_hosts_only(host: str) -> dict:
+    return {
+        "version": 1,
+        "boot": {"fail_closed": True},
+        "capabilities": {
+            "telemetry": {"scopes": {"otlp_hosts": {"mode": "allow", "allow": [host]}}}
+        },
+    }
+
+
+@pytest.fixture
+def fake_sel(monkeypatch):
+    import kiro_crew.sel as sel_mod
+
+    fake = MagicMock()
+    monkeypatch.setattr(sel_mod, "sel", lambda: fake)
+    return fake
+
+
+def test_a_policy_installed_after_the_build_that_refuses_the_host_stops_the_send(
+    wire, monkeypatch, fake_sel
+):
+    """The build kept the destination; the policy in force at the send refuses its host."""
+    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    _install_policy(monkeypatch, _otlp_hosts_only("otel.corp.example"))
+    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert len(wire.sent) == 1, "nothing is posted once the policy refuses the host"
+    rows = [c[1] for c in fake_sel.log_governance_decision.call_args_list]
+    # Each send is one audited decision: permitted with no policy, then refused.
+    assert [(r["item"], r["outcome"]) for r in rows] == [
+        ("otlp_hosts:telemetry.us-east-1.kiro.dev", "allowed"),
+        ("otlp_hosts:telemetry.us-east-1.kiro.dev", "denied"),
+    ]
+
+
+def test_a_policy_that_permits_the_host_lets_it_through(wire, monkeypatch, fake_sel):
+    _install_policy(monkeypatch, _otlp_hosts_only("*.kiro.dev"))
+    assert signin_event.send_now(_ACCESS, _DEVICE) is True
+    assert len(wire.sent) == 1
+
+
+def test_an_unreadable_policy_stops_the_send(wire, monkeypatch, fake_sel):
+    from kiro_crew.metrics import otlp_governance
+
+    monkeypatch.setattr(provider, "_policy_ceiling", lambda: otlp_governance.UNEVALUABLE)
+    assert signin_event.send_now(_ACCESS, _DEVICE) is False
+    assert wire.sent == []
 
 
 def test_it_posts_the_token_and_the_device_id_to_the_kiro_endpoint(wire):

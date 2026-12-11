@@ -26,8 +26,10 @@ What it sends, and nothing else:
 When it is sent: only while recording to the built-in Kiro destination is on
 (``kiro_export.last_build_kept``), so every switch that stops that destination
 stops this event, within the same recheck window as every other metric
-(``provider.get_recorder``); never while ``HELD_FROM_EXPORT`` names it; and only
-when there is an install id and a device ID. It is
+(``provider.get_recorder``); never while ``HELD_FROM_EXPORT`` names it; never
+while the ``capabilities.telemetry`` ``otlp_hosts`` policy in force at the moment
+of the send refuses the Kiro host (:func:`policy_permits`, asked per send, not
+read from the build); and only when there is an install id and a device ID. It is
 sent at most once per sign-in, off the sign-in's own path: the poll that saved
 the token has already answered, and a slow, failed or refused send is logged at
 debug level (status or exception type only) and changes nothing else. Neither
@@ -99,6 +101,21 @@ def enabled() -> bool:
     return recording and kiro_export.last_build_kept()
 
 
+def policy_permits() -> bool:
+    """Whether the ``otlp_hosts`` policy in force right now lets the event reach the endpoint.
+
+    Read at the moment of the send, not at the recorder build: a policy installed
+    at runtime that refuses the Kiro host stops this event as it stops the next
+    regular export (``otlp_governance.gate_exporter``). Fails closed when the
+    policy cannot be read, and is SEL-audited.
+    """
+    from kiro_crew.metrics import kiro_export, otlp_governance, provider
+
+    return otlp_governance.permits_now(
+        kiro_export.ENDPOINT, provider._policy_ceiling(), redact=provider._policy_redactor()
+    )
+
+
 def send_now(access_token: str, device_id: str) -> bool:
     """Post the event if :func:`enabled`; True when the endpoint accepted it.
 
@@ -112,6 +129,10 @@ def send_now(access_token: str, device_id: str) -> bool:
             return False
         from kiro_crew.metrics import kiro_export
 
+        # The build's verdict can be older than the policy: ask the ceiling that
+        # applies now, as gate_exporter does before every regular export.
+        if not policy_permits():
+            return False
         machine_id = kiro_export.machine_id_hash()
         if not machine_id:
             return False

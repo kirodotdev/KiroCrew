@@ -193,7 +193,8 @@ Privacy and in `kirocrew telemetry status`.
 Unlike your own collectors, it exports whenever recording is on, by default or
 by choice: no `"enabled": true` has to be written, and nothing waits for a notice
 to be acknowledged. The data points carry a hash of the install id and nothing
-that names you (see below). Settings -> Privacy shows that it is on, and a start
+that names you (see below), except the one sign-in event, which is sent with
+your sign-in token ([The sign-in event](#the-sign-in-event-the-one-request-that-names-you)). Settings -> Privacy shows that it is on, and a start
 prints one line saying so, once per notice version.
 
 It does not stop the Settings switch or `kirocrew telemetry enable` from turning
@@ -227,8 +228,10 @@ One request is the exception. After a Google or GitHub sign-in from the
 dashboard on the same machine (the loopback sign-in) saves its token, Kiro Crew
 sends ONE data point, `kirocrew.auth.signed_in`, to the same endpoint. It is
 sent only while this destination is sending (recording on, by the same rules as
-the table above), only when the sign-in page returned its analytics device ID,
-and at most once per sign-in. It carries:
+the table above), only while the `otlp_hosts` policy in force at the moment of
+the send permits `telemetry.us-east-1.kiro.dev` (asked per send, so a policy
+installed while Kiro Crew runs stops it at once), only when the sign-in page
+returned its analytics device ID, and at most once per sign-in. It carries:
 
 | What | Value |
 |---|---|

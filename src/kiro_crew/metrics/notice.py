@@ -38,9 +38,14 @@ NOTICE_TEXT = (
 )
 
 #: The same line where the build sends product usage metrics to Kiro telemetry.
+#: ``metrics/signin_event.py`` is its one exception, named here: one event after a
+#: Google or GitHub sign-in, sent with the Kiro sign-in token. ``NOTICE_TEXT``
+#: needs no such clause: that event goes only where this destination does.
 NOTICE_TEXT_KIRO = (
     "Kiro Crew records local performance metrics and sends product usage metrics to "
-    "Kiro telemetry with a hashed install ID (no prompts, files or credentials). "
+    "Kiro telemetry with a hashed install ID (no prompts, files or credentials), "
+    "plus one event after a Google or GitHub sign-in that is sent with your Kiro "
+    "sign-in token to link that sign-in to your account. "
     "To turn them off, run kirocrew telemetry disable or set DO_NOT_TRACK=1."
 )
 
