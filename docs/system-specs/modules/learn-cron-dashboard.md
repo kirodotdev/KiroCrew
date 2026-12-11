@@ -7863,7 +7863,10 @@ GitLab's `requested_changes` detailed merge status maps to the actionable shared
 with no vote do not create a review requirement, while an explicit negative vote
 remains actionable. Azure status, policy, and review-thread reads retain at most
 100 items each; a response beyond that local bound is incomplete evidence and can
-never report review-ready. An Azure thread marked `isDeleted` (all its comments
+never report review-ready. A thread Azure writes for its own event (a push, a
+vote, a reviewer change: only `system` comments, no active or pending status) does
+not count toward the review-thread bound, so a long pull request of mostly such
+threads still reads complete. An Azure thread marked `isDeleted` (all its comments
 deleted) is not an unresolved review thread, whatever status it kept. Azure
 target normalization accepts provider-legal
 Unicode and punctuation in project and repository names, rejects Azure's
