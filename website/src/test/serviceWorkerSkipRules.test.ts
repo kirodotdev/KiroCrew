@@ -59,6 +59,14 @@ describe('service worker skip rules', () => {
     expect(intercepts('/sandbox-doc/abc123/1700000000.mac')).toBe(false)
   })
 
+  it('never intercepts a relayed pane or its documents', () => {
+    // Each carries its own opaque CSP sandbox; the cached hub shell served as a
+    // navigation fallback would run on the hub origin under the pane's URL.
+    expect(intercepts('/instance-pane/cap123/')).toBe(false)
+    expect(intercepts('/instance-pane/cap123/chat')).toBe(false)
+    expect(intercepts('/instance-doc/doc456/sandbox-doc/d1/t1')).toBe(false)
+  })
+
   it('still owns the SPA shell, which is the reason it exists', () => {
     // The mirror of the assertion above: if this ever goes false the worker has
     // stopped doing its job and the skip test would pass vacuously.

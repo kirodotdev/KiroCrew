@@ -589,12 +589,9 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // Channel switcher (Settings > About): "" follows the build stamp,
   // "insider"|"stable" opts the production app onto that lane.
   setChannel: (channel) => ipcRenderer.invoke("update:set-channel", channel),
-  // Auto-download opt-out (Settings > About). ON by default: a discovered
-  // update downloads in the background and installs on the next quit.
+  // Tell the app the gateway's overnight_update switch changed (Settings >
+  // About writes it on the gateway); the app re-reads it from there.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
-  // The shell's copy of "Remind me about updates" (Settings > About). ON by
-  // default; off keeps the update-found system notification from being raised.
-  setUpdateReminders: (enabled) => ipcRenderer.invoke("update:set-reminders", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription
   // whenever update_bundled_by_app and update_managed_by align. Fire-and-forget.

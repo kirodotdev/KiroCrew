@@ -187,11 +187,8 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
   'setting:chat.subagent-model': {
     'zh-CN': ['worker 模型', '子 agent 用的模型', '子任务模型'],
   },
-  'setting:about.update-the-gateway-automatically': {
-    'zh-CN': ['自动更新', '关闭自动更新', '不要自动更新', '网关更新'],
-  },
-  'setting:about.install-app-updates-automatically': {
-    'zh-CN': ['自动更新', '关闭自动更新', '桌面应用自动更新'],
+  'setting:about.update-overnight': {
+    'zh-CN': ['自动更新', '夜间更新', '关闭自动更新', '不要自动更新', '网关更新', '桌面应用自动更新'],
   },
   'setting:about.release-notes': {
     'zh-CN': ['发布说明', 'changelog 在哪', '新功能'],

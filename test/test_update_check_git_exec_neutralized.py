@@ -26,6 +26,7 @@ from dashboard_updates_coverage_helpers import (  # noqa: F401 -- the autouse fi
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.platform import update_capability, update_governance
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="marker programs are POSIX shell scripts"),
@@ -36,7 +37,13 @@ _IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *_IDENTITY, *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *_IDENTITY, *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 def _capability() -> update_capability.UpdateCapability:

@@ -101,11 +101,23 @@ def _is_sidecar_entry(entry_name: str) -> bool:
 #: the last change is not trusted.
 _RECORDED_NAMES_SETTLE_NS = 3_000_000_000
 
-#: apps folder path -> (its (st_dev, st_ino, st_mtime_ns), the names found there).
-_recorded_names_cache: dict[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {}
+
+class _FolderSignature(NamedTuple):
+    st_dev: int
+    st_ino: int
+    st_mtime_ns: int
+
+
+class _RecordedNames(NamedTuple):
+    signature: _FolderSignature
+    names: tuple[str, ...]
+
+
+#: apps folder path -> its last scan.
+_recorded_names_cache: dict[str, _RecordedNames] = {}
 
 #: The signature of a cached scan that must not be reused; its names are still kept.
-_STALE_SIGNATURE = (-1, -1, -1)
+_STALE_SIGNATURE = _FolderSignature(-1, -1, -1)
 
 #: Errors that mean an app entry or its record is not there (or not a directory).
 _MISSING_RECORD_ERRNOS = frozenset((errno.ENOENT, errno.ENOTDIR, errno.ELOOP))
@@ -134,11 +146,11 @@ def _recorded_app_names(root: Path) -> tuple[str, ...]:
     if not stat.S_ISDIR(st.st_mode):
         return ()
     settled = time.time_ns() - st.st_mtime_ns >= _RECORDED_NAMES_SETTLE_NS
-    signature = (st.st_dev, st.st_ino, st.st_mtime_ns)
+    signature = _FolderSignature(st.st_dev, st.st_ino, st.st_mtime_ns)
     cached = _recorded_names_cache.get(str(root))
-    if cached is not None and cached[0] == signature:
-        return cached[1]
-    listed_before = frozenset(cached[1]) if cached is not None else frozenset()
+    if cached is not None and cached.signature == signature:
+        return cached.names
+    listed_before = frozenset(cached.names) if cached is not None else frozenset()
     names: list[str] = []
     skipped = 0
     inspection_failed = False
@@ -173,9 +185,9 @@ def _recorded_app_names(root: Path) -> tuple[str, ...]:
         logger.info("%s: skipped %d entries with no %s", root, skipped, INSTALLED_META_FILENAME)
     result = tuple(sorted(names))
     # A recent or incomplete scan is not reused, but its names are still kept.
-    _recorded_names_cache[str(root)] = (
-        signature if settled and not inspection_failed else _STALE_SIGNATURE,
-        result,
+    _recorded_names_cache[str(root)] = _RecordedNames(
+        signature=signature if settled and not inspection_failed else _STALE_SIGNATURE,
+        names=result,
     )
     return result
 
@@ -809,8 +821,8 @@ def _write_installed(
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
-        for key, (_, kept) in list(_recorded_names_cache.items()):
-            _recorded_names_cache[key] = (_STALE_SIGNATURE, kept)
+        for key, scan in list(_recorded_names_cache.items()):
+            _recorded_names_cache[key] = scan._replace(signature=_STALE_SIGNATURE)
         from kiro_crew.apps import execution  # module, not name: the facade serves names
 
         execution.invalidate_shipped_builtin_apps()  # an install, update or re-registration
@@ -967,6 +979,10 @@ def _disabled_before_upgrade(name: str, meta_path: Path) -> bool:
 
 
 def _import_app_tree_grants_locked() -> None:
+    # Deferred, as ``approved_manifest_permissions`` defers it: the MCP servers' listing
+    # path imports this module.
+    from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED  # noqa: PLC0415
+
     root = apps_dir()
     entries = sorted(root.iterdir()) if root.is_dir() else []
     for entry in entries:
@@ -1014,8 +1030,11 @@ def _import_app_tree_grants_locked() -> None:
                 continue
             grants = nothing
         # The owner approves these families only on the app's page, so a file in the
-        # app's tree never carries one over.
-        grants = {**grants, **{family: [] for family in _OWNER_APPROVED_FAMILIES}}
+        # app's tree never carries one over. Nor an unattended grant, for any app: no
+        # build wrote this family to an app tree, so a file there that names it is not
+        # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
+        never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
+        grants = {**grants, **{family: [] for family in never_carried}}
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1069,7 +1088,9 @@ def _freeze_declared(
     write to the agent-writable ``app.json`` is held back like any other widening.
     An explicit-only family takes nothing even then: no owner saw it in a prompt
     before approved sets existed, so it waits for the owner's approval.
-    Built-ins never get here: they store their shipped set at every start.
+    A built-in gets here only when its start reads a legacy set, to carry the owner's
+    unattended approval (``manager.builtin_approved_grants``); that start then stores
+    its shipped set over the result.
 
     Nothing is stored inside a sandbox, during an update's tree swap, without a
     readable manifest, or when the stored set changed since *text* was read; each
@@ -1187,6 +1208,8 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
 #: ``agentTools``: a third-party app's agent tools. An install approves only the
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
+#: ``harnessRequirements``: the guarantees an app's runs may require, which may move
+#: such a run off the owner's default harness.
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1195,6 +1218,7 @@ _OWNER_APPROVED_FAMILIES = (
     "browserRecipes",
     "browserRecipeWatch",
     "agentTools",
+    "harnessRequirements",
 )
 
 
@@ -1564,26 +1588,29 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
-    from kiro_crew.apps import members_grant, slack_grant, unattended_grant  # noqa: PLC0415
+    from kiro_crew.apps import unattended_grant  # noqa: PLC0415
+    from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
+    flags = (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY, pods_grant.GRANT_FAMILY)
     for family in STAGED_GRANT_FAMILIES:
         if (
             family not in permissions
             or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
             or family in members_grant.MEMBERS_GRANT_FAMILIES
-            or family in (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY)
+            or family in flags
             or family == HOST_DATA_KEY
         ):
-            # ``permissions.workerAutoApprove``, ``members``, ``unattended`` and ``slack``
-            # are flags, not entry lists, and ``permissions.hostData`` builds its seams from
-            # what is declared: each stays as declared, because every use re-reads the owner's
-            # approval (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
-            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
-            # owner approves after an update works with no restart.
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack`` and
+            # ``pods`` are flags, not entry lists, and ``permissions.hostData`` builds its
+            # seams from what is declared: each stays as declared, because every use
+            # re-reads the owner's approval (``app_holds_worker_auto_approve``,
+            # ``app_members_sdk.grant_refusal``, ``FlagGrant.refusal``,
+            # ``host_data_grants.grant_refusal``), so an entry the owner approves after an
+            # update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

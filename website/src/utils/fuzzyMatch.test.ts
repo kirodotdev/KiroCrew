@@ -3,6 +3,7 @@ import {
   fuzzyMatch,
   compareByScoreThenName,
   makeScoreThenNameComparator,
+  snippetIndices,
   type FuzzyMatchResult,
 } from './fuzzyMatch'
 import { i18next } from '../i18n/all'
@@ -12,6 +13,21 @@ function expectMatch(result: FuzzyMatchResult | null): FuzzyMatchResult {
   expect(result).not.toBeNull()
   return result as FuzzyMatchResult
 }
+
+describe('snippetIndices', () => {
+  it('takes the gateway spans, skipping one the page cannot slice', () => {
+    expect(snippetIndices('retry budget', 'we retry the budget', [[3, 8], [40, 50], [12, 18]])).toEqual([3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17])
+  })
+
+  it('marks nothing when the gateway sent an empty list, not the typed text', () => {
+    expect(snippetIndices('#4411', 'see #44110 merged', [])).toEqual([])
+  })
+
+  it('reads the whole query as one literal when the gateway sent no spans', () => {
+    expect(snippetIndices('retry the', 'we retry the budget')).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(snippetIndices('retry budget', 'we retry the budget')).toEqual([])
+  })
+})
 
 describe('fuzzyMatch — empty / neutral query', () => {
   it('returns a neutral { score: 0, indices: [] } for an empty query', () => {

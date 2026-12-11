@@ -378,6 +378,8 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
             tool, _ = redact_exfiltration_urls(smsg)
             tool, _ = redact_credentials(tool)
             info["last_tool"] = tool[:80]
+            # This title names no call, so a replay must not pair it with one.
+            info.pop("last_tool_call_id", None)
             state.broadcast_ws(
                 "subagent_tool",
                 {"id": card_id, "slot": slot.key, "tool": tool[:80]},

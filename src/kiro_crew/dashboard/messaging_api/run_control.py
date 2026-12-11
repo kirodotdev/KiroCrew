@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         QueuedReadUnavailable,
         QueuedRun,
         QueuedRunListing,
+        _continue_on_loop,
         _record_isolation_denial,
         _redact,
         _run_belongs_to_caller,
@@ -564,11 +565,13 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
 
     Called by the spawn_sub_agents MCP tool once the reply frame carrying these
     results was written to its parent's pipe (``on_answered``, never before the
-    write and never from a pooled backend), with ``written: true``. Only such a
-    mark flags each named child of the claimed parent ``_collected_inline``, the
-    mark every completion route reads, so the subsequent _subagent_done callback
-    skips the _run_chat injection (the model already processed these results as
-    a tool-call return value). Without this, each completion event triggers a
+    write), with ``ids`` and ``written: true``, or, from a pooled backend, once it
+    was written into the MCP broker (``on_relayed``), with ``relayed_ids`` and the
+    ``digest`` of the text written. Only such a mark
+    flags each named child of the claimed parent ``_collected_inline``, the mark
+    every completion route reads, so the subsequent _subagent_done callback skips
+    the _run_chat injection (the model already processed these results as a
+    tool-call return value). Without this, each completion event triggers a
     redundant LLM turn whose response shadows any [OPTIONS:] buttons the
     synthesis message rendered.
 
@@ -590,10 +593,21 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
     not_object = body_not_object_error(body)
     if not_object is not None:
         return not_object
-    ids = body.get("ids")
+    from kiro_crew.spawn_call_receipts import valid_digest
+
+    # A relayed mark names its children apart from ``ids``, so a gateway that
+    # honours any ``ids`` mark refuses it rather than taking it as delivered.
+    relayed_ids = body.get("relayed_ids")
+    ids = body.get("ids") if relayed_ids is None else relayed_ids
     if not ids or not isinstance(ids, list):
         return web.json_response(
             {"error": "'ids' array required", "code": "ids_required"}, status=400
+        )
+    relay = body.get("digest") if relayed_ids is not None else None
+    if relayed_ids is not None and not valid_digest(relay):
+        return web.json_response(
+            {"error": "a relayed mark needs a valid digest", "code": "invalid_relayed_mark"},
+            status=400,
         )
     parent_session = str(body.get("parent_session", "") or "")
     _, refusal = await internal_memory_scope(
@@ -605,11 +619,12 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
         refusal = _app_token_batch_refusal(request, parent_session, ids=ids)
     if refusal is not None:
         return refusal
-    # Only a mark sent after its reply frame was written changes anything: a
-    # caller that does not say so (a kirocrew-core from before this mark moved
-    # behind the write) may have marked a reply the parent never received.
-    written = body.get("written") is True
-    if written:
+    # Only a mark sent after its reply frame was written changes anything, or a
+    # relayed one: a caller that says neither (a kirocrew-core from before this
+    # mark moved behind the write) may have marked a reply the parent never received.
+    if isinstance(relay, str):
+        _flag_collected_inline(state, ids, parent_session, relay=relay)
+    elif body.get("written") is True:
         _flag_collected_inline(state, ids, parent_session)
     slot_name = dashboard_slot_key(parent_session)
     if not slot_name or not state.get_slot(slot_name):
@@ -669,7 +684,13 @@ def _settle_collected_on_slot(slot: Any, ids: set[str], subagents: Any = None) -
     return owed
 
 
-def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session: str) -> set[str]:
+def _flag_collected_inline(
+    state: DashboardState,
+    ids: list[Any],
+    parent_session: str,
+    *,
+    relay: str | None = None,
+) -> set[str]:
     """Flag the claimed parent's OWN named children as delivered inline, and
     return the ids flagged.
 
@@ -686,7 +707,10 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
     (``_seen_done_under``, stamped by ``GET /api/spawn/{id}``): a mark processed
     after its attempt ended, while no turn or a later attempt holds the permit (an
     in-claim retry, the same task's next turn, another turn, an injection or a
-    compaction), flags nothing, so the completion is delivered.
+    compaction), flags nothing, so the completion is delivered. A ``relay`` (the
+    reply's digest) holds them as relayed marks (``_inline_relay``: the parent's ACP
+    session and that digest), which that attempt's landed release confirms only
+    with kiro-cli's report of that reply in that session (``_settle_inline``).
     """
     flagged: set[str] = set()
     mgr = state.subagents
@@ -698,6 +722,22 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
     token = state.sessions.turn_token(parent_session, open_attempt=False)
     if token is None:
         return flagged
+    held_relay: tuple[str, str] | None = None
+    if relay is not None:
+        from kiro_crew.agent_sdk.capabilities import capabilities_of
+
+        # Only a harness whose stream reports the call a relayed mark needs, and
+        # only in the parent's own ACP session; on any other session, holding it
+        # would only delay the completion.
+        provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
+        scope = getattr(provider, "session_id", "")
+        if (
+            capabilities_of(provider).reports_spawn_call_receipts is not True
+            or not isinstance(scope, str)
+            or not scope
+        ):
+            return flagged
+        held_relay = (scope, relay)
     foreign = 0
     for aid in ids[:200]:
         if not isinstance(aid, str) or not 0 < len(aid) <= _COLLECTED_ID_MAX_LEN:
@@ -716,6 +756,14 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
             # is not the one holding the permit now: that attempt ended and the
             # reply reached no live turn.
             continue
+        # A written mark already held under this attempt is evidence enough: a
+        # relayed one for the same child does not replace it.
+        written_here = (
+            getattr(record, "_inline_state", "") == "pending"
+            and getattr(record, "_inline_token", None) == token
+            and getattr(record, "_inline_relay", None) is None
+        )
+        record._inline_relay = None if written_here else held_relay
         record._inline_state = "pending"
         record._inline_token = token
         record._collected_inline = True
@@ -736,8 +784,9 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     agents are retryable (never running ones — that would double the work —
     and never user-stopped ones — the user killed that work on purpose).
     Spawns a fresh agent with the original task/agent/parent (new id; the old
-    terminal card stays for history). Batch identity is NOT carried over: the
-    retry is a standalone spawn, so a wave's digest accounting (already
+    terminal card stays for history); a failed follow-up is sent again as a
+    follow-up of the conversation it ran in. Batch identity is NOT carried over:
+    the retry is a standalone spawn, so a wave's digest accounting (already
     completed) is never reopened.
     """
     state: DashboardState = request.app["state"]
@@ -830,7 +879,7 @@ async def _retry_failed_run(
     *admission* is the retry's Shared Crew child admission: attached to the
     replacement run when one starts, given back otherwise.
     """
-    started: list[str] = []
+    started: list[tuple[str, str]] = []
 
     async def _start() -> web.Response:
         assert state.subagents is not None
@@ -850,6 +899,14 @@ async def _retry_failed_run(
         isolate = str(getattr(old, "isolate", "") or "")
         worktree = getattr(old, "worktree", None)
         retry_cwd = worktree.source_cwd if isolate and worktree is not None else old.cwd
+        # A follow-up's task was written for its conversation, so it is retried as a
+        # follow-up of the conversation it ran in, starting where one would start.
+        from kiro_crew.subagent_persistence import subagent_id_from_conversation_key
+
+        owner = subagent_id_from_conversation_key(str(getattr(old, "conversation_key", "") or ""))
+        owner = "" if owner in (None, old.id) else owner
+        if owner:
+            retry_cwd = await asyncio.to_thread(state.subagents.recorded_cwd, old.id)
         # Same validated warm as the primary spawn handler. That cwd was validated
         # at the ORIGINAL spawn, but the allowlist may have changed since (and a
         # gateway restart leaves the cache cold), so it is re-checked against the
@@ -863,44 +920,66 @@ async def _retry_failed_run(
         if run_id is None:
             # Nothing started: the caller's ``finally`` releases the retry claim.
             return Admission(None, "rejected", store_unavailable=True).refusal_response()
-        start = _spawn_on_loop(
-            state,
-            old._raw_task or old.task,
-            parent_session_key=old.parent_session_key,
-            agent=old.agent,
-            max_turns=old.max_turns,
-            cwd=retry_cwd,
-            **({"isolate": isolate} if isolate else {}),
-            model=old.model or None,
-            # Like model and the context groups: a retry must run at the SAME
-            # effort as the run it replaces, or it is a different experiment.
-            reasoning_effort=old.reasoning_effort,
-            # And on the same backend: a retry on the default harness would be a
-            # different experiment, and a quiet one.
-            backend=getattr(old, "backend", None),
-            approval_mode=old.approval_mode or None,
-            silent=old.silent,
-            # A retry must see the SAME context scope as the run it replaces —
-            # otherwise the retried agent is a different experiment.
-            delegation=dict(old.delegation),
-            include_memory=old.include_memory,
-            **({"memory_shadow": True} if getattr(old, "memory_shadow", False) else {}),
-            include_lessons=old.include_lessons,
-            include_project=old.include_project,
-            # Same scope the original ran under. Omitting it makes a retry widen to
-            # the global store, so the failure mode is "retrying a delegation leaks
-            # it" -- and a retry is exactly when nobody re-reads the scope.
-            memory_store=old.memory_store,
-            crew=old.crew,
-            app=execution.app,
-            _memory_mode=execution.memory_mode,
-            _execution_context=execution.to_record(),
-            # The replacement keeps its tree position and root chat's panel even when
-            # the parent's record is gone and admission cannot read it.
-            _depth=getattr(old, "depth", None),
-            _root_session_key=getattr(old, "root_session_key", None),
-            **({"_preassigned_id": run_id} if run_id else {}),
-        )
+        if owner:
+            # Every other setting (model, effort, backend, scope, depth) comes from
+            # the failed run's own record.
+            start = _continue_on_loop(
+                state,
+                owner,
+                old._raw_task or old.task,
+                parent_session_key=old.parent_session_key,
+                agent=old.agent,
+                max_turns=old.max_turns,
+                cwd=retry_cwd,
+                approval_mode=old.approval_mode or None,
+                silent=old.silent,
+                _memory_mode=execution.memory_mode,
+                _settings_from=old.id,
+                **({"_preassigned_id": run_id} if run_id else {}),
+            )
+        else:
+            start = _spawn_on_loop(
+                state,
+                old._raw_task or old.task,
+                parent_session_key=old.parent_session_key,
+                agent=old.agent,
+                max_turns=old.max_turns,
+                cwd=retry_cwd,
+                **({"isolate": isolate} if isolate else {}),
+                model=old.model or None,
+                # Like model and the context groups: a retry must run at the SAME
+                # effort as the run it replaces, or it is a different experiment.
+                reasoning_effort=old.reasoning_effort,
+                # And on the same backend: a retry on the default harness would be a
+                # different experiment, and a quiet one.
+                backend=getattr(old, "backend", None),
+                # And under the same guarantees: a required run (``require``) retried
+                # without them would start unchecked and could take a failover hop.
+                # The retry's cold start re-checks the harness (``required_harness``).
+                **({"require": list(old.require)} if getattr(old, "require", ()) else {}),
+                approval_mode=old.approval_mode or None,
+                silent=old.silent,
+                # A retry must see the SAME context scope as the run it replaces —
+                # otherwise the retried agent is a different experiment.
+                delegation=dict(old.delegation),
+                include_memory=old.include_memory,
+                **({"memory_shadow": True} if getattr(old, "memory_shadow", False) else {}),
+                include_lessons=old.include_lessons,
+                include_project=old.include_project,
+                # Same scope the original ran under. Omitting it makes a retry widen to
+                # the global store, so the failure mode is "retrying a delegation leaks
+                # it" -- and a retry is exactly when nobody re-reads the scope.
+                memory_store=old.memory_store,
+                crew=old.crew,
+                app=execution.app,
+                _memory_mode=execution.memory_mode,
+                _execution_context=execution.to_record(),
+                # The replacement keeps its tree position and root chat's panel even when
+                # the parent's record is gone and admission cannot read it.
+                _depth=getattr(old, "depth", None),
+                _root_session_key=getattr(old, "root_session_key", None),
+                **({"_preassigned_id": run_id} if run_id else {}),
+            )
         import contextlib
 
         from kiro_crew.shared_crew.admission_entry import admitted_scope
@@ -927,7 +1006,7 @@ async def _retry_failed_run(
             return stopped
         state.subagents.settle_retry(old, info.id)
         logger.info("Subagent %s retried as %s (POST /api/spawn/{id}/retry)", agent_id, info.id)
-        started.append(info.id)
+        started.append((info.id, getattr(info, "conversation_key", "") or f"subagent:{info.id}"))
         return web.json_response({"id": info.id, "retried_from": agent_id, "status": "spawned"})
 
     try:
@@ -938,7 +1017,9 @@ async def _retry_failed_run(
         raise
     if admission is not None:
         if started:
-            await admission.attach_child(started[0], session_key=f"subagent:{started[0]}")
+            run, key = started[0]
+            # A follow-up runs on its conversation's key, the one its nested spawns name.
+            await admission.attach_child(run, session_key=key, also=(f"subagent:{run}",))
         else:
             await admission.abandon()
     return response

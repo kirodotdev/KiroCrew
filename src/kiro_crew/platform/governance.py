@@ -1494,6 +1494,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _looks_like_host,
         _Marker,
         _match_command,
+        _match_denied_command,
         _match_denied_path,
         _match_host,
         _match_identifier,

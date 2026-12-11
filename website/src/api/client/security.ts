@@ -705,14 +705,42 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
     /** The owner's per-folder choice to run a folder agent's own hooks on KAS.
      *  Owner only; the handler is the record's only dashboard writer. */
-    setProjectHooksConsent: (folder: string, enabled: boolean) =>
-      put('/api/project-hooks/consent', { folder, enabled }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
+    setProjectHooksConsent: (
+      folder: string,
+      enabled: boolean,
+      tier: 'kas' | 'harness' = 'kas',
+      /** `prints`: the digests the card's row showed, so the yes covers only those bytes
+       *  (the gateway refuses a mismatch, 409). A harness Turn on names its one
+       *  ``{backend: configDigest}`` entry; `backend` says which backend the card is for
+       *  (shape shared with the sibling Claude settings card). `chat`: the row's own
+       *  chat, so that chat does not repeat the result as a row. `fingerprint`: the KAS
+       *  row's hooks fingerprint, so a KAS Turn on saves nothing (409
+       *  `project_hooks_consent_changed`) once the folder's hooks changed after the row. */
+      opts: { prints?: Record<string, string>; backend?: string; chat?: string; fingerprint?: string } = {},
+    ) =>
+      put('/api/project-hooks/consent', {
+        folder,
+        enabled,
+        tier,
+        ...(opts.prints ? { prints: opts.prints } : {}),
+        ...(opts.backend ? { backend: opts.backend } : {}),
+        ...(opts.chat ? { chat: opts.chat } : {}),
+        ...(opts.fingerprint ? { fingerprint: opts.fingerprint } : {}),
+      }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
-    getProjectHooksConsent: (folder: string) =>
-      get(`/api/project-hooks/consent?folder=${encodeURIComponent(folder)}`).then(j) as Promise<{
+    getProjectHooksConsent: (folder: string, tier?: 'kas' | 'harness', backend?: string) =>
+      get(
+        `/api/project-hooks/consent?folder=${encodeURIComponent(folder)}` +
+          (tier ? `&tier=${tier}` : '') +
+          (backend ? `&backend=${encodeURIComponent(backend)}` : ''),
+      ).then(j) as Promise<{
         state: 'on' | 'off' | 'unset'
         enabled: boolean
+        /** Turned on, but a hook file could not be read: the folder's tool calls are refused. */
+        blocked?: boolean
+        /** The block is Kiro Crew's own record of choices: no click can save, so the card offers none. */
+        record_blocked?: boolean
       }>,
     /** Reveal one removed credential to the owner. The value lives only in
      *  gateway memory; a 410 means it is gone (restart or expiry). The caller

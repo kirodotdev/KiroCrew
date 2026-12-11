@@ -819,6 +819,15 @@ def _expanded_spellings(path_str: str) -> list[str]:
     return [tool] if host == tool else [tool, host]
 
 
+def gate_expands_spelling(path_str: str) -> bool:
+    """Whether the path gates judge *path_str* by an expansion of it (``~`` or a variable).
+
+    Such a spelling names a different path from the one written, so a caller's own
+    ``realpath`` of the written path does not stand in for the gate's resolution of it.
+    """
+    return _expanded_spellings(path_str) != [path_str]
+
+
 def _fold_windows_alias(path: str) -> str:
     """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
     if not _ON_WINDOWS:
@@ -826,6 +835,23 @@ def _fold_windows_alias(path: str) -> str:
     folded = _WIN_LOCAL_NS_RE.sub("", path, count=1)
     folded += "\\" if folded != path and len(folded) == 2 else ""  # bare volume -> drive root
     return _WIN_DEFAULT_STREAM_RE.sub("", folded)
+
+
+def _fold_same_file_alias(path: str) -> str:
+    """:func:`_fold_windows_alias` of *path* when Win32 opens that plain spelling as the
+    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume)."""
+    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
+
+    folded = _fold_windows_alias(path)
+    plain = os.path.normcase(folded)
+    if folded != path and (
+        os.path.normcase(os.path.abspath(folded)) != plain
+        or (path.startswith(("\\\\?\\", "\\??")) and "/" in path)  # verbatim "/", or rooted \??/
+        or plain.endswith(":\\")  # the volume, not the folder
+        or names_a_verbatim_only_file("\\\\?\\" + folded)
+    ):
+        return path
+    return folded
 
 
 def _trim_windows_name_ends(path: str) -> str:

@@ -130,6 +130,55 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
+**Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
+holds one Kiro account at a time, and every chat, sub-agent and cron job on the
+Kiro Agent that uses Kiro Crew's sign-in uses that account. **Switch account**
+and **Sign out** on the **Kiro account** tab, and `kirocrew kas logout`, apply to
+all of that work without asking first; **Change Kiro profile** says what it will
+do before you confirm. What happens next:
+
+- After **Switch account** or **Change Kiro profile**, an idle chat or cron job
+  moves to the new account on its next message or run. Its transcript is kept;
+  the agent starts a new conversation. After **Sign out** or `kirocrew kas
+  logout` it is retired the same way, and what replaces it is described below.
+- A reply or cron run that is already running is not stopped. It keeps the
+  access token it already holds until that token expires, then is given the new
+  account's (after **Sign out**, it is told it is not signed in), so one long
+  run can be billed partly to each account. It may also fail at that point;
+  Kiro Crew does not test what happens when the account changes mid-reply. It
+  is replaced at its next turn.
+- After **Switch account**, sub-agents that are already running keep running
+  and are not cancelled, and are given the new account the same way. A
+  sub-agent that a still-replying chat starts, or one queued before the switch,
+  can run inside the chat's agent process and so on the old account. Other new
+  sub-agents usually start on the new account, but one can still be handed an
+  older sub-agent process that is busy and has no record of its account.
+- After **Sign out**, the running sub-agents of an idle chat are cancelled.
+  Those of a chat that is still replying keep running until that reply ends;
+  the next account check that sweeps after that cancels the rest. Then nothing
+  more runs on the Kiro Agent until you sign in again, except: Kiro Crew's own helper prompts
+  (such as chat titles) can still use a helper process from before the sign-out
+  until it is retired; when the Kiro Agent goes through kiro-cli (`kirocrew kas
+  route` now prints `kiro-cli`), new work runs on kiro-cli's own sign-in if it
+  has one; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
+  on and `KIRO_API_KEY` set, new work runs on the key's account; and an agent in
+  a container that runs Kiro Crew's own engine and borrows its host's Kiro
+  sign-in uses the host's.
+
+Kiro Crew checks the account before a chat turn, a cron run, a channel reply, a
+task step, a workflow task or a finished sub-agent's report. The check is
+best-effort: if it fails (or, for anything other than a chat turn, takes more
+than 30 seconds), the work goes ahead on the process it already has, which can
+still be on the old account.
+
+To keep work on one account, change the sign-in only when no chat is replying
+and no sub-agent, task, workflow or cron job is running. Pause the cron jobs that
+belong to the old account first (`kirocrew cron pause <id>`), because later
+runs use whichever account is signed in then. Signing out and then in again, as
+`kirocrew kas logout` then `kirocrew kas login` does, is treated as a sign-out if
+an account check runs in between, so prefer **Switch account** when sub-agents
+are running.
+
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
 what carries over (agents, MCP servers, steering, your login), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.

@@ -14,7 +14,7 @@ export function ShowAllBotsSessionsRow() {
     <div>
       <SettingsToggle
         label={i18nT('pages.membersPage.bot_sessions_all_switch')}
-        description={i18nT('pages.membersPage.bot_sessions_all_switch_desc')}
+        hint={i18nT('pages.membersPage.bot_sessions_all_switch_desc')}
         configKey="dashboard.show_bot_sessions_in_list"
         checked={all.on}
         onChange={all.set}

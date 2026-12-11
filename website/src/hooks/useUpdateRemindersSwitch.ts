@@ -16,6 +16,7 @@ import { setConfigPathValue, useOptimisticConfigPaths } from '../pages/settings/
 import { i18nT } from '../i18n/t'
 import { UPDATE_REMINDERS_CONFIG_KEY, UPDATE_REMINDERS_PATH, useSavedUpdateReminders } from './useUpdateReminders'
 import type { SwitchState } from './useGatewayAutoUpdate'
+import { saveFailureText } from '../api/apiError'
 
 export function useUpdateRemindersSwitch(): SwitchState {
   const qc = useQueryClient()
@@ -28,7 +29,7 @@ export function useUpdateRemindersSwitch(): SwitchState {
     path: () => UPDATE_REMINDERS_PATH,
     displayValue: next => next,
     applyToCache: (cached, next) => setConfigPathValue(cached, UPDATE_REMINDERS_PATH, next),
-    onFailure: () => setSaveError(i18nT('pages.settings.aboutPanel.update_reminders_save_failed')),
+    onFailure: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.aboutPanel.update_reminders_save_failed'))),
     onSupersede: () => setSaveError(null),
   }))
   const readFailed = failedWithNoData(q)

@@ -20,7 +20,6 @@ from pathlib import Path
 import pytest
 from member_memory_helpers import env as _member_env
 from test_memory_graph_layout_api import (
-    EVERYWHERE,
     _build_here,
     _built_copy,
     _closed,
@@ -28,6 +27,7 @@ from test_memory_graph_layout_api import (
     _finished_from,
     _get,
     _seed,
+    _select_all,
     _spawned,
     _stores,
     _tier,
@@ -91,22 +91,22 @@ async def test_a_read_in_flight_is_never_handed_a_layout_nobody_reconciled(env, 
     closed = _closed(env, name)
     assert memory_graph_service.start_due_build(closed) is True
     tier.delete_semantic("user.n3", "user_explicit")
-    real = memory_graph_service.StoreGraph.refresh
+    real = memory_graph_service.StoreGraph.serve
 
     def refresh_then_pass(self, *args, **kwargs):
         status = real(self, *args, **kwargs)
-        # Between this read's reconcile and its read: the child exits, the pass runs.
+        # Between this request's check and its read: the child exits, the pass runs.
         child.done = True
         memory_graph_service.start_due_build(closed)
         return status
 
-    monkeypatch.setattr(memory_graph_service.StoreGraph, "refresh", refresh_then_pass)
-    body = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE)
+    monkeypatch.setattr(memory_graph_service.StoreGraph, "serve", refresh_then_pass)
+    body = await _select_all(env, name)
     assert body["count"] == 29
 
     # The next read reconciles the finished build and adopts it.
-    monkeypatch.setattr(memory_graph_service.StoreGraph, "refresh", real)
-    body = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE)
+    monkeypatch.setattr(memory_graph_service.StoreGraph, "serve", real)
+    body = await _select_all(env, name)
     assert body["count"] == 29
     graph = memory_graph_service.graph_for(_db(env, name))
     assert graph._build is None

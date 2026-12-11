@@ -792,7 +792,7 @@ def test_startup_crash_dump_replay_logs_stacks(dumps_dir: Path, caplog: pytest.L
     prior_dump = newest_dump_with_stacks(dumps_dir)
     assert prior_dump is not None
 
-    # Simulate the server.py replay logic
+    # Mirrors server.py's replay; server.py itself is not started here.
     _replay_lines, _truncated = dump_replay_lines(prior_dump)
     assert len(_replay_lines) > 0
     _replay_body = "\n".join(_replay_lines)

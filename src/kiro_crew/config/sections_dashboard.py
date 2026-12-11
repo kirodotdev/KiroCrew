@@ -49,11 +49,11 @@ REMOTE_EDITOR_IDS: tuple[str, ...] = ("vscode", "kiro")
 # grammar the desktop app's editor-link check takes (``HOSTNAME_RE`` in
 # ``website/electron/validation.js``). Nothing that adds URL structure after
 # ``ssh-remote+``, and no leading ``-`` the editor's ssh could read as an option.
-# One DNS label, then any number of `.label`; written out so the module defines
-# no private helper name the `sections` facade would have to re-export.
+# One label (an alias may hold `_`), then any number of `.label`; written out so
+# the module defines no private helper name the `sections` facade must re-export.
 REMOTE_EDITOR_HOST_PATTERN = (
-    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)?$"
+    r"^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?"
+    r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*)?$"
 )
 
 # The dashboard's feature-preview switches (Settings > Developer > Feature
@@ -70,6 +70,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "bot_chat_app_tools",
     "bridge_approvals",
     "chat_runtime_sharing",
+    # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
+    # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
+    "conductor_worker_guidance",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
@@ -496,6 +499,17 @@ class DashboardConfig:
             "Concatenate follow-up messages while the agent is busy instead of queueing them separately.",
         ),
     )
+    title_refresh_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Refresh Auto Titles",
+            "Re-examine a session's auto-generated title as the conversation "
+            "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
+            "the first auto title: the only refresh left is the one after the "
+            "first turn for a title that began as a bare link, a ticket key or "
+            "the truncated first message. Takes effect on the next turn; no restart.",
+        ),
+    )
     title_refresh_every_turns: int = field(
         default=0,
         metadata=_meta(
@@ -571,6 +585,19 @@ class DashboardConfig:
             "over 8 MiB is skipped; each prompt shows at most 3 files, 20 columns "
             "each, with cells cut to 40 characters. Off by default: the agent then "
             "gets the path alone. Takes effect on the next message; no restart.",
+        ),
+    )
+    import_agent_files: bool = field(
+        default=False,
+        metadata=_meta(
+            "Import Agent Definition Files As Bots",
+            "When on, the Bot import card also takes one agent definition file "
+            "(Markdown with a front matter block, then the prompt): its name, "
+            "description and model hint fill the card and its body, at most 4,000 "
+            "characters, becomes the Bot's rules. A tool list, hooks and MCP servers "
+            "are never carried. Off by default: the file picker does not offer such "
+            "a file and one that is sent anyway is refused as before. Takes effect "
+            "on the next import; no restart.",
         ),
     )
     mcp_probe_timeout_secs: int = field(
@@ -1581,6 +1608,9 @@ class DashboardConfig:
             "only sent to the glab CLI if its host is an exact member of this "
             "list, so a pasted link cannot aim the credential-bearing CLI at an "
             "arbitrary or internal host. Suffixes and wildcards are not matched. "
+            "An instance served under a relative URL root lists it after the "
+            "host (gitlab.example.com/gitlab); Issue Radar does not use such an "
+            "entry. "
             "Adding an entry authorizes the local glab CLI, with its token, to "
             "reach that host, including hosts only resolvable on your network.",
         ),

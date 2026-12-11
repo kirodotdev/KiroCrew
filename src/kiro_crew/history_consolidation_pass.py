@@ -761,7 +761,7 @@ async def _consolidate(
             keys.append(
                 '"history_entry": A concise paragraph (2-5 sentences) summarizing '
                 "what happened. Use local time [YYYY-MM-DD HH:MM]. Focus on "
-                "decisions, outcomes, facts. Use user's real name if known. "
+                "decisions, outcomes, facts. "
                 "If nothing worth remembering happened (no decision, outcome or "
                 'fact), return an empty string "" and never a placeholder such as '
                 '"No substantive conversation occurred". A scheduled or automated '
@@ -775,6 +775,7 @@ async def _consolidate(
         # operator's semantic table and let its consolidation turn delete it.
         has_vector = vector_store is not None
         refused_note: list[dict] = []
+        pref_mode = "off"
         if has_vector and vector_store is not None:
             private_policy = getattr(vector_store, "algorithm_version", "v1") == "v2"
             # Offload: each page of the fetch serializes on the store's _db_lock,
@@ -840,9 +841,9 @@ async def _consolidate(
             semantic_json += _refused_semantic_notice(refused_note)
             # The writers read every key as it was before the model call, but
             # only these fields of it: a correction is verified against all
-            # three, and the V1 writer retires the old ``value_json``. The full
-            # rows, their stored vectors and the entry list the block was cut
-            # from go here, so the model turn does not hold them.
+            # three, and the V1 writer retires the old ``value_json``. The page
+            # rows and the entry list the block was cut from go here, so the
+            # model turn does not hold them.
             semantic_snapshot = {
                 row["key"]: {
                     field: row[field]
@@ -864,11 +865,14 @@ async def _consolidate(
                 if private_policy
                 else '"delete": false}. '
             )
+            from kiro_crew import memory_pref_kind_routing as _pref_kinds
             from kiro_crew.memory_kind_routing import configured_kind_routing_mode
 
             # The prompt asks for no kind under any mode: enforce labels the items
             # in one separate call.
             routing_mode = configured_kind_routing_mode()
+            # Read once, so the prompt and the routing agree; only enforce adds a line.
+            pref_mode = _pref_kinds.configured_mode()
             deletion_policy = (
                 'To propose removal of a stale/invalidated key, set "delete": true. '
                 "Changes to existing values and deletions require owner review; confidence does not authorize overwrites. "
@@ -882,7 +886,8 @@ async def _consolidate(
                 + semantic_fields
                 + "Rules: keys must start with pref.*, project.*, or user.* "
                 "(e.g. pref.color, user.favorite_language, project.name). "
-                "confidence 1.0 = user stated, 0.8-0.9 = clearly implied, <0.8 = uncertain (rejected). "
+                + _pref_kinds.prompt_rule_for(pref_mode)
+                + "confidence 1.0 = user stated, 0.8-0.9 = clearly implied, <0.8 = uncertain (rejected). "
                 "value must be a JSON primitive (string, number, boolean) — NOT objects or arrays. "
                 f"Each value is at most {_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS} characters: "
                 "a longer one is refused whole, never shortened, so split a long fact into "
@@ -967,12 +972,14 @@ async def _consolidate(
         # whole session is judged as a unit. It is therefore intentionally
         # absent from this consolidation prompt's keys.
 
+        from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
         prompt_parts = [
             "You are a memory consolidation agent. Process this conversation "
             f"and return a JSON object with these keys:\n\n{numbered}",
+            f"\n\n## The Person\n{PERSON_FACTS_RULE}",
         ]
         if has_vector:
             prompt_parts.append(f"\n\n## Current Semantic Memory\n{semantic_json}")
@@ -1060,15 +1067,24 @@ async def _consolidate(
         # to the V1 (_write_structured_memory / _save_lessons) and V2
         # (apply_consolidation) write paths -- so a misfiled lesson gets the
         # lessons path's dedup and checks instead of a duplicate semantic row.
+        # A new name fact no user turn of the span holds is dropped for both paths.
         result = _reroute_lesson_semantic_keys(result, self._logger)
+        held = frozenset(semantic_snapshot) if has_vector else frozenset()
+        result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
 
         # Kind routing's enforce labels: one label call on the fenced items,
         # before the writes and before the write-boundary check below, so a
         # transcript that moved during the call still discards the whole pass.
+        # Preference kind routing labels the pref.* / user.* items in its own call:
+        # under enforce here, beside kind routing's; under shadow after the writes.
         from kiro_crew import memory_kind_routing as _kinds
+        from kiro_crew import memory_pref_kind_routing as _pref_kinds
 
-        if vector_store is not None and routing_mode == _kinds.MODE_ENFORCE:
-            label_kw = {"memory_store": store_name} if member_memory else {}
+        label_kw = {"memory_store": store_name} if member_memory else {}
+        pref_routing = _pref_kinds.PrefRouting(result, pref_mode)
+        if vector_store is not None and (
+            routing_mode == _kinds.MODE_ENFORCE or pref_mode == _pref_kinds.MODE_ENFORCE
+        ):
             unsent: list[_ConsolidationNotDispatched] = []
 
             async def _label_call(prompt: str) -> object:
@@ -1078,24 +1094,41 @@ async def _consolidate(
                     unsent.append(exc)
                     raise
 
+            kinds_labelled = routing_mode != _kinds.MODE_ENFORCE
             try:
-                result = await _kinds.label_enforce_kinds(
-                    result,
-                    _withhold_unseen_deletes(result, semantic_visible, None)[0],
-                    _label_call,
-                )
+                fenced = _withhold_unseen_deletes(result, semantic_visible, None)[0]
+                if not kinds_labelled:
+                    result = await _kinds.label_enforce_kinds(result, fenced, _label_call)
+                    kinds_labelled = True
+                if pref_mode == _pref_kinds.MODE_ENFORCE:
+                    pref_routing = await _pref_kinds.label_pref_kinds(
+                        result, fenced, _label_call, pref_mode
+                    )
+                    result = pref_routing.result
             except _kinds.KindLabelUnavailable as exc:
                 # Writing unlabelled items would store every status as a fact.
-                self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
-                if not include_history:
-                    return _CONSOLIDATION_EMPTY
-                if unsent:
-                    # Nothing was billed: back off as the main call does, uncharged.
-                    await self._note_environment_failure(key, str(unsent[0]))
+                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                    # That charge would abandon the span and every other item with it.
+                    self._logger.warning(
+                        "Consolidation for %s writes the span without its routed items: %s",
+                        key,
+                        exc,
+                    )
+                    if not kinds_labelled:
+                        result = _kinds.without_routed(result, fenced)
+                    if pref_mode == _pref_kinds.MODE_ENFORCE:
+                        result = _pref_kinds.without_routed(result, fenced)
+                else:
+                    self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
+                    if not include_history:
+                        return _CONSOLIDATION_EMPTY
+                    if unsent:
+                        # Nothing was billed: back off as the main call does, uncharged.
+                        await self._note_environment_failure(key, str(unsent[0]))
+                        return None
+                    if not await self._note_failed_attempt(key, attempted, str(exc), lease):
+                        return _CONSOLIDATION_REFUSED
                     return None
-                if not await self._note_failed_attempt(key, attempted, str(exc), lease):
-                    return _CONSOLIDATION_REFUSED
-                return None
 
         # The lesson quotes: under the tier policy's enforce the answer's quotes are
         # checked and scored here, before the write-boundary check below, as the
@@ -1434,6 +1467,31 @@ async def _consolidate(
                         publication.mark_committed()
 
             await _run_in_memory_background_pool(_record_fact_origin)
+
+        # Preference kind routing's shadow labels: the writes are done, so one
+        # separate label call only feeds the log below; a failed call logs nothing.
+        # It reads the answer the writers were handed, after every gate above, so an
+        # item another gate held back is neither labelled nor logged.
+        if vector_store is not None and pref_mode == _pref_kinds.MODE_SHADOW:
+            try:
+                pref_routing = await _pref_kinds.label_pref_kinds(
+                    result,
+                    _withhold_unseen_deletes(result, semantic_visible, None)[0],
+                    lambda prompt: self._call_llm(prompt, session_key=key, **label_kw),
+                    pref_mode,
+                )
+            except _kinds.KindLabelUnavailable as exc:
+                self._logger.info("Preference kind routing logged nothing for %s: %s", key, exc)
+        if pref_routing.loggable and vector_store is not None:
+            pref_store = vector_store
+            pref_log = pref_routing
+
+            def _record_pref_kinds() -> None:
+                with self._publication_hold_checked(key, commit_state) as publication:
+                    if _pref_kinds.record_pref_kind_routing(pref_store, pref_log, session_key=key):
+                        publication.mark_committed()
+
+            await _run_in_memory_background_pool(_record_pref_kinds)
 
         if tier.loggable and vector_store is not None and not _lesson_extraction_disabled():
             tier_store = vector_store

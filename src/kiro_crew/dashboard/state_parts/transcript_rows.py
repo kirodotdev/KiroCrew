@@ -12,7 +12,11 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard.system_notices import is_harness_advisory_row, is_system_notice
+from kiro_crew.dashboard.system_notices import (
+    is_harness_advisory_row,
+    is_system_notice,
+    newest_first_past_file_changes_row,
+)
 from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -557,7 +561,7 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
     session's row names the sign-in first, as the composer's hint does.
     ``test/fixtures/sign_in_newest_rows.json`` holds both to the same answers.
     """
-    for m in reversed(messages):
+    for m in newest_first_past_file_changes_row(messages):
         role = m.get("role")
         meta = m.get("meta")
         if not isinstance(meta, dict):

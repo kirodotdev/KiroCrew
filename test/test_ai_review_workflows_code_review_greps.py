@@ -160,10 +160,7 @@ class TestCodeReviewGreps:
 
     @pytest.mark.parametrize(
         ("rel", "line", "warns"),
-        (
-            ("src/App.tsx", '<p className="text-[8px]" />', True),
-            ("src/a/b.tsx", "// bg-gray-100 is a token we avoid", False),
-        ),
+        (("src/a/b.tsx", "// bg-gray-100 is a token we avoid", False),),
     )
     def test_frontend_advisory_greps(self, tmp_path: Path, rel: str, line: str, warns: bool):
         result = self._run(

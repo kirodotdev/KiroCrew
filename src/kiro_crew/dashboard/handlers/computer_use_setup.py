@@ -10,8 +10,10 @@ behind them lives in ``kiro_crew.computer_use.setup``: ``get_setup_status()`` an
 request may take, and shapes what goes back to the browser.
 
 Nothing here turns the feature on. The primary enable stays the keystone written by
-``PUT /api/computer-use/config``, and ``ready`` needs both that enable and a passed
-verify, which the setup module decides.
+``PUT /api/computer-use/config``, and the setup module decides ``ready``. On the
+upstream driver it needs both that enable and a passed verify. On the built-in
+driver it needs that enable and a supported desktop session, and no desktop check
+runs yet.
 
 Three properties the handler owns, because the setup module cannot:
 

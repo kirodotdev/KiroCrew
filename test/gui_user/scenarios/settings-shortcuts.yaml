@@ -24,7 +24,7 @@ preconditions:
   members: [nova-sky]
   start_url: /settings/shortcuts
 steps:
-  - You are on the Settings page with its Shortcuts tab selected; the pane heading reads "Shortcuts" with "Keyboard shortcuts reference and preferences" beneath it. Read the "Preferences" section at the top and note whether its "Enable shortcuts" switch is on. Do not click the switch.
+  - You are on the Settings page with its Shortcuts tab selected; the pane heading reads "Shortcuts". Read the "Preferences" section at the top and note whether its "Enable shortcuts" switch is on. Do not click the switch.
   - Read the "Chat Navigation" group directly under Preferences. Do not scroll.
 expectations:
   - The "Shortcuts" tab is highlighted in the settings navigation on the left of the page.

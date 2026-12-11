@@ -39,6 +39,7 @@ import type { PasteBlock } from './pasteTokens'
 import { sanitizePasteBlocks } from './chatPasteDrafts'
 import { safeRemoveItem, safeSetItem } from './safeStorage'
 import { eventKeyToken } from '../lib/shortcutRegistry'
+import { registerDraftKeyPrefix } from '../lib/paneDraftMirror'
 
 /** Prefix of the per-entry keys for one chat slot. The trailing separator keeps
  *  `chat-1` from matching `chat-10`. The slot is URI-encoded because slot keys
@@ -48,6 +49,9 @@ import { eventKeyToken } from '../lib/shortcutRegistry'
  *  `encodeURIComponent` escapes `:`, so no encoded slot is a prefix of another. */
 export const PROMPT_STASH_KEY = 'mc-prompt-stash'
 export const promptStashKey = (slot: string): string => `${PROMPT_STASH_KEY}:${encodeURIComponent(slot)}:`
+// A parked prompt is an unsent draft: a relayed pane mirrors every entry to its
+// host, so an eviction, a Reconnect or a reload does not lose it.
+registerDraftKeyPrefix('local', `${PROMPT_STASH_KEY}:`)
 /** Most drafts one session can hold. Small on purpose: this is a place to park
  *  a prompt for a moment, not a notes store. */
 export const PROMPT_STASH_MAX = 10

@@ -802,13 +802,15 @@ def test_the_facade_binds_a_moved_name_only_by_importing_it_from_its_owner() -> 
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 

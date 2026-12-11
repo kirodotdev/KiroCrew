@@ -120,7 +120,11 @@ workflow gains no new time capability.
 
 `_RunContext` also exposes `agent_results` (`call_index -> result` for calls
 already settled in this run). It is in `validate.CORE_CTX_SURFACE`, so a script may
-read it.
+read it. A value `ctx.agent()` returns is the script's own deep copy of the stored
+result, so editing it in place does not change the result stored for that call, what
+a rerun replays, or the record of the run a rerun came from. Two cases hand over the
+stored value itself: a result that cannot be copied (one nested hundreds of levels
+deep), and a value read from `agent_results`.
 
 `owner_dm` doubles as the audit `runner` identity: the SEL records use `owner_dm or
 run_id`.
@@ -665,6 +669,16 @@ Static rejections:
   (`save_definition`, `update_definition`, `promote_run_definition` and the
   workflow save/update change card) checks only `save_errors`, so it saves such a
   script, and the reply carries them as `warnings` with a log line.
+- **Module-level `class` statements** (`_class_statement_errors`): a `class`
+  statement compiles, but building a class at run time needs the
+  `__build_class__` builtin, which the sandbox namespace does not have. At module
+  level the statement always runs, so such a script would pass every other check
+  and die at `exec` with `NameError`. `validate` reports each one with its name
+  and line and keeps it in `ValidationResult.compile_errors` with the
+  compile-stage errors: a run refuses it and authoring regenerates the script; a
+  save path keeps saving it and returns it as a warning. A `class` statement
+  inside a function or a branch fails only when that path runs, and is not
+  reported.
 - **DSL-contract misuse** (`_DslContractVisitor`). These are structurally legal
   Python, so the security pass and the name pass both wave them through; only a
   contract-aware pass catches them. A type checker would too, but mypy is not
@@ -757,7 +771,10 @@ fenced ` ```json ` block, and JSON wrapped in prose. Prose recovery delegates to
 the shared `llm_helpers._extract_json_of_type` scanner (stdlib `raw_decode` over
 successive `{` / `[` offsets), so a stray brace or bracket in the prose does not
 corrupt recovery, and a prose-wrapped array still yields the outer array, not an
-inner object. `coerce_and_validate` derives a prefer predicate from the schema's
+inner object. When the text up to the first later fence is not JSON, a fenced
+reply whose fence body opens with one JSON value followed only by the closing
+fence parses to that value, so a string field holding its own code block is not
+cut. `coerce_and_validate` derives a prefer predicate from the schema's
 container `type`, so an object schema selects the object even when stray prose
 parses as an array first (and vice versa); two *different* candidates of the
 preferred shape refuse the guess and count as a parse failure, feeding the retry
@@ -784,7 +801,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall clock per run | `runner.DEFAULT_RUN_TIMEOUT_SECS` | 3600s | `run_failed` with `where="ceiling"`; `error` starts with `run exceeded <N>s` and names the still-running agent call(s) and the silence, e.g. `run exceeded <N>s; agent aN "<label>" still running, no event for <M>s` (or `run exceeded <N>s; no agent call in flight, no event for <M>s`); the `RunResult.error` is `"timeout"` and `RunResult.terminal_error` (forwarded to the registry snapshot) holds that enriched text |
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
-| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops the step; prevents an infinite tool loop from prompt injection |
+| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
 | Token budget | `budget_total` per run | caller-set, `None` = unbounded | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
@@ -1683,13 +1700,16 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
   `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
-  `refusal`, any other `error:` reason or an unknown one: the failed classes of
-  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  `refusal`, any other `error:` reason, the tool-stall watchdog's `error: tool stall`
+  included, or an unknown one: every class of `classify_stop_reason` but
+  `succeeded` and `cancelled`) raises a plain `RuntimeError`
   naming the stop, so that step resolves to `None` with its stop on the
   `agent_finished` error and the run is not marked interrupted; `end_turn` and an
   absent reason keep their text. Every executor path (cold, pooled worker, unpooled
-  overflow) writes the turn's usage row before either raise, so a cut-off turn's
-  spend is still recorded. Otherwise the output passes
+  overflow) writes the turn's usage row (`step_usage_row`) before either raise, and
+  when the turn itself raises an `Exception` (a prompt the backend never finished, the
+  pool's per-task bound), so a cut-off turn's spend is still recorded; a run cancel
+  writes none. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -1982,10 +2002,15 @@ under the same two checks, both read by `inject_bound_workflow_result` before it
 creates the slot. The default title and unfiled placement apply only when the
 line has none or could not be read, and a usable argument always wins over the stored
 value. From the same read
-the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
-and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
+the slot takes the line's workspace and Crew Mode conductor, and its pin, tags,
+colour, row mute, "mute sessions it opens" and auto-compact threshold
+(`tab_marks.seed_tab_marks`, through the codec's own readers),
 which the line holds as the tab's own, so its first save does not write the chat
-unpinned, untagged and uncoloured; its agent namespace
+unpinned, untagged and uncoloured. It takes the line's project directory too, and
+the person's pick beside it (`transcript_binding.seed_project_line`, the codec's own
+project reader, so a live tab on the same chat keeps its newer directory), so the
+tab runs in the chat's repository and its first save keeps the directory on the
+line; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
 for a member's name, else `template`). Only the delivery that creates
 the fallback slot titles and files it: a re-fire into an existing one leaves its
@@ -2010,7 +2035,11 @@ result stays on the run record.
 Live progress reaches the browser as a `workflow_run_event` WS broadcast carrying
 the redacted event plus the run's `session_key`, and the frontend
 (`website/src/components/workflows/runModel.ts`) folds the stream into a phase tree and a
-budget snapshot. On a terminal state, `dashboard/workflow_inject.py` posts the
+budget snapshot. A run belongs to the chat tab its `session_key` names (`runBelongsToSlot`):
+the tab's own `dashboard:<key>`, or, for a tab whose turns run on a linked session (a cron
+tab on `cron:<id>`, a channel tab on `slack:<ts>`), the tab's `linked_session_key`, so that
+tab's progress bar, Activity panel run list and sidebar spinner show the runs its own agent
+started. On a terminal state, `dashboard/workflow_inject.py` posts the
 result into the originating chat slot and starts (or queues) an agent turn so the
 user gets a synthesized answer rather than a raw blob. That turn's prompt is the
 gateway's own words: it lands as an `inject` row (`injectKind: workflow`) on both the
@@ -2154,13 +2183,27 @@ stored row cannot disagree. The bound travels as
 title and the runner emits that title whole: without the number, a cut title would
 read as a phase the plan missed.
 
+A `ctx.agent` box is filed where the runner files the call, under `phase or` the
+current phase, for a plain call and for a literal `ctx.parallel` element alike: a
+string-literal `phase=` names its phase, and a falsy one (`phase=""`) keeps the current
+phase. A box filed under the wrong phase shifts every later box of that phase, because
+the graph pairs boxes by position. A box that may not run (inside a branch or loop) and
+names a phase gets an `unknown` `phase` node in that phase too, since the region's own
+marker sits only in the current phase.
+
 An `unknown` node is the whole safety property. A construct whose shape depends on a
 runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` with
 `except*`) / `match`, a
-conditional expression, a comprehension, `ctx.parallel` over anything but a literal
+conditional expression, the part of an `and` / `or` or a chained comparison the run may
+skip, an `assert` message (each fenced as an `if` in front of the first node it draws,
+so a part that draws nothing gets no fence), a comprehension, `ctx.parallel`
+over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
-literal (the title is read positionally or as `title=`, as the runner accepts both), and
-a call into a helper the script defines each contribute exactly one `unknown` node
+literal (the title is read positionally or as `title=`, as the runner accepts both), a
+`ctx.agent` whose `phase=` is neither a string literal nor a falsy constant, and
+a call into a helper the script defines (inside `workflow(ctx)`, or at module level
+and either handed the context or reading the injected global `ctx`, directly or
+through another such helper) each contribute exactly one `unknown` node
 naming the construct, and every node found inside such a region is `certain: false`.
 `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound the output and set `truncated`.
 

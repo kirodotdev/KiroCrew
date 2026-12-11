@@ -1781,7 +1781,7 @@ def test_global_drag_warps_before_every_single_event(fakes: _Fakes):
     warps = fakes.calls_named(fakes.cg, "CGWarpMouseCursorPosition")
     events = fakes.calls_named(fakes.cg, "CGEventCreateMouseEvent")
     assert len(warps) == len(events) == macos_ffi.DRAG_STEPS + 1
-    # Each warp precedes its own event's creation.
+    # Each warp aims its own event, at the point that event was built for.
     assert [w[0] for w in warps] == [e[2] for e in events]
 
 

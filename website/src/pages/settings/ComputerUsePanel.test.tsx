@@ -212,6 +212,36 @@ describe('ComputerUsePanel', () => {
     )
   })
 
+  it('shows Keep the screen awake off by default', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false }))
+    await openMore()
+    const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    // The screen-lock trade-off is visible text, not only a hover tip.
+    expect(screen.getByText(/also stops the screen saver and screen lock/i)).toBeInTheDocument()
+  })
+
+  it('saves { keep_screen_awake: true } when Keep the screen awake is turned on', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false }))
+    await openMore()
+    fireEvent.click(await screen.findByRole('switch', { name: /keep the screen awake/i }))
+    await waitFor(() =>
+      expect(api.saveComputerUseConfig).toHaveBeenCalledWith({ keep_screen_awake: true }),
+    )
+  })
+
+  it('locks Keep the screen awake when a policy forbids it', async () => {
+    await renderPanel(snapshot({ keep_screen_awake: false, keep_screen_awake_locked_by_policy: true }))
+    await openMore()
+    const toggle = await screen.findByRole('switch', { name: /keep the screen awake/i })
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    const note = screen.getByTestId('keep-screen-awake-locked-note')
+    expect(within(note).getByTestId('locked-by-policy-badge')).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-describedby', expect.stringContaining('keep-screen-awake-locked-note'))
+    fireEvent.click(toggle)
+    expect(api.saveComputerUseConfig).not.toHaveBeenCalled()
+  })
+
   it('reads the setup card again after the enable switch changes', async () => {
     await renderPanel()
     const card = await screen.findByTestId('cu-setup-status')
@@ -277,9 +307,9 @@ describe('ComputerUsePanel', () => {
     // working feature or implies the toggle is inert.
     //
     // What it says instead is the operator-visible divergence: Windows has no
-    // per-process input, so a keystroke takes their keyboard focus and a coordinate
-    // click moves their real cursor. Nothing else on this panel would tell them, and
-    // it is their own machine.
+    // per-process input, so a keystroke takes their keyboard focus and a click the
+    // agent names as a real-cursor click moves their real cursor. Nothing else on this
+    // panel would tell them, and it is their own machine.
     await renderPanel(snapshot({ supported: true, platform: 'windows' }))
     // findByText, not getByText: the badge shows the macOS-only FALLBACK until the
     // config query resolves, then flips. A synchronous read would latch the pre-load
@@ -300,6 +330,10 @@ describe('ComputerUsePanel', () => {
     await renderPanel(snapshot({ supported: true, enabled: true, platform: 'windows' }))
     await openMore()
     expect(await screen.findByText(/keystrokes take your keyboard focus/i)).toBeInTheDocument()
+    // A coordinate click presses the control under the point or is refused, and only a
+    // click the agent names as a real-cursor click moves the cursor.
+    expect(screen.getByText(/presses the control under the point or is refused/i)).toBeInTheDocument()
+    expect(screen.getByText(/real cursor moves only when the agent asks/i)).toBeInTheDocument()
   })
 
   it('does NOT show the Windows takeover sentence on macOS', async () => {
@@ -434,34 +468,60 @@ describe('ComputerUsePanel', () => {
 
   describe('permissionPollInterval', () => {
     const t0 = 1_000_000
+    const perms = (accessibility: string, screen_recording: string) => ({ accessibility, screen_recording, responsible_hint: '' })
+    const payload = (platform: string, accessibility: string, screen_recording: string, supported = true) => ({
+      platform,
+      supported,
+      permissions: perms(accessibility, screen_recording),
+    })
+    const mac = (accessibility: string, screen_recording: string) => payload('macos', accessibility, screen_recording)
 
-    it('stops for every state the backend documents as terminal', () => {
-      // The panel must stop polling on the shapes the backend itself returns as
-      // normal: `unknown` (the probe could not run) and `unsupported` (no TCC on
-      // this platform). Re-polling while accessibility !== 'granted' never
-      // terminates on those. Each tick spawns a permission-probe child process.
-      expect(permissionPollInterval('granted', t0, t0)).toBe(false)
-      expect(permissionPollInterval('unknown', t0, t0)).toBe(false)
-      expect(permissionPollInterval('unsupported', t0, t0)).toBe(false)
+    it('stops once each grant is granted or unsupported', () => {
+      // Each tick spawns a permission-probe child process, so the poll ends as
+      // soon as a re-probe cannot change either row.
+      expect(permissionPollInterval(mac('granted', 'granted'), t0, t0)).toBe(false)
+      expect(permissionPollInterval(mac('granted', 'unsupported'), t0, t0)).toBe(false)
+      expect(permissionPollInterval(mac('unsupported', 'unsupported'), t0, t0)).toBe(false)
       // No data yet: the initial fetch is in flight, nothing to schedule against.
       expect(permissionPollInterval(undefined, t0, t0)).toBe(false)
     })
 
-    it('polls while a grant is genuinely outstanding', () => {
-      // Granting in System Settings flips the row without a reload.
-      expect(permissionPollInterval('missing', t0, t0)).toBe(5000)
-      expect(permissionPollInterval('missing', t0, t0 + 60_000)).toBe(5000)
+    it('polls while either grant is missing', () => {
+      // Granting either one in System Settings flips its row without a reload.
+      expect(permissionPollInterval(mac('missing', 'granted'), t0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('granted', 'missing'), t0, t0 + 60_000)).toBe(5000)
+    })
+
+    it('retries unknown inside the bound', () => {
+      // A probe that timed out reads unknown on a host that may hold both grants.
+      expect(permissionPollInterval(mac('unknown', 'granted'), t0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('granted', 'unknown'), t0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('unknown', 'unknown'), t0, t0 + 180_000)).toBe(false)
+    })
+
+    it('never polls off macOS, whatever the probe answered', () => {
+      for (const platform of ['windows', 'linux']) {
+        expect(permissionPollInterval(payload(platform, 'unknown', 'unknown'), t0, t0)).toBe(false)
+        expect(permissionPollInterval(payload(platform, 'missing', 'missing'), t0, t0)).toBe(false)
+      }
+    })
+
+    it('never polls a Mac whose driver is unsupported', () => {
+      // That view shows no grant row, and a Mac whose frameworks did not load reads
+      // unknown on every probe.
+      expect(permissionPollInterval(payload('macos', 'unknown', 'unknown', false), t0, t0)).toBe(false)
+      expect(permissionPollInterval(payload('macos', 'missing', 'missing', false), t0, t0)).toBe(false)
     })
 
     it('stops once the bound elapses, even while still missing', () => {
-      expect(permissionPollInterval('missing', t0, t0 + 180_000)).toBe(false)
-      expect(permissionPollInterval('missing', t0, t0 + 600_000)).toBe(false)
+      expect(permissionPollInterval(mac('missing', 'missing'), t0, t0 + 180_000)).toBe(false)
+      expect(permissionPollInterval(mac('missing', 'missing'), t0, t0 + 600_000)).toBe(false)
     })
 
     it('treats a zero start time as "no deadline yet" rather than expired', () => {
       // `now - 0` is an enormous elapsed time, so without the guard an unset start
       // would read as already past the bound and kill the poll the row needs.
-      expect(permissionPollInterval('missing', 0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('missing', 'granted'), 0, t0)).toBe(5000)
     })
   })
 

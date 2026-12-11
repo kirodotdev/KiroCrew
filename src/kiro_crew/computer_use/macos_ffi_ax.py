@@ -25,6 +25,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CGPoint,
     CGSize,
     _frameworks,
+    ax_get_window_function,
     type_ids,
 )
 from kiro_crew.computer_use.macos_ffi_cf import (
@@ -524,8 +525,7 @@ def ax_window_id(window: Any) -> int:
     window (AX answers ``-25201`` for the application element, verified). Callers
     fall back to matching on title/``AXMain``.
     """
-    libs = _frameworks()
-    getter = getattr(libs.ax, "_AXUIElementGetWindow", None)
+    getter = ax_get_window_function()
     if getter is None or not window:
         return 0
     out = c_uint32(0)

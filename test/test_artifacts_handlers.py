@@ -972,6 +972,63 @@ class TestPromoteVerdict:
         assert len(isolated_store.list()) == 1
 
     @pytest.mark.asyncio
+    async def test_re_promoting_an_edited_disposable_file_bumps_its_text(
+        self, isolated_store, patch_restricted, disposable_file
+    ) -> None:
+        """The file panel's Snapshot of a copy re-promotes the file.
+
+        A copy's own snapshot re-reads only its stored bytes, so the panel relies
+        on this dedup bump to carry the file's NEW text (read server-side, not the
+        client's body) into a new version of the same artifact.
+        """
+        first = await api_artifacts_create(
+            _request(body={"name": "scratch", "content": "x", "source_path": str(disposable_file)})
+        )
+        assert first.status == 201
+        disposable_file.write_text("# scratch v2", encoding="utf-8")
+        isolated_store.update(_json_body(first)["slug"], name="Renamed scratch")
+        # The panel sends no name on a re-promote, so the stored one is kept.
+        second = await api_artifacts_create(
+            _request(body={"content": "stale", "source_path": str(disposable_file)})
+        )
+        assert second.status == 200
+        bumped = _json_body(second)
+        assert bumped["slug"] == _json_body(first)["slug"]
+        assert bumped["version"] == _json_body(first)["version"] + 1
+        assert bumped["content"] == "# scratch v2"
+        assert bumped["name"] == "Renamed scratch"
+
+    @pytest.mark.asyncio
+    async def test_re_promotion_refuses_a_save_made_after_its_read(
+        self, isolated_store, patch_restricted, disposable_file
+    ) -> None:
+        """``expected_token`` fences the dedup bump like the update route.
+
+        The panel reads the artifact, versions any unversioned edits, then
+        re-promotes. A save landing after that read must be refused, not
+        overwritten with the file's text.
+        """
+        first = await api_artifacts_create(
+            _request(body={"name": "scratch", "content": "x", "source_path": str(disposable_file)})
+        )
+        slug = _json_body(first)["slug"]
+        read_token = isolated_store.get(slug, assign_token=True).content_token
+        isolated_store.update(slug, content="# saved on the artifact page")
+        disposable_file.write_text("# scratch v2", encoding="utf-8")
+        resp = await api_artifacts_create(
+            _request(
+                body={
+                    "name": "scratch",
+                    "content": "stale",
+                    "source_path": str(disposable_file),
+                    "expected_token": read_token,
+                }
+            )
+        )
+        assert resp.status == 409
+        assert isolated_store.get(slug).content == "# saved on the artifact page"
+
+    @pytest.mark.asyncio
     async def test_the_source_path_lookup_runs_off_the_event_loop(
         self, isolated_store, patch_restricted, disposable_file, monkeypatch
     ) -> None:

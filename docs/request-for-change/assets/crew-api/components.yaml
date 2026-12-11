@@ -126,6 +126,8 @@ components:
       - resync_required
       - payload_too_large
       - capability_unavailable
+      - entitlement_not_requested
+      - entitlement_not_held
       - idempotency_key_reused
       - idempotency_key_in_use
       - idempotency_result_gone
@@ -1028,6 +1030,7 @@ components:
           - notice
           - bot.reply
           - bot.turn.completed
+          - chat.turn.completed
           description: Open enum.
         conversation:
           type:
@@ -1194,6 +1197,24 @@ components:
                 - completed
                 - failed
                 - cancelled
+                - incomplete
+        chat.turn.completed:
+          stream: instance stream, only to a caller that GET /v1/crew/chats lists this chat to (the chat
+            turn events amendment, 2026-12-10, accepted on 2026-12-11)
+          data:
+            type: object
+            properties:
+              chat:
+                type: string
+                pattern: ^chat_
+              turn:
+                type: integer
+                description: The turn's number in the chat; a restart does not change it.
+              result:
+                enum:
+                - completed
+                - cancelled
+                - failed
                 - incomplete
         grant.revoked:
           stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
@@ -1578,9 +1599,9 @@ components:
           type: string
           description: 'An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.'
     ChatList:
-      description: The whole filtered list, newest first by default. Paging is not supported in this version;
-        has_more is always false. first_id and last_id name the first and last returned chats, or null for an
-        empty list.
+      description: The filtered list, newest first by default. first_id and last_id name the first and last
+        returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after,
+        limit); without limit the page runs to the end of the list.
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
       - type: object

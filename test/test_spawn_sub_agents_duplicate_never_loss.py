@@ -749,11 +749,13 @@ async def _run_as_far_as_it_goes(route: asyncio.Task[Any]) -> None:
         await asyncio.sleep(0)
 
 
-async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
+async def _drive_cron_turn(
+    *, ending: str, children: int = 1, mark: Any = _mark_under_the_live_turn
+) -> dict[str, Any]:
     """The real cron callback over a real lease. The turn's ``spawn_sub_agents``
-    reply is written and marked through the real endpoint; each child's completion
-    then reaches the real cron route on its own task while the turn is still
-    answering. The turn then ends as *ending* says:
+    reply is written and marked through the real endpoint (*mark*); each child's
+    completion then reaches the real cron route on its own task while the turn is
+    still answering. The turn then ends as *ending* says:
 
     * ``lands`` -- the stream returns a synthesized answer;
     * ``deadline`` -- cancelled, as the job's deadline ``wait_for`` cancels ``_execute``;
@@ -785,7 +787,7 @@ async def _drive_cron_turn(*, ending: str, children: int = 1) -> dict[str, Any]:
 
     async def stream(_client: Any, _message: Any, **kw: Any) -> str:
         seen["turn_session"] = sessions._sessions[key]
-        _mark_under_the_live_turn(sessions, orch.subagent_mgr, key, *(i.id for i in infos))
+        mark(sessions, orch.subagent_mgr, key, *(i.id for i in infos))
         seen["routes"] = [
             asyncio.create_task(
                 orch._finish_subagent_cron_or_notify(

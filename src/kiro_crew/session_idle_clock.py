@@ -79,7 +79,13 @@ def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) 
     ``session.automated_idle_timeout_secs`` applies only to a session whose last
     turn was automated, and only when it is shorter than ``timeout_secs``: it
     never lengthens a hold. 0 turns it off.
+
+    A session an explicit ``/new`` superseded and no turn has used since
+    (``_Session.superseded_at``) gets no idle grace: its chat moved on.
     """
+    superseded_at = getattr(session, "superseded_at", None)
+    if isinstance(superseded_at, float) and superseded_at >= getattr(session, "last_used", 0.0):
+        return 0
     if getattr(session, "last_turn_automated", False) is not True:
         return timeout_secs
     if isinstance(automated_timeout_secs, int) and 0 < automated_timeout_secs < timeout_secs:

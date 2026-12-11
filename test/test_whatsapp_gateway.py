@@ -52,6 +52,7 @@ def _orch(*, enabled=True, state=None, approval_mode=None, **wa):
     return SimpleNamespace(
         _whatsapp_enabled=enabled,
         dashboard_state=state,
+        _channel_transports_started=False,
         sessions=SimpleNamespace(),
         ctx_builder=SimpleNamespace(),
         _cfg=_cfg(**wa),

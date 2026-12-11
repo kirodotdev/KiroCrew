@@ -250,7 +250,7 @@ export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWai
 /** Exported for `capture/nav-badge-chord.tsx`, which measures the row's
  *  right-edge geometry in a real browser — the one check that can see the
  *  badge-over-chord overlap this row's unit tests can only pin structurally
- *  (happy-dom computes no layout). Same seam `UpdateOverlay` is exported on. */
+ *  (happy-dom computes no layout). */
 /** What can move the rail's rows (their order and the rail's width), as one
  *  string. A row's layout glide measures the row only when this changes, not on
  *  every render: the shell re-renders the rail many times while a page opens,
@@ -316,14 +316,17 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active, 
     // ask would pop a discard-confirm over a click that was never going to
     // destroy anything.
     const asked = !onClickOverride && !isCurrentUrl(path)
-    if (asked && !mayLeave()) return
     // `leaveGranted`: the page's guards were asked just now, in this same
     // synchronous step (the guide's `enter` writes the same mark), so a landing
     // page that stays mounted through this navigation and acts on it — the
     // Crewmates page closing its open create card — must not ask the same
     // question again. A same-address click asked nothing, so it carries no
     // mark and that page asks for itself.
-    onClick?.(); (onClickOverride || (() => navigate(path, { replace, state: asked ? { leaveGranted: true } : undefined })))()
+    const go = () => { onClick?.(); (onClickOverride || (() => navigate(path, { replace, state: asked ? { leaveGranted: true } : undefined })))() }
+    // A page that refuses to show its own discard dialog runs `go` once the
+    // discard is confirmed, so the row the user clicked still opens.
+    if (asked && !mayLeave(go)) return
+    go()
   }
   return (
     <motion.div layout={isMobileRow ? undefined : 'position'} layoutDependency={layoutKey}

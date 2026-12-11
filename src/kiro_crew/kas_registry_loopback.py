@@ -253,6 +253,17 @@ def register(
         )
     if not launches:
         return 0
+    if started is None:
+        # In-process and non-blocking on every platform, so safe on the loop.
+        started = platform_compat.get_process_start_id(pid)
+    if started is None:
+        # Without a start id a later process given the same pid (Windows reuses
+        # them quickly) would inherit this record, so nothing is recorded.
+        logger.warning(
+            "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
+            pid,
+        )
+        return 0
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -316,11 +327,15 @@ def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> 
 
 
 def _is_process(pid: int, started: str | None) -> bool:
-    """Whether *pid* is alive and is still the process that had start id *started*."""
-    if not platform_compat.pid_exists(pid):
+    """Whether *pid* is alive and is still the process that had start id *started*.
+
+    An unknown start id on either side answers False: a reused pid must never
+    pass for the process that was recorded.
+    """
+    if started is None or not platform_compat.pid_exists(pid):
         return False
     now = platform_compat.get_process_start_id(pid)
-    return started is None or now is None or started == now
+    return now is not None and started == now
 
 
 def candidate_pids() -> frozenset[int]:
@@ -348,6 +363,12 @@ def candidate_pids() -> frozenset[int]:
                 runtime.engine_started = platform_compat.get_process_start_id(engine)
         engines.add(runtime.engine or pid)
     return frozenset(engines)
+
+
+def recorded_engines() -> frozenset[int]:
+    """The engine pids the table holds now, read in memory with no process lookup."""
+    with _LOCK:
+        return frozenset(runtime.engine or pid for pid, runtime in _TABLE.items())
 
 
 def _sessions_of(pid: int) -> dict[str, _Session]:
@@ -399,8 +420,19 @@ def resolve_token(pid: int, token: str, server: str) -> Launch | None:
         return session.launches.get(server) if session else None
 
 
-def set_listening(held: bool) -> None:
-    """Record whether this gateway holds the loopback listener."""
+#: Why the declared listener is not held, ``""`` while it is held or not declared.
+_REFUSAL = ""
+
+
+def listener_refusal() -> str:
+    """Why registry mode is declared but this gateway does not hold the listener."""
+    return _REFUSAL
+
+
+def set_listening(held: bool, refusal: str = "") -> None:
+    """Record whether this gateway holds the loopback listener, and why not when it failed."""
+    global _REFUSAL
+    _REFUSAL = "" if held else refusal
     if held and not _LISTENING.is_set():
         logger.info(
             "registry mode is declared and the loopback site is up; KAS sessions now "
@@ -531,7 +563,9 @@ def web_entries(
 
 
 def _reset_for_tests() -> None:
+    global _REFUSAL
     with _LOCK:
         _TABLE.clear()
         _RULE_SEEN.clear()
     _LISTENING.clear()
+    _REFUSAL = ""

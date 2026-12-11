@@ -91,7 +91,7 @@ which restates what a member's DM session carries in its context.
 | `website/src/pages/overview/UnlistedSpecFiles.tsx` | The tab's **Files not shown** section: each `unlisted` entry with its reason, and **Delete file** or the rename-by-hand instruction |
 | `src/kiro_crew/dashboard/handlers/members.py` and its `members_<role>.py` owners | `/api/members` roster, thread get-or-create, rules, activity |
 | `src/kiro_crew/crew_teams.py` + `src/kiro_crew/dashboard/handlers/teams.py` | Bot teams (`teams.json` in the masked gateway-only data-home directory `crew-teams`; `/api/teams`): the Bots page's roster grouping and team view — specified under [learn-cron-dashboard](learn-cron-dashboard.md) with the members handlers |
-| `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
+| `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section edits the Bot's `description` in a field labelled **About** (`DescriptionField`), the text the Profile card's About section shows and whose empty state points at the card's pencil: seeded from the record on open, sent as `description` with every Save like `triggers`, and an edit counts as unsaved (`dirtyPanes`), so Save enables and closing asks before discarding it. The General section also names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
 | `website/src/components/crew/crewEditorSections.ts` | The `CrewPaneKey` names and section facts `useCrewEditor` keeps for its deep links and dirty tracking. No dashboard editor renders a Routing, template or Capabilities pane from it; `triggers` is edited on the editor's General section (`TriggersField`), and an edit there marks the `routing` key dirty |
 | `website/src/components/CrewWakeSection.tsx` | "What wakes this agent" — schedules, deliberately distinct from `triggers` |
 | `website/src/components/CrewWebhookSection.tsx` | "Webhooks that wake this agent" — the tokens whose call runs as this crew. A token pins a template, never a crew, so it is listed for every crew that runs that template or is named like it (`webhookBoundToCrew` in `components/crew/wakesCrew.ts`; the name covers an older row that stores the template's file name), a crew with its own memory included: a hook it registers keeps its memory, so the pane may over-list but never hides a token with real access |
@@ -446,7 +446,7 @@ control's own sentence — to the Default Bot row, ringed on arrival through
 `useSettingHighlight`'s late-mount anchor `default-crewmate`; and the
 per-binding memory tips stay. The default itself is changed in
 Settings → Developer → Kiro Crew config (`KiroCrewCfgTab`), whose agents table
-already badges the default: a "Default mate" select, rendered whenever a
+already badges the default: a "Default bot" select (`pages.overview.kiroCrewCfgTab.default_crewmate` in `en.manual.json`), rendered whenever a
 Bot exists (the roster link deep-links here even with one), calls
 `PUT /api/config/default-agent` and reports a refusal in
 an inline `ErrorNotice` beside itself — the table below it keeps the previous
@@ -1748,10 +1748,10 @@ retains its localized error heading and structured diagnostic report. Details
 reveals the redacted reason on demand; Ask the agent receives the same report
 when navigation permits. The cached conversation and its drafts remain available.
 
-The Bots page (`/members`, titled "Mates") creates a Bot in place.
+The Bots page (`/members`, titled "Bots", `pages.membersPage.title`) creates a Bot in place.
 Landing rule: with no Bots the page
-shows a single empty-state hero (ghost avatar, "No Bots yet", one line,
-"New mate") in place of a roster call to action and a "pick a member" pane;
+shows a single empty-state hero (ghost avatar, "No bots yet", one line,
+"New bot", `pages.membersPage.add_member`) in place of a roster call to action and a "pick a member" pane;
 a roster containing only the first Bot (`mate`) is not an empty state.
 With Bots and no `?member=`, the page opens like a messages app: Bot, the
 first Bot (key `mate`), while no message has been exchanged with it
@@ -1900,7 +1900,8 @@ divider names the same thing the user pressed rather than a third phrasing of it
 closes the card, then calls `POST /api/members/{slug}/fresh-start` (owner-only, app
 tokens get 404, same gates as the greet route). The route resolves the slot through the
 DM binding and never makes one, so the slot key, its monitor loops, the work ledger and
-the crew log stay bound. A thread with queued messages or unconsumed steers answers 409
+the crew log stay bound. A thread with queued messages or unconsumed steers (a steer held
+for the turn's next tool boundary counts) answers 409
 `slot_queue_pending` before anything is stopped, and again if one arrives during a stop
 wait: a soft stop keeps them, and they would then run on the old conversation.
 A held entry (`is_held_queue_entry`: restored after a restart and not chosen) does not
@@ -2147,9 +2148,9 @@ and its create request carries the guide headers so the gateway credits the
 guide's one commit step from the Bot it actually created. When the Bot
 runs is not asked on the card: its goal welcome settles that in conversation.
 
-That card is the ONE "New mate" dialog
+That card is the ONE "New bot" dialog
 (`website/src/pages/members/NewCrewmateDialog.tsx`): it is
-also mounted by the crew manager's "New mate" tile / header button and its
+also mounted by the crew manager's "New bot" tile / header button and its
 dashed roster card (`pages.kiroCrewAgentsPage.add_crew_member` in
 `website/src/pages/KiroCrewAgentsPageRoster.tsx`, the Bots tab of Customize), which
 has no separate create sheet. Both doors use the
@@ -2204,7 +2205,9 @@ only where the person talked to it. The rule is recorded in
 Recent
 order is by `last_active_ts`, the crew log's fold of the thread's last
 `member/message` (see `_recency_for_row`), so the list reads newest conversation
-first like a messages app. The client stamps a send on the row bound to the
+first like a messages app. Starred Bots lead the list under either sort, in the
+left dock's `star_order` (below), and every other row follows in the chosen
+sort's held order. The client stamps a send on the row bound to the
 sending slot (`noteUserChat`: `has_dm_message` and `last_active_ts`), so a
 Bot the user just messaged lists and moves without waiting for the crew
 log's push or a refetch. There is no separate record of the user's own sends: a
@@ -2311,6 +2314,25 @@ stop the presses a drag starts from, and it is not drawn mid-drag or on the
 drag ghost. The collapsed rail, the phone drawer and the phone tiles carry no
 row menu.
 
+The Bots page roster draws the same order: every starred Bot first, in
+`star_order`, under both sorts (`starredFirst` in
+`website/src/pages/members/rosterStarOrder.tsx`). A small Starred label, the
+Starred filter's own word (`StarredRowsLabel`), heads each group's starred rows,
+so under the Name sort the list says why it does not start at A. The Starred
+filter lists only starred rows, so it draws no label. The held order
+covers every row and the starred ones are drawn out of it, so a star or an
+unstar re-sorts no other row, and an unstarred Bot returns to its held place. At
+md and up a starred row drags among the starred rows of its own team group, and
+Alt+ArrowUp / Alt+ArrowDown on a starred row moves
+it one place among the starred rows that group shows (a search can hide some),
+as on the Sessions sidebar's pinned rows; on any other row the chord stays the
+open chat's turn step. Both moves renumber the whole starred list through the
+dock's own write path (`useStarOrderReorder`, `website/src/hooks/`), so the
+dock and the roster show one order, and a move from either list is ignored
+while a reorder from either list is saving. A failed move shows the dock's
+`reorder_failed` words in an `ErrorNotice` on the roster. Below md the roster
+keeps the order without the drag, as the phone tiles do.
+
 Deleting a Bot is available on this page: the Bot's edit controls
 open `CrewEditorModal` in place, and its Danger pane deletes the
 mate. A row the listing rule hides is reached through search, or through
@@ -2386,7 +2408,7 @@ deliberately, reviews that as a behaviour change, and edits the order pin. New w
 | `MembersPage.tsx` | the composition; the page's selection state (open Bot, crew being edited, open Profile card); the New Bot card and its post-create follow-up; the guide facts and hand-offs; the exit guards (the native confirms the lint allowlist permits); the face-flight overlay |
 | `membersPageModel.ts` | pure rules: `resolveMateLanding`, `resolveDefaultMember`, `memberMemoryDisplay`, `panelSitsBeside`, `panelChrome`, the withheld view sets, `createDraftFromHref`, the `?member=` param and the roster width bounds |
 | `useMembersPageRoster.ts` | the roster read and its projection merge; per-row live readings (unread, patrol, on watch = monitor OR heartbeat, needs-you, goal); applying the filters to the held order (`sortedMembers`) and the filter menu's tallies, which need those readings |
-| `MembersPageRoster.tsx` | the roster column (header and add menu, search, filter menu, chip, team groups, resize grip) and the roster view state: presence, the open Bot's projected record and DM identity (`activeRoster`, `activeView`, `crewmateIdentity`), the persisted filters and sort with the question they ask (`rosterFilterQuery`) and the population it lists, starring, the held order |
+| `MembersPageRoster.tsx` | the roster column (header and add menu, search, filter menu, chip, team groups, resize grip) and the roster view state: presence, the open Bot's projected record and DM identity (`activeRoster`, `activeView`, `crewmateIdentity`), the persisted filters and sort with the question they ask (`rosterFilterQuery`) and the population it lists, starring, the display order (starred rows first, then the held order) |
 | `MembersPageRosterRows.tsx` | `MemberRow` (one roster row, reading its own `roster` projection, drawn through `CrewmateRowBody` plus the star) and `CrewmateEmptyHero` (the empty roster's call to action) |
 | `CrewmateRowBody.tsx` | the one Bot row the full roster and the switcher's options share: the face with its presence dot and on-watch ring, the name with the goal mark at the row's top-right corner, the status line (`Stopped` chip, preview; an sr-only "On watch"), and the right-edge needs-you and unread marks, all read off one `MemberSignals` |
 | `useMembersPageCrewEditor.ts` | the in-place `CrewEditorDialog`: its registry reads, the admitted-roster latch, the unsaved and in-flight stakes |
@@ -2439,12 +2461,12 @@ pieces sit in different owners:
 When a Bot conversation is open, the standing roster is hidden at every
 desktop width and the thread receives that space. `CrewmateSwitcher` replaces it
 in the thread header: the closed Glass chip stacks up to three faces and ends in
-a chevron. The page's name (`pages.membersPage.title`, "Mates") is the
+a chevron. The page's name (`pages.membersPage.title`, "Bots") is the
 chip's accessible name and slides into view on hover, keyboard focus or while
 the list is open (a `grid-cols-[0fr]` to `[1fr]` column, cut under reduced
 motion); it is not drawn at rest, and neither is the roster count:
 what the page is and how big the crew is are not what a reader comes to this
-corner for. The action ("Switch mate") is the tooltip.
+corner for. The action ("Switch bot", `pages.membersPage.switch_crewmate`) is the tooltip.
 Its popover lists the roster's own population, not every Bot: the rows
 `listedByDefault` keeps (chatted-with, starred, Bot, created by the person,
 and `default` once the person messaged it) plus the
@@ -2468,8 +2490,22 @@ column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
 full roster** (`roster_show`) pins the roster column back beside the thread —
-page state (`rosterPinned`), not persisted, since the folded roster is the
-desktop norm and a pin is a detour from it. While pinned the aside is `hidden
+kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
+in sessionStorage, so it survives leaving the page and coming back but not a
+new tab or window), since the folded roster is the desktop norm and a pin is a
+detour from it. A person who wants the pin as their norm turns on Settings →
+Display → Sidebar → **Keep the roster open on the Bots page**
+(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
+by default, kept per browser like the Discover switch beside it). Until it is
+on, the popover draws a small **Always keep it open** (`roster_keep_open`)
+under **Show the full roster**: it turns the setting on through the same
+`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
+`useMembersPageLayout`). While it is on, every mount of the page off the phone
+layout starts pinned, so the roster
+header's close control (`member-roster-hide`) folds the column only until the
+page mounts again. A phone mount ignores it: below `md` the roster is a drawer
+with no pinned column, and a pin at mount would draw the roster as the whole
+page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
@@ -2620,10 +2656,12 @@ identity pill. Pills float over the text; they never push it. Each pill sits in
 its own `motion.div` row inside an `AnimatePresence`: it grows in from the row
 above (height and opacity, 220 ms) and shrinks out the same way when its thread
 is read; the gap above a pill rides inside the animated row. Reduced motion
-cuts to the end state. The column shares the chip's slot rule: desktop only (a phone's
-Back returns to the full roster with its unread dots) and faded out with the
-chip while the roster column is pinned. The chip's own corner dot stays
-reserved for needs-you.
+cuts to the end state. The column shares the chip's slot rule: desktop only, and faded
+out with the chip while the roster column is pinned. A phone gets one dot instead,
+on the header's drawer toggle (`member-back-unread-dot`, the `--ok` green of the
+roster row dots, not the accent of the pill dot). The toggle is named "Toggle bots,
+Unread message" through `fmtList`, and `unreadOthers`, the helper the column also
+uses, decides who counts. The chip's own corner dot stays reserved for needs-you.
 
 The thread header (`member-thread-header`: the switcher, the identity pill, the
 panel opener) floats OVER the top of the thread: an absolute row with no
@@ -2666,7 +2704,8 @@ never goes below the chip's 7rem floor. The lead gives way to that floor
 instead: the same measurement publishes a budget for the crew switcher's pinned
 chips, which keep only the whole chips that leave the drawer toggle's touch
 target 4px short of the floor, and list the rest in the switcher menu as
-*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
+*no room* ([instances](instances.md), Pinned crew chips). The drawer toggle's unread dot is
+absolute, so it does not change the toggle's width or the cap. The cap is measured again when the bar or a
 control in it changes size, when a control comes or goes, and on a resize, and
 `max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
 or activity line truncates instead of reaching the side controls, and the button
@@ -2914,7 +2953,17 @@ and a crew's window). That chat's sidebar row reads "Turn interrupted · Sign
 in, then Resume", from the slot summary's `interrupted_by_sign_in`: the browser
 holds no transcript for a chat that is not open, so the gateway answers the same
 question (`newest_error_is_sign_in`), and
-`test/fixtures/sign_in_newest_rows.json` holds both to one table. A
+`test/fixtures/sign_in_newest_rows.json` holds both to one table. The browser's
+predicates let go of the card, and the gateway's `newest_error_is_sign_in` of the
+sidebar wording, at a later reply with text or a row that opens a turn (the
+browser reads it through `followsUpError`, the gateway through
+`system_notices.newest_first_past_file_changes_row`). Both read past the row a
+turn's file changes ride on (a text-less assistant row with `meta.file_changes`) when
+it follows that turn's error row with only notice or status rows between; after a
+tool row it is a later turn's quiet ending (an agent-started turn writes no opener)
+and ends the card's claim. `is_turn_interrupted` and `selectTurnInterrupted` look
+through every text-less assistant row. The image repair
+card also looks through its own `session_reload` notice. A
 split-view pane of an ordinary chat is the same `ChatPane` and offers the same
 Resume.
 
@@ -3346,8 +3395,9 @@ view: a stage opened for another of its sessions closes the older one.
   with `DELETE .../goals/key-results/{kr_id}`, which keeps it, readings and
   place, as `removed_key_result` for one inline **Undo**
   (`POST .../goals/key-results/{kr_id}/restore`); any later write to the set
-  ends that Undo. An Undo that can no longer apply (no goal, or the same key
-  result back) is refused `stale_undo` and cleared on disk in the
+  ends that Undo. An Undo that can no longer apply (it was removed while a
+  goal existed and none is left, or the same key result back) is refused
+  `stale_undo` and cleared on disk in the
   same write, so the next click answers `undo_unavailable`. A key result is
   known by its text and target, so a set
   holding two with the same pair is refused (`duplicate_key_result`, and the
@@ -4327,9 +4377,11 @@ there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
 the chat, a steer, but not a steer the person took back,
-`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
+`history_schema.is_retracted_steer_row`), with a note a follow-up note chip wrote
+(`meta.optionAction: "note"`, which also tells the feed to read the list again, since
+it writes no crew-log entry), or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
-either ends the walk, so every question asked before it clears. It reads the
+any of these ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
 (`slot.sidebar_messages`, the bounded tail a restored thread holds before its
 window loads) and the change-card store, so a gateway wake, which writes no row
@@ -5701,7 +5753,8 @@ both, or it lands on the parity allowlist with a reason. The rules both need
 interval band, the final report before the stop, acceptance by `accept_eval.py`, close,
 reading the `goal-conductor` skill before acting on a goal and again after a
 compaction, and the long-task and
-team rules every turn needs: the item budget, no split by default, one owner per
+team rules every turn needs: the item budget, sizing each wave from the independent
+lines left and `resource_status` (the ledger's cap the only hard bound), one owner per
 artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
 the hourly check on a quiet wake, routine incidents, reporting before a park, and
@@ -5909,7 +5962,44 @@ things here and leaves every other git step to the worker's prompt
    an edition runtime without the method, or one that raises, answers `False`
    too. The repository is read from git's common
    directory, so a path inside another Bot's worktree maps to the same
-   repository.
+   repository. An edition can instead give each worker its own worktree of a
+   repository (`AgentRuntime.worker_worktree_subpath(repo)` names one to three
+   folders; platform-context.md): it goes at
+   `<crewmate workspace>/worktrees/<slug>/workers/<worker>/<folders...>`
+   (`worker_path_for`; the worker is its slot key, cleaned like a slug) on
+   `<prefix><slug>/<worker>/<repo>` (`worker_branch_for`), and only a worker
+   turn gets it. After each `git worktree add` the gateway makes, in either
+   layout, the edition's `prepare_worktree(repo, path)` runs; a raise undoes the
+   add and that worktree is refused, and once the undo has removed the folder the
+   edition's `release_worktree(repo, path)` runs, as after any removal, so what
+   the failed prepare set up outside the folder goes too. From the add itself
+   (`worktree add --lock --reason`) until `prepare_worktree` has returned and the
+   gateway unlocks it, the registration is locked with its own reason
+   (`crewmate_worktree._UNPREPARED_LOCK_REASON`). Git older than 2.33 takes no
+   `--reason` there, so its add runs with a bare `--lock` and the registration
+   carries git's own `added with --lock` (written under the C locale), which
+   counts as the same mark (`_UNPREPARED_LOCK_REASONS`): no stop between the add
+   and the prepare leaves the tree unmarked. The mark is read from
+   `worktree list --porcelain`, which shows locks from git 2.31, so on an older
+   git a tree a stop left marked still reads as prepared. The Default's
+   `prepare_worktree` does nothing and is not run, so a worktree the public build
+   adds gets no lock and no git step beyond the add. An unlock that fails undoes the
+   add and refuses that lookup like a failed prepare, so no worker is handed a tree
+   that is still marked after its prepare. A
+   registration still locked so (the gateway stopped in between) was handed to no
+   worker by a lookup, but a project a person picked can still lead a turn into
+   it, so it is removed only once `is_provably_disposable` (below), with that lock
+   no reason to keep it, proves it holds nothing. Then the next lookup removes it
+   and makes the worktree again, a rebuild of a worker's worktree sends it to that
+   lookup instead of reusing it, and a worker close or Bot deletion removes it
+   (`--force` given twice, as git requires for a locked worktree) unless its own
+   keep reasons hold, a live worker's folder among them. One that holds anything
+   is refused by the lookup and kept by a removal, still locked. A folder that
+   cannot be removed (Windows, a file held open) is refused, as never prepared,
+   or as "not a worktree" when git dropped the registration while failing to
+   delete the tree, and only for as long as it stays; each lookup tries the
+   removal again, and deleting the folder by hand clears it: the next lookup
+   lifts that lock with the stale registration and makes the worktree again.
 2. **The worker runs there.** At the start of a worker's turn (a `template`
    record on `kirocrew-mate-worker` with the Bot's `member_id`; the
    conductor is left alone), after its Permissions are seeded and before the
@@ -5946,12 +6036,272 @@ things here and leaves every other git step to the worker's prompt
    or with `kirocrew agent delete`, or a prune removing it (the agent sync's,
    the startup pass's) (`crew_removal._remove_member_leftovers`,
    `crewmate_worktree.remove_for_member`) lists `<workspace>/worktrees/<slug>` and removes each folder git registers as
-   a worktree of its repository with `git worktree remove` (never `--force`).
+   a worktree of its repository with `git worktree remove` (never `--force`),
+   except one still locked as unprepared that provably holds nothing (step 1).
    A slug another live crew still derives keeps them all, as it keeps the
    goal check-ins.
-   One with uncommitted changes, ignored files or a repository that configures a
-   checkout filter is kept and logged; so is anything git does not register.
-   Branches stay, and the repositories' own checkouts are never touched.
+   A shared one with ignored files or a repository that configures a checkout
+   filter is kept and logged, and so is anything git does not register;
+   `git worktree remove` refuses the rest itself. A worker's own worktree, under
+   `workers/`, is removed only when
+   `crewmate_worktree_disposable.is_provably_disposable` proves it loses nothing,
+   every git read forced with `-c` overrides
+   (`status.showUntrackedFiles=all`, `core.untrackedCache=false`,
+   `core.ignoreStat=false`, `core.ignoreCase=false` so an untracked file differing
+   from a tracked one only in case is listed, `core.fileMode=true` where the
+   filesystem keeps the executable bit, which is read as git reads it at clone,
+   by flipping the bit on a scratch file in the worktree's checkout and
+   reading it back (a probe that cannot run keeps the worktree, rather than
+   drop the override and risk hiding an executable-bit change), so on one that
+   keeps none (FAT, exFAT, a WSL `/mnt/c` mount, Windows) the repository's own
+   `core.fileMode=false` stands, and the other stat
+   settings) so no
+   repository or user config can hide state: git lists it, it is not locked
+   (the gateway's own unprepared lock and its `locked` file aside), it
+   is on a branch (not a detached HEAD), the worker's own one
+   (`worker_branch_for`) on a worker's close and any branch on the Bot's deletion,
+   the repository names no checkout filter, its own git folder (`git rev-parse
+   --absolute-git-dir`, removed with it) holds only entries known to be safe
+   once `status` is clean (`HEAD`, `ORIG_HEAD`, `index`, `commondir`, `gitdir`,
+   `COMMIT_EDITMSG`, `FETCH_HEAD`, `config.worktree`, `logs/HEAD`,
+   `info/sparse-checkout`, and `refs/` and `logs/refs/`, which the commit check
+   reads, except a `.lock` there: a ref write git did not finish, which no ref
+   read lists), measured on git 2.50.1 from a fresh worktree and a commit, checkout,
+   fetch, pull, reset, gc and sparse checkout: anything else (a paused `am`,
+   rebase, merge, cherry-pick, revert or bisect, or a file a later git adds) keeps
+   it and the logged reason names the entry, it has no settings of its own
+   (`config.worktree`, which the removal deletes, holds nothing beyond what
+   `git sparse-checkout disable` leaves and what `git worktree add` copied from
+   the checkout's own `config.worktree`, which a recreated worktree gets again,
+   and sparse checkout is off in it, so a worker's own identity or sparse
+   patterns keep it; a read that fails keeps it), the checkout it was added from
+   does not use sparse checkout (a repository whose checkout does gets no close
+   cleanup: every worktree copies its patterns, and the kept one is logged with
+   that reason; one a gateway stop left unprepared there is refused until it is
+   removed by hand), no submodule folder holds anything
+   (a checked-out submodule, files written into an empty one, which `status`
+   never lists and `git worktree remove` deletes, or a symlink or junction
+   standing in for the folder, which is never followed) and no gitlink is
+   staged at a
+   commit other than `HEAD`'s, read before any `status` so no submodule's own
+   commands run (an empty folder, as `git worktree add` leaves every submodule,
+   holds nothing; one that cannot be read keeps it), no commit is reached only
+   by the worktree's own `HEAD` reflog or its per-worktree refs (`refs/worktree/`,
+   `refs/bisect/`, `refs/rewritten/`) and their reflogs, both endpoints of every
+   entry (the old one read from the reflog files, so a commit an expired entry made
+   is still seen through the checkout that moved away from it), or its own
+   `ORIG_HEAD` or any line of its `FETCH_HEAD`, all read from its own git folder
+   without following a link (`crewmate_worktree_history.history_commits`: a link
+   there, a file it cannot read whole, a name in one that is not a full 40 or 64
+   character object name, or refs not stored as files keep it; a git
+   older than 2.45 echoes `rev-parse --show-ref-format` back and knows only
+   files, so that echo reads as files), which go with it (branches, tags and
+   stashes are shared and stay), `status` opens every folder (it only warns
+   about one it cannot read), `status` shows nothing at all (untracked and ignored files
+   included, never entering a submodule), and no tracked file flagged
+   assume-unchanged or skip-worktree is edited or deleted (both hidden from
+   `status`). An ignored file keeps it whatever
+   ignores it (`.gitignore`, `info/exclude`, `core.excludesFile`): a `.env` or a
+   notes file is ignored as often as build output, and no rule tells them apart.
+   Any other answer, a git read that fails or times out included, keeps it and
+   logs why. On the Bot's deletion every worktree of a worker that may still work
+   in its folder (an open slot, a start still running there, or its key held or
+   queued for, as a close's cleanup is from the close until it has handed the
+   project over: `crewmate_worktree_scope.live_worker_keys`, read on the loop just before the
+   removal) is kept whatever it holds, and nothing else in that worker's folder
+   is unlinked or removed (its links, its empty folders, a link standing where
+   its folder goes), since a clean worktree is no proof that nothing runs in it;
+   `kirocrew agent delete` has no slot map, so it keeps every worker's own folder
+   that way.
+   Branches stay, and the repositories' own checkouts are never touched. The
+   `workers/` folder is searched too. A worker's own worktrees also go, the same
+   way, when its session is closed (`chat_api.slot_lifecycle.close_slot` calls
+   `crewmate_worktree_scope.release_closed_worker` once the close commits, in the
+   background, for a slot on `kirocrew-mate-worker` whose project no person
+   picked). The cleanup and everything that starts work in a worker's folder
+   hold the worker's key in turn, first come first served
+   (`_holding_worker_key`), so they never run at once: the cleanup takes its
+   place in line when the slot leaves the slot map, with no await between
+   (`reserve_worker_cleanup`, run in `close_slot`'s pre-pop check), so a resume
+   during the rest of the close (its teardown, the hand-back) waits for it; a
+   close that does not commit gives the place back (`cancel_worker_cleanup`). It
+   holds the key from
+   its first read to handing over the project it moved; a worker turn holds it
+   from its wait through the worktree lookup to taking the project
+   (`scope_worker_turn`); and each start that reads the slot's project ahead of
+   a turn holds it while it reads it (`settle_worker_project`: the eager spawn
+   and resume prefetch, a thread reply, a side chat). Such a start keeps
+   running after it reads, and a close cancels only the slot's own turn, so the
+   cleanup, once it holds the key, first asks off the loop whether the worker
+   has a folder of its own worktrees (`_worker_has_own_folder`): one that is
+   there, or one an earlier close removed while the saved project still records
+   that close's move (`worker_checkout_repo`), since a start on the worker makes
+   that one again. A worker of the Bot's shared worktree (the Defaults) has
+   none, so its cleanup ends there: it waits for no start and makes no slot
+   closed, and a close on the public build changes nothing a start sees.
+   Otherwise the cleanup waits for every start
+   that settled before it to end before it removes anything; it never cancels
+   one, and no new one can settle while it holds the key. A start that takes the
+   key after such a cleanup, once its slot left the slot map, finds the slot
+   closed and touches nothing (`is_closed_worker`, read holding the key from the
+   slot map, where a slot still being built counts as open): it makes no worktree
+   again, takes no move kept for a reopen and records no start, so a side chat
+   and a thread reply end on one final note, the eager spawn starts nothing, and
+   a turn looks nothing up. So does a side question queued behind such a reply,
+   which settles only after the cleanup: a closed worker's side queue starts
+   nothing. Every exit is recorded as the slot leaves the map (`note_worker_exit`,
+   through `reserve_worker_cleanup` for a close), and a cleanup of a worker with
+   a folder of its own marks the exits recorded before it
+   (`_mark_exits_cleaned`). The idle sweep's archive (`release_worktrees=False`)
+   removes nothing, so a side chat or thread reply still on an archived slot goes
+   ahead in its worktree, and its side queue drains; that slot counts as closed
+   only once such a cleanup, from a later close of the worker reopened since, has
+   held the key. A turn on a slot that left the map, closed or archived, runs
+   where it is: it takes no kept move, makes no worktree again and looks nothing
+   up (`scope_worker_turn`), since a worktree made then might have no cleanup
+   left to remove it. No holder awaits anything but its own thread
+   and, for the cleanup, those starts, which never ask for the key again, so a
+   wait always ends; a waiter cancelled in line passes
+   its place on once the holder ahead is done, and a holder cancelled while its
+   thread runs keeps the key until the thread returns. A worker reopened while
+   its cleanup runs, or a resume still building its slot, therefore waits for
+   the whole cleanup, however long, and then starts on the project it left; a
+   worktree the cleanup removed is made again by the turn's lookup on the
+   worker's own branch. Other writers of the saved project are not held back (a
+   slot save, a person's pick), so it may name the removed worktree again, after
+   a restart too: a worker turn, holding the key, finds such a missing project in
+   the worker's own folder and makes that worktree again at the same path from
+   the repository the move recorded (`worker_checkout_repo`, carried by every
+   save), a picked project included (`rebuild_worker_worktree`). A place with no
+   `.git` counts as missing, so the folders an agent start made there again
+   empty do not stop it: only empty folders are cleared, and one holding a file
+   refuses the rebuild. A start that reads the project ahead of a turn rebuilds
+   it too, before it reads (`settle_worker_project`), so it never starts in such
+   a place, and puts a project a close moved into the checkout back in the
+   worker's worktree the way the turn's lookup does, so a side chat or thread
+   reply reads the worker's files and not the checkout's; a picked project
+   stays. A project outside the worker's own folder, by its real path or through
+   a link below the workspace, is refused and logged, and nothing is made for it.
+   Every comparison of a saved project with the worker's folder is made on real
+   paths, so a home or workspace reached through a link (`/home/me` leading to
+   `/local/home/me`) closes, moves and rebuilds like any other. Every other path that runs a worker's key goes through
+   turn admission (`chat_runner._run_chat`): a dashboard auto-nudge or monitor
+   wake (`nudge_dashboard_fire`), a cron's message to its origin session
+   (`session_deliver`), a queued message. The channel nudge, the parked queue a
+   channel's forced stop hands on, and a cron's own run start sessions on
+   channel or `cron:` keys only, which are never a worker's. The worker is recognised from its session's
+   execution record, read off the loop with the durable record included, so a
+   persistent worker or one restored after a restart counts. A turn or start that
+   moves the worker into a worktree records the worker's own folder, slug, workspace
+   and branch prefix in its history metadata (`_record_worktree_facts`), only after
+   the new worktree exists and the saved project points at it; both the close's
+   own-folder check (`_worker_has_own_folder`) and its removal (`_release_worker`,
+   through `remove_worker_worktrees`) key on those recorded facts, falling back to
+   the current config only when none were recorded. So a close still finds the
+   worktree at the folder the worker actually used when the current config maps the
+   worker to a different folder or to no Bot at all: a crew delete or a reload that
+   dropped the Bot, or a reload that moved it to another workspace. Whether or not
+   the Bot is still present, the close first moves a saved project inside that
+   recorded folder to the same folder in the checkout, then removes the recorded
+   worktree; the move needs only the worktree's repository, never the Bot's config
+   row. A worktree the removal keeps (it holds work) leaves the saved project naming
+   it, and a project that maps to no checkout folder keeps the worktree untouched.
+   Bot deletion's sweep (`remove_for_deleted_bot`, then `remove_for_member`)
+   removes disposable worktrees except those a live worker may still use, and that
+   worker's later close moves and removes any such kept worktree. A worker that is
+   not live but never had a close cleanup (an idle archive) gets the close's move
+   first: its saved project, found in the transcript its folder names, is
+   rewritten to the checkout under the same guard before anything is removed, a
+   worker whose project cannot be moved (a pick, a folder only its branch has) or
+   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back.
+   A closed session whose saved project is in the Bot's shared worktree is moved the
+   same way; a pick, an open session or an unmovable project there keeps that shared
+   worktree, and a transcript that cannot be listed or read yet keeps every one of
+   them; a closed one whose first line is damaged for good holds no project, since
+   a resume reads the project from that line alone, and keeps nothing, while an open
+   one keeps them all.
+   Only the transcripts the session listing marks as a worker of this Bot are read:
+   the worker agent, created by this Bot's thread or by a key that names no Bot's
+   thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
+   and keeps every shared worktree a saved project names, moving none. A saved
+   project holding a NUL byte names no folder: it is logged and keeps nothing, so
+   one such transcript never stops the sweep. The facts are
+   recorded only after the move is established, so a resume that cannot establish
+   the new worktree -- the worker's branch is still checked out in the old
+   workspace -- keeps its old worktree, saved path and facts, so repository
+   discovery still finds the repo. Recording a new root removes nothing, since
+   the saved project may still name the folder the worker moved off until the slot
+   is saved: that folder (a workspace rebind) joins the worker's prior roots in the
+   same metadata write (`worker_wt_prior`, compared as real paths, so the same
+   folder reached through a link is no prior root; at most 8). The worker's close
+   cleanup removes each prior root the same way before its own folder (a
+   crash-orphan sweep finds the worker by that folder, so it goes last)
+   (`_release_prior_roots`: on the worker's branch, only what
+   `is_provably_disposable` clears), keeping one that its recorded workspace
+   leads somewhere else by then, that the folder it runs in now is, or that the project it
+   closed on or the transcript's saved project lies in; a root that still stands
+   stays recorded for the next cleanup. A close cleanup
+   that finds a folder of its own records in the transcript that it is under way
+   (`worker_cleanup_pending`, with its session key) before it waits for anything,
+   and drops the record once its removal has returned; a turn of the worker, or a
+   start that settles its project, drops it too, since the worker runs again. So a gateway stopped in between leaves a
+   record, and the next close cleanup of another worker of the same Bot finishes
+   that cleanup once its own key is given up (`_sweep_crash_orphans`): it lists
+   the worker folders beside its own, takes only a worker whose transcript holds
+   the record naming that worker and facts naming that very folder (an
+   idle-archived or never-closed worker holds none), reads that worker's
+   liveness on the loop in the step that takes its key (an open slot, a running
+   start, a held or queued key skips it and keeps the record), and runs the
+   close's own move-then-remove holding that key, so a resume meanwhile waits and
+   then starts back in its own worktree. Until then such a worktree stays; Bot
+   deletion sweeps it when it sits in the Bot's current workspace.
+   When the saved
+   project sits in one of the worker's worktrees it is rewritten to the same
+   folder in the repository's checkout FIRST (only while the saved project is
+   still what the close saved and no pick was saved since: a pick is never moved,
+   so its worktree stays), and only then is anything removed,
+   so a restart at any point resumes on a path the next turn's lookup can use: it
+   reuses the worktree if it is still there and rebuilds it on the worker's own
+   branch if it is gone. A saved project in the worker's own folder that maps
+   to no checkout (a layout other than the edition's current one), or to a
+   checkout folder that does not exist (a folder only the worker's branch has)
+   or that a symlink on the way leads elsewhere (out of the repository, or into
+   another one), keeps every worktree of that worker. The move also records the
+   repository in the saved project's metadata (`worker_checkout_repo`, which a
+   slot save carries forward): while the saved project is still that path, the
+   next turn finds the worktree from that repository and the folder's path in
+   it, never from what the checkout holds there by then. So a checkout folder
+   gone, now a file, a link out of the repository or into another one, another
+   repository itself, unreadable, renamed in case, or absent on the branch the
+   checkout switched to, before the close or after it, still resumes the worker
+   in its own worktree's same folder. When the cleanup finishes having removed
+   the worktree it points a live slot of the worker still on the old path at the
+   checkout path, unless a person picked that slot's project; a cleanup that
+   kept the worktree (it holds work) puts the saved project back in that
+   worktree (its root when the worker removed the project folder itself, found
+   by the worktree's `.git` above it) and, when that guarded restore lands,
+   hands the restored path back like any other move, so a live slot reopened on
+   the checkout path returns to the worktree; with no live slot yet
+   it keeps the move in memory (at most 256 entries, oldest dropped first) for
+   the next holder of the worker's key. A turn on a picked project waits in line
+   too, and two quick closes clean up one after the other. A project a cleanup
+   moved while a turn waited is handed to the turn like a lookup's (its binding
+   refreshed, a provider started elsewhere reset), even when the lookup then
+   finds no worktree. A worktree on a
+   branch other than the worker's own is kept by the same predicate, since one
+   made again would start on the worker's own branch. The idle sweep's archive keeps them
+   (`release_worktrees=False`). Each folder of the worker holding a
+   `.git` within three levels is a worktree candidate; a symlink or a Windows
+   directory junction at any traversed component is never followed
+   (`is_link_or_junction`, not `os.path.islink`, which misses a junction), and
+   each folder is checked again as the walk descends into it, so a folder swapped for a link
+   or junction after it was listed cannot redirect the walk out of the
+   worker-owned tree. Only once every worktree found in the worker's folder was
+   removed are its links unlinked, their targets left as they are
+   (`unlink_link_or_junction`), and its folders left empty removed: a worktree
+   that stays is used again, and the edition's layout around it (a dependency
+   link, a folder it made) stays with it. After each removal the edition's
+   `release_worktree(repo, path)` runs.
 
 Git runs through the follow-up card's sandboxed runner
 (`handlers/worktree._run_git`): no hooks, no fsmonitor, and a repository
@@ -5971,7 +6321,12 @@ it cut (`test/test_crewmate_worktree.py`). On a platform that cannot pin a tree
 walk (Windows), where that descriptor-bound removal refuses, the empty folder is
 removed by a guarded `os.rmdir` of that same folder while `os.lstat` still shows
 it is a directory (never a link or junction) whose `(dev, ino)` is the one made,
-so the next turn builds the worktree as on POSIX. A stale registration, whether
+so the next turn builds the worktree as on POSIX. A folder the add already
+wrote files into stays, and its registration keeps git's own `initializing`
+lock (a killed add never clears it), so `ensure` refuses a registered folder
+locked with exactly that reason as an add that did not finish rather than
+handing the worker a partial tree; a lock with any other reason is used as it
+is. A stale registration, whether
 a Bot worktree's or a run worktree's folder deleted by hand or a half-made
 add's, is dropped by path (`handlers/worktree._deregister_missing`:
 `git worktree remove <path>`, only once the folder is gone), never by
@@ -5989,7 +6344,9 @@ Its rules are in [subagent](subagent.md), *Isolated runs: a worktree of their ow
 
 **A worker reports back on its own** (`dashboard/mate_thread_wakes.py`), so the
 conductor dispatches and ends its turn. Every top-level turn end calls
-`note_turn_end`. When the slot's `_created_by` names a live Bot thread and
+`note_turn_end`, a structured monitor's wake included once it reached the
+provider: it runs at `_prompt_depth` 1 to keep recovery inside the watch's one
+turn, but no outer frame ends it (`_TurnExit.monitor_wake`). When the slot's `_created_by` names a live Bot thread and
 this process witnessed the link (`_lineage_minted`, or `_reports_to_creator`
 stamped by `session_send`), the thread is woken with ONE hidden turn
 (`mate_welcome.dispatch_hidden_turn`, `human_seen=False`) built by
@@ -6004,8 +6361,16 @@ off the loop before the wake; one it declares without selecting its tools is one
 it lacks), one line names each with how: sign-in missing or expired (a failed
 server whose reason reads as a missing or rejected credential,
 `agent_sdk.drivers.acp.is_recoverable_auth_failure`), failed to start, waiting
-for authorization, started with no tools (`mate_capability_catalog.unusable_line`,
-`dispatch.worker_unusable`; names
+for authorization, started with no tools, or the reason a server Kiro Crew
+withheld from the session was recorded with (the report's `withheld` key,
+`McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
+in an MCP config, its url is not https, removed by the worker's latest
+settings, its feature is off, it has no command or url, one of its tools is
+switched off and this harness cannot switch off one tool, the worker's folder has a
+`.claude/settings.local.json` Kiro Crew does not govern), and the host's own registry drop and a
+switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
+`unusable_line`, `dispatch.worker_unusable`; a server with no record is never
+named; names
 only, never the failure text, which is the server's own output), and says a gap
 on one of them is not a missing capability, so the conductor tells the user what
 to fix instead of asking to add a server the worker has. A mounted server named
@@ -6719,9 +7084,15 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the target worker slot's MCP report says its session cannot use is left off
-the worker's list and named in a sentence of its own instead
-(`dispatch.worker_unusable`). Every other caller and
+that the worker spec withholds from every session on its harness, decided from the
+spec before any session starts (`mate_capability_catalog.spec_unusable`, the
+start's own rule: `kas_spec_projection.spec_withheld` on KAS,
+`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
+worker slot's MCP report says its session cannot use, is left off the worker's
+list and named in a sentence of its own instead (`dispatch.worker_unusable`).
+The spec answers on `session_create`, on a send that starts a new session and
+after the worker closed; the report adds what only a start learns (failed to
+start, waiting for authorization). Every other caller and
 target gets nothing, and nothing is added to the conductor's per-turn context
 (`test/test_crewmate_dispatch_capabilities.py`). Before telling the user a
 source is missing, the conductor checks what the worker and the gateway can
@@ -6828,7 +7199,19 @@ registry's install plan (`mcp_discover.official_install_plan`, the spec
 it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
-`not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
+`not_loaded` (the worker has it, but its spec withholds it from every worker
+session, filed under `worker kit` (`mate_capability_catalog.spec_unusable`), or a
+live worker session of this Bot cannot use it, read through `session_unusable` from
+reports of the session each worker's next turn runs in: not an ended session, a
+reload owed or an MCP re-inject pending or still loading (the slot keeps the
+old session's report, under the id the reload keeps, until the reloaded one is
+handed over; `AcpProvider.mcp_reinject_pending`);
+the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
+link where the person fixes it, when there is one: the governance guide for a
+registry, the dashboard's MCP Servers page for a switch or a url, the Settings
+row that opens a closed feature gate (the managed server's `spec_gate_setting`),
+`mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
+row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
 registry (an edition provider installs into the user's config, not the
 Bot's): an id only the edition package registry holds is refused
@@ -7442,6 +7825,29 @@ policy block and the dashboard's refusal recovery prompt share.
 Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
 RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
 at nothing for it. None of the four kinds sets the flag.
+
+## Worker guidance and conductor rules (Feature Preview)
+
+Behind `dashboard.feature_previews.conductor_worker_guidance`, default off
+(`docs/request-for-change/rfc-conductor-worker-profiles.md`, v0). One owner:
+`src/kiro_crew/worker_guidance.py`. Off, no guidance or rules file is read,
+`work_dispatch` does not list `guidance` and refuses one with
+`guidance_preview_off` before anything is created, the chat and Board chips
+are not drawn, and every prompt is the one `main` sends.
+
+| Piece | Where | Rule |
+|---|---|---|
+| Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. |
+| Chat choice | `ConductorRecord.worker_guidance` (`{allowed, default}`) | Written only by the owner's `PUT /api/crew-board/guidance` (cookie auth, owner gate), which opens the ledger the way a first goal does when there is none. Never written to a file. Rides no crew-log entry; a rebuild keeps the cache's. A child conductor is held to its parent's list, narrowed by its own (`effective_settings`). |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_not_allowed`, `guidance_unresolved` (no usable file). Omitted takes the chat's default, for a stock worker template only. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
+| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
+| Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | The allowed files' names, layers, paths and descriptions and the default, while at least one is allowed. |
+| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat (allowed list and default), and each Board item's guidance name with its path on hover. |
+
+A guidance or rules file is text only. It never grants a tool, an MCP server, a
+skill, a model, an approval, a sandbox tier or a memory change; the heading
+above each one says so. Tests: `test/test_worker_guidance.py`.
 
 ## Boundaries
 

@@ -290,7 +290,10 @@ async def test_what_a_cancelled_turn_carried_is_still_sent_again():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend,resent", [(ACP_BACKEND_KAS, False), (ACP_BACKEND_KIRO, True)])
+@pytest.mark.parametrize(
+    "backend,resent",
+    [(ACP_BACKEND_KAS, False), (ACP_BACKEND_CLAUDE, False), (ACP_BACKEND_KIRO, True)],
+)
 async def test_a_cancel_resends_the_snapshot_only_where_history_may_not_survive(
     env, backend, resent
 ):

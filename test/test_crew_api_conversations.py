@@ -109,6 +109,30 @@ def test_a_conversation_of_another_caller_reads_as_absent(store) -> None:
     assert store.load(grants["id"], Caller("grant_a")) == grants
 
 
+@pytest.mark.parametrize("grant", [None, "grant_a"])
+@pytest.mark.parametrize("conversation", ["none", "listed", "unlisted", "gone", "other_owner"])
+def test_kept_turn_checks_its_owner_before_every_return(
+    store, tmp_path, clock, grant, conversation
+):
+    from test_crew_api_response_records import ID, _record
+
+    responses = ResponseStore(directory=tmp_path / "responses", clock=clock)
+    record = _record(created_by_grant=grant)
+    caller = Caller(grant)
+    if conversation != "none":
+        conv = store.create({}, Caller("other") if conversation == "other_owner" else caller)
+        record["response"]["conversation"] = {"id": conv["id"]}
+        if conversation != "unlisted":
+            store.turn_ended(conv["id"], Caller(conv["created_by_grant"]), model="writer", kept=ID)
+        if conversation == "gone":
+            store.delete(conv["id"], caller, responses)
+    responses.save(record)
+    for reader in (OWNER, Caller("grant_a"), Caller("grant_b")):
+        expected = record if reader == caller and conversation in ("none", "listed") else None
+        assert store.kept_turn(responses, ID, reader) == expected
+    assert responses.load(ID) == record
+
+
 @pytest.mark.parametrize("name", [*NOT_IDS, "../conv_" + "0" * 32, "", "conv_" + "0" * 32 + "/x"])
 def test_an_id_of_another_shape_never_reaches_the_disk(store, monkeypatch, name) -> None:
     def _no_read(*_args: Any, **_kwargs: Any) -> bytes:

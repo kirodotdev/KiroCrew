@@ -1,8 +1,9 @@
 """``SessionMap`` keeps every member it had, and each is bound from the module that owns it.
 
 The map's lock-and-file members live in ``kiro_crew.session_map_store``, its channel-link
-members in ``kiro_crew.session_map_links`` and its owning-app and per-thread override members in
-``kiro_crew.session_map_selection``: each body there is a module-level function, and the
+members in ``kiro_crew.session_map_links``, its owning-app and per-thread override members in
+``kiro_crew.session_map_selection`` and its reader of every key's earlier session ids in
+``kiro_crew.session_map_sids``: each body there is a module-level function, and the
 class binds it by name -- ``m = _owner.m`` for one whose first parameter is ``self``,
 ``staticmethod(_owner.f)`` for the three static helpers. The state stays on the instance, so the live map, a throwaway
 reader and every patch of a member see the same object they always did. Every member that
@@ -100,6 +101,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "clear_sid": ("function", False, "1eda252b53bd", "session_map"),
     "clear_sid_unlanded": ("function", False, "1eda252b53bd", "session_map"),
     "clear_slack_link": ("function", False, "1eda252b53bd", "session_map_links"),
+    "slack_owner_dm_mark": ("function", False, "f1d40e624ae4", "session_map_links"),
     "clear_slack_link_if": ("function", False, "c9d53f91d7af", "session_map_links"),
     "commit_slack_link": ("function", False, "ca77d7635e5c", "session_map_links"),
     "delete": ("function", False, "c52498e8a791", "session_map"),
@@ -122,6 +124,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "get_session_for_thread": ("function", False, "d1420626ba0f", "session_map_links"),
     "get_slack_link": ("function", False, "1ff511281524", "session_map_links"),
     "has_hint": ("function", False, "1eda252b53bd", "session_map"),
+    "has_sid": ("function", False, "1eda252b53bd", "session_map"),
     "has_mirror_row": ("function", False, "1eda252b53bd", "session_map_links"),
     "is_mirror_paused": ("function", False, "8f19901e86b9", "session_map_links"),
     "is_slack_paused": ("function", False, "1eda252b53bd", "session_map_links"),
@@ -149,10 +152,12 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "set_mirror_paused": ("function", False, "1293ad7be097", "session_map_links"),
     "set_native_fork": ("function", False, "5266421a6a05", "session_map"),
     "set_project_override": ("function", False, "b5eb8905539f", "session_map_selection"),
-    "set_slack_link": ("function", False, "3d8214a87052", "session_map_links"),
+    "set_slack_link": ("function", False, "dc7fafa215ff", "session_map_links"),
     "set_slack_paused": ("function", False, "f83180910a99", "session_map_links"),
     "sid_head_pending": ("function", False, "1eda252b53bd", "session_map"),
     "sid_unlanded_pending": ("function", False, "1eda252b53bd", "session_map"),
+    # Added after the split, with its owner: every key's earlier ids.
+    "sids_by_key": ("function", False, "106fe105a92e", "session_map_sids"),
     "slack_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
     "slack_thread_owners": ("function", False, "97707b44cd84", "session_map_links"),
     "stage_slack_link": ("function", False, "1ce9b3adc1bd", "session_map_links"),
@@ -182,7 +187,7 @@ set_unbind_listener split_dm_session_key
 """.split())
 
 #: The names the split added to the facade: the owner aliases and the binding glue.
-_ADDED = frozenset({"_links", "_store", "_OWNERS", "_own_methods"})
+_ADDED = frozenset({"_links", "_sids", "_store", "_OWNERS", "_own_methods"})
 
 #: Module-level names the one-module ``session_map.py`` bound that the facade does not bind:
 #: standard-library and typing imports that only moved code reads, plus ``_serialized`` --
@@ -574,7 +579,8 @@ def _patched_in(text: str) -> set[str]:
 def _patched_through_the_facade() -> set[str]:
     """Every name a file pytest collects tests or fixtures from patches on the facade,
     derived from the patch calls themselves: the root conftest, ``test/``, and the test
-    modules and conftests under ``src/kiro_crew/apps/builtins``."""
+    modules and conftests under ``src/kiro_crew/apps/builtins`` and
+    ``src/kiro_crew/crew_image``."""
     patched: set[str] = set()
     root = source_corpus.repo_root()
     for path in source_corpus.repo_files_named(".py"):
@@ -583,7 +589,10 @@ def _patched_through_the_facade() -> set[str]:
         if not (
             rel == "conftest.py"
             or rel.startswith("test/")
-            or (rel.startswith("src/kiro_crew/apps/builtins/") and collected)
+            or (
+                rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/"))
+                and collected
+            )
         ):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

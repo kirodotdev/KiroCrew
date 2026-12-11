@@ -3,7 +3,7 @@ import { useReducedMotion } from '../hooks/useReducedMotion'
 import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from '../store'
-import { setPendingInput, openCreatedSlot } from '../store/chatSlice'
+import { openCreatedSlot } from '../store/chatSlice'
 import { api } from '../api/client'
 import type { TaskRunnerStatus, ProjectRun } from '../types'
 import { SendBtn, Btn, Checkbox, Input, Badge } from '../components/ui'
@@ -29,6 +29,7 @@ import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
 import { safeGetSessionItem, safeRemoveSessionItem, safeSetSessionItem } from '../utils/safeStorage'
+import { writeChatLaunch } from '../utils/navIntent'
 type Mode = 'compose' | 'spec' | 'yaml'
 
 /** Human text for a caught failure: the `ApiError` / `Error` message, else the value itself. */
@@ -722,7 +723,7 @@ export default function ProjectsPage() {
         />
       )}
 
-      <main className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
+      <div className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
         {/* No hand-off: below this sit the `workspaceDir` override / `refined`
             edits (compose) or the run's task-edit drafts (`pendingEdits` in the
             detail pane) — unsaved local state the hand-off would unmount. */}
@@ -812,7 +813,9 @@ export default function ProjectsPage() {
                   // different kind of success — there is nothing to open chat with.
                   if (!res.ok || !res.context) return { ok: false, error: res.error }
                   if (!mayLeave()) return res
-                  dispatch(setPendingInput("Let's optimize this plan:\n\n" + res.context)); navigate('/chat?autoSend=1&newSession=1')
+                  // The plan is the task runner's text, not the person's, so it is launched
+                  // the way an app launches a chat: the routed chat sends it as context.
+                  writeChatLaunch({ message: "Let's optimize this plan:\n\n" + res.context }); navigate('/chat')
                   return res
                 }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.deleteTaskRun(selectedRun.task_id), () => { setSelectedRun(null); load() })}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
@@ -869,7 +872,7 @@ export default function ProjectsPage() {
             {composePanel}
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }

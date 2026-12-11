@@ -109,6 +109,8 @@ from kiro_crew.apps.official_category_order import forget_cache as forget_catego
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
 from kiro_crew.apps.official_editorial import load_sections
+from kiro_crew.apps.official_usage_scores import forget_cache as forget_usage_scores_cache
+from kiro_crew.apps.official_usage_scores import load_usage_scores
 from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_AGENT_TOOL,
     PRINCIPAL_APP_TOKEN,
@@ -164,11 +166,7 @@ from kiro_crew.apps.registry import (
     resolve_installed_trust_repository,
 )
 from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
-from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
-from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_step_env,
-    _proxy_env_has_credentials,
-)
+from kiro_crew.apps.registry_pipeline.subprocess_env import _proxy_env_has_credentials
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
@@ -411,7 +409,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         write_added_ids,
     )
     from kiro_crew.apps.point_grants import point_grant_families  # noqa: F401
-    from kiro_crew.apps.registry_pipeline.checkout import _mkdtemp_settled  # noqa: F401
+    from kiro_crew.apps.registry_pipeline.checkout import (  # noqa: F401
+        _local_checkout,
+        _mkdtemp_settled,
+        _transfer_env,
+        _trusted_git,
+    )
+    from kiro_crew.apps.registry_pipeline.subprocess_env import transfer_home  # noqa: F401
     from kiro_crew.apps.routes_art import (  # noqa: F401
         _BLOB_FETCH_SEMAPHORE,
         _BLOB_FETCH_TIMEOUT,
@@ -468,10 +472,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_min_version,
         _client_install_manifest,
         _deregister_app_off_loop,
+        _get_app_or_refuse,
         _note_on_enable_failed_after_update,
         _note_on_enable_failed_after_update_to,
         _prune_dropped_resources,
         _read_app_record,
+        _record_damaged_error,
+        _record_damaged_refusal,
         _redact_warning,
         _refuse_while_startup_hook_runs,
         _register_app_off_loop,

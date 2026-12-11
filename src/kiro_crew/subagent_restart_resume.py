@@ -346,15 +346,17 @@ async def resume_and_settle(
     return True
 
 
+def resumed_lines(agent_id: str, new_id: str) -> list[str]:
+    """The lines that say *agent_id* continues as *new_id*. Model-facing only."""
+    return [
+        f"Agent `{agent_id}` was cut off by a gateway restart and continues as `{new_id}`.",
+        f"Its conversation was resumed automatically. Track `{new_id}`: its completion "
+        "event carries this work's result. Do not start this work again.",
+    ]
+
+
 def resumed_notice(agent_id: str, new_id: str) -> str:
     """What the parent agent is told when its run was resumed. Model-facing only."""
     from kiro_crew.constants import SUBAGENT_COMPLETION_PREFIX
 
-    return "\n".join(
-        [
-            SUBAGENT_COMPLETION_PREFIX,
-            f"Agent `{agent_id}` was cut off by a gateway restart and continues as `{new_id}`.",
-            f"Its conversation was resumed automatically. Track `{new_id}`: its completion "
-            "event carries this work's result. Do not start this work again.",
-        ]
-    )
+    return "\n".join([SUBAGENT_COMPLETION_PREFIX, *resumed_lines(agent_id, new_id)])

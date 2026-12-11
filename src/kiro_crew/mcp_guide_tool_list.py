@@ -25,7 +25,14 @@ _ACTION_ITEM_SCHEMA: dict[str, Any] = {
     "properties": {
         "id": {
             "type": "string",
-            "enum": ["settings.show", "crewmate.create", "mcp.open_add", "ui.show", "ui.find"],
+            "enum": [
+                "settings.show",
+                "crewmate.create",
+                "mcp.open_add",
+                "ui.show",
+                "ui.find",
+                "app.show",
+            ],
             "description": "A registered action id from guide_list_actions.",
         },
         "params": {

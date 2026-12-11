@@ -176,7 +176,7 @@ The lane is reachable through this route and **absent from the Set-up selector**
 because no form is drawn for it yet. That is expected, not broken. If someone asks
 why they cannot find it in the UI, that is the answer.
 
-The launch runs four steps and the one that takes time is the third: the crew has
+The launch runs four steps and the one that takes time is the second: the crew has
 to enroll itself as a managed node before anything can reach it. Do not read a
 pending launch as a stuck one for at least a couple of minutes.
 

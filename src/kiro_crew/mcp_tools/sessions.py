@@ -194,6 +194,24 @@ def _crew_search_history(crew: str, query: str, limit: int, session_key: str) ->
     return mcp_core._redact_history_output("\n".join(lines))
 
 
+def _transcript_size(size_bytes: object) -> str | None:
+    """A listing row's transcript size, as ``transcript 15.6 MB``, or None.
+
+    Printed as a size, not a message count: a row's size depends on the tool calls
+    and output it holds, so no divisor turns bytes into messages.
+    """
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 0:
+        return None
+    if size_bytes < 1000:
+        return f"transcript {size_bytes} B"
+    if size_bytes < 1000 * 1000:
+        return f"transcript {size_bytes / 1000:.1f} KB"
+    try:
+        return f"transcript {size_bytes / (1000 * 1000):.1f} MB"
+    except OverflowError:
+        return None
+
+
 def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
     qs = _crew_qs({"crew": crew, "limit": str(limit)})
     resp = mcp_core._get(f"/api/crew-sessions/list?{qs}", session_key)
@@ -209,8 +227,9 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
         meta_bits = []
         if r.get("agent"):
             meta_bits.append(f"agent={r['agent']}")
-        if r.get("messages") is not None:
-            meta_bits.append(f"~{r['messages']} msgs")
+        size = _transcript_size(r.get("size_bytes"))
+        if size:
+            meta_bits.append(size)
         if r.get("created"):
             meta_bits.append(f"created {str(r['created'])[:16]}")
         lines.append("\n---")
@@ -834,13 +853,14 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
         key = r["key"]
         title = r.get("title") or key
         agent = r.get("agent")
-        msgs = r.get("messages", 0)
+        size = _transcript_size(r.get("size_bytes"))
         created = r.get("created", "")
         last_active = r.get("modified")
         meta_bits = []
         if agent:
             meta_bits.append(f"agent={agent}")
-        meta_bits.append(f"~{msgs} msgs")
+        if size:
+            meta_bits.append(size)
         if isinstance(last_active, int | float) and last_active > 0:
             last_active_utc = datetime.fromtimestamp(last_active, UTC)
             meta_bits.append(f"last active {last_active_utc:%Y-%m-%dT%H:%M} UTC")

@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
     from kiro_crew.dashboard.chat_turn.regenerate_swap import carry_regenerate_target
+    from kiro_crew.dashboard.chat_turn.turn_entry import _directive_reply_optional
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -204,6 +205,17 @@ def _queue_recovery(
             for _key in _address_keys:
                 if _key in _row_meta:
                     _recovery_meta[_key] = _row_meta[_key]
+    # The Slack sender line names whose request the turn ran, so only a retry of
+    # that request keeps it: the message the turn was given, or the row's own text
+    # (which shows a secret redacted). Runner-written text queued after it names nobody.
+    from kiro_crew.slack.sender_label import SENDER_META_KEY, label_of
+
+    _recovery_meta.pop(SENDER_META_KEY, None)
+    _slack_sender = label_of(_current_replay_message)
+    if _slack_sender and (
+        _replays_this_turn or content == (_current_replay_message or {}).get("content")
+    ):
+        _recovery_meta[SENDER_META_KEY] = _slack_sender
     if _commands_off:
         # A recovery is a second turn of the SAME message: a channel entry that
         # arrived as turn content stays turn content when its retry drains, or
@@ -227,8 +239,11 @@ def _queue_recovery(
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.
         _recovery_meta[START_BACKGROUND_META_KEY] = True
-    if turn._mirror_reply_only:
-        # A recovery is a second turn of the same Heartbeat wake: it mirrors only its reply too.
+    if turn._mirror_reply_only and (
+        not _directive_channel_origin or _directive_reply_optional(turn)
+    ):
+        # A steered channel turn's retry owes a reply and the normal mirror.
+        # A Heartbeat retry still mirrors only its reply.
         _recovery_meta[MIRROR_REPLY_ONLY_META_KEY] = True
     if turn._card_origin:
         # A recovery is a second turn of the SAME card reply: it stays untrusted,
@@ -259,6 +274,7 @@ def _queue_recovery(
     # names it the way the first queueing did (tracing/workflows.py).
     from kiro_crew.tracing import workflows as trace_workflows
 
+    turn._queued_own_recovery = True
     _recovery_qid = slot.queue_insert(
         index,
         content,

@@ -87,6 +87,22 @@ async def _remove_slot_for_history_key(
     def live_runtime_owns_session(session_key: str) -> bool:
         return runtime_owns_session(state, session_key, key)
 
+    # The KAS records this chat may delete, proved BEFORE the teardown and the crew-log
+    # removal below, both of which destroy the evidence.
+    from kiro_crew import kas_record_retirement
+
+    torn_down = {sid for sid in (claim.acp_session_id, served) if slot is not None and sid}
+    proven = await asyncio.to_thread(
+        kas_record_retirement.proven_chat_records, state.sessions._session_map, key, torn_down
+    )
+    torn_provider = None
+    if slot and target_session_key is not None:
+        try:
+            torn_provider = state.sessions.get_provider(target_session_key)
+        except Exception:
+            # Whether a session was live is unknown, so its ids keep their records.
+            proven -= torn_down
+
     if slot:
         cancelled = state.cancel_questions_for_slot(slot.key)
         if cancelled:
@@ -130,6 +146,11 @@ async def _remove_slot_for_history_key(
                 target_session_key,
                 exc_info=True,
             )
+    if not session_destroyed:
+        proven -= torn_down
+    await kas_record_retirement.retire_deleted_chat(
+        state.sessions, key, proven, dict.fromkeys(torn_down, torn_provider)
+    )
     if session_destroyed and target_session_key is not None:
         # The browser tabs that session opened close with it, as on a plain close.
         # circular: the handlers package imports this module and browser_ops both.

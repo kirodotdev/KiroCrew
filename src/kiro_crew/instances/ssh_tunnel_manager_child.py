@@ -54,12 +54,15 @@ from kiro_crew.instances.ssh_tunnel_manager_child_text import (
 from kiro_crew.instances.token_mint import (
     PROXY_TOOL_MISSING_SIGNALS,
     RefusedAws,
+    left_off_plugin_folder,
+    left_off_plugin_message,
     proxy_tool_missing_cause,
     refused_aws_message,
     refused_plugin_folder,
     refused_plugin_message,
     ssh_spawn_argv_env,
     under_group_leader,
+    with_proxy_output,
 )
 from kiro_crew.managed_env.remote import _MINT_LINE
 from kiro_crew.sandbox import without_python_env
@@ -287,8 +290,10 @@ class _SshTunnel:
         # leaves it here and _spawn_argv_env takes it off again.
         self._ssh_spawn_env: dict[str, str] | None = None
         self._refused_plugin = ""  # refused_plugin_message() at the last ssh spawn
+        self._left_off_plugin = ""  # left_off_plugin_message() at the last SSM spawn
         self._refused_aws = RefusedAws("", "")  # refused_aws_message() at the last ssh spawn
-        self._refused_plugin_dir = RefusedAws("", "")  # refused_plugin_folder() likewise
+        # refused_plugin_folder(), else left_off_plugin_folder(), at the last ssh spawn
+        self._refused_plugin_dir = RefusedAws("", "")
         self.status = TunnelStatus(
             instance_id=instance_id,
             local_port=local_port,
@@ -331,6 +336,8 @@ class _SshTunnel:
         self._refused_plugin = refused_plugin_message()
         self._refused_aws = refused_aws_message()
         self._refused_plugin_dir = refused_plugin_folder(self._refused_plugin)
+        if not self._refused_plugin_dir.message:
+            self._refused_plugin_dir = left_off_plugin_folder(self._refused_plugin)
         return argv
 
     def _spawn_argv_env(self) -> tuple[list[str], dict[str, str]]:
@@ -358,6 +365,9 @@ class _SshTunnel:
             env = tool_spawn_env(argv[0])
         if self._transport == "ssm":
             env = without_python_env(env)
+            # Read in this worker thread, since _ssm_exit_error runs on the event loop.
+            # Both heads are absolute, so the plugin's verdict is on this child's PATH.
+            self._left_off_plugin = left_off_plugin_message()
         return argv, env
 
     async def start(self) -> bool:
@@ -862,7 +872,7 @@ class _SshTunnel:
                 self._refused_aws,
                 self._refused_plugin_dir,
             )
-            return f"{cause}: {detail}"
+            return with_proxy_output(cause, self._refused_plugin, detail)
         # A ProxyCommand that says its machine is stopped. Checked before the
         # transport drops for the same reason: ssh's "Connection closed by ..."
         # follows it, and on a first connect that would add the ssh_host hint
@@ -923,6 +933,8 @@ class _SshTunnel:
                 self.status.error_code = SSM_START_SESSION_DENIED
             return f"IAM denied ssm:StartSession for this target: {detail}"
         hit = _first_hit(low, _SSM_PLUGIN_SIGNALS)
+        if hit is not None and self._left_off_plugin:
+            return f"{self._left_off_plugin} {_sanitize_banner(tail, anchor=hit)}"
         if hit is not None:
             return (
                 "session-manager-plugin is not installed locally (install the AWS "

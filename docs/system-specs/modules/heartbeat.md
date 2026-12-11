@@ -93,6 +93,12 @@ On `asyncio.TimeoutError`:
    Cycle-end recycle is owned by `SessionManager.recycle_heartbeat`, called
    once via `HeartbeatService.on_cycle_end` after `asyncio.gather` completes.
 
+Each heartbeat turn writes its per-turn usage row through `_persist_turn_row`
+when it returns, when it times out, and when it raises after the turn started,
+then re-raises the same exception: `stream_and_collect` publishes the billed
+total before the error leaves it, so a billed turn that failed still reaches the
+Usage page. A raise before the turn started and a run cancel write no row.
+
 Background approvals additionally deny-fast (see security / slack-gateway specs),
 so the common "non-allowlisted tool" case resolves in minutes; this hard timeout
 is the backstop for any other long-running turn.

@@ -13,6 +13,7 @@ from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_a
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.dashboard.turn_end_event import announce_turn_end
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _mark_turn_end,
+        _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
         idle_slot_admits_drain,
     )
@@ -407,9 +409,14 @@ async def _finish_queue_cycle(
     # the next turn, so flushing after that turn started would let the note shape
     # a turn its visible line appears below. Synthesis is withheld from, since a
     # note is owed to the next USER turn; the cycle after synthesis flushes it.
-    if not will_synthesize:
+    # A marker is exempt from that withhold: a note is a MESSAGE owed to the next
+    # user turn, but a marker is a BOUNDARY that must not move.
+    # A queued recovery (one held behind an auth-required failure) CONTINUES this
+    # turn, so a marker waits for its end; the notes still go now, as on base.
+    recovery_next = _next_queued_is_recovery_continuation(slot)
+    if not (will_synthesize and recovery_next):
         try:
-            slot.flush_deferred_notes()
+            slot.flush_deferred_notes(markers_only=will_synthesize, hold_markers=recovery_next)
         except Exception:
             # Below this are the two ways a cycle ends: the synthesis dispatch and
             # the terminal append("done") / slot.task = None / chat_done. A raise
@@ -751,8 +758,12 @@ class _TurnExit:
     __slots__ = (
         "actor",
         "depth",
+        "ended",
+        "failed",
         "handed_off",
+        "landed",
         "local_command",
+        "monitor_wake",
         "outcome",
         "reached_provider",
         "responsive_owner",
@@ -767,8 +778,18 @@ class _TurnExit:
         self.actor = ""
         self.turn_id = ""
         self.depth = 0
+        # How the turn ended (``turn_end_event.RESULTS``), for its
+        # ``chat.turn.completed`` frame; None while it recorded none.
+        self.ended: str | None = None
+        # An exception escaped the turn; a missing result must not imply cancellation.
+        self.failed = False
         self.handed_off = False
+        # The turn landed, so its transcript save ran even inside a shutdown.
+        self.landed = False
         self.local_command = ""
+        # A structured monitor's wake: depth 1 only to keep recovery inside the
+        # watch's one turn, yet the outermost frame on its slot.
+        self.monitor_wake = False
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
@@ -909,7 +930,9 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
-    if turn_exit.depth == 0:
+    # A monitor wake ends its turn too, once it reached the provider: a wake its
+    # gates refused ran nothing and must not replace a report already pending.
+    if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
@@ -944,6 +967,9 @@ async def _end_turn_tail(
     if slot._responsive is not None and slot._responsive.owner is turn_exit.responsive_owner:
         slot._responsive.owner = None
         slot._responsive.cancel_grace()
+    # The turn's rows are in the slot and its successor has not started, so a read
+    # made on this frame returns the reply and turn N's frame precedes turn N+1's.
+    announce_turn_end(state, slot, turn_exit)
     await _hand_off_queue(
         state,
         slot,

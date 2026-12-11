@@ -12,6 +12,7 @@ import { PALETTE_NAMES, INTENSITY_NAMES, paletteSlot } from '../../utils/session
 import type { DefaultColorSetting, PaletteName, IntensityName, SessionColorMode } from '../../utils/sessionColors'
 import { clampTintCount, RECENT_TINT_COUNT } from '../../utils/recencyTint'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 // Intensity values are stored ids; each one renders through its own catalog key.
 const INTENSITY_LABEL_KEYS = {
@@ -68,7 +69,7 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
     path: () => 'dashboard.recent_tint_count',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as CardsCfg, 'dashboard.recent_tint_count', value),
-    onFailure: () => setTintError(i18nT('pages.settings.displayPanel.recent_tint_save_failed')),
+    onFailure: (err: unknown) => setTintError(saveFailureText(err, i18nT('pages.settings.displayPanel.recent_tint_save_failed'))),
     onSupersede: () => setTintError(null),
   }))
   const setTintCount = (n: number) => tintMut.mutate(clampTintCount(n))
@@ -82,7 +83,7 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
     path: () => 'dashboard.show_unread_dot',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as CardsCfg, 'dashboard.show_unread_dot', value),
-    onFailure: () => setUnreadDotError(i18nT('pages.settings.displayPanel.show_unread_dot_save_failed')),
+    onFailure: (err: unknown) => setUnreadDotError(saveFailureText(err, i18nT('pages.settings.displayPanel.show_unread_dot_save_failed'))),
     onSupersede: () => setUnreadDotError(null),
   }))
 
@@ -95,7 +96,7 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
     path: () => 'dashboard.expand_linked_items',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as CardsCfg, 'dashboard.expand_linked_items', value),
-    onFailure: () => setExpandLinksError(i18nT('pages.settings.displayPanel.expand_linked_items_save_failed')),
+    onFailure: (err: unknown) => setExpandLinksError(saveFailureText(err, i18nT('pages.settings.displayPanel.expand_linked_items_save_failed'))),
     onSupersede: () => setExpandLinksError(null),
   }))
 

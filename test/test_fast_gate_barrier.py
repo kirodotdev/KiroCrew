@@ -46,28 +46,6 @@ _CI = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _FAST_GATE = _REPO_ROOT / ".github" / "workflows" / "fast-gate.yml"
 _BUILD = _REPO_ROOT / ".github" / "workflows" / "build.yml"
 
-# The stdlib-only gates, each one step of the `source-gates` job, named by the
-# script the step runs. Named explicitly rather than derived from the file, so
-# a gate silently DROPPED during a future edit fails here. scrub-lint is gone:
-# its replacement is the internal-content-scan check, which runs in its own
-# workflow because it needs OIDC and a private ruleset, not a repo script.
-_SOURCE_GATE_SCRIPTS = (
-    "scripts/verify_vendor_manifest.py",
-    "scripts/check_brand_name.py",
-    "scripts/check_comment_history.py",
-    "scripts/check_focus_cue.py",
-    "scripts/check_emoji_icons.py",
-    "scripts/check_feature_map.py",
-    "scripts/check_changelog_history.py",
-    "scripts/check_decisions_history.py",
-    "scripts/check_builtin_skill_scope.py",
-    "scripts/check_loop_bound_locks.py",
-    "scripts/check_testpaths_coverage.py",
-    "scripts/check_cwd_relative_repo_reads.py",
-    "scripts/check_harness_parity.py",
-    "scripts/check_memory_store_seam.py",
-    "scripts/docs-lint.sh",
-)
 #: The one job that runs every stdlib-only gate as consecutive steps.
 _SOURCE_GATES_JOB = "source-gates"
 #: Run steps of that job which are not themselves a gate: the docs linter's
@@ -75,11 +53,11 @@ _SOURCE_GATES_JOB = "source-gates"
 #: so needs a step of its own. Every other gate self-tests inside its own step.
 _SOURCE_GATE_SELF_TEST_STEPS = 1
 # Every job in fast-gate.yml, in file order: the stdlib gates share one job so
-# a push holds one runner slot for all fifteen instead of fifteen; the two
+# a push holds one runner slot for all sixteen instead of sixteen; the two
 # pytest-backed ratchets keep their own because each installs the package.
-# Explicit for the same reason as _SOURCE_GATE_SCRIPTS -- a job added without
-# the push/variable clause would be the one job left running on a queue-landed
-# push, and a file-derived list would admit it silently.
+# Explicit, not derived: a job added without the push/variable clause would be
+# the one job left running on a queue-landed push, and a file-derived list
+# would admit it silently.
 _FAST_GATE_JOBS = (
     _SOURCE_GATES_JOB,
     "static-ratchets",
@@ -526,21 +504,22 @@ class TestTheGatesLiveInTheGateWorkflow:
     def test_all_gates_are_in_fast_gate_and_none_left_in_ci(
         self, ci: dict, fast_gate: dict
     ) -> None:
-        runs = "\n".join(str(step["run"]) for step in self._gate_steps(fast_gate))
-        missing = [script for script in _SOURCE_GATE_SCRIPTS if script not in runs]
-        assert not missing, f"gate(s) absent from fast-gate.yml's {_SOURCE_GATES_JOB}: {missing}"
-        # The other direction matters just as much: a gate re-added to ci.yml would
-        # run beside the matrix again, which is the arrangement this split removed.
+        # The gate set is read from the job itself; a gate dropped from it fails
+        # the docs step-table parity in test_docs_gate_table_matches_fast_gate.py.
+        gates = fast_gate_source_gate_scripts()
+        assert gates, f"no gate script found in fast-gate.yml's {_SOURCE_GATES_JOB}"
+        # A gate re-added to ci.yml would run beside the matrix again, which is
+        # the arrangement this split removed.
         ci_runs = "\n".join(
             str(step.get("run", ""))
             for spec in ci["jobs"].values()
             for step in spec.get("steps") or []
         )
-        strays = [script for script in _SOURCE_GATE_SCRIPTS if script in ci_runs]
+        strays = sorted(script for script in gates if script in ci_runs)
         assert not strays, f"gate(s) back in ci.yml, racing the matrix again: {strays}"
 
     def test_every_gate_step_runs_unless_the_run_was_cancelled(self, fast_gate: dict) -> None:
-        # One job, fifteen gates: without the condition the first red gate ends
+        # One job, sixteen gates: without the condition the first red gate ends
         # the job and the author learns about the others one push at a time.
         # Exactly `!cancelled()`, not `always()`: a cancelled run (a superseding
         # push) must not keep spending its runner on gates nobody will read.
@@ -566,23 +545,17 @@ class TestTheGatesLiveInTheGateWorkflow:
             "only the pytest-backed ratchets may hold a job of their own; "
             f"pytest jobs: {pytest_jobs}"
         )
-        # The list this counts against is the job's own, so the count cannot be
-        # cleared by extending the list: a name added here that the job does not
-        # invoke fails the equality first.
-        assert set(_SOURCE_GATE_SCRIPTS) == fast_gate_source_gate_scripts(), (
-            "pinned gate list is not what source-gates enforces: pinned-only="
-            f"{sorted(set(_SOURCE_GATE_SCRIPTS) - fast_gate_source_gate_scripts())} "
-            f"job-only={sorted(fast_gate_source_gate_scripts() - set(_SOURCE_GATE_SCRIPTS))}"
-        )
         # Exact, never a floor: a `>=` admits a gate smuggled in as one more
         # step of this job, which is the one way a gate can now arrive without
         # a job of its own to notice it.
+        gates = fast_gate_source_gate_scripts()
+        assert gates, f"no gate script found in fast-gate.yml's {_SOURCE_GATES_JOB}"
         steps = len(self._gate_steps(fast_gate))
-        expected = len(_SOURCE_GATE_SCRIPTS) + _SOURCE_GATE_SELF_TEST_STEPS
+        expected = len(gates) + _SOURCE_GATE_SELF_TEST_STEPS
         assert steps == expected, (
             f"{_SOURCE_GATES_JOB} runs one step per gate plus "
             f"{_SOURCE_GATE_SELF_TEST_STEPS} self-test step; expected {expected} run "
-            f"steps for {len(_SOURCE_GATE_SCRIPTS)} gates, found {steps}"
+            f"steps for {len(gates)} gates, found {steps}"
         )
 
     @pytest.mark.parametrize("job", tuple(_workflow(_FAST_GATE)["jobs"]))

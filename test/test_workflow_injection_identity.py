@@ -197,6 +197,27 @@ async def test_fallback_slot_keeps_the_closed_chats_pin_tags_and_colour(world):
 
 
 @pytest.mark.asyncio
+async def test_fallback_slot_keeps_the_closed_chats_mute_and_threshold(world):
+    # The row mute, "mute sessions it opens" and the threshold are the tab's own
+    # too: a result tab that did not start from them would save them off.
+    scope = await WorkflowScope.admit("wf_mute", world.builder, "dashboard:alice")
+    state = State()
+    state.conversation_log = _MetadataLog(
+        _closed_chat_line(muted=True, mutes_opened=True, autocompact_pct=60.0), True
+    )
+    snapshot = {
+        "session_key": scope.origin,
+        "run_id": scope.run_id,
+        "status": "finished",
+        "result": "MUTE_RESULT",
+        "execution_context": scope.execution_context.to_record(),
+    }
+    assert await inject_bound_workflow_result(state, scope.run_id, snapshot)
+    slot = state.get_slot("workflow-wf_mute")
+    assert (slot.muted, slot.mutes_opened, slot.autocompact_pct) == (True, True, 60.0)
+
+
+@pytest.mark.asyncio
 async def test_fallback_slot_takes_no_marks_from_an_unreadable_line(world):
     scope = await WorkflowScope.admit("wf_nomarks", world.builder, "dashboard:alice")
     state = State()

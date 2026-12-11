@@ -579,7 +579,6 @@ class TestChatSlot:
         url = "https://github.com/acme/widgets/pull/12"
         slot.append("assistant", url)
         slot._pr_source_links()
-        # Simulate a pre-upgrade cache entry.
         key, links = slot._source_links_cache
         slot._source_links_cache = (key, [{"provider": "github", "number": 12, "url": url}])
 

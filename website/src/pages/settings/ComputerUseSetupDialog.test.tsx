@@ -119,7 +119,7 @@ describe('ComputerUseSetupDialog', () => {
       await view()
       const rail = screen.getByTestId('cu-setup-steps')
       const ids = Array.from(rail.querySelectorAll('li')).map(li => li.getAttribute('data-step'))
-      if (platform === 'macos') expect(ids).toEqual(['verify', 'ready'])
+      if (platform === 'macos') expect(ids).toEqual(['ready'])
       else expect(ids).toEqual(['install', 'session', 'verify', 'ready'])
     })
   })
@@ -345,10 +345,16 @@ describe('ComputerUseSetupDialog', () => {
     expect(screen.queryByTestId('cu-open-setup')).not.toBeInTheDocument()
   })
 
-  it('explains Restart driver in one line beside it', async () => {
+  it('explains Restart driver in one line under the row while Run check shares it', async () => {
+    // Restart driver and Run check are the row's two controls, so the hint is
+    // a line rather than a third control.
     getSetup.mockResolvedValue(setupDoc('ready', { driver: { kind: 'upstream', installed: true, healthy: true } }))
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
-    expect(await screen.findByTestId('cu-restart-hint')).toHaveTextContent(/only if computer use stops responding/i)
+    const hint = await screen.findByTestId('cu-restart-hint')
+    expect(hint.tagName).toBe('P')
+    expect(hint).toHaveTextContent(/only if computer use stops responding/i)
+    expect(screen.getByRole('button', { name: /restart driver/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /run check/i })).toBeInTheDocument()
   })
 
   it('shows the setup problem through an error notice in the card, never as a limitation', async () => {
@@ -515,6 +521,56 @@ describe('ComputerUseSetupDialog', () => {
     expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
     // Both no-desktop bodies name another OS.
     expect(screen.queryByText(/X11 or Wayland|Windows desktop/)).not.toBeInTheDocument()
+  })
+
+  describe('on the built-in driver, which runs no desktop check yet', () => {
+    const NATIVE_DOC = (platform: 'macos' | 'windows') => ({ ...PLATFORM_DOC[platform], driver: { kind: 'native' as const, version: '', healthy: false } })
+    const railOf = () =>
+      Array.from(screen.getByTestId('cu-setup-steps').querySelectorAll('li')).map(li => [li.getAttribute('data-step'), li.getAttribute('data-status')])
+
+    it.each(['macos', 'windows'] as const)('says Ready on %s with no Verify step and no check to run', async platform => {
+      renderDialog(
+        setupDoc('ready', {
+          ...NATIVE_DOC(platform),
+          steps: [{ id: 'verify', status: 'not_applicable' }, { id: 'ready', status: 'done' }],
+        }),
+      )
+      expect(await view()).toBe('ready')
+      expect(railOf()).toEqual([['ready', 'done']])
+      const dialog = screen.getByTestId('cu-setup-dialog')
+      expect(within(dialog).queryByText('Verify')).not.toBeInTheDocument()
+      expect(within(dialog).queryByRole('button', { name: /run check/i })).not.toBeInTheDocument()
+    })
+
+    it('marks a built-in driver failure on the Ready step', async () => {
+      renderDialog(
+        setupDoc('temporarily_unavailable', {
+          ...NATIVE_DOC('macos'),
+          session: { kind: 'none' },
+          problem: { code: 'no_desktop_session', message: "sign in at the Mac's login window", recoverable: true },
+          steps: [{ id: 'verify', status: 'not_applicable' }, { id: 'ready', status: 'failed' }],
+        }),
+      )
+      expect(await view()).toBe('no_desktop')
+      expect(railOf()).toEqual([['ready', 'failed']])
+      // Check again re-reads the document: there is no check to post.
+      fireEvent.click(screen.getByRole('button', { name: /check again/i }))
+      await waitFor(() => expect(getSetup.mock.calls.length).toBeGreaterThan(1))
+      expect(runAction).not.toHaveBeenCalled()
+    })
+
+    it('offers neither Run check nor Restart driver on the card', async () => {
+      getSetup.mockResolvedValue(
+        setupDoc('ready', {
+          ...NATIVE_DOC('windows'),
+          steps: [{ id: 'verify', status: 'not_applicable' }, { id: 'ready', status: 'done' }],
+        }),
+      )
+      renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
+      expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /run check/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
+    })
   })
 
   it('shows the Wayland screen-sharing note and the backend limitations', async () => {

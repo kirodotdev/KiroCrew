@@ -768,7 +768,8 @@ class AdaptiveController:
         )
         if decision.action in self._counts:
             self._counts[decision.action] += 1
-        if decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED):
+        announced = decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED)
+        if announced:
             emit_counter(ADAPTIVE_DECISIONS, {"action": decision.action})
             # gateway.log keeps WARNING and above, and a cap reduction, and
             # the resume that closes a pause, are the events an operator later
@@ -797,7 +798,7 @@ class AdaptiveController:
                 busy,
             )
         self._track_throttled_period(decision)
-        if moved or (decision.changed and decision.action not in (ACTION_HOLD, ACTION_FIXED)):
+        if moved or announced:
             # Any confirmed move belongs in the history, whatever the decision
             # said: a hold after a live ``agent.max_subagents`` drop clamps the
             # cap, a fixed-mode hot-reload from a reduced AIMD cap restores it,
@@ -985,8 +986,8 @@ class AdaptiveController:
         demand and the lane completions since the previous tick. The lane is a
         SEPARATE admission point from the sub-agent manager -- a workflow agent
         holds a lane slot, a sub-agent holds a manager slot, never both -- so
-        this evidence adds to the manager's rather than overlapping it, and the
-        issue's "nothing counted twice" holds by construction.
+        this evidence adds to the manager's rather than overlapping it, and
+        nothing is counted twice.
 
         A lane completion is a committed ``done`` (``RunnerLane.settled_ok``),
         never a grant; attributable lane failures reach the controller through

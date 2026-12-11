@@ -44,10 +44,17 @@ STAGE_DIST := $(VENV)/bin/python -m kiro_crew.frontend stage .
 
 all: test
 
-# Build the frontend (npm/vite), install the backend into a local venv, then
-# stage the dashboard into the package.
+# Build the frontend (npm/vite), install the backend into a local venv, stage
+# the dashboard into the package, then install the built-in KAS engine this
+# checkout pins. A checkout prefers that engine (acp/kas_build_default.py), so
+# the build never ends without it: `--if-in-use` installs the pin whatever
+# agent.kas_bundle says, downloads nothing when it is already there, exits 0 on
+# a host that cannot run it, and 1 on any other failure, which fails the build.
 build: frontend backend
 	$(STAGE_DIST)
+	$(VENV)/bin/kirocrew kas install --if-in-use || { \
+	  echo "ERROR: could not install the built-in KAS engine. Retry when online: $(VENV)/bin/kirocrew kas install" >&2; \
+	  exit 1; }
 
 frontend:
 	bash ensure-node.sh || true
@@ -107,7 +114,13 @@ backend:
 	$(TIGHT_UMASK) && KIROCREW_SKIP_FRONTEND=1 $(PIP) install --prefer-binary -e ".[dev]"
 	# CI parity: also install the PEP 735 dev dependency-group (pins
 	# jsonschema so the config-validation guard tests actually run).
-	$(TIGHT_UMASK) && $(PIP) install --group dev
+	# `dev-base` always; the rest of `dev` (usearch) only from prebuilt wheels.
+	# Hosts below manylinux_2_28 (Amazon Linux 2, glibc 2.26) have none, and on
+	# x86_64 the numkong sdist does not build with the GCC those hosts offer.
+	# Without it the memory index tests skip; Crew itself does not need it.
+	$(TIGHT_UMASK) && $(PIP) install --group dev-base
+	$(TIGHT_UMASK) && { $(PIP) install --only-binary :all: --group dev || \
+	  echo "  → could not install the rest of the dev group from prebuilt wheels (see pip's error above); memory index tests will skip"; }
 	bash packaging/resign-macos-libs.sh $(VENV)/bin/python
 
 test: build

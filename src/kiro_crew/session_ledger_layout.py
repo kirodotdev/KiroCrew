@@ -534,6 +534,15 @@ def _locked(dir_path: Path, *, create: bool = True) -> Iterator[None]:
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                # Local imports: the facade pins this owner's names, and the family
+                # logs under the facade's one logger, which the control owner holds.
+                import logging
+
+                from kiro_crew.lock_deadline_record import try_lock_at_deadline
+
+                log = logging.getLogger("kiro_crew.session_ledger")
+                if try_lock_at_deadline(fd, _LOCK_FILE, _LOCK_TIMEOUT_SECS, log):
+                    break
                 raise OSError("ledger lock is held by another process; try again")
             time.sleep(_LOCK_POLL_SECS)
         try:

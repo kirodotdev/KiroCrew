@@ -68,8 +68,8 @@ class Origin:
 
 _lock = threading.Lock()
 _origins: "OrderedDict[str, Origin]" = OrderedDict()
-#: Each child's last ended turn ``(trace_id, span_id)``: what a digest links to.
-_last_turns: "OrderedDict[str, tuple[str, str]]" = OrderedDict()
+#: Each child's last ended turn: what a digest links to.
+_last_turns: "OrderedDict[str, runs.SpanRef]" = OrderedDict()
 #: Queued completion entry id -> the agent ids whose results it delivers.
 _deliveries: "OrderedDict[str, tuple[str, ...]]" = OrderedDict()
 #: Turn id -> the agent ids that turn delivered, for a retry of it (:func:`requeue`).
@@ -150,7 +150,7 @@ def bind_child(info: Any) -> contextvars.Token | None:
                 )
 
         def _ended(turn: turns.TurnTrace) -> None:
-            _put(_last_turns, agent_id, (turn.trace_id, turn.span_id))
+            _put(_last_turns, agent_id, runs.SpanRef(turn.trace_id, turn.span_id))
 
         return turns.bind_turn_root(
             uuid.uuid4().hex, join=join, attrs=attrs, on_end=_ended, rollup_key=rollup_key

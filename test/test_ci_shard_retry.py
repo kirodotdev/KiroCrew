@@ -574,13 +574,15 @@ def test_the_list_of_changed_files_reads_a_name_git_quotes(tmp_path: Path) -> No
     names = ['test/test_say"hi".py', "test/test_tab\there.py", "test/test_caf\u00e9.py"]
     run = {"cwd": repo, "check": True, "capture_output": True, "text": True, "encoding": "utf-8"}
     repo.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], **run)
-    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "base"], **run)
+    subprocess.run(["git", "init", "-q", "-b", "main"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "base"], **run, timeout=FALLBACK_TIMEOUT_SECS
+    )
     (repo / "test").mkdir()
     for name in names:
         (repo / name).write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], **run)
-    subprocess.run(["git", "commit", "-q", "-m", "tests"], **run)
+    subprocess.run(["git", "add", "-A"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+    subprocess.run(["git", "commit", "-q", "-m", "tests"], **run, timeout=FALLBACK_TIMEOUT_SECS)
     # The workflow step's own command.
     listing = subprocess.run(
         ["git", "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only"]

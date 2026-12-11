@@ -268,6 +268,13 @@ async def _ended(task: Any, timeout: float) -> bool:
     return bool(done)
 
 
+def _turn_end_frames(state: Any) -> list[Any]:
+    """The ``chat.turn.completed`` frames the gateway sent."""
+    return [
+        c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "chat.turn.completed"
+    ]
+
+
 def _error_rows(slot: Any) -> list[str]:
     return [str(m.get("content", "")) for m in slot.messages if m.get("role") == "error"]
 
@@ -336,6 +343,8 @@ async def test_a_press_during_the_wait_ends_the_turn_unstarted(press, service, s
     expected = ["sent while it waited"] if press == "stop" else ["chosen card"]
     assert edge.successors == expected
     assert not entry.admission_pending("s1")
+    # The turn never started, so no turn-end frame is sent (the queued card starts next).
+    assert _turn_end_frames(state) == []
 
 
 async def _wait_in_gate_turn(state: Any, service: ag.AdmissionService) -> tuple[Any, str]:
@@ -388,6 +397,7 @@ async def test_a_session_stop_during_the_wait_keeps_the_turn_from_running(
     assert edge.prompts == []
     assert _error_rows(slot) == []
     assert edge.successors == ["sent while it waited"]
+    assert _turn_end_frames(state) == []
 
 
 @pytest.mark.asyncio
@@ -445,6 +455,8 @@ async def test_a_send_granted_with_no_stop_runs_once(during_the_wait, service, s
     assert edge.prompts == ["hello"]
     assert service._store.get_sync(work_id).state is S.COMPLETED
     assert _error_rows(slot) == []
+    # The turn started once, so it ends with exactly one frame.
+    assert [f["result"] for f in _turn_end_frames(state)] == ["completed"]
 
 
 @pytest.mark.asyncio

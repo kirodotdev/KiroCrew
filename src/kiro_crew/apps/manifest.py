@@ -136,6 +136,18 @@ from kiro_crew.apps.manifest_contributes import (  # noqa: F401
     _normalize_status_path,
     _strict_int,
 )
+from kiro_crew.apps.manifest_guide_targets import (  # noqa: F401
+    _CONTROL_RE,
+    _GUIDE_TARGET_KEYS,
+    GUIDE_TARGET_ID_RE,
+    MAX_GUIDE_TARGET_ID,
+    MAX_GUIDE_TARGET_LABEL,
+    MAX_GUIDE_TARGET_PAGE,
+    MAX_GUIDE_TARGETS_PER_APP,
+    GuideTarget,
+    GuideTargetsConfig,
+    normalize_page,
+)
 from kiro_crew.apps.manifest_memory_providers import (  # noqa: F401
     _MEMORY_PROVIDER_KEYS,
     MAX_MEMORY_PROVIDERS_PER_APP,
@@ -231,6 +243,7 @@ from kiro_crew.user_json import loads_user_json
 #   ``manifest_sections`` -- the typed ``app.json`` blocks other than ``contributes``
 #   ``manifest_contributes`` -- the ``contributes`` block and its caps
 #   ``manifest_session_create`` -- the ``contributes.sessionCreateItems`` rows
+#   ``manifest_guide_targets`` -- the ``contributes.guideTargets`` controls
 
 
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
@@ -813,6 +826,7 @@ class AppManifest:
         # at start-up, for its config keys, and the cron service is heavy.
         if self.crons:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
+            from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
             from kiro_crew.cron_service.model import validate_auto_pause_after_failures
         for cron in self.crons:
@@ -841,6 +855,15 @@ class AppManifest:
                     f"(expected {_CRON_FIELD_JSON_TYPES.get(_bad, 'a different type')}); "
                     f"the value was ignored"
                 )
+            # The scheduler strips these names from job.env before every run
+            # (cron_job_env_without_reserved), so an entry here never applies;
+            # saying so at validate time is the only channel the author reads.
+            for _key in cron.env:
+                if _key.upper() in CRON_RESERVED_ENV_KEYS:
+                    errors.append(
+                        f"cron entry {cron.name!r}: env {_key!r} cannot be set from an "
+                        f"app manifest and is removed before the job runs; delete it from env"
+                    )
             if cron.timezone and not is_valid_timezone(cron.timezone):
                 errors.append(
                     f"cron entry {cron.name!r}: unknown timezone: {cron.timezone!r} "

@@ -71,13 +71,36 @@ async def test_metadata_requests_apply_proxy_and_bypass_per_destination(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "proxy",
+    ("proxy", "expected"),
     [
-        "http://test-user:test-password@proxy.example.com:bad",
-        "test-user:test-password@proxy.example.com:3128",
+        (
+            "http://test-user:test-password@proxy.example.com:bad",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "test-user:test-password@proxy.example.com:3128",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "socks5://alice:1234#x@proxy.example:1080",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "socks5://alice:secret?x@proxy.example:1080",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
+        (
+            "socks5://alice:secret/x@proxy.example:1080",
+            "Proxy configured but the HTTP clients cannot use it: <unparseable proxy>; "
+            "set an HTTP or HTTPS proxy",
+        ),
     ],
 )
-async def test_invalid_proxy_url_keeps_credentials_out_of_the_report(monkeypatch, proxy):
+async def test_invalid_proxy_url_keeps_credentials_out_of_the_report(monkeypatch, proxy, expected):
     monkeypatch.setenv("https_proxy", proxy)
     monkeypatch.setenv("no_proxy", "auth.example.com")
 
@@ -88,7 +111,8 @@ async def test_invalid_proxy_url_keeps_credentials_out_of_the_report(monkeypatch
 
     assert not result["ok"]
     assert result["errors"]
-    assert all("invalid metadata proxy URL" in error for error in result["errors"])
+    assert all(error.endswith(expected) for error in result["errors"])
+    assert all("test-user" not in error for error in result["errors"])
     assert all("test-password" not in error for error in result["errors"])
 
 

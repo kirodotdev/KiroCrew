@@ -568,10 +568,10 @@ export function useArtifactDetailPageEditor({
   // palette, a popout's forwarded navigation, browser Back) swap the route
   // without unloading the document, so `beforeunload` never sees them. They
   // ask the shell's leave registry, which needs a synchronous answer, so a
-  // dirty buffer refuses the exit and opens the app's own discard dialog; after
-  // a discard the user repeats the navigation. The refused navigation cannot be
-  // resumed from here: the registry does not pass its target.
-  useRegisterNavigationLeaveGuard(() => {
+  // dirty buffer refuses the exit and opens the app's own discard dialog; a
+  // confirmed discard then resumes the refused navigation when the exit passed
+  // one, so the click the user made still lands where they asked.
+  useRegisterNavigationLeaveGuard(resume => {
     if (!dirty) return true
     // A second refusal while the dialog is up replaces it: `useConfirm`
     // answers the pending ask "no" and shows one dialog.
@@ -582,7 +582,9 @@ export function useArtifactDetailPageEditor({
       // endEditing, as Cancel does: it advances the edit generation, so a save
       // still on the wire cannot re-arm a failure or conflict notice for the
       // buffer the user just discarded.
-      if (ok) endEditing()
+      if (!ok) return
+      endEditing()
+      resume?.()
     })
     return false
   })

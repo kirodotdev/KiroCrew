@@ -268,7 +268,9 @@ class TestTheLaunchedAppSpec:
         # Crew adds and grants its default servers. The registered spec's policy
         # still hides every cron tool, so cron lists nothing.
         _register_app_agents()
-        monkeypatch.setattr("kiro_crew.apps.manager.owning_app_for_agent", lambda agent: None)
+        monkeypatch.setattr(
+            "kiro_crew.apps.manager.owning_app_for_agent", lambda agent, stop_after=None: None
+        )
         params = await _launched_params()
         tools = params["_meta"]["kiro"]["customAgents"][0]["tools"]
         assert f"@{_CRON}" in tools and f"@{_CORE}" in tools

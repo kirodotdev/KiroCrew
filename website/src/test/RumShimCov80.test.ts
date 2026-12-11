@@ -7,8 +7,9 @@
  *
  * Return values alone cannot show that: a `fetch()` or a loaded client inside
  * `initRum` still returns undefined. So the last test reads the module's source
- * and pins that it imports nothing and calls nothing (website/AGENTS.md: rum.ts
- * is an inert no-op stub that stays one).
+ * and pins that it imports nothing and calls nothing
+ * (docs/system-specs/oss-fork-boundaries.md: rum.ts is an inert no-op stub; keep it
+ * inert).
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'

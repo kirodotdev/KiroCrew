@@ -24,10 +24,9 @@ New redaction entry points belong here.
 
 from __future__ import annotations
 
-import functools
 import re
 import string
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from kiro_crew.jwt_header import is_jwt_header
 from kiro_crew.security import _submodule
@@ -322,22 +321,6 @@ def _token_start(buf: str, pos: int) -> int:
     return pos
 
 
-def _stream_window(method: Callable[..., str]) -> Callable[..., str]:
-    """Run a :class:`StreamRedactor` method as a stream's window
-    (``redaction._STREAM_WINDOW``): everything it asks of the credential plan is read
-    as written and without default-ignorable characters, with no control-code reading."""
-
-    @functools.wraps(method)
-    def run(self: StreamRedactor, *args: Any, **kwargs: Any) -> str:
-        token = redaction._STREAM_WINDOW.set(True)
-        try:
-            return method(self, *args, **kwargs)
-        finally:
-            redaction._STREAM_WINDOW.reset(token)
-
-    return run
-
-
 class StreamRedactor:
     """Rolling-buffer redactor for streamed LLM output.
 
@@ -450,7 +433,6 @@ class StreamRedactor:
         self._engine_pad = 0
         return None
 
-    @_stream_window
     def feed(self, chunk: str) -> str:
         """Accept a chunk; return the redacted prefix that is safe to emit now."""
         if credential_pass_bypassed():
@@ -617,10 +599,13 @@ class StreamRedactor:
         )
         if engine is not None and engine.tail and not anchored_value:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
-            self._buf = ""
+            # What follows the dropped run stays buffered, as in the drop's continuation.
+            dropped, _, done = _submodule(_SEAM).discard_run(engine.tail, 0, raw)
+            raw, self._buf = raw[:dropped], raw[dropped:]
             out = self._redact_window(commit, raw) if commit else ""
             self._left(raw, engine.tail)
-            self._engine_tail, self._engine_pad, self._engine_seen = engine.tail, 0, engine.seen
+            self._engine_tail = "" if done else engine.tail
+            self._engine_pad, self._engine_seen = 0, engine.seen
             return out + engine.tag
         if engine is not None:
             # Snapped back like the natural cut, and out of any span the plan replaces,
@@ -830,10 +815,11 @@ class StreamRedactor:
         finally:
             self._boundary = False
 
-    @_stream_window
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
-        if self._discarding or self._engine_tail:
+        # What a dropped unit's continuation still holds is a stretch read past after it
+        # (``compat.discard_run``), which no chunk went on from.
+        if self._discarding or (self._engine_tail and not self._buf):
             self._buf = ""
             self._discarding = False
             self._discard_kind = None
@@ -844,7 +830,6 @@ class StreamRedactor:
         self._end_engine_segment()
         return out
 
-    @_stream_window
     def release_sentence_end(self) -> str:
         """Release the withheld run when it is one plain word ending a sentence.
 

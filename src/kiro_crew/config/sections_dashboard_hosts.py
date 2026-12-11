@@ -31,28 +31,42 @@ _BROWSER_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 #: body that writes it.
 BROWSER_LOCAL_ORIGINS_MAX = 32
 
+#: A host name an entry may name besides the loopback spellings: dot-separated
+#: lowercase labels whose last one starts with a letter, so no IPv4 in any spelling
+#: (``127.0.0.2``, ``0x7f000001``, ``2130706433``) and no ``*.localhost`` name.
+_BROWSER_LOCAL_NAME = (
+    r"(?!(?:[a-z0-9-]+\.)*localhost:)"
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
+
 #: The shape of one entry, as the Settings editor and ``PATCH /api/config/kirocrew``
-#: refuse it: a loopback host spelling and a port in 1-65535 (no leading zero),
-#: nothing else. The loader's :func:`coerce_browser_local_origins` applies the same
-#: rule to a hand-edited file, so a PATCH never reports "saved" for an entry the
-#: loader would then drop (``localhost:0``, ``localhost:70000``).
+#: refuse it: a loopback host spelling or a host name the owner typed
+#: (``myapp.test``, ``kubernetes.docker.internal``), and a port in 1-65535 (no
+#: leading zero), nothing else. The loader's :func:`coerce_browser_local_origins`
+#: applies the same rule to a hand-edited file, so a PATCH never reports "saved" for
+#: an entry the loader would then drop (``localhost:0``, ``localhost:70000``).
 BROWSER_LOCAL_ORIGIN_PATTERN = (
-    r"^(localhost|127\.0\.0\.1|\[::1\]):"
+    r"^(localhost|127\.0\.0\.1|\[::1\]|" + _BROWSER_LOCAL_NAME + r"):"
     r"([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
 )
+_BROWSER_LOCAL_NAME_RE = _re.compile(_BROWSER_LOCAL_NAME + ":")
+#: Longest entry, ``host:port``: the PATCH route's ``max_item_len`` and the Settings
+#: editor use the same bound, so the loader never keeps an entry the editor refuses.
+BROWSER_LOCAL_ORIGIN_MAX_LEN = 64
 
 
 def coerce_browser_local_origins(raw: object) -> list[str]:
     """Coerce ``dashboard.browser_local_origins`` to canonical ``host:port`` entries.
 
     Fails closed: a non-list yields ``[]`` and an entry is dropped unless it is
-    exactly one of the three loopback host spellings in
-    :data:`_BROWSER_LOCAL_HOSTS` followed by a plain ASCII port in 1-65535. A
-    scheme, path, userinfo, wildcard, a private/LAN address or a missing port is
-    rejected rather than sanitized: a bare host would open every port on the
-    machine (the gateway included), and widening past loopback is not what the
-    setting is for. The port is rebuilt canonically (``08080`` -> ``8080``) so
-    it compares equal to what ``urlsplit`` reports for the navigated URL.
+    one of the three loopback host spellings in :data:`_BROWSER_LOCAL_HOSTS`, or a
+    host name (:data:`_BROWSER_LOCAL_NAME`, for a dev name such as ``myapp.test``
+    that answers loopback), followed by a plain ASCII port in 1-65535. A scheme,
+    path, userinfo, wildcard, an IP address other than the loopback spellings or a
+    missing port is rejected rather than sanitized: a bare host would open every
+    port on the machine (the gateway included). The port is rebuilt canonically
+    (``08080`` -> ``8080``) so it compares equal to what ``urlsplit`` reports for
+    the navigated URL.
     """
     if not isinstance(raw, list):
         return []
@@ -62,7 +76,13 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
             continue
         text = entry.strip().lower()
         host, sep, port_text = text.rpartition(":")
-        if not sep or host not in _BROWSER_LOCAL_HOSTS:
+        if not sep or not (
+            host in _BROWSER_LOCAL_HOSTS
+            or (
+                len(text) <= BROWSER_LOCAL_ORIGIN_MAX_LEN
+                and _BROWSER_LOCAL_NAME_RE.fullmatch(f"{host}:")
+            )
+        ):
             continue
         # The length cap runs before int(): a port of thousands of digits would
         # otherwise raise past Python's int-string limit and abort config load.
@@ -77,7 +97,71 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
     return out
 
 
-def _coerce_gitlab_hosts(raw: object) -> list[str]:
+#: The separator between the segments of a GitLab relative URL root. A URL path
+#: is always ``/``-separated whatever the host OS.
+_URL_ROOT_SEP = "/"
+#: At most this many segments in a GitLab relative URL root (the ``/gitlab`` in
+#: ``https://host/gitlab/group/project``).
+_GITLAB_URL_ROOT_MAX_SEGMENTS = 8
+#: The characters one URL-root segment may use: the same conservative set the
+#: Bitbucket Server and Gerrit context paths accept.
+_GITLAB_URL_ROOT_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-"
+)
+_GITLAB_PUBLIC_HOSTS = frozenset({"gitlab.com", "www.gitlab.com"})
+
+
+def split_gitlab_host_entry(entry: str) -> tuple[str, str]:
+    """Split a coerced ``dashboard.gitlab_hosts`` entry into ``(authority, url_root)``.
+
+    ``authority`` is the ``host[:port]`` every allowlist check and every
+    ``glab --hostname`` uses; ``url_root`` is ``""`` for an instance served at
+    the root, or the instance's relative URL root (``/gitlab``) when the entry
+    carries one. The root is never part of a project path.
+    """
+    authority, sep, rest = entry.partition("/")
+    return authority, (f"/{rest}" if sep and rest else "")
+
+
+def gitlab_host_authorities(entries: Iterable[str]) -> list[str]:
+    """The ``host[:port]`` part of each coerced GitLab entry, in order."""
+    return [split_gitlab_host_entry(entry)[0] for entry in entries]
+
+
+def gitlab_url_root_segments(url_root: str) -> tuple[str, ...]:
+    """The URL path segments of a coerced relative URL root (``()`` for ``""``).
+
+    A URL path is always ``/``-separated whatever the host OS, so this reads it
+    with :class:`~pathlib.PurePosixPath`, as the monitor target URLs do.
+    """
+    # Imported here, not at module level: every module global of a facade owner is
+    # re-exported through kiro_crew.config.sections, whose import inventory is frozen.
+    from pathlib import PurePosixPath
+
+    return tuple(part for part in PurePosixPath(url_root).parts if part != "/")
+
+
+def _coerce_gitlab_url_root(text: str) -> str | None:
+    """Validate the path part of a GitLab entry; ``None`` refuses the entry.
+
+    A root is 1-:data:`_GITLAB_URL_ROOT_MAX_SEGMENTS` segments, each 1-64
+    characters drawn from :data:`_GITLAB_URL_ROOT_CHARS`, with no ``.`` or ``..``
+    segment. An empty segment (``a//b``) fails the length check, so a run of
+    separators is refused too.
+    """
+    root = text.strip(_URL_ROOT_SEP)
+    parts = root.split(_URL_ROOT_SEP) if root else []
+    if not 1 <= len(parts) <= _GITLAB_URL_ROOT_MAX_SEGMENTS:
+        return None
+    for part in parts:
+        if part in {".", ".."} or not 1 <= len(part) <= 64:
+            return None
+        if not all(char in _GITLAB_URL_ROOT_CHARS for char in part):
+            return None
+    return f"/{root}"
+
+
+def _coerce_gitlab_hosts(raw: object, *, allow_url_root: bool = False) -> list[str]:
     """Coerce the self-hosted GitLab allowlist to clean ``host[:port]`` entries.
 
     Fails closed: a non-list yields ``[]``, and an entry is dropped unless it is
@@ -85,15 +169,34 @@ def _coerce_gitlab_hosts(raw: object) -> list[str]:
     carrying a scheme, userinfo, path, query, or wildcard is rejected rather than
     sanitized, so a hand-edited config cannot smuggle a different target past the
     exact-match check the source-provider handler performs.
+
+    With ``allow_url_root`` (``dashboard.gitlab_hosts`` only) an entry may also
+    carry the instance's relative URL root, ``gitlab.example.com/gitlab``; the
+    root keeps its case, since URL paths are case-sensitive. One host names one
+    instance, as glab keys its per-host config by host, so a later entry for an
+    authority already listed is dropped.
     """
     if not isinstance(raw, list):
         return []
     out: list[str] = []
+    seen_authorities: set[str] = set()
     for entry in raw:
         if not isinstance(entry, str):
             continue
-        host = entry.strip().lower()
-        if not host or len(host) > 255:
+        text = entry.strip()
+        if not text or len(text) > 255:
+            continue
+        url_root = ""
+        authority_text, slash, root_text = text.partition("/")
+        if slash:
+            if not allow_url_root:
+                continue
+            coerced_root = _coerce_gitlab_url_root(root_text)
+            if coerced_root is None:
+                continue
+            url_root = coerced_root
+        host = authority_text.lower()
+        if not host:
             continue
         # Split the optional port BEFORE stripping trailing dots: an absolute-FQDN
         # entry with a port ("gitlab.example.:8443") keeps its dot in the middle of
@@ -133,9 +236,10 @@ def _coerce_gitlab_hosts(raw: object) -> list[str]:
         else:
             host = name
         # gitlab.com is always accepted and must not need an allowlist entry.
-        if host in {"gitlab.com", "www.gitlab.com"} or host in out:
+        if host in _GITLAB_PUBLIC_HOSTS or host in seen_authorities:
             continue
-        out.append(host)
+        seen_authorities.add(host)
+        out.append(f"{host}{url_root}")
     return out
 
 

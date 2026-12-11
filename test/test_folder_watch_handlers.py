@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.dashboard.handlers import knowledge_sources
 from kiro_crew.dashboard.handlers.knowledge import (
     add_source,
     confirm_source,
@@ -146,6 +149,69 @@ class TestAddSourceFolder:
             data = await resp.json()
         assert resp.status == 200, data
         assert data["status"] == "exists" and data["id"] == sid
+
+    @pytest.mark.asyncio
+    async def test_a_folder_spelled_in_another_letter_case_is_added_once_on_windows(
+        self, store, tmp_path, monkeypatch
+    ):
+        """Windows paths ignore letter case, so ``D:\\kb\\Notes`` and ``d:\\KB\\nOTES`` are one folder.
+
+        The handler folds with ``normcase``; Windows' fold (``ntpath``) is swapped in so
+        a case-sensitive test host answers as Windows does. Each spelling is made a
+        real directory, as on Windows it already is.
+        """
+        monkeypatch.setattr(knowledge_sources, "normcase", ntpath.normcase, raising=False)
+        vault, swapped, upper, sibling = (
+            tmp_path / name for name in ("Notes", "nOTES", "NOTES", "Notes2")
+        )
+        for folder in (vault, swapped, upper, sibling):
+            folder.mkdir(exist_ok=True)
+        watcher = MagicMock()
+        watcher._folder_watcher = MagicMock()
+        watcher._folder_watcher._walk = MagicMock(return_value=[])
+        async with TestClient(TestServer(_make_app(store, watcher))) as client:
+            first = await client.post("/api/knowledge/sources", json={
+                "source_type": "local_folder", "uri": str(vault)
+            })
+            assert first.status == 201
+            first_id = (await first.json())["id"]
+            for spelling in (str(swapped), f"{upper}{os.sep}"):
+                resp = await client.post("/api/knowledge/sources", json={
+                    "source_type": "local_folder", "uri": spelling
+                })
+                data = await resp.json()
+                assert resp.status == 200, data
+                assert data["status"] == "exists" and data["id"] == first_id
+                assert data["warning"] == f"This folder is already a source ({vault})."
+            other = await client.post("/api/knowledge/sources", json={
+                "source_type": "local_folder", "uri": str(sibling)
+            })
+            assert other.status == 201, await other.json()
+
+        uris = [r["uri"] for r in store.db.execute("SELECT uri FROM sources").fetchall()]
+        assert sorted(uris) == sorted([str(vault), str(sibling)])
+
+    @pytest.mark.asyncio
+    async def test_folders_differing_only_in_letter_case_stay_two_sources_on_posix(
+        self, store, tmp_path, monkeypatch
+    ):
+        """POSIX paths keep letter case, so ``/x/Vault`` and ``/x/vault`` are two folders."""
+        monkeypatch.setattr(knowledge_sources, "normcase", posixpath.normcase, raising=False)
+        upper, lower = tmp_path / "Vault", tmp_path / "vault"
+        for folder in (upper, lower):
+            folder.mkdir(exist_ok=True)
+        watcher = MagicMock()
+        watcher._folder_watcher = MagicMock()
+        watcher._folder_watcher._walk = MagicMock(return_value=[])
+        async with TestClient(TestServer(_make_app(store, watcher))) as client:
+            for folder in (upper, lower):
+                resp = await client.post("/api/knowledge/sources", json={
+                    "source_type": "local_folder", "uri": str(folder)
+                })
+                assert resp.status == 201, await resp.json()
+
+        uris = [r["uri"] for r in store.db.execute("SELECT uri FROM sources").fetchall()]
+        assert sorted(uris) == sorted([str(upper), str(lower)])
 
     def test_a_bare_windows_drive_is_not_spelled_as_its_root(self):
         """``C:`` is drive-relative (the drive's current directory), not ``C:\\``."""

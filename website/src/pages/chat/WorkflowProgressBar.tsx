@@ -8,6 +8,7 @@ import WorkflowRunTree from '../../components/workflows/WorkflowRunTree'
 import WorkflowSourcePanel from '../../components/workflows/WorkflowSourcePanel'
 import { useRunSnapshot } from '../../components/workflows/useRunSnapshot'
 import { runBelongsToSlot } from '../../components/workflows/runModel'
+import { slotRowByKey } from '../../store/slotIndex'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Glass } from '../../components/Glass'
 
@@ -30,12 +31,13 @@ const WorkflowProgressBar = memo(function WorkflowProgressBar({ slot }: { slot: 
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const dispatch = useAppDispatch()
   const runs = useAppSelector(s => s.chat.workflowRuns ?? EMPTY_RUNS)
+  const linkedSessionKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.linked_session_key || '')
   // Only show runs launched FROM this chat session — a run sticks to the chat
   // that triggered it, not every open chat. Runs without a session_key
   // (UI-launched) belong to no chat and only appear in the Workflows tab.
   const list = useMemo(
-    () => Object.values(runs).filter(r => runBelongsToSlot(r.sessionKey, slot)),
-    [runs, slot],
+    () => Object.values(runs).filter(r => runBelongsToSlot(r.sessionKey, slot, linkedSessionKey)),
+    [runs, slot, linkedSessionKey],
   )
   const visible = list.filter(r => r.status === 'running' || r.status === 'finished' || r.status === 'failed' || r.status === 'cancelled')
 

@@ -138,6 +138,16 @@ class TestItNotifiesAHumanSession:
         cr._notify_turn_died(FakeTurn(FakeSlot("chat-7-99"), state, "sid-9"), "chat_stopped_error")
         assert pushed[0].publisher_session == "chat-7-99"
 
+    def test_it_still_interrupts_under_do_not_disturb(self) -> None:
+        # A chat that failed is exempt from Do Not Disturb; the delivery sink
+        # reads the flag off the note and drops it, so assert the payload built.
+        state = BusState()
+        pushed: list[Any] = []
+        real_push = state.notification_bus.push
+        state.notification_bus.push = lambda p: (pushed.append(p), real_push(p))[1]  # type: ignore[method-assign]
+        cr._notify_turn_died(FakeTurn(FakeSlot("chat-7-99"), state, "sid-9"), "chat_stopped_error")
+        assert getattr(pushed[0], "dnd_exempt", None) is True
+
 
 class TestWhatIsNeverAnnounced:
     def test_an_app_owned_chat_is_left_to_the_app(self) -> None:

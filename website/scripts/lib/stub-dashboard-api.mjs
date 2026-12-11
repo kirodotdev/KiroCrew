@@ -131,6 +131,24 @@ export const KNOWLEDGE_STATS_FIXTURE = {
   embeddings: { enabled: false },
 }
 
+/** A new chat's row in the shape the gateway lists and creates slots in. */
+function newSlotRow(body, counter) {
+  const now = Math.floor(Date.now() / 1000)
+  return {
+    key: body.name || `chat-${counter}-${now}`,
+    title: body.title || '',
+    running: false,
+    last_message: '',
+    messages: 0,
+    agent: body.agent || 'kirocrew',
+    memory_mode: body.memory_mode || 'persistent',
+    project: body.project || '',
+    modified: now,
+    source_links: [],
+    source_links_total: 0,
+  }
+}
+
 /** Whether an unmapped path should be guessed as an object rather than a list. */
 const objectish = path =>
   /(config|tips|voice|autonudge|branding|status|usage-summary)/.test(path)
@@ -177,6 +195,8 @@ export async function stubDashboardApi(page, opts = {}) {
   // Per-install, so a long harness reports each unmapped path once rather than
   // once per poll of the same endpoint.
   const announced = new Set()
+  // Chats the page created, so each create gets its own key.
+  let createdSlots = 0
 
   // Swallow the dashboard's websocket so it does not retry-storm with no gateway.
   await page.routeWebSocket(/\/api\/ws/, onWebSocket)
@@ -195,6 +215,13 @@ export async function stubDashboardApi(page, opts = {}) {
       })
     }
     if (path === '/api/chat/folders') return json(route, folders)
+    // The gateway answers a create with the new chat's own row, key included
+    // (`api_chat_slot_create`), never with the list: closing a page's last chat
+    // opens a new one, and a keyless answer crashes the sidebar.
+    if (path === '/api/chat/slots' && route.request().method() === 'POST') {
+      createdSlots += 1
+      return json(route, newSlotRow(route.request().postDataJSON() ?? {}, createdSlots))
+    }
     if (path === '/api/chat/slots') return json(route, slots)
     // The gateway answers `{ pins: [...] }`. The catch-all's `[]` left
     // `res.pins` undefined, so the pins query never held data and every
@@ -251,6 +278,10 @@ export async function stubDashboardApi(page, opts = {}) {
     if (path === '/api/agent/config') return json(route, AGENT_CONFIG_FIXTURE)
     if (path === '/api/kas-bundle') return json(route, KAS_BUNDLE_STATUS_FIXTURE)
     if (path === '/api/knowledge/stats') return json(route, KNOWLEDGE_STATS_FIXTURE)
+    // An empty store's memory graph, in the shapes the server answers: a guessed `[]`
+    // reaches the graph's page reader as a list with no `nodes` and shows a raw error.
+    if (path === '/api/memory/graph/overview') return json(route, { status: 'ready', layout: '0.0', clusters: [], totals: {}, revision: '0' })
+    if (path === '/api/memory/graph/nodes') return json(route, { status: 'ready', layout: '0.0', nodes: [], cursor: null })
     // Endpoints not worth naming individually: anything object-shaped gets {},
     // everything else gets []. Guessing wrong only costs an empty panel — in
     // the cases where it does not, the endpoint belongs above this line.

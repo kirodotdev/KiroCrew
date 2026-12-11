@@ -1243,6 +1243,9 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # A manifest's `commands[].agent` is checked against the names its own source
     # specs declare; those live in the app root, which the app can rewrite.
     "kiro_crew/apps/manifest_containment.py": [("app_manifest_agent_names", "unknown")],
+    # A required run's spec check (step 3) reads the app's materialized agent; an
+    # unreadable or linked file reads as not bounded, so the run refuses.
+    "kiro_crew/required_harness.py": [("required_harness", "required_harness")],
     # The hook fingerprint a folder's project-hooks "on" is bound to.
     "kiro_crew/project_hooks_consent.py": [("project_hooks_fingerprint", "unknown")],
 }

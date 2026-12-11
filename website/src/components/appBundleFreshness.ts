@@ -10,6 +10,8 @@
  * recorded here, so the next mount reloads instead of rendering the old module.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 const imported = new Set<string>()
 const replaced = new Set<string>()
 let listening = false
@@ -38,3 +40,4 @@ export function __resetAppBundleFreshnessForTests(): void {
   if (listening) window.removeEventListener('mc:app-reload', onAppReload)
   listening = false
 }
+registerModuleStateReset(__resetAppBundleFreshnessForTests)

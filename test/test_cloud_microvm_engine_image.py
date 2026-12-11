@@ -237,7 +237,7 @@ class TestBothWheelStagingPathsDateTheWheelAlike:
 
         path = (
             Path(__file__).resolve().parents[1]
-            / "src/kiro_crew/apps/builtins/aws_control/crew/scripts/build_crew_base_image.sh"
+            / "src/kiro_crew/crew_image/scripts/build_crew_base_image.sh"
         )
         return path.read_text(encoding="utf-8")
 

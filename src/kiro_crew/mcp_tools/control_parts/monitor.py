@@ -241,8 +241,7 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # still fail to form a valid monitor, so a second evaluation could claim a
     # gate the loop never got -- and a disclosure that can be wrong is worse than
     # none. Without any disclosure the ack promises a plain re-injection "every
-    # {interval}s", which for a gated loop is untrue, and this whole change
-    # exists because a cadence change nobody could see had no effect.
+    # {interval}s", which for a gated loop is untrue.
     return _emit_directive(
         "monitor_start",
         payload,

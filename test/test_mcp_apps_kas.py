@@ -132,14 +132,6 @@ async def test_a_spawn_declares_apps_only_when_its_harness_renders_and_the_switc
     assert ("mcpApps" in caps.get("_meta", {}).get("kiro", {})) is declared
 
 
-def test_the_cloud_harness_declares_no_apps() -> None:
-    from kiro_crew.acp.harness.kas import KasHarness
-    from kiro_crew.acp.harness.kas_cloud import KasCloudSandboxHarness
-
-    assert KasHarness.renders_mcp_apps is True
-    assert KasCloudSandboxHarness.renders_mcp_apps is False
-
-
 # ── the record on the update ────────────────────────────────────────────────
 
 

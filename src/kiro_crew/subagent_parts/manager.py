@@ -510,6 +510,11 @@ class SubagentManager:
         # lose its hold to that. Armed at the done-flip, disarmed when the report
         # lands or ends without reaching the consumer. Pruned by finalize_batch.
         self._reports_in_flight: dict[str, set[str]] = {}
+        # agent_id -> a wave member DELETE /api/spawn popped while the gateway still
+        # held its result for the digest, so the hold-deadline sweep still ages the
+        # hold. Pruned by that sweep once the chunk fires or a parent-end teardown
+        # gates it (its snapshot reads this map too), and by finalize_batch.
+        self._dismissed_held_infos: dict[str, SubagentInfo] = {}
         self._reaper_task: asyncio.Task | None = None  # type: ignore[type-arg]
         # Every ``_force_reap`` running OUTSIDE the reaper task (a dashboard Stop or
         # a parent-end cancel). ``cancel_all`` cancels these too, so a reap stuck in
@@ -872,6 +877,7 @@ class SubagentManager:
     prepare_spawn = _admission_surface.prepare_spawn
     _check_agent_off_loop = _admission_surface._check_agent_off_loop
     spawn_async = _admission_surface.spawn_async
+    _spawn_async_start = _admission_surface._spawn_async_start
     _spawn_async_accepted = _admission_surface._spawn_async_accepted
     _safe_announce = _admission_surface._safe_announce
     _announce_rejection = _admission_surface._announce_rejection
@@ -1020,6 +1026,11 @@ class SubagentManager:
     _append_result_chunk = _run_surface._append_result_chunk
     _drain_state_writer = _run_surface._drain_state_writer
     _hold_for_detached_writer = _run_surface._hold_for_detached_writer
+    _write_tombstone_off_loop = _run_surface._write_tombstone_off_loop
+    _tombstone_landed = _run_surface._tombstone_landed
+    _write_record_in_order = _run_surface._write_record_in_order
+    _await_record_writer = _run_surface._await_record_writer
+    _await_spawn_record = _run_surface._await_spawn_record
     _cap_unclaimed_result = _run_surface._cap_unclaimed_result
     _record_reap_ending = _run_surface._record_reap_ending
     _leave_for_next_start = _run_surface._leave_for_next_start

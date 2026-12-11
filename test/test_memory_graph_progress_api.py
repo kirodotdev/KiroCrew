@@ -114,7 +114,7 @@ async def test_the_build_status_goes_with_the_build_on_failure_and_on_stop(env, 
     )
 
     graph._build.proc.kill()
-    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "failed"}
     assert graph._build is None
     assert not failed.exists() and not stage.exists()
 
@@ -127,6 +127,30 @@ async def test_the_build_status_goes_with_the_build_on_failure_and_on_stop(env, 
     gp.BuildProgress(stopped).phase(gp.PHASE_GROUP, rows=30)
     memory_graph_service.forget_graphs()
     assert not stopped.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_build_answers_failed_until_the_next_one_starts(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch)
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "building"}
+    graph = memory_graph_service.graph_for(_db(env, name))
+    graph._build.proc.kill()
+
+    # No layout file and no build running: every route says the build failed,
+    # through the retry wait, instead of "building" for a build that is not there.
+    assert await _get(env, api.api_memory_graph_overview, name) == {"status": "failed"}
+    assert await _get(env, api.api_memory_graph_overview, name, poll="1") == {"status": "failed"}
+    body = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
+    assert body["status"] == "failed"
+    assert graph.refresh(_tier(env, name)) == memory_graph_service.STATUS_FAILED
+    assert len(started) == 1
+
+    # Retry (a forced read) starts the next build at once, inside the retry wait.
+    body = await _get(env, api.api_memory_graph_overview, name, reconcile="1")
+    assert body == {"status": "building"}
+    assert len(started) == 2 and graph._build is not None
 
 
 @pytest.mark.asyncio

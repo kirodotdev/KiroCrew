@@ -34,6 +34,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import RepoTemplates, copy_repo
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS, git_command_env
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "ratchet_scope.py"
@@ -93,6 +94,7 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 
@@ -882,7 +884,14 @@ def assert_fixture_ignores_ambient_git(
     env[f"GIT_CONFIG_VALUE_{count}"] = ".git/hooks"
     env["GIT_CONFIG_COUNT"] = str(count + 1)
     for argv in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "control"]):
-        subprocess.run(["git", *argv], cwd=control, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *argv],
+            cwd=control,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
     assert marker.exists(), "the inherited hook never runs here, so this proves nothing"
 
 

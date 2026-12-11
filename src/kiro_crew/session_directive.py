@@ -86,6 +86,18 @@ QUIET_END_TOKEN = "(quiet)"
 # server name.)
 CORE_MCP_SERVER = "kirocrew-core"
 
+#: A chapter break. Deliberately absent from ``RECALL_ROLES``, ``_QUESTION_RETIRING_ROLES``
+#: and ``_PROMPT_ROLES``.
+SECTION_MARKER_ROLE = "section_marker"
+
+
+def default_row_cls(role: str) -> str:
+    """The class a history row with no stored ``cls`` is drawn with: a marker is a rule, not a bubble."""
+    if role == SECTION_MARKER_ROLE:
+        return ""
+    return "msg msg-u" if role == "user" else "msg msg-a"
+
+
 # Marker begins a line; the remainder of that line is the compact-JSON payload
 # ``{"kind": <tool>, "args": {...}}``. Placed on its own trailing line after the
 # human-readable confirmation so a consumer-less surface still shows sane text.
@@ -674,6 +686,10 @@ def call_input_digest(tool: str, raw_args: Any) -> str:
 #: Backend-authored display prefix on a tool-call title (kiro-cli, KAS).
 _RUNNING_PREFIX = "Running: "
 
+#: pi's ``mcp__<server>__`` prefix for :data:`CORE_MCP_SERVER`: pi writes every
+#: server character outside ``[A-Za-z0-9_]`` as ``_``, here the one ``-``.
+_PI_CORE_TOOL_PREFIX = f"mcp__{CORE_MCP_SERVER.replace('-', '_')}__"
+
 
 def directive_tool_from_call(
     mcp_server_name: str, tool_name: str, title: str, *, claude_mcp_tool_name: str = ""
@@ -687,8 +703,10 @@ def directive_tool_from_call(
 
     The wire title is the fallback for frames without a stamp. KAS uses
     ``@<serverName>/<toolName>``, older Claude frames use
-    ``mcp__<server>__<tool>``, and opencode uses ``<server>_<tool>`` with a
-    single underscore. Each spelling must name a directive on ``kirocrew-core``.
+    ``mcp__<server>__<tool>``, pi uses that form with the server's ``-`` written
+    as ``_`` (``mcp__kirocrew_core__<tool>``), and opencode uses
+    ``<server>_<tool>`` with a single underscore. Each spelling must name a
+    directive on ``kirocrew-core``.
 
     *title* MUST be the frame's ``wire_title`` -- the backend's own field -- and
     never the display ``title``: ``acp/_dispatch.select_tool_title`` fills the
@@ -726,6 +744,10 @@ def directive_tool_from_call(
     # Legacy Claude wire title for frames without a name stamp.
     if title.startswith(f"mcp__{CORE_MCP_SERVER}__"):
         candidate = title[len(f"mcp__{CORE_MCP_SERVER}__") :].strip()
+        return candidate if candidate in DIRECTIVE_TOOLS else ""
+    # pi: pi-acp's MCP call frames carry no ``_meta``, so on them only this title names the tool.
+    if title.startswith(_PI_CORE_TOOL_PREFIX):
+        candidate = title[len(_PI_CORE_TOOL_PREFIX) :].strip()
         return candidate if candidate in DIRECTIVE_TOOLS else ""
     # opencode: ``<server>_<tool>``, joined by ONE underscore, and no
     # ``_meta.kiro`` anywhere -- so this is the only channel that names the tool.

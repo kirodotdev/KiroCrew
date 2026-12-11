@@ -314,6 +314,30 @@ class WebexRenderer(Renderer):
         self._buf.append(text)
         await self._status_frame()
 
+    async def retract_text(self) -> None:
+        """Drop the buffered notices, and take them off the status frame if it shows them.
+
+        The placeholder goes back to what a frame without text reads, at the cost
+        of one edit from the same status budget; with the budget spent it keeps
+        its frame, and the final answer replaces it either way.
+        """
+        self._buf.clear()
+        if (
+            not self._last_frame
+            or self._placeholder_id is None
+            or self._edits_used >= _STATUS_EDIT_BUDGET
+        ):
+            return
+        frame = webex_display_safe(self._frame_text() or _THINKING)
+        if frame == self._last_frame:
+            return
+        if await self._client.edit_message(self._placeholder_id, self._room_id, frame):
+            self._edits_used += 1
+            self._last_frame = frame
+        else:
+            # Burned whole on a failure, as a status frame's failure is.
+            self._edits_used = _STATUS_EDIT_BUDGET
+
     async def on_thinking(self, text: str) -> None:
         # Webex does not surface reasoning inline: the 10-edit cap is spent on
         # tool progress and the final answer, so a reasoning edit would cost one of

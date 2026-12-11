@@ -19,6 +19,11 @@ four routes are in :mod:`kiro_crew.dashboard.routes.local_authorization`.
   (``crew_api_instance_events``) once the record that revokes it is written, and after
   :data:`_LOCK` is let go: the stream's lock and this one are never held together. A
   grant that expires is not announced.
+* An app asks for entitlements (the Crew API RFC, "Scopes and entitlements") in the
+  ``entitlements`` parameter, and gets only those the owner gives in the decision: none
+  when the owner names none. The access token carries them as ``ent``, and
+  :meth:`LocalAuthorization.verify` keeps only those the grant's record still holds, so
+  one the owner takes back (:meth:`LocalAuthorization.update`) is gone on the next request.
 * The owner can pause a grant and resume it (:meth:`LocalAuthorization.update`,
   :meth:`LocalAuthorization.resume`). A paused grant keeps its tokens: they refresh and
   can be revoked, and ``crew_api_auth`` refuses them with ``grant_paused``. A revoke
@@ -44,6 +49,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, TypeGuard
 from urllib.parse import urlencode, urlsplit
 
@@ -75,7 +81,8 @@ ACTIVE = "active"
 PAUSED = "paused"
 #: Who paused a grant, kept as ``pause.by``. Only the owner pauses a local grant.
 PAUSED_BY_USER = "user"
-#: The scopes that need no entitlement; local authorization gives no others.
+#: The scopes that need no entitlement. Local authorization gives these and, only with
+#: their entitlement, those in :data:`ENTITLED_SCOPES`.
 SCOPES: tuple[str, ...] = (
     "responses:write",
     "conversations:read",
@@ -87,6 +94,23 @@ SCOPES: tuple[str, ...] = (
     "artifacts:write",
     crew_api_chat_names.SCOPE,
 )
+#: The scopes that need an entitlement, each with the one it needs (the Crew API RFC,
+#: "Scopes and entitlements"). An app may ask for such a scope only together with its
+#: entitlement, and the owner gives the scope only together with it.
+ENTITLED_SCOPES: Mapping[str, str] = MappingProxyType(
+    {
+        "notifications:send": "notifications.send",
+        "schedules:manage": "schedules.manage",
+        "workflows:run": "workflows.run",
+        "memory:read": "memory.read",
+        "knowledge:read": "knowledge.read",
+        "bots:create": "bots.create",
+    }
+)
+#: The entitlements an app may ask for here and the owner may give. ``memory.global``
+#: and ``quota.elevated`` are not among them: the grant setting and the quota they
+#: unlock are not built, so local authorization gives them to no app yet.
+ENTITLEMENTS: tuple[str, ...] = tuple(ENTITLED_SCOPES.values())
 BOTS_CHAT = "bots:chat"
 CHATS_LIST = crew_api_chat_names.SCOPE
 #: Which meaning of ``bots:chat`` the owner gave it under: 2 is the meaning the Crew
@@ -194,6 +218,18 @@ class ScopesNotRequested(Exception):
     """The owner approved scopes that are empty or not a subset of what the app asked."""
 
 
+class EntitlementsNotRequested(Exception):
+    """The owner gave an entitlement the app did not ask for, or one twice."""
+
+
+class ScopeNeedsEntitlement(Exception):
+    """The owner gave a scope without the entitlement it needs; the message names both."""
+
+
+class EntitlementsNotHeld(Exception):
+    """The owner's new entitlement list for a grant names one the grant does not hold."""
+
+
 class MemorySettingUnknown(Exception):
     """The owner named a memory setting that is not one of :data:`MEMORY_SETTINGS`."""
 
@@ -220,9 +256,25 @@ class LocalCredential:
     scopes: frozenset[str]
     namespace: str
     paused: bool = False
+    #: The entitlements both the token's ``ent`` and the grant's record hold now.
+    entitlements: frozenset[str] = frozenset()
 
     def allows(self, scope: str) -> bool:
         return scope in self.scopes
+
+
+def _entitlements(value: Any) -> list[str]:
+    """A stored or signed entitlement list, read so that anything else is none: a value
+    that is not a list of strings, a record written without the key included."""
+    if not isinstance(value, list) or not all(isinstance(e, str) for e in value):
+        return []
+    return list(value)
+
+
+def _scope_without_entitlement(scopes: Any, entitlements: Any) -> str:
+    """The first of *scopes* whose entitlement is not in *entitlements*, else ``""``."""
+    held = set(entitlements)
+    return next((s for s in scopes if s in ENTITLED_SCOPES and ENTITLED_SCOPES[s] not in held), "")
 
 
 def _digest(secret: str) -> str:
@@ -299,6 +351,8 @@ def _request_view(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any]:
         "requested_scopes": list(rec["scopes"]),
         # A request recorded without the key asked for no Bot.
         "requested_bots": list(rec.get("bots", ())),
+        # A request recorded without the key asked for no entitlement.
+        "requested_entitlements": _entitlements(rec.get("entitlements")),
         "namespace": rec["namespace"],
         "created_at": int(rec["created_at"]),
         "expires_at": int(rec["expires_at"]),
@@ -334,6 +388,7 @@ def _request_for_owner(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any
     if status == "approved":
         view["granted_scopes"] = list(rec["granted_scopes"])
         view["granted_bots"] = list(rec.get("granted_bots", ()))
+        view["granted_entitlements"] = _entitlements(rec.get("granted_entitlements"))
         # Only with ``bots:chat``: the memory setting the owner gave it with.
         view["granted_memory"] = rec.get("granted_memory")
         # Only with the chat list scope: whether its rows carry titles.
@@ -358,6 +413,8 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         "scopes": list(grant["scopes"]),
         # A grant recorded without the key may use no Bot.
         "bots": _grant_bots(grant.get("bots", {}).get("ids", ())),
+        # What the owner gave; a grant recorded without the key holds none.
+        "entitlements": _entitlements(grant.get("entitlements")),
         # ``None`` for a grant without ``bots:chat``, which has no such setting.
         "memory": memory if memory in MEMORY_SETTINGS else None,
         # ``None`` for a grant without the chat list scope, which has no such setting.
@@ -527,7 +584,17 @@ class LocalAuthorization:
         bots = list(bots or ())
         validate_bots(bots)
         scopes = query.get("scope", "").split()
-        if not scopes or len(set(scopes)) != len(scopes) or not set(scopes) <= set(SCOPES):
+        # Space separated, as ``scope`` is. A scope that needs an entitlement may be
+        # asked only together with it; an entitlement this store gives no app is refused.
+        entitlements = query.get("entitlements", "").split()
+        if (
+            not scopes
+            or len(set(scopes)) != len(scopes)
+            or not set(scopes) <= set(SCOPES) | set(ENTITLED_SCOPES)
+            or len(set(entitlements)) != len(entitlements)
+            or not set(entitlements) <= set(ENTITLEMENTS)
+            or _scope_without_entitlement(scopes, entitlements)
+        ):
             return "redirect", _with_query(
                 redirect_uri, {"error": "invalid_scope", "state": state_param}
             )
@@ -536,6 +603,7 @@ class LocalAuthorization:
             "redirect_uri": redirect_uri,
             "scopes": scopes,
             "bots": bots,
+            "entitlements": entitlements,
             "state": state_param,
             "code_challenge": challenge,
         }
@@ -575,9 +643,9 @@ class LocalAuthorization:
         rec = state["requests"].get(request_id)
         if rec is None or rec["expires_at"] <= now:
             raise AuthError("invalid_request", "the request is unknown or has expired")
-        # A request recorded without ``bots`` asked for none.
+        # A request recorded without ``bots`` or ``entitlements`` asked for none.
         same = all(
-            rec.get(k, []) == v if k == "bots" else rec[k] == v
+            rec.get(k, []) == v if k in ("bots", "entitlements") else rec[k] == v
             for k, v in asked.items()
             if k != "code_challenge"
         )
@@ -712,6 +780,10 @@ class LocalAuthorization:
             grant = self._load()["grants"].get(grant_id)
         return grant if _works_now(grant, now) else None
 
+    def works_now(self, grant_id: str) -> bool:
+        """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
+        return self._working_grant(grant_id) is not None
+
     def memory_setting(self, grant_id: str) -> str:
         """The memory setting of grant *grant_id*'s conversations with a Bot. ``none``
         for a grant that is unknown, revoked or expired, or whose record names no
@@ -744,6 +816,7 @@ class LocalAuthorization:
         identities: Mapping[str, str | None] | None = None,
         memory: str | None = None,
         chat_titles: bool | None = None,
+        entitlements: list[str] | None = None,
         caller: str,
     ) -> dict[str, Any]:
         """The owner's answer, audited under *caller*, the subject token auth gave whoever
@@ -753,10 +826,14 @@ class LocalAuthorization:
         is kept with the grant, and :meth:`bots_in_range` gives a name only to that same
         Bot. *memory* is the memory setting of a grant that holds ``bots:chat``, ``read``
         when left out; a grant without that scope keeps none. *chat_titles* says whether a
-        grant that holds the chat list scope lists titles, yes when left out. Raises
-        :class:`UnknownRequest`, :class:`RequestAlreadyAnswered`,
-        :class:`ScopesNotRequested`, :class:`BotsNotRequested` or
-        :class:`MemorySettingUnknown`; anything else means the record could not be used."""
+        grant that holds the chat list scope lists titles, yes when left out.
+        *entitlements* left out gives none: an entitlement is never given by default. A
+        scope that needs one is given only with it, so *scopes* left out also leaves out
+        each such scope whose entitlement is not given. Raises :class:`UnknownRequest`,
+        :class:`RequestAlreadyAnswered`, :class:`ScopesNotRequested`,
+        :class:`EntitlementsNotRequested`, :class:`ScopeNeedsEntitlement`,
+        :class:`BotsNotRequested` or :class:`MemorySettingUnknown`; anything else means
+        the record could not be used."""
         _require_subject(caller)
         if memory is not None and memory not in MEMORY_SETTINGS:
             raise MemorySettingUnknown("memory must be read, read_write or none")
@@ -764,8 +841,18 @@ class LocalAuthorization:
         with _LOCK:
             state = self._load()
             rec = _pending_request(state["requests"], request_id, now)
+            given_ent = list(entitlements or ())
+            if approve and (
+                len(set(given_ent)) != len(given_ent)
+                or not set(given_ent) <= set(_entitlements(rec.get("entitlements")))
+            ):
+                raise EntitlementsNotRequested("entitlements must be a subset of those requested")
             granted = (
-                [scope for scope in rec["scopes"] if scope != BOTS_CHAT]
+                [
+                    scope
+                    for scope in rec["scopes"]
+                    if scope != BOTS_CHAT and not _scope_without_entitlement([scope], given_ent)
+                ]
                 if scopes is None
                 else list(scopes)
             )
@@ -775,6 +862,10 @@ class LocalAuthorization:
                 or not set(granted) <= set(rec["scopes"])
             ):
                 raise ScopesNotRequested("scopes must be a non-empty subset of those requested")
+            if approve and (missing := _scope_without_entitlement(granted, given_ent)):
+                raise ScopeNeedsEntitlement(
+                    f"{missing} is given only with the entitlement {ENTITLED_SCOPES[missing]}"
+                )
             given = list(bots or ())
             if approve and (
                 len(set(given)) != len(given) or not set(given) <= set(rec.get("bots", ()))
@@ -783,6 +874,7 @@ class LocalAuthorization:
             rec["status"] = "approved" if approve else "denied"
             rec["granted_scopes"] = granted if approve else []
             rec["granted_bots"] = given if approve else []
+            rec["granted_entitlements"] = given_ent if approve else []
             # Which Bot each name was when the owner gave it: its member id. Never in an
             # answer. One whose member id is unknown is kept as ``None``, which is never
             # in range.
@@ -842,15 +934,25 @@ class LocalAuthorization:
             return True
 
     def update(
-        self, grant_id: str, *, pause: bool, bots: list[str] | None, caller: str
+        self,
+        grant_id: str,
+        *,
+        pause: bool,
+        bots: list[str] | None,
+        caller: str,
+        entitlements: list[str] | None = None,
     ) -> tuple[dict[str, Any], bool] | None:
-        """The owner tightens one grant, audited under *caller*: *pause* pauses it, and
-        *bots*, when given, is its new Bot list, which may only drop Bots.
+        """The owner tightens one grant, audited under *caller*: *pause* pauses it,
+        *bots*, when given, is its new Bot list, which may only drop Bots, and
+        *entitlements*, when given, is its new entitlement list, which may only drop
+        entitlements. Dropping one keeps the scope it unlocks: a call that needs it is
+        refused ``entitlement_required`` from the next request.
 
         Returns the grant as :meth:`grants` lists it, and whether this call is the one
         that paused it; ``None`` when no grant works now under that id (revoked,
         expired, refresh run out, unknown). Raises :class:`BotsNotHeld` when *bots*
-        names a Bot the grant does not hold. A call that changes nothing writes and
+        names a Bot the grant does not hold, and :class:`EntitlementsNotHeld` when
+        *entitlements* names one it does not hold. A call that changes nothing writes and
         audits nothing; pausing a paused grant keeps its first ``pause.at``. The record
         is written and synced before this returns, and nothing else is done under the
         lock: the caller stops the grant's turns after it."""
@@ -865,8 +967,14 @@ class LocalAuthorization:
             if bots is not None and not set(bots) <= set(held):
                 raise BotsNotHeld("bots may only drop Bots the grant holds")
             kept = held if bots is None else [name for name in held if name in set(bots)]
+            ent_held = _entitlements(grant.get("entitlements"))
+            if entitlements is not None and not set(entitlements) <= set(ent_held):
+                raise EntitlementsNotHeld("entitlements may only drop ones the grant holds")
+            ent_kept = (
+                ent_held if entitlements is None else [e for e in ent_held if e in entitlements]
+            )
             newly_paused = pause and grant["status"] == ACTIVE
-            if not newly_paused and kept == held:
+            if not newly_paused and kept == held and ent_kept == ent_held:
                 return _grant_view(grant_id, grant), False
             if newly_paused:
                 grant["status"] = PAUSED
@@ -876,10 +984,18 @@ class LocalAuthorization:
                 members = grant.get("bot_member_ids")
                 if isinstance(members, dict):
                     grant["bot_member_ids"] = {n: m for n, m in members.items() if n in kept}
+            if ent_kept != ent_held:
+                grant["entitlements"] = ent_kept
+            if newly_paused:
+                operation = "local_auth.pause"
+            elif kept != held:
+                operation = "local_auth.update_bots"
+            else:
+                operation = "local_auth.update_entitlements"
             serialized = self._encode(state, now)
             sel().log_api_access(
                 caller=caller,
-                operation="local_auth.pause" if newly_paused else "local_auth.update_bots",
+                operation=operation,
                 outcome="updated",
                 source="local-authorization",
                 resources=f"grant={grant_id}",
@@ -967,6 +1083,7 @@ class LocalAuthorization:
                 "client_id": client_id,
                 "client_name": rec["client_name"],
                 "scopes": list(rec["granted_scopes"]),
+                "entitlements": _entitlements(rec.get("granted_entitlements")),
                 "bots": _grant_bots(rec.get("granted_bots", ())),
                 "bot_member_ids": dict(rec.get("granted_bot_member_ids", {})),
                 "bots_chat_terms": rec.get("bots_chat_terms"),
@@ -1036,6 +1153,9 @@ class LocalAuthorization:
             "client_id": grant["client_id"],
             "grant_id": grant_id,
             "scope": " ".join(scopes),
+            # What the grant holds now. Never trusted alone: :meth:`verify` keeps only
+            # what the grant's record still holds on each request.
+            "ent": _entitlements(grant.get("entitlements")),
             "iat": int(now),
             "exp": int(now) + ACCESS_TTL_SECS,
             "jti": secrets.token_urlsafe(8),
@@ -1136,6 +1256,9 @@ class LocalAuthorization:
                 scopes=frozenset(str(claims.get("scope", "")).split()) & frozenset(grant["scopes"]),
                 namespace=str(grant["namespace"]),
                 paused=grant["status"] == PAUSED,
+                # Both must hold it: an owner who took one back refuses the next request.
+                entitlements=frozenset(_entitlements(claims.get("ent")))
+                & frozenset(_entitlements(grant.get("entitlements"))),
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -1186,9 +1309,14 @@ __all__ = [
     "AuthError",
     "BotsNotHeld",
     "BotsNotRequested",
+    "ENTITLED_SCOPES",
+    "ENTITLEMENTS",
+    "EntitlementsNotHeld",
+    "EntitlementsNotRequested",
     "LocalAuthorization",
     "LocalCredential",
     "RequestAlreadyAnswered",
+    "ScopeNeedsEntitlement",
     "ScopesNotRequested",
     "UnknownRequest",
     "gateway_local_authorization",

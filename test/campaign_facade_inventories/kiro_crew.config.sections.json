@@ -251,7 +251,7 @@
   "COMPLETION_KEEP_CHARS_MIN": "kiro_crew.config.sections_limits",
   "CONTEXT_WARN_MARGIN_PCT": "kiro_crew.config.sections_defaults",
   "ChannelConfig": "kiro_crew.config.sections_slack",
-  "ComputerUseConfig": "kiro_crew.config.integration_sections",
+  "ComputerUseConfig": "kiro_crew.config.sections_computer_use",
   "CronHistoryConfig": "kiro_crew.config.service_sections",
   "DECISION_BUCKET_MAX": "kiro_crew.config.sections_decisions",
   "DECISION_BUCKET_MIN": "kiro_crew.config.sections_decisions",

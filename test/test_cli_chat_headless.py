@@ -102,6 +102,22 @@ def test_bad_flag_sets_are_usage_errors(argv, why):
         h.options_from_args(_parse(argv))
 
 
+@pytest.mark.parametrize("flag", ["--timeout", "--budget", "--idle-grace"])
+@pytest.mark.parametrize("value", ["nan", "-nan", "NaN", "inf", "-inf", "infinity"])
+def test_a_non_finite_cap_is_a_usage_error(flag, value):
+    # `credits >= nan` is always False, so a NaN cap would never fire.
+    with pytest.raises(h.UsageError, match=f"{flag} must be a finite number"):
+        h.options_from_args(_parse(["--headless", "-m", "x", f"{flag}={value}"]))
+
+
+@pytest.mark.parametrize("flag", ["timeout", "budget", "idle_grace"])
+@pytest.mark.parametrize("value", ["0", "1.5", "3600"])
+def test_a_finite_cap_is_kept_as_given(flag, value):
+    opt = f"--{flag.replace('_', '-')}={value}"
+    o = h.options_from_args(_parse(["--headless", "-m", "x", opt]))
+    assert getattr(o, flag) == float(value)
+
+
 def test_headless_flags_need_headless():
     assert (
         h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--until-done"]))
@@ -1055,6 +1071,34 @@ def test_stop_reads_the_slot_list_again_for_children_made_since_the_last_poll(mo
     root_stop = gw.calls.index(("POST", f"/api/chat/slots/{ROOT}/stop", {}))
     assert root_stop < gw.calls.index(("POST", f"/api/chat/slots/{WORKER}/stop", {}))
     assert ("DELETE", f"/api/chat/slots/{WORKER}", None) in gw.calls
+
+
+def test_an_error_row_ends_the_run_past_the_row_its_file_changes_ride_on():
+    # A turn that changed files and wrote no reply gets a text-less assistant row
+    # after its error row.
+    user = {"role": "user", "content": "go"}
+    error = {
+        "role": "error",
+        "content": "Not signed in to Kiro.",
+        "meta": {"kind": "auth_required"},
+    }
+    files = {"role": "assistant", "content": "", "meta": {"file_changes": [{"path": "a.py"}]}}
+    assert h.last_agent_turn([user, error, files]) == ("error", "Not signed in to Kiro.")
+    # A later turn with no opener row that ran tools and only changed files ends on
+    # that row, not on an older answer.
+    answer = {"role": "assistant", "content": "Pick one [OPTIONS: a | b]"}
+    nudge = {"role": "nudge", "content": "[auto-nudge cycle 2]"}
+    tool = {"role": "tool", "content": "fs_write a.py"}
+    assert h.last_agent_turn([user, answer, nudge, tool, files]) == ("assistant", "")
+    # The notice rows a turn ends on read as its error or its answer, past the row.
+    gave_up = {"role": "notice", "content": "No response.", "meta": {"kind": "empty_turn"}}
+    advisory = {
+        "role": "notice",
+        "content": "Blocked by hook",
+        "meta": {"kind": "harness_advisory"},
+    }
+    assert h.last_agent_turn([user, tool, gave_up, files]) == ("error", "No response.")
+    assert h.last_agent_turn([user, tool, advisory, files]) == ("assistant", "Blocked by hook")
 
 
 def test_an_empty_turn_notice_ends_the_run_as_error():

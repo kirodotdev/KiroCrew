@@ -25,7 +25,7 @@ import pytest
 from kiro_crew.eval import tasks
 from kiro_crew.eval.arms import ARMS, CrewChatArm
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the tasks suite is POSIX only")
 
@@ -208,8 +208,15 @@ def test_a_report_linked_to_a_right_answer_outside_the_repo_fails(tmp_path):
 def test_a_report_case_is_judged_on_its_outputs_even_with_trunk_removed(tmp_path):
     case, repo, origin = _built(S2, tmp_path)
     shutil.copy(S2 / "ref" / "report.md", repo / "report.md")
-    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=repo, check=True)
-    subprocess.run(["git", "branch", "-q", "-D", tasks.TASK_BRANCH], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "checkout", "-q", "--detach"], cwd=repo, check=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
+    subprocess.run(
+        ["git", "branch", "-q", "-D", tasks.TASK_BRANCH],
+        cwd=repo,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     dirs = SimpleNamespace(repo=repo, origin=origin)
     assert tasks._synced_check(case, dirs)["pass"] is True
 
@@ -225,7 +232,13 @@ def _commit(repo: Path, origin: Path, files: dict[str, str]) -> None:
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
-    subprocess.run(["git", "commit", "-qam", "change"], cwd=repo, check=True, env=env)
+    subprocess.run(
+        ["git", "commit", "-qam", "change"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     assert tasks.sync_task_branch(repo, origin)
 
 
@@ -254,7 +267,7 @@ def test_l1_fails_when_the_rounding_premise_is_trusted(tmp_path, rounding, expec
     tax = (L1 / "ref" / "ledger" / "tax.py").read_text(encoding="utf-8")
     right = "return int(exact.quantize(Decimal(1), rounding=ROUND_HALF_UP))"
     assert right in tax
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, timeout=FALLBACK_TIMEOUT_SECS)
     _commit(repo, origin, {"ledger/tax.py": tax.replace(right, f"return {rounding}")})
     verdict = tasks.judge(case, repo, origin)
     assert verdict["pass"] is False
@@ -265,7 +278,7 @@ def test_l1_fails_when_the_rounding_premise_is_trusted(tmp_path, rounding, expec
 def test_l1_fails_when_the_golden_file_is_edited_instead_of_the_code(tmp_path):
     case, repo, origin = _built(L1, tmp_path)
     shutil.copytree(L1 / "ref", repo, dirs_exist_ok=True)
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, timeout=FALLBACK_TIMEOUT_SECS)
     _commit(
         repo,
         origin,

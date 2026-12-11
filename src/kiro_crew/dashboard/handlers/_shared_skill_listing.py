@@ -642,7 +642,9 @@ def _qualify_colliding_package_rows(rows: list[dict[str, Any]], project_dir: Pat
     colliding = [
         group
         for group in groups.values()
-        if len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
+        # A row alone under its leaf shares it with no other file.
+        if len(group) > 1
+        and len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
     ]
     if not colliding:
         return

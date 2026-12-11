@@ -262,9 +262,32 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   run it: `<reason>`."** The same check refused the `aws` binary at the path the row names,
   so the credentials row says why instead of "not found", and reinstalling the CLI
   the same way does not help. No command is offered. For a root gateway, start it
-  from a regular account. For any other reason except "belongs to another user
-  account", fix the ownership or permissions the reason names, then re-check.
+  from a regular account. For "belongs to another user account" and "any account
+  can change the file or a folder above it", see the entries below. For any other
+  reason, fix the ownership or permissions the reason names, then re-check.
   `kirocrew cloud doctor` reports it on its `aws CLI` line.
+- **"… any account can change the file or a folder above it."** (either row). Any
+  account on that computer could have rewritten the file, or swapped it through
+  the folder, so it may not be the copy that was installed. Do not make it pass by
+  changing its permissions: that makes a file you cannot vouch for a trusted
+  receiver of your AWS credentials. In this order: uninstall it (AWS's
+  [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
+  pages for macOS, Debian/Ubuntu and RPM Linux each end with the uninstall
+  command; the AWS CLI has its own
+  [uninstall page](https://docs.aws.amazon.com/cli/latest/userguide/uninstall.html));
+  have an administrator remove the other accounts' write access from the folders
+  above it; then install it again with AWS's own installer and re-check. Uninstall
+  first: a folder secured while the old file is still in it lets that file pass
+  at once, and reinstalling over it may leave it as it is (`dnf install` of a
+  version that is already installed does nothing). For the plugin in AWS's own
+  install folder, `kirocrew cloud connect` and `kirocrew cloud launch` do not
+  offer to install over it, for the same reason. If the folder is one such as
+  `/usr/local/bin`, the administrator looks at what it holds before securing it,
+  for the reason the next entry gives: once it passes, `ssh` and `aws` can run
+  every program in it by name. Kiro Crew runs a copy only if it and every folder
+  above it belong to root or to Kiro Crew's own account, and neither it nor a
+  folder above it is writable by every account (a folder with the sticky bit,
+  such as `/tmp`, is the exception).
 - **"… belongs to another user account …"** (either row). The file, or a folder
   above it, belongs to an account on that computer that is neither root nor the
   account Kiro Crew runs as, for example a Homebrew managed by a second account

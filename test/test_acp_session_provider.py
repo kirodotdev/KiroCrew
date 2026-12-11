@@ -1361,6 +1361,34 @@ class TestNewConversation:
         assert provider.session_id == "fresh-session-2"
 
     @pytest.mark.asyncio
+    async def test_on_kas_the_old_sessions_delete_goes_to_the_sweep(self):
+        """KAS's delete reads the engine's whole session store before it answers, on
+        the process this provider's next turn runs on, so the old session is closed
+        and its delete is left to ``released_sessions`` (``_release_ending``)."""
+        old = _make_handle(session_id="old-session-1")
+        seen: list[object] = []
+        old.destroy = AsyncMock(side_effect=lambda: seen.append(old.defer_record_delete))
+        runtime, _new_handle = self._runtime_with_new_session()
+        runtime.acp_backend = "kas"
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        assert seen == [True]
+
+    @pytest.mark.asyncio
+    async def test_on_kiro_the_old_session_is_torn_down_as_before(self):
+        old = _make_handle(session_id="old-session-1")
+        old.defer_record_delete = False
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        old.destroy.assert_awaited_once()
+        assert old.defer_record_delete is False
+
+    @pytest.mark.asyncio
     async def test_a_joiner_on_a_shared_process_keeps_its_own_agent(self):
         # On a shared chat runtime the process agent is the founder's (the lead);
         # Edit & Resend on the conductor must not start it under the lead's spec.

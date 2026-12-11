@@ -508,10 +508,17 @@ async def api_agent_config(request: web.Request) -> web.Response:
                         # The unit's FIRST step, so this 500 is exact: no write of
                         # the unit has run and all three targets are unchanged.
                         logger.exception("Refusing to record removedTools: config unreadable")
-                        return web.json_response(
-                            {"error": "failed to read config file", "code": "config_unreadable"},
-                            status=500,
-                        )
+                        changed = None
+            if changed is None:
+                # Rung after both locks are released: the refusal's notice links
+                # this note, so it must be in the bell when the person follows it.
+                from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+                await ring_for_refused_save(request.app.get("state"))
+                return web.json_response(
+                    {"error": "failed to read config file", "code": "config_unreadable"},
+                    status=500,
+                )
             if changed:
                 logger.info(
                     "Stripped Kiro Crew bookkeeping keys from a PUT to agent config for %r",

@@ -5,7 +5,9 @@ import { Maximize2, Minimize2, ExternalLink, Download, RotateCw, Eye } from 'luc
 import { Btn, IconButton, IconButtonGroup } from './ui'
 import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
-import { AGENT_PAGE_SANDBOX, buildSrcdoc, popoutLinkBridgeScript, readThemeVars } from '../lib/widgetSrcdoc'
+import { AGENT_PAGE_SANDBOX, POPOUT_FRAME_ATTR, appendPopoutFrameLoader, appendPopoutLinkBridge, buildSrcdoc, readThemeVars } from '../lib/widgetSrcdoc'
+import { openBlobPopout, openMintedPopout } from '../lib/widgetPopoutWindow'
+import { isRelayedPane, withoutPaneBase } from '../lib/basePath'
 import { analyzeWidgetComplexity } from '../lib/widgetComplexity'
 import { useWidgetArtifact, WidgetArtifactTitle, WidgetStarButton } from './WidgetArtifact'
 import ErrorNotice from './ErrorNotice'
@@ -21,6 +23,7 @@ import { blockedLinkFor, type BlockedLink } from './blockedLinkRecords'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../hooks/useNearViewport'
 import { sliceCodePoints } from '../utils/codePoints'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // Upper bound on the text a single widget action may pre-fill into the
 // composer. A malicious LLM-emitted <script> can postMessage
@@ -90,6 +93,13 @@ export function staggeredBuildWait(baseWait: number, slot: number): number {
 const NO_FRAMES: ReadonlyArray<RefObject<HTMLIFrameElement | null>> = []
 let jumpBuildSlot = 0
 let jumpBuildResetAt = 0
+/** Test seam: no scroll jump seen and no build slot taken, as at load. */
+function __resetWidgetBuildTimingForTests(): void {
+  lastProgrammaticScrollAt = 0
+  jumpBuildSlot = 0
+  jumpBuildResetAt = 0
+}
+registerModuleStateReset(__resetWidgetBuildTimingForTests)
 
 
 interface WidgetFrameProps {
@@ -140,7 +150,9 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
-  const [popoutBlocked, setPopoutBlocked] = useState(false)
+  // Why the last "Open in new tab" showed nothing: the window was refused, or
+  // its document could not be minted.
+  const [popoutNotice, setPopoutNotice] = useState<'blocked' | 'failed' | null>(null)
   // Two-stage reveal. The IntersectionObserver marks the widget "near" the
   // viewport; the expensive iframe build (Tailwind CDN runtime + JIT, on the
   // parent's main thread) is normally done as soon as it's near — cheap for a
@@ -337,6 +349,15 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
         return
       }
     }
+    // The tab holds the widget as its own minted /sandbox-doc/ document, not as
+    // srcdoc: a srcdoc (and the blob: page around it) runs under the dashboard's
+    // script policy, which a fetched document does not inherit. The frame in the
+    // transcript has already spent its single-use url, so the tab gets a new one,
+    // minted after the tab opens (lib/widgetPopoutWindow.ts says why).
+    // A relayed crew pane keeps srcdoc: its tab is an opaque blob: page, which
+    // the served document's frame-ancestors refuses, and the pane's own policy
+    // keeps inline script (pane_csp, dashboard/instance_pane_relay_route.py).
+    const relayed = isRelayedPane()
     // Build the wrapper via DOM API instead of template literals: the browser
     // handles attribute escaping and HTML serialization, so LLM-generated
     // srcdoc/title can't break out of the document. The blob page sandboxes
@@ -356,27 +377,28 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
     doc.body.style.height = '100vh'
     const iframe = doc.createElement('iframe')
     iframe.setAttribute('sandbox', AGENT_PAGE_SANDBOX)
-    iframe.setAttribute('srcdoc', srcdoc)
+    // Scrubbed of the pane's base (its live capability), as useSandboxDoc does.
+    if (relayed) iframe.setAttribute('srcdoc', withoutPaneBase(srcdoc))
+    // No src yet: the tab's frame loader sets it once the document is minted.
+    else iframe.setAttribute(POPOUT_FRAME_ATTR, '')
     iframe.style.width = '100%'
     iframe.style.height = '100%'
     iframe.style.border = 'none'
     doc.body.appendChild(iframe)
+    if (!relayed) appendPopoutFrameLoader(doc)
     // The tab's own link bridge: the widget's links post to this wrapper, which
-    // opens them after a real click in the frame. Fixed text; no widget content.
-    // A welcome widget has no link bridge, popped out or not.
+    // opens them after a real click in the frame. A fixed same-origin file; no
+    // widget content. A welcome widget has no link bridge, popped out or not.
     if (policy.linkBridge) {
-      const linkBridge = doc.createElement('script')
-      linkBridge.textContent = popoutLinkBridgeScript(i18nT('hooks.frameLinkBridge.openHost', { host: '%HOST%' }))
-      doc.body.appendChild(linkBridge)
+      appendPopoutLinkBridge(doc, i18nT('hooks.frameLinkBridge.openHost', { host: '%HOST%' }))
     }
 
     const html = `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    // A null return is a refused popout (a popup blocker, or a desktop shell
-    // that denies the window): without this the click does nothing visible.
-    setPopoutBlocked(window.open(url, '_blank') === null)
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    // A refused window or mint says so: without this the click does nothing visible.
+    const outcome = relayed
+      ? (openBlobPopout(html) ? 'opened' : 'blocked')
+      : await openMintedPopout(html, srcdoc)
+    setPopoutNotice(outcome === 'opened' ? null : outcome)
   }, [srcdoc, title, policy, slug, existingSlug, recheckExisting])
 
   const downloadAsHtml = useCallback(() => {
@@ -422,7 +444,7 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
           <IconButton onClick={downloadAsHtml} aria-label={i18nT('components.widgetFrame.download_as_html')}>
             <Download size={12} />
           </IconButton>
-          <IconButton onClick={openInNewTab} aria-label={i18nT('components.widgetFrame.open_in_new_tab')}>
+          <IconButton onClick={() => { void openInNewTab() }} aria-label={i18nT('components.widgetFrame.open_in_new_tab')}>
             <ExternalLink size={12} />
           </IconButton>
           <IconButton onClick={() => setExpanded(!expanded)} aria-label={expanded ? i18nT('components.widgetFrame.minimize') : i18nT('components.widgetFrame.expand')}>
@@ -432,12 +454,12 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
       </div>
 
       {/* A refused popout leaves nothing to destroy, so the hand-off is safe. */}
-      {popoutBlocked && (
+      {popoutNotice && (
         <ErrorNotice
           askAgent
           className="mx-3 my-2"
-          message={i18nT('components.widgetFrame.popout_blocked')}
-          onDismiss={() => setPopoutBlocked(false)}
+          message={i18nT(popoutNotice === 'blocked' ? 'components.widgetFrame.popout_blocked' : 'components.widgetFrame.popout_failed')}
+          onDismiss={() => setPopoutNotice(null)}
         />
       )}
 

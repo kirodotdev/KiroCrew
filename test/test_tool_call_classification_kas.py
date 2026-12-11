@@ -1251,7 +1251,11 @@ class TestKasMcpServedIdentity:
             event = handle._build_permission_event(msg)
             assert event is not None and event.mcp_identity_unreadable is True
             assert await handle._refuse_unreadable_mcp_identity(event) is True, backend
-            assert sent == [(49, {"outcome": {"outcome": "selected", "optionId": "reject"}})]
+            [(rid, body)] = sent
+            body = dict(body)
+            # The reject carries Crew's own reason on KAS (deny_notice.host_reject_reason).
+            assert body.pop("_meta")["kiro"]["rejectionReason"].startswith("Not the user:")
+            assert (rid, body) == (49, {"outcome": {"outcome": "selected", "optionId": "reject"}})
             assert audits and audits[0][0][1:3] == (
                 "mcp__unreadable",
                 "mcp_identity_unreadable:tool_call_identity",

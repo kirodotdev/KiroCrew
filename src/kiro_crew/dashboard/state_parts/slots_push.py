@@ -29,7 +29,7 @@ import logging
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
@@ -51,10 +51,12 @@ from kiro_crew.dashboard.state_parts.slots_frame import (
     _SLOTS_BROADCAST_INTERVAL_S,
     _attach_slot_parents,
     _published_queued_by_slot,
+    _running_by_slot,
     _slots_broadcast_interval_for,
     _slots_serialization_note,
     _slots_ws_envelope,
     _slots_ws_frame,
+    _subagent_row_fields,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_frame
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG, WsPayload
@@ -69,7 +71,8 @@ logger = logging.getLogger("kiro_crew.dashboard.state")
 #: Fields a ``push_slot_patch`` row may carry. Each reads the same in a one-row
 #: patch as in the full frame because its projection is identical for every
 #: audience; per-audience fields such as ``source_links`` require a full frame.
-#: The sub-agent counts (``subagents_running`` / ``subagents_queued``)
+#: The sub-agent counts (``subagents_running`` / ``subagents_running_routed`` /
+#: ``subagents_queued``)
 #: are deliberately NOT here: they are derived from the sub-agent manager rather
 #: than the slot row, so ``push_subagent_patch`` re-states them on lifecycle flushes.
 _SLOT_PATCH_FIELDS = frozenset(
@@ -859,18 +862,27 @@ def push_lineage_patch(self: DashboardState) -> None:
     for row in rows:
         crew = stamps.get(row["key"], _NO_CREW)
         mate = mate_stamps.get(row["key"], _NO_MATE)
-        value = (row.get("parent"), bool(row.get("lineage_pending")), crew, mate)
+        value = _LineageSent(
+            parent=row.get("parent"),
+            lineage_pending=bool(row.get("lineage_pending")),
+            crew_stamps=crew,
+            mate_stamps=mate,
+        )
         before = sent.get(row["key"])
         if before == value:
             continue
         sent[row["key"]] = value
-        patch = {"key": row["key"], "parent": value[0], "lineage_pending": value[1]}
+        patch = {
+            "key": row["key"],
+            "parent": value.parent,
+            "lineage_pending": value.lineage_pending,
+        }
         # An adoption or a release can move a row into or out of a Crew Mode tree;
         # its two stamps ride along only when they moved.
-        if crew != (before[2] if before is not None and len(before) > 2 else _NO_CREW):
+        if crew != (before.crew_stamps if before is not None else _NO_CREW):
             patch["crew_root"], patch["crew_mode_root"] = crew
         # The same for a mate tree's two stamps (inert: no client reads them yet).
-        if mate != (before[3] if before is not None and len(before) > 3 else _NO_MATE):
+        if mate != (before.mate_stamps if before is not None else _NO_MATE):
             patch["mate_root"], patch["mate_dispatched_by"] = mate
         changed.append(patch)
     if not changed:
@@ -900,13 +912,19 @@ def push_subagent_patch(self: DashboardState) -> None:
     subs = getattr(self, "subagents", None)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
+    running_by_slot = _running_by_slot(subs)
     rows: list[dict[str, Any]] = []
     for s in self._slots.values():
         if s.key in under_construction:
             continue
-        running = bool(subs and subs.running_agents_for(effective_session_key(s)))
-        queued = queued_by_slot.get(s.key, 0)
-        rows.append({"key": s.key, "subagents_running": running, "subagents_queued": queued})
+        rows.append(
+            {
+                "key": s.key,
+                **_subagent_row_fields(
+                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
+                ),
+            }
+        )
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
@@ -983,6 +1001,15 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
 _NO_CREW: tuple[str, bool] = ("", False)
 #: A row outside every mate tree: no ``mate_root``, no ``mate_dispatched_by``.
 _NO_MATE: tuple[str, str] = ("", "")
+
+
+class _LineageSent(NamedTuple):
+    """What :func:`push_lineage_patch` last sent for one row."""
+
+    parent: Any
+    lineage_pending: bool
+    crew_stamps: tuple[str, bool]
+    mate_stamps: tuple[str, str]
 
 
 def _crew_stamps(
@@ -1458,8 +1485,18 @@ def broadcast_ws_subagent_subscribers(self: DashboardState, msg_type: str, data:
 
 
 async def close_all_ws(self: DashboardState) -> None:
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_all_ws()
+
+
+async def close_ws_for_shutdown(self: DashboardState) -> None:
+    """Close the sockets at the start of a stop; ``close_all_ws`` still runs later."""
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_ws_for_shutdown()
+
+
+def _send_pending_refreshes(self: DashboardState) -> None:
     # Send any pending coalesced refresh frame before the sockets close.
     for coalescer in (self._refresh_coalescer, self._history_coalescer):
         if coalescer is not None:
             coalescer.shutdown()
-    await _websocket_for(self).close_all_ws()

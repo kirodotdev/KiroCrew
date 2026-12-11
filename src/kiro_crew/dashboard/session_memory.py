@@ -511,6 +511,25 @@ def session_title(key: str, get_slot: Callable[[str], object]) -> dict[str, obje
     return {"title": title, "slot_key": slot_key, "untitled": untitled}
 
 
+def _config_mcp_names(value: object, more: object) -> tuple[list[str], int]:
+    """A runtime row's own-config MCP server names, and how many more it starts.
+
+    The harness keeps both bounded where it records them (``bound_config_mcp_names``
+    in the harness base). A project's ``.codex/config.toml`` arrives with a cloned
+    repository, so each name is text nobody on this host wrote: it is scanned here
+    as the titles are.
+    """
+    names: list[str] = []
+    if isinstance(value, (list, tuple)):
+        for name in value:
+            if isinstance(name, str) and name:
+                name, _ = redact_exfiltration_urls(name)
+                name, _ = redact_credentials(name)
+                names.append(name)
+    count = more if isinstance(more, int) and not isinstance(more, bool) and more > 0 else 0
+    return names, count
+
+
 #: Consecutive faulted samples before the ownership SLI calls a fault confirmed.
 #: TWO, not one: the claim set is read on the event loop and the slice is walked
 #: in the executor, so the two halves describe different instants and ordinary
@@ -1128,6 +1147,9 @@ class SessionMemorySampler:
                 if isinstance(key, str)
                 else {"title": key, "slot_key": "", "untitled": False}
             )
+            config_mcp, config_mcp_more = _config_mcp_names(
+                row.get("config_mcp"), row.get("config_mcp_more")
+            )
             sessions_out.append(
                 {
                     "key": key,
@@ -1159,6 +1181,11 @@ class SessionMemorySampler:
                     # lets a consumer add it once per runtime.
                     "procs": (sample or {}).get("procs"),
                     "mcp": (sample or {}).get("mcp"),
+                    # The servers the harness starts from its own config beside
+                    # Crew's (codex's config.toml), by name; ``procs`` and the
+                    # memory figure already count them.
+                    "config_mcp": config_mcp,
+                    "config_mcp_more": config_mcp_more,
                     "cpu_cores": cpu_row,
                     # Cumulative over the credits window, not a rate: credits are
                     # only known per completed turn. null means this slot has no

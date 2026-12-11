@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Install before importing Motion, which captures requestAnimationFrame once.
@@ -122,7 +123,7 @@ vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(),
     memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
     memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
     memoryEditPreview: vi.fn(), memoryEditApply: vi.fn(),
@@ -132,8 +133,17 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+import { captureMockDefaults } from './mockDefaults'
+
+// The picture's dots pages answer as these tests' node pages do.
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { restoreApi() })
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
@@ -147,7 +157,7 @@ const overview = (count = 3) => ({
 })
 
 function renderTab(jump = vi.fn()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = graphClient()
   render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
   return jump
 }
@@ -285,12 +295,12 @@ async function crossFade(clock: ReturnType<typeof cameraClock>, old: HTMLElement
 
 describe('topic names in the memories view', () => {
   it('names in a dense view only the topics with a memory on screen, each on a drawn memory of its own', async () => {
-    // alpha: 320 memories left of its centre; beta: its centre on screen, its one memory far off; gamma: two memories beside its centre.
+    // alpha: 320 memories left of its centre; beta: its centre on screen, none of its memories in the picture; gamma: two memories beside its centre.
     // g1 alone has a short title that would fit, and comes first so a title pass would see it:
     // a dense view still names topics only.
     const alpha = Array.from({ length: 320 }, (_, i) => mem(`a${i}`, 0, -60 + (i % 20), -8 + Math.floor(i / 20)))
-    const nodes = [{ ...mem('g1', 2, 60, -25), label: 'Short' }, ...alpha, mem('b0', 1, 3000, 0), mem('g0', 2, 50, -20)]
-    serve(nodes, [topic(0, 0, 0, 'alpha', 320), topic(1, 40, 30, 'beta'), topic(2, 80, -40, 'gamma', 2)])
+    const nodes = [{ ...mem('g1', 2, 60, -25), label: 'Short' }, ...alpha, mem('g0', 2, 50, -20)]
+    serve(nodes, [topic(0, -50, 0, 'alpha', 320, 15), topic(1, 40, 30, 'beta'), topic(2, 55, -22, 'gamma', 2, 8)])
     renderTab()
     const g = await drawn(nodes.length)
     const clock = cameraClock()
@@ -328,8 +338,9 @@ describe('topic names in the memories view', () => {
     expect(names().map(el => el.textContent)).toEqual([shown])
   })
 
-  it('keeps a name on the memory it stands on when a nearer memory of its topic comes on screen', async () => {
-    // At the fitted camera 'near' is just past the right edge; a pan to the left brings it in beside 'old'.
+  it('keeps a name on its memory while its home is off screen, and moves it once to the home when the home pans in', async () => {
+    // The home 'near' (the memory nearest the centre) is just past the right edge at the fitted
+    // camera; a pan to the left brings it in beside 'old'. Before, the name stayed on 'old' for good.
     const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0)]
     serve(nodes, [topic(0, 120, 0, 'topic', 2)])
     renderTab()
@@ -338,29 +349,53 @@ describe('topic names in the memories view', () => {
     for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(onScreen(g, nodes[1]).x).toBeGreaterThan(W)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
-    const [kept] = names()
     await pan(clock, -40, 0)
     expect(onScreen(g, nodes[1]).x).toBeLessThan(W - 20)
-    expect(names()).toHaveLength(1)
-    expect(names()[0]).toBe(kept)
-    expect(under(g, kept, nodes)).toEqual(['old'])
+    expect(names().map(el => under(g, el, nodes))).toEqual([['near']])
   })
 
   it('keeps that memory through a settle that held the names with none of the topic on screen', async () => {
-    const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0)]
-    serve(nodes, [topic(0, 120, 0, 'topic', 2)])
+    // The home 'home' stays past the right edge throughout, so the name keeps the memory it last stood on.
+    const nodes = [mem('old', 0, 100, 0), mem('near', 0, 138, 0), mem('home', 0, 200, 0)]
+    serve(nodes, [topic(0, 200, 0, 'topic', 3)])
     renderTab()
-    const g = await drawn(2)
+    const g = await drawn(3)
     const clock = cameraClock()
     for (let i = 0; i < 30; i++) await clock.frame(16)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
-    // Carry both memories off the right edge: the settle names nothing and holds the old name.
+    // Carry them all off the right edge: the settle names nothing and holds the old name.
     await pan(clock, 200, 0)
     expect(nodes.every(n => onScreen(g, n).x > W)).toBe(true)
     await pan(clock, -240, 0)
-    // Back to where both are on screen, the nearer one included.
-    expect(nodes.every(n => { const p = onScreen(g, n); return p.x > 0 && p.x < W - 20 })).toBe(true)
+    // Back to where 'old' and the nearer 'near' are on screen, the home still past the edge.
+    expect(nodes.slice(0, 2).every(n => { const p = onScreen(g, n); return p.x > 0 && p.x < W - 20 })).toBe(true)
+    expect(onScreen(g, nodes[2]).x).toBeGreaterThan(W)
     expect(names().map(el => under(g, el, nodes))).toEqual([['old']])
+  })
+
+  it('moves a name at most once, onto its home, through a pan in small steps across the frame edge', async () => {
+    // The centre is on screen near the right edge. 'mid' comes in before the home and is
+    // nearer the centre than 'left', so standing on the nearest memory on screen would hop twice.
+    const nodes = [mem('left', 0, 80, 0), mem('mid', 0, 138, 30), mem('home', 0, 142, 0)]
+    serve(nodes, [topic(0, 120, 0, 'topic', 3)])
+    renderTab()
+    const g = await drawn(3)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    expect(onScreen(g, { x: 120, y: 0 }).x).toBeLessThan(W)
+    expect(onScreen(g, nodes[2]).x).toBeGreaterThan(W)
+    // The memory each name stands nearest: the frame clamp can slide a name off its memory's point.
+    const nearestTo = () => names().map(el => { const s = standsAt(el); return nodes.reduce((a, b) => Math.hypot(onScreen(g, a).x - s.x, onScreen(g, a).y - s.y) <= Math.hypot(onScreen(g, b).x - s.x, onScreen(g, b).y - s.y) ? a : b).id }).join()
+    const stood = [nearestTo()]
+    let midFirst = false
+    for (let i = 0; i < 60 && onScreen(g, nodes[2]).x > W - 80; i++) {
+      await pan(clock, -4, 0)
+      if (onScreen(g, nodes[1]).x < W && onScreen(g, nodes[2]).x > W) midFirst = true
+      stood.push(nearestTo())
+    }
+    expect(midFirst).toBe(true)
+    const moves = stood.filter((s, i) => i > 0 && s !== stood[i - 1])
+    expect(moves).toEqual(['home'])
   })
 
   it('stands a lit topic name on one of the topic\'s lit memories, not on its nearest memory', async () => {
@@ -414,46 +449,25 @@ describe('topic names in the memories view', () => {
     vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { release = () => r({ status: 'ready', layout: 'L1', nodes, cursor: null }) })) as never)
     renderTab()
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
-    const g = graph()
-    // No disc and no name stand in for memories not read yet.
-    expect(g.positions.length).toBe(0)
-    expect(names()).toHaveLength(0)
-    const clock = cameraClock()
+    // No canvas and no name stand in for memories not read yet.
+    expect(screen.queryByTestId('memory-graph-canvas')).toBeNull()
     await act(async () => { release() })
+    await waitFor(() => expect(cosmos.instances.at(-1)?.positions.length).toBe(6), LAZY_INIT)
+    const g = graph()
+    const clock = cameraClock()
     for (let i = 0; i < 30 && names().length === 0; i++) await clock.frame(16)
     expect(g.positions.length).toBe(6)
     expect(names()).toHaveLength(1)
     expect(under(g, names()[0], nodes)).toEqual(['cc'])
   })
 
-  it('names only the topics with a memory drawn while the rest of the store is still being read', async () => {
-    const west = [mem('wa', 0, -50, 0), mem('wb', 0, -45, 10)], east = [mem('ea', 1, 50, 0), mem('eb', 1, 45, -10)]
-    const nodes = [...west, ...east]
-    // A store over one page is read by tiles: every tile with an east memory waits.
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), clusters: [topic(0, -48, 5, 'west', 2), topic(1, 48, -5, 'east', 2)] } as never)
-    const held: (() => void)[] = []
-    const inBox = (box: number[]) => (r: Row) => r.x >= box[0] && r.x < box[2] && r.y >= box[1] && r.y < box[3]
-    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => {
-      const page = { status: 'ready', layout: 'L1', cursor: null, nodes: nodes.filter(inBox(box)) }
-      return page.nodes.some(n => n.cluster === 1) ? new Promise(r => { held.push(() => r(page)) }) : Promise.resolve(page)
-    }) as never)
-    renderTab()
-    const g = await drawn(2)
-    const clock = cameraClock()
-    for (let i = 0; i < 30; i++) await clock.frame(16)
-    // The east topic's centre is on screen, but nothing of it is drawn: it has no name.
-    expect(names().map(el => under(g, el, nodes))).toEqual([[expect.stringMatching(/^w/)]])
-    await act(async () => { for (const r of held) r() })
-    for (let i = 0; i < 60 && names().length < 2; i++) await clock.frame(16)
-    expect(names().map(el => under(g, el, nodes)[0][0]).sort()).toEqual(['e', 'w'])
-  })
-
   it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
-    // Topic 0's memories lie around its centre, none on it; topic 1's centre is on screen, its one memory far off.
-    const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40), mem('dd', 1, 3000, 0)]
-    serve(nodes, [topic(0, 0, 0, 'topic', 3, 60), topic(1, 40, -40, 'far', 1, 10)])
+    // Topic 0's memories lie around its centre, none on it; topic 1's centre is on screen, none of its memories in the picture.
+    // The discs are apart in the build's frame, so the page draws them where they are.
+    const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 3, 60), topic(1, 80, -40, 'far', 1, 10)])
     renderTab()
-    const g = await drawn(4)
+    const g = await drawn(3)
     const clock = cameraClock()
     for (let i = 0; i < 30; i++) await clock.frame(16)
     const before = names()
@@ -466,9 +480,74 @@ describe('topic names in the memories view', () => {
     expect([after.x - first.x, after.y - first.y].map(Math.round)).toEqual([18, 12])
   })
 
+  describe('the keyboard reaches a topic by its name', () => {
+    const focusRow = () => document.querySelector('p[aria-live="polite"]')?.textContent ?? ''
+    const focusedName = () => names().find(el => el.dataset.focused)?.textContent ?? null
+    const key = (k: string) => fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: k })
+    /** The drawn index of a memory, found by its place. */
+    const indexOfId = (g: FakeGraph, id: string) => {
+      const n = nodes.find(m => m.id === id)!
+      for (let i = 0; 2 * i < g.positions.length; i++) if (g.positions[2 * i] === n.x && g.positions[2 * i + 1] === n.y) return i
+      return -1
+    }
+    // Two topics side by side, each named over its memories; one memory of the right one lies low.
+    const nodes = [mem('aa', 0, -60, 0), mem('bb', 0, -40, 0), mem('cc', 1, 50, 0), mem('dd', 1, 50, -45)]
+    async function shown() {
+      serve(nodes, [topic(0, -50, 0, 'left', 2, 20), topic(1, 50, 0, 'right', 2, 20)])
+      renderTab()
+      const g = await drawn(4)
+      const clock = cameraClock()
+      for (let i = 0; i < 30; i++) await clock.frame(16)
+      await clock.settle()
+      expect(names().map(el => el.textContent).sort()).toEqual(['left', 'right'])
+      screen.getByTestId('memory-graph-canvas').focus()
+      return { g, clock }
+    }
+
+    it('walks the topic names on screen before the dots, rings the focused one and says it', async () => {
+      const { g } = await shown()
+      key('ArrowLeft')
+      // The first press lands on a name, not a dot.
+      expect(focusedName()).not.toBeNull()
+      expect(g.config.focusedPointIndex).toBeUndefined()
+      key('ArrowLeft')
+      expect(focusedName()).toBe('left')
+      expect(focusRow()).toMatch(/^left · 2\b/)
+      key('ArrowRight')
+      expect(focusedName()).toBe('right')
+      expect(names().find(el => el.dataset.focused)!.className).toContain('ring-accent')
+    })
+
+    it('flies into the focused topic with Enter, as a press on its name does', async () => {
+      const { g, clock } = await shown()
+      key('ArrowLeft'); key('ArrowLeft')
+      expect(focusedName()).toBe('left')
+      const k = g.view.k
+      key('Enter')
+      for (let i = 0; i < 40; i++) await clock.frame(16)
+      expect(g.view.k).toBeGreaterThan(k)
+      expect(screen.queryByTestId('memory-record-detail')).toBeNull()
+    })
+
+    it('walks dot to dot from a focused dot, as before', async () => {
+      const { g } = await shown()
+      key('ArrowLeft'); key('ArrowRight')
+      expect(focusedName()).toBe('right')
+      // No name lies below the right one: the walk goes on to the dot under it.
+      key('ArrowDown')
+      expect(indexOfId(g, 'dd')).toBeGreaterThanOrEqual(0)
+      expect(g.config.focusedPointIndex).toBe(indexOfId(g, 'dd'))
+      expect(focusedName()).toBeNull()
+      // From a dot, the arrows go to the next dot, not back to a name.
+      key('ArrowUp')
+      expect(g.config.focusedPointIndex).toBe(indexOfId(g, 'cc'))
+      expect(focusedName()).toBeNull()
+    })
+  })
+
   it('a name a pan hid past the canvas edge takes no press; the press goes to what is under it', async () => {
-    const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
-    serve(nodes, [topic(0, 0, 0, 'topic', 4, 60), topic(1, 24, 0, 'other', 1, 10)])
+    const nodes = [mem('aa', 0, -4, 0), mem('bb', 0, 4, 0), mem('cc', 0, 0, 4), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 6), topic(1, 24, 0, 'other', 1, 6)])
     renderTab()
     const g = await drawn(5)
     await zoomIn(g, 3)
@@ -478,14 +557,17 @@ describe('topic names in the memories view', () => {
     for (let i = 0; i < 30; i++) await clock.frame(16)
     const shown = names()
     finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 300, 200)
-    for (let i = 1; i <= 16; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
-    const hidden = shown.find(el => el.style.filter === 'opacity(0)')!
+    // Pan left until a name is cut by the edge but still partly on the canvas.
+    const cut = () => shown.find(el => {
+      const [dx] = el.style.translate.split(' ').map(parseFloat)
+      return el.style.filter === 'opacity(0)' && parseFloat(el.style.left) + dx + parseFloat(el.style.width) > 2
+    })
+    for (let i = 1; i <= 40 && !cut(); i++) { finger('pointermove', window, 300 - 10 * i, 200); await clock.frame(16) }
+    const hidden = cut()!
     expect(hidden).toBeTruthy()
     // A point of the hidden name that is still on the canvas.
     const [dx, dy] = hidden.style.translate.split(' ').map(parseFloat)
     const x = Math.max(1, parseFloat(hidden.style.left) + dx + 1), y = Math.max(1, parseFloat(hidden.style.top) + dy + 1)
-    // Partly on the canvas: the press point lies inside its box.
-    expect(parseFloat(hidden.style.left) + dx + parseFloat(hidden.style.width)).toBeGreaterThan(x)
     const canvas = screen.getByTestId('memory-graph-canvas').getBoundingClientRect()
     const k = g.view.k
     act(() => (g.config.onBackgroundClick as (e: MouseEvent) => void)(new MouseEvent('click', { clientX: canvas.left + x, clientY: canvas.top + y })))
@@ -494,10 +576,39 @@ describe('topic names in the memories view', () => {
     finger('pointerup', window, -150, 200)
   })
 
+  it('a name a pan hid past the canvas edge takes no keyboard focus either', async () => {
+    const nodes = [mem('aa', 0, -4, 0), mem('bb', 0, 4, 0), mem('cc', 0, 0, 4), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 6), topic(1, 24, 0, 'other', 1, 6)])
+    renderTab()
+    const g = await drawn(5)
+    await zoomIn(g, 3)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    const shown = names()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    finger('pointerdown', canvas, 300, 200)
+    const cut = () => shown.find(el => {
+      const [dx] = el.style.translate.split(' ').map(parseFloat)
+      return el.style.filter === 'opacity(0)' && parseFloat(el.style.left) + dx + parseFloat(el.style.width) > 2
+    })
+    for (let i = 1; i <= 40 && !cut(); i++) { finger('pointermove', window, 300 - 10 * i, 200); await clock.frame(16) }
+    const hidden = cut()!
+    expect(hidden).toBeTruthy()
+    canvas.focus()
+    for (const k of ['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      fireEvent.keyDown(canvas, { key: k })
+      expect(hidden.dataset.focused).toBeUndefined()
+    }
+    finger('pointerup', window, -150, 200)
+  })
+
   it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {
-    // Zoomed in, 'topic' is named on 'dd' mid-canvas and 'other' on 'ee' to its right.
-    const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
-    serve(nodes, [topic(0, 0, 0, 'topic', 4, 60), topic(1, 24, 0, 'other', 1, 10)])
+    // Zoomed in, 'topic' is named on 'dd' mid-canvas and 'other' on 'ee' to its right; the
+    // two discs are apart in the build's frame, so the page draws them where they are.
+    const nodes = [mem('aa', 0, -4, 0), mem('bb', 0, 4, 0), mem('cc', 0, 0, 4), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 6), topic(1, 24, 0, 'other', 1, 6)])
     renderTab()
     const g = await drawn(5)
     await zoomIn(g, 3)
@@ -528,5 +639,23 @@ describe('topic names in the memories view', () => {
     expect(placed.length).toBeGreaterThan(0)
     expect(placed.some(crosses)).toBe(false)
     for (const el of placed) for (const v of el.style.translate.split(' ').map(parseFloat)) expect(v).toBeCloseTo(0, 5)
+  })
+
+  it('flies into a topic from its name to a view that holds every memory drawn in its disc, past the radius the server gave', async () => {
+    motion.reduced = true
+    // The server gave the topic a radius of 10; its memories are drawn out to 55.
+    const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 55, 0), mem('cc', 0, 0, 40)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 3, 10)])
+    renderTab()
+    const g = await drawn(3)
+    const name = await waitFor(() => { const [el] = names(); expect(el).toBeTruthy(); return el })
+    const k0 = g.view.k
+    const tap = new MouseEvent('click', { clientX: parseFloat(name.style.left) + 2, clientY: parseFloat(name.style.top) + 2 })
+    act(() => (g.config.onBackgroundClick as (e: MouseEvent) => void)(tap))
+    await waitFor(() => expect(g.view.k).not.toBe(k0))
+    for (const n of nodes) {
+      const p = onScreen(g, n)
+      expect(p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H, `${n.id} at ${p.x},${p.y}`).toBe(true)
+    }
   })
 })

@@ -682,6 +682,29 @@ def test_the_roster_record_alone_names_a_bots_app(granted) -> None:
     assert "left-behind" not in _roster()
 
 
+def test_the_list_masks_free_text_as_the_roster_does(granted) -> None:
+    # ``config.json`` is writable outside the create rule (an owner edit, an agents sync),
+    # so a credential-shaped value read back is masked whole, as ``/v1/crew/bots`` masks it.
+    from kiro_crew.dashboard.handlers.agents import _roster_mask
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    mine = _create()
+    # Benign text passes through unchanged.
+    assert _run(_sdk().list()) == (mine,)
+    assert mine.description == "finds work"
+    token = f"token {github_classic(seed=33)}"
+
+    def mutate(doc: dict) -> dict:
+        doc["agents"][mine.name]["display_name"] = token
+        doc["agents"][mine.name]["description"] = token
+        return doc
+
+    update_config_locked(mutate=mutate)
+    (listed,) = _run(_sdk().list())
+    assert token not in (listed.display_name, listed.description)
+    assert listed.display_name == listed.description == _roster_mask(token)
+
+
 def test_a_bot_that_no_longer_names_the_app_is_left_out(granted) -> None:
     member = _create()
 
