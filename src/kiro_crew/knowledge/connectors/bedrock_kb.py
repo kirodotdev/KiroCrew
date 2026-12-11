@@ -51,6 +51,8 @@ reports the missing extra instead of failing core imports.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import copy
 import json
 import logging
 import re
@@ -208,8 +210,10 @@ _BOUNDED_ROW_SELECT = (
 
 # One shared worker pool for bounded remote searches. Two workers so a search
 # stuck on a dead endpoint (still bounded by the search budget and the boto
-# timeouts) does not serialize the next search behind it. Module-level state
-# carries no per-caller data, so it is safe in the long-lived MCP server process.
+# timeouts) does not serialize the next search behind it. A stalled credential
+# helper holds no worker past its search's budget (:func:`_get_client_by`).
+# Module-level state carries no per-caller data, so it is safe in the
+# long-lived MCP server process.
 _search_pool: Any = None
 _search_pool_lock = threading.Lock()
 
@@ -365,6 +369,147 @@ def _get_client(region: str, profile: str) -> tuple[Any, Any]:
     # The grant these frozen credentials were verified against travels with
     # the client: every Retrieve rechecks the store still holds exactly it.
     return client, grant
+
+
+# The client setup in flight per (profile, region) under a search budget.
+# ``_get_client`` runs the profile's ``credential_process`` helper with no time
+# limit, so a budgeted search runs it on its own thread and stops waiting at its
+# deadline. A search that finds a setup for its target in flight shares it: it
+# waits for that setup until its own deadline and takes the same (client,
+# grant) or a copy of the same error. A setup counts as stalled for a search
+# once it has run longer than one whole search budget: the default, the
+# budget of the search that started it, or this search's own, whichever is
+# longest. Every search for which it is stalled
+# then fails open at once, before any step that runs the helper (the consent
+# probe included), until the helper returns.
+class _Setup:
+    def __init__(self, stall_after: float) -> None:
+        self.started = time.monotonic()
+        self.stall_after = stall_after
+        self.done = threading.Event()
+        self.outcome: dict[str, Any] = {}
+
+
+_client_setups: dict[tuple[str, str], _Setup] = {}
+_client_setups_lock = threading.Lock()
+
+# The budget of the bounded search running on this thread, set by
+# :func:`search_remote_sources_bounded`.
+_search_budget: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "bedrock_kb_search_budget", default=None
+)
+
+
+def _budget_of(deadline: float) -> float:
+    """This search's budget: the bounded search's ``timeout``, else what is left."""
+    budget = _search_budget.get()
+    return budget if budget is not None else deadline - time.monotonic()
+
+
+def _stalled_setup(profile: str, state: str) -> RuntimeError:
+    msg = (
+        f"AWS credential resolution for profile {profile or '(default)'} {state} "
+        "(a stalled credential_process helper?); remote search skipped"
+    )
+    logger.warning("bedrock_kb: %s", msg)
+    return RuntimeError(msg)
+
+
+def _wait_for_setup(setup: _Setup, timeout: float) -> bool:
+    """Wait up to ``timeout`` seconds for ``setup`` to finish; True once it has."""
+    return setup.done.wait(timeout)
+
+
+def _outcome_of(
+    setup: _Setup, profile: str, deadline: float, owner: bool
+) -> dict[str, Any] | object:
+    """``setup``'s outcome, waited for until this search's own deadline.
+
+    Raises at once when the setup is already stalled for this search. When
+    the search's own deadline comes first, the setup's ``owner`` raises (its
+    search records the error) and a search that joined it gets
+    :data:`_BUDGET_SPENT`, as a spent budget on main.
+    """
+    if setup.done.is_set():
+        return setup.outcome
+    now = time.monotonic()
+    if now - setup.started >= max(setup.stall_after, _budget_of(deadline)):
+        raise _stalled_setup(profile, "has run longer than a search budget")
+    if now < deadline and _wait_for_setup(setup, deadline - now):
+        return setup.outcome
+    if owner:
+        raise _stalled_setup(profile, "did not finish within the search budget")
+    return _BUDGET_SPENT
+
+
+def _setup_in_flight(region: str, profile: str, deadline: float) -> dict[str, Any] | object | None:
+    """The outcome of this target's setup in flight, or ``None`` when none is."""
+    with _client_setups_lock:
+        setup = _client_setups.get((profile, region))
+    if setup is None:
+        return None
+    return _outcome_of(setup, profile, deadline, owner=False)
+
+
+def _client_from(outcome: dict[str, Any]) -> tuple[Any, Any]:
+    error = outcome.get("error")
+    if error is not None:
+        # A copy per search where the exception can be copied, so its traceback does not grow.
+        try:
+            own_copy = copy.copy(error)
+        except Exception:
+            own_copy = error
+        raise own_copy
+    return cast("tuple[Any, Any]", outcome["client"])
+
+
+def _get_client_by(region: str, profile: str, deadline: float) -> tuple[Any, Any] | object:
+    """:func:`_get_client` with the wait bounded by ``deadline``, shared per target.
+
+    The setup runs on a daemon thread. When the deadline passes first, the
+    search's pool thread is free; the setup keeps its place in
+    :data:`_client_setups` until the helper returns.
+    """
+    key = (profile, region)
+    with _client_setups_lock:
+        setup = _client_setups.get(key)
+        owner = setup is None
+        if setup is None:
+            stall_after = max(REMOTE_SEARCH_TIMEOUT_SECS, _budget_of(deadline))
+            setup = _client_setups[key] = _Setup(stall_after)
+    if owner:
+        own = setup
+
+        def finish() -> None:
+            with _client_setups_lock:
+                if _client_setups.get(key) is own:
+                    del _client_setups[key]
+            own.done.set()
+
+        def run() -> None:
+            try:
+                own.outcome["client"] = _get_client(region, profile)
+            except BaseException as e:  # handed to every search sharing it
+                own.outcome["error"] = e
+            finally:
+                finish()
+
+        try:
+            threading.Thread(
+                target=contextvars.copy_context().run,
+                args=(run,),
+                name="bedrock-kb-client-setup",
+                daemon=True,
+            ).start()
+        except BaseException as e:
+            # No thread runs the setup: free the target and fail this search.
+            own.outcome["error"] = e
+            finish()
+            raise
+    outcome = _outcome_of(setup, profile, deadline, owner)
+    if outcome is _BUDGET_SPENT:
+        return outcome
+    return _client_from(cast("dict[str, Any]", outcome))
 
 
 def _error_code(e: Exception) -> str:
@@ -784,7 +929,15 @@ class BedrockKBConnector(BaseConnector):
         # waiter that already failed open cannot use a later answer, and this
         # worker would keep its search slot and pool thread meanwhile.
         probe_timeout: float | None = None
+        shared: dict[str, Any] | object | None = None
         if deadline is not None:
+            # The probe runs the same credential helper, so a search waits out
+            # (or fails open on) this target's client setup in flight first,
+            # and takes that setup's outcome once its own consent passes.
+            shared = _setup_in_flight(region, profile, deadline)
+            if shared is _BUDGET_SPENT:
+                logger.warning("bedrock_kb: budget spent before consent for %s", _CLIPPED_ID)
+                return _BUDGET_SPENT
             probe_timeout = deadline - time.monotonic()
             if probe_timeout <= 0:
                 logger.warning("bedrock_kb: budget spent before consent for %s", _CLIPPED_ID)
@@ -800,7 +953,11 @@ class BedrockKBConnector(BaseConnector):
         if deadline is not None and time.monotonic() >= deadline:
             logger.warning("bedrock_kb: budget spent before client setup for %s", _CLIPPED_ID)
             return _BUDGET_SPENT
-        return _get_client(region, profile)
+        if deadline is None:
+            return _get_client(region, profile)
+        if shared is not None:
+            return _client_from(cast("dict[str, Any]", shared))
+        return _get_client_by(region, profile, deadline)
 
     def _retrieve_and_merge(
         self,
@@ -1216,7 +1373,9 @@ def search_remote_sources_bounded(
     its next budget check (before each enumerated row, before the consent
     probe, whose subprocess gets only the remaining budget, before client
     setup and before each request); a boto request in flight is bounded by
-    its connect/read timeouts. The worker releases its slot in its
+    its connect/read timeouts. Client setup, which runs the profile's
+    credential helper with no timeout of its own, is waited for only until
+    the deadline (:func:`_get_client_by`). The worker releases its slot in its
     ``finally``.
     """
     try:
@@ -1239,9 +1398,11 @@ def search_remote_sources_bounded(
     deadline = time.monotonic() + timeout
 
     def _run() -> list[dict]:
+        budget = _search_budget.set(timeout)
         try:
             return search_remote_sources(store, query, limit, source_id, deadline=deadline)
         finally:
+            _search_budget.reset(budget)
             _search_slots.release()
 
     try:
