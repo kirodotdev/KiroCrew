@@ -1056,6 +1056,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the gateway itself wrote into a fresh private temp dir. No argument,
         # path or cwd comes from the request.
         "git_no_index_diff.py::no_index_diff",
+        # The paged file diff's git calls: the same hardened list-argv
+        # (`-c diff.textconv= -c core.attributesFile=/dev/null -c core.fsmonitor=`,
+        # `--no-textconv --no-ext-diff`, no shell) and `git_command_env()` pins as
+        # the editor's `_run`, run only after `repo_exec_driver_reason` refuses a
+        # repository-named driver. A ref the caller names is checked with
+        # `rev-parse --verify --end-of-options` first, so it cannot be an option.
+        "dashboard/file_diff/sides.py::run_git",
         "dashboard/file_api/desktop.py::api_screenshot",
         "dashboard/file_api/desktop.py::api_upload",
         "dashboard/handlers/knowledge_sources.py::_run_folder_dialog",

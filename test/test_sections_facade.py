@@ -38,6 +38,7 @@ _OWNERS = tuple(
         "stt",
         "browser",
         "computer_use",
+        "files",
         "decisions",
         "telemetry",
     )

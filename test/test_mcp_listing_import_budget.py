@@ -239,14 +239,19 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
 #: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
 #: imports beside the other block owners; it imports nothing of the package.
+#: Raised by 1 again for every server but ``mcp-panel``: the ``files`` config section
+#: (the file viewer's disk budgets) lives in the new owner
+#: ``kiro_crew.config.sections_files``, which the config facade imports with its other
+#: section owners; the module count rose by that one file, which imports only config
+#: helpers already loaded. ``mcp-panel`` had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 529,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
-    "mcp-work": 382,
+    "mcp-core": 530,
+    "mcp-cron": 388,
+    "mcp-guide": 382,
+    "mcp-mate": 386,
+    "mcp-work": 383,
     "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-dashboard": 385,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

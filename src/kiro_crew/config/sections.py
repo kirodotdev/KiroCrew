@@ -351,6 +351,15 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     SectionReader,
     _report_clamp,
 )
+from kiro_crew.config.sections_files import (  # noqa: F401
+    DEFAULT_DIFF_CACHE_MAX_BYTES,
+    MAX_DIFF_CACHE_MAX_BYTES,
+    MIN_DIFF_CACHE_MAX_BYTES,
+    SNAPSHOT_STORE_MAX_BYTES_DEFAULT,
+    SNAPSHOT_STORE_MAX_BYTES_MAX,
+    SNAPSHOT_STORE_MAX_BYTES_MIN,
+    FilesConfig,
+)
 from kiro_crew.config.sections_limits import (  # noqa: F401
     _DEFAULT_CHAT_TURN_TIMEOUT_SECS,
     _WARNED_RESOURCE_LIMIT_KEYS,
@@ -620,6 +629,7 @@ _OWNERS = (
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
+    "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",
 )

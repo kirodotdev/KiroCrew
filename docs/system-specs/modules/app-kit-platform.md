@@ -13994,7 +13994,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
   and each `{token}` matching any run of characters. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
-  (`is_owner_only_read`, the set `OWNER_ONLY_READS`): a file's content at a path the
+  (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
+  `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
   caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
   outbox file, a skill file), a stored channel credential's preview
   (`/api/<channel>/config`), an MCP server's stored env, header and argument values

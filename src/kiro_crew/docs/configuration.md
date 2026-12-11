@@ -1010,6 +1010,13 @@ edited on Settings → Browser and applies without a restart.
 | `browser.credentials.domains` | The sites the sign-in cookies the provider sets when the browser starts may be set for (`example.com` covers its subdomains); only a site both listed here and served by the provider gets them. With a provider that can start a sign-in at a site's own address, it does not limit the sign-in for one site: a site a page in the agent's browser moves to or calls can still be signed in for itself, and the list only decides whether that site's own sign-in redirect is used. With any other provider a site off the list is not signed in. Empty follows the provider's default | `[]` |
 | `dashboard.browser_local_origins` | The local origins the side panel's Preview tab may open, each `host:port` with host `localhost`, `127.0.0.1` or `[::1]` (`localhost:5173` for a Vite dev server). The tab is for previewing your own dev server; the agent never drives it, and an outside URL is answered with "Open this in your Chrome, or ask Kiro". The same list is the only way the agent's `browser` tool may open a loopback address, so listing an origin also opens it to the agent's browser (which may be your own Chrome). For the agent's browser only, an entry may also be a dev host name that answers loopback, such as `myapp.test:80`, `app.lvh.me:3000` or `kubernetes.docker.internal:6443` (exact name and port, no wildcards). Empty keeps every address refused. Entries in any other shape are dropped | `[]` |
 
+### Files
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `files.diff_cache_max_bytes` | The most disk space, in bytes, the file viewer's diff cache (`~/.kiro/crew/file-diff-cache`) may use. When a new diff takes it past this size, the diffs you looked at longest ago are deleted first. Loads clamped to 64 MiB to 1 TiB. Read when each diff is stored, so a change needs no restart | `4294967296` |
+| `files.snapshot_store_max_bytes` | Disk space, in bytes, for the whole before and after copies of large files a chat turn changed, kept under `~/.kiro/crew/file-snapshots/` so the Files tab can show the complete diff of a change too large for the chat record. Past it the least recently viewed copies are removed, and that change's diff says its snapshot expired. `0` keeps no copies | `2147483648` |
+
 ### Skills
 
 | Key | Description | Default |

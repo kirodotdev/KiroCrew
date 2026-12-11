@@ -486,6 +486,9 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_intent_answers,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
+from conftest_resets_file_diff import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_file_diff_jobs,
+)
 
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers

@@ -160,6 +160,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
         "session_control.worker_capabilities.read", UNSTABLE
     ),
+    # Owner dashboard only (file_diff/handlers.py), refused for a remote chat's slot. The
+    # summary starts or joins a diff computation and writes its cache entry; the pages
+    # read that entry and write nothing.
+    ("GET", "/api/file-diff/summary"): RouteAccess("file_diff.summary.compute", UNSTABLE),
+    ("GET", "/api/file-diff/hunks"): RouteAccess("file_diff.hunks.read", UNSTABLE),
+    ("GET", "/api/file-diff/lines"): RouteAccess("file_diff.lines.read", UNSTABLE),
+    ("GET", "/api/file-diff/blob"): RouteAccess("file_diff.blob.read", UNSTABLE),
     # Owner dashboard only (handlers/optimizer.py); the built-in prompt text, writes nothing.
     ("GET", "/api/optimizer/instructions"): RouteAccess("optimizer.instructions.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat

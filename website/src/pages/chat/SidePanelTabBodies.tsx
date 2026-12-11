@@ -12,6 +12,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Hash, Pen, Columns2 } from 'lucide-react'
 import DiffPanel from '../../components/DiffPanel'
+import PagedFileDiff from '../../components/largeDiff/PagedFileDiff'
 import DetailPanel from '../../components/DetailPanel'
 import MarkdownPanel, { type MarkdownPanelHandle } from '../../components/MarkdownPanel'
 import ArtifactPanel, { type ArtifactPanelHandle } from '../../components/ArtifactPanel'
@@ -448,6 +449,24 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
       />
       )}
       </DocumentPanelTabs>
+    )
+  }
+  if (tab.kind === 'diff' && tab.snapshotSlot) {
+    // A chat edit held as stored whole sides: the gateway's paged diff against
+    // that chat's snapshot, whose own header names the file, counts the change
+    // and opens the editor.
+    return (
+      <div className="w-full h-full flex flex-col overflow-hidden" data-testid="snapshot-diff-tab">
+        <PagedFileDiff
+          path={tab.path || ''}
+          slot={tab.snapshotSlot}
+          change={tab.snapshotChange}
+          initialBase="snapshot"
+          options={{ diffStyle: diffSideBySide ? 'split' : 'unified', disableLineNumbers: !diffLineNumbers }}
+          autoLineByLine={active}
+          className="flex-1"
+        />
+      </div>
     )
   }
   if (tab.kind === 'diff') {

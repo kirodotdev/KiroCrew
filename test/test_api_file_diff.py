@@ -70,6 +70,27 @@ def _redaction_on(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     _floor_monkeypatch.setattr(redaction_switch, "DEFAULT_REDACTION_ENABLED", True)
 
 
+_PAGED_DIFF_ID = "f" * 64
+
+
+@pytest.fixture(autouse=True)
+def _no_paged_diff_job(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``too_large`` answer names the paged diff; its computation is not under test here.
+
+    The engine has its own tests (``test_file_diff_engine.py``); stubbing its start
+    keeps these cases from running a worker-thread job whose redaction calls the
+    spies below would count.
+    """
+    from kiro_crew.dashboard.file_diff import engine
+
+    async def start(path, **_kw):
+        job = engine.Job()
+        job.diff_id = _PAGED_DIFF_ID
+        return job, None
+
+    _floor_monkeypatch.setattr(files_mod, "start_diff", start)
+
+
 # An opaque Bearer value (a placeholder such as `lp_your_token_here` stays visible).
 PLACEHOLDER = "lp_Q7mVx9pLw2Kd8Rt4Ny6s"
 BEARER_LINE = '"Authorization": "Bearer ' + PLACEHOLDER + '"'
@@ -114,9 +135,11 @@ async def test_no_file_returns_empty(path):
 async def test_sensitive_path_returns_403():
     """Sensitive paths are rejected with 403."""
     req = _req("/home/user/.ssh/id_rsa")
-    with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True), \
-         patch("kiro_crew.dashboard.handlers.files.os.path.isfile", return_value=True), \
-         patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+    with (
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+        patch("kiro_crew.dashboard.handlers.files.os.path.isfile", return_value=True),
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+    ):
         resp = await api_file_diff(req)
     assert resp.status == 403
     body = json.loads(resp.body)
@@ -268,8 +291,10 @@ async def test_failed_git_diff_reports_error_not_clean(tmp_path, git_seed):
             return subprocess.CompletedProcess(cmd, returncode=128, stdout="", stderr="fatal: boom")
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_diff_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_diff_run),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -323,8 +348,10 @@ async def test_timeout_after_preflight_reports_error_not_not_git(tmp_path, git_s
             raise subprocess.TimeoutExpired(cmd, 10)
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=slow_diff_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=slow_diff_run),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -354,8 +381,10 @@ async def test_git_output_is_decoded_as_utf8(tmp_path, git_seed):
             calls.append(kwargs)
         return original_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run),
+    ):
         response = await api_file_diff(_req(str(target)))
 
     body = json.loads(response.body)
@@ -385,8 +414,10 @@ async def test_textconv_hardening(tmp_path, git_seed):
         calls.append(cmd)
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
 
@@ -419,8 +450,10 @@ async def test_git_env_nosystem(tmp_path, git_seed):
             envs.append(kwargs["env"])
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run),
+    ):
         req = _req(str(f))
         await api_file_diff(req)
 
@@ -437,9 +470,11 @@ async def test_timeout_returns_not_git(tmp_path):
     def timeout_run(cmd, **kwargs):
         raise subprocess.TimeoutExpired(cmd, 5)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=timeout_run), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=timeout_run),
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -454,9 +489,14 @@ async def test_sel_audit_logging_on_success(tmp_path):
     f.write_text("content")
 
     mock_sel = _mock_sel()
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=mock_sel), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=subprocess.CalledProcessError(1, "git")):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=mock_sel),
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False),
+        patch(
+            "kiro_crew.dashboard.handlers.files.subprocess.run",
+            side_effect=subprocess.CalledProcessError(1, "git"),
+        ),
+    ):
         req = _req(str(f))
         await api_file_diff(req)
 
@@ -527,14 +567,20 @@ async def test_untracked_diff_is_redacted(tmp_path, git_seed):
 
 @pytest.mark.asyncio
 @requires_git
-async def test_a_credential_straddling_the_read_cap_is_still_masked(tmp_path, git_seed):
+async def test_a_credential_straddling_the_read_cap_is_still_masked(
+    tmp_path, git_seed, monkeypatch
+):
     """Neither field may be truncated before the redaction pass.
 
     Slicing first cuts the tail a credential pattern needs to match, and the
     surviving prefix is then served as real bytes. The offset is arrangeable by
     whoever writes the file, so this pins the ordering rather than the cap: the
-    pass sees whole text, and truncating afterwards is the only safe order.
+    pass sees whole text, and truncating afterwards is the only safe order. The
+    pair budget is lifted so the masked bodies are served, not ``too_large``.
     """
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: False)
+    monkeypatch.setattr(files_mod, "within_pair_budget", lambda old, new: True)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 32 * 1024 * 1024)
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "padded.txt"
     # Places the token across the byte offset the sibling endpoint caps at.
@@ -573,7 +619,7 @@ def _noise(rng, alphabet: str, n: int) -> str:
 
 def _fragments(secret: str, width: int = 8) -> set[str]:
     """Every *width*-char window of *secret*: what a split could leave behind."""
-    return {secret[i:i + width] for i in range(len(secret) - width + 1)}
+    return {secret[i : i + width] for i in range(len(secret) - width + 1)}
 
 
 def _assert_no_fragment(body: dict, secrets: list[str]) -> None:
@@ -611,13 +657,18 @@ async def test_an_edit_inside_a_key_block_serves_no_key_text(tmp_path, git_seed,
     its middle and its end.
     """
     import random
+
     rng = random.Random(f"{kind}-{edited}")
     body = [_noise(rng, _B64, 64) for _ in range(25)]
     new_body = list(body)
     new_body[edited] = _noise(rng, _B64, 64)
     filler = "\n".join(f"line {i}" for i in range(20)) + "\n"
     f = _commit_then_write(
-        tmp_path, git_seed, "key.txt", filler + _pem(kind, body) + filler, filler + _pem(kind, new_body) + filler
+        tmp_path,
+        git_seed,
+        "key.txt",
+        filler + _pem(kind, body) + filler,
+        filler + _pem(kind, new_body) + filler,
     )
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
@@ -642,7 +693,9 @@ async def test_a_long_line_above_a_hunk_serves_no_token_text(tmp_path, git_seed,
     assert token not in redact_credentials(line)[0], "fixture must be a shape the redactor masks"
     rows = [line] + [f"  row {i}" for i in range(30)]
     old = "\n".join(rows) + "\n"
-    f = _commit_then_write(tmp_path, git_seed, "cfg.txt", old, old.replace("  row 20\n", "  row 20 edited\n"))
+    f = _commit_then_write(
+        tmp_path, git_seed, "cfg.txt", old, old.replace("  row 20\n", "  row 20 edited\n")
+    )
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
@@ -657,6 +710,7 @@ async def test_a_long_line_above_a_hunk_serves_no_token_text(tmp_path, git_seed,
 async def test_an_untracked_key_is_masked_whole(tmp_path, git_seed):
     """The untracked branch diffs the masked body too, not git's raw patch."""
     import random
+
     rng = random.Random("untracked")
     _git_repo(tmp_path, git_seed)
     (tmp_path / "init.txt").write_text("x")
@@ -687,8 +741,10 @@ async def test_a_failed_masked_diff_serves_no_patch(tmp_path, git_seed):
             return subprocess.CompletedProcess(cmd, returncode=2, stdout="", stderr="boom")
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_no_index):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_no_index),
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     assert body["status"] == "error"
@@ -706,8 +762,12 @@ async def test_a_refused_checked_open_serves_no_patch(tmp_path, git_seed):
     f = _commit_then_write(tmp_path, git_seed, "a.txt", "one\n", "two\n")
     denied = files_mod._OpenDenied("symlink_refused", str(f))
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files._open_checked_file", return_value=denied) as opened:
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch(
+            "kiro_crew.dashboard.handlers.files._open_checked_file", return_value=denied
+        ) as opened,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     opened.assert_called_once()
@@ -729,7 +789,11 @@ async def test_a_crlf_file_diffs_only_the_edited_line(tmp_path, git_seed):
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
-    changed = [ln for ln in body["diff"].splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    changed = [
+        ln
+        for ln in body["diff"].splitlines()
+        if ln[:1] in "+-" and not ln.startswith(("+++", "---"))
+    ]
     assert changed == ["-b", "+B"]
 
 
@@ -744,7 +808,7 @@ async def test_a_form_feed_line_stays_one_patch_line(tmp_path, git_seed):
 
     lines = body["diff"].split("\n")
     first = next(i for i, ln in enumerate(lines) if ln.startswith("@@"))
-    assert lines[first + 1:] == [" a", " \x0cb", "-c", "+C"]
+    assert lines[first + 1 :] == [" a", " \x0cb", "-c", "+C"]
 
 
 @pytest.mark.asyncio
@@ -786,18 +850,19 @@ async def test_binary_diff_does_not_open_working_file(tmp_path, git_seed, monkey
         _git_repo(tmp_path, git_seed)
         f = tmp_path / name
     f.write_bytes(b"new\0" * 16)
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", 8)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 8)
     monkeypatch.setattr(files_mod, "redact", lambda text: text.replace(name, "masked.bin"))
 
-    with patch.object(files_mod, "_sel", return_value=_mock_sel()), \
-         patch.object(files_mod, "_open_checked_file") as opened:
+    with (
+        patch.object(files_mod, "_sel", return_value=_mock_sel()),
+        patch.object(files_mod, "_open_checked_file") as opened,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     opened.assert_not_called()
     assert body["status"] == ("modified" if tracked else "untracked")
     assert body["diff"] == (
-        "diff --git a/masked.bin b/masked.bin\n"
-        "Binary files a/masked.bin and b/masked.bin differ"
+        "diff --git a/masked.bin b/masked.bin\n" "Binary files a/masked.bin and b/masked.bin differ"
     )
 
 
@@ -806,9 +871,12 @@ async def test_binary_diff_does_not_open_working_file(tmp_path, git_seed, monkey
 @pytest.mark.parametrize("source", ["untracked", "working", "head"])
 @pytest.mark.parametrize("size", [8, 9])
 async def test_text_diff_size_bound(tmp_path, git_seed, monkeypatch, source, size):
-    """Whole bodies at the byte cap work; overflow is never redacted as a prefix."""
+    """Whole bodies at the byte cap work; overflow is never redacted as a prefix.
+
+    Past the cap the answer is ``too_large`` with the paged diff's id, never a cut body.
+    """
     cap = 8
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", cap)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", cap)
     text = "x" * size
     if source == "untracked":
         _git_repo(tmp_path, git_seed)
@@ -818,13 +886,19 @@ async def test_text_diff_size_bound(tmp_path, git_seed, monkeypatch, source, siz
         old, new = (text, "new\n") if source == "head" else ("old\n", text)
         f = _commit_then_write(tmp_path, git_seed, "text.txt", old, new)
 
-    with patch.object(files_mod, "_sel", return_value=_mock_sel()), \
-         patch.object(files_mod, "redact", wraps=files_mod.redact) as redacted:
+    with (
+        patch.object(files_mod, "_sel", return_value=_mock_sel()),
+        patch.object(files_mod, "redact", wraps=files_mod.redact) as redacted,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     if size > cap and source != "head":
-        assert body["status"] == "error"
+        # git's own verdict on the file, so the panel opens a real edit.
+        assert body["status"] == ("untracked" if source == "untracked" else "modified")
+        assert body["reason"] == "too_large"
+        assert body["diff_id"] == _PAGED_DIFF_ID
         assert body["diff"] == ""
+        assert body["original"] == ""
         assert all(call.args[0] not in (text, text[:cap]) for call in redacted.call_args_list)
     elif source == "head":
         # The cap bounds the working-file read only. HEAD is redacted whole,
@@ -842,7 +916,7 @@ async def test_text_diff_size_bound(tmp_path, git_seed, monkeypatch, source, siz
 @requires_git
 async def test_unchanged_file_over_the_cap_is_clean(tmp_path, git_seed, monkeypatch):
     """The size bound guards the masked text diff only, not the clean verdict."""
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", 8)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 8)
     text = "x" * 32 + "\n"
     f = _commit_then_write(tmp_path, git_seed, "text.txt", text, text)
 
@@ -856,20 +930,23 @@ async def test_unchanged_file_over_the_cap_is_clean(tmp_path, git_seed, monkeypa
 
 @pytest.mark.asyncio
 @requires_git
-async def test_changed_binary_with_head_over_the_cap_keeps_the_summary(tmp_path, git_seed, monkeypatch):
+async def test_changed_binary_with_head_over_the_cap_keeps_the_summary(
+    tmp_path, git_seed, monkeypatch
+):
     """A large committed binary still gets its summary, not an error."""
     name = "fixture-name.bin"
     f = _commit_then_write(tmp_path, git_seed, name, "old\0" * 16, "new\0")
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", 8)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 8)
     monkeypatch.setattr(files_mod, "redact", lambda text: text.replace(name, "masked.bin"))
 
-    with patch.object(files_mod, "_sel", return_value=_mock_sel()), \
-         patch.object(files_mod, "_open_checked_file") as opened:
+    with (
+        patch.object(files_mod, "_sel", return_value=_mock_sel()),
+        patch.object(files_mod, "_open_checked_file") as opened,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     opened.assert_not_called()
     assert body["status"] == "modified"
     assert body["diff"] == (
-        "diff --git a/masked.bin b/masked.bin\n"
-        "Binary files a/masked.bin and b/masked.bin differ"
+        "diff --git a/masked.bin b/masked.bin\n" "Binary files a/masked.bin and b/masked.bin differ"
     )

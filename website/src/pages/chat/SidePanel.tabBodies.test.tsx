@@ -26,6 +26,13 @@ vi.mock('../../components/DiffPanel', () => ({
     <div data-testid="diff-panel" data-line-numbers={String(lineNumbers)} data-side-by-side={String(sideBySide)} />
   ),
 }))
+// The gateway's paged diff; its own reads and drawing are pinned in PagedFileDiff.test.tsx.
+vi.mock('../../components/largeDiff/PagedFileDiff', () => ({
+  default: (p: { path: string; slot?: string | null; initialBase?: string; options?: { diffStyle?: string; disableLineNumbers?: boolean } }) => (
+    <div data-testid="paged-diff" data-path={p.path} data-slot={p.slot ?? ''} data-base={p.initialBase ?? ''}
+      data-style={p.options?.diffStyle ?? ''} data-no-line-numbers={String(!!p.options?.disableLineNumbers)} />
+  ),
+}))
 vi.mock('../../components/DetailPanel', () => ({
   default: ({ customHeader, children }: { customHeader: ReactNode; children: ReactNode }) => (
     <div data-testid="detail-panel">{customHeader}{children}</div>
@@ -149,6 +156,14 @@ describe('TabBody', () => {
     const tab: PanelTab = { id: 'diff:/tmp/we\\ird.md', kind: 'diff', title: 'we\\ird.md - Diff', path: '/tmp/we\\ird.md', original: 'a\n', modified: 'a\nb\n' }
     renderWith(<TabBody {...bodyProps(tab)} />)
     expect(screen.getByText('we\\ird.md')).toBeTruthy()
+  })
+
+  it("draws a diff tab of stored sides as the paged diff against its chat's snapshot, never as an empty pair", () => {
+    const tab: PanelTab = { id: 'diff:/repo/big.ts', kind: 'diff', title: 'big.ts - Diff', path: '/repo/big.ts', snapshotSlot: 'chat-7' }
+    renderWith(<TabBody {...bodyProps(tab, { diffSideBySide: true, diffLineNumbers: false })} />)
+    const paged = screen.getByTestId('paged-diff')
+    expect(paged.dataset).toMatchObject({ path: '/repo/big.ts', slot: 'chat-7', base: 'snapshot', style: 'split', noLineNumbers: 'true' })
+    expect(screen.queryByTestId('diff-panel')).toBeNull()
   })
 
   it('renders nothing for a kind that has no kept-mounted body', () => {

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
         _CRED_RUN_REVERSED_RE,
         _FILE_BUSY_ERROR,
-        _FILE_DIFF_MAX_BYTES,
+        _FILE_DIFF_PAIR_MAX_BYTES,
         _FILE_READ_CAP,
         _MAX_UPLOAD_BYTES,
         _READ_PATH_EXTRA_MAGIC,
@@ -24,12 +24,12 @@ if TYPE_CHECKING:
         _STREAM_HOLDBACK_MAX,
         _UNC_PATH_REFUSED_ERROR,
         SNIFF_BYTES,
+        _file_view_redactor,
         _file_write_blocking,
         _open_checked,
         _open_checked_file,
         _OpenDenied,
         _OpenRefusal,
-        _owner_view_bypasses_credential_pass,
         _PathProbeBusy,
         _probe_busy_response,
         _probe_request_path,
@@ -40,16 +40,17 @@ if TYPE_CHECKING:
         _sel,
         _unc_path_refused,
         bounded_read,
+        bytes_over_budget,
         git_command_env,
         git_path_output,
         is_sensitive_path,
         platform_compat,
         read_bounded_json,
-        redact,
-        redact_owner_view_via_context,
         repo_exec_driver_reason,
         require_owner_dashboard_request,
         sniff_raster_mime,
+        start_diff,
+        within_pair_budget,
     )
     from kiro_crew.git_no_index_diff import no_index_diff, patch_hunks
 
@@ -203,33 +204,33 @@ async def api_file_read(request: web.Request) -> web.Response:
             )
         content = outcome.content
         truncated = len(content) > read_cap
-        # OWNER-VIEW seam: when the requester IS the dashboard owner, the owner's
-        # credential-redaction switch applies to this read of their own disk
-        # (``security.redaction_switch``). A non-owner dashboard user (a Slack
-        # allow-listed ``!dashboard`` caller) gets the unconditional pass. The only
-        # other opener in this module is ``api_file_diff``, which feeds the SAME
-        # panel the ``original`` this buffer is compared against; the outbox
-        # flagged-file check and the upload gates keep the unconditional ``redact``.
-        owner_view = await _owner_view_bypasses_credential_pass(request)
+        # OWNER-VIEW seam: the dashboard owner with their redaction switch OFF
+        # reads their own disk as written, with no redaction pass at all
+        # (``_file_view_redactor`` answers None); every other requester gets the
+        # unconditional pass. ``api_file_diff`` takes the same verdict, since it
+        # feeds the SAME panel the ``original`` this buffer is compared against;
+        # the outbox flagged-file check and the upload gates keep ``redact``.
+        redact_fn = await _file_view_redactor(request)
 
-        def redact_fn(text: str) -> str:
-            return redact_owner_view_via_context(text) if owner_view else redact(text)
-
-        # The read runs past the cap by the redactor's own longest-token bound,
-        # so a credential straddling the cap is matched whole there. The body
-        # keeps only what redacting the capped text and redacting the whole read
-        # agree on: it holds no prefix the capped pass alone left unmatched, and
-        # no raw text from past the cap that the shorter redacted output exposes.
-        # A read that stops short of its bound holds the whole file. A full one
-        # is first cut back to an end no token crosses (``_read_safe_end``), so
-        # the whole-read pass is one batch call that never sees a severed token.
         as_written = content[:read_cap]
-        content = redact_fn(as_written)
-        if truncated:
-            whole = outcome.content
-            if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
-                whole = whole[: _read_safe_end(whole, read_cap)]
-            content = os.path.commonprefix([content, redact_fn(whole)])
+        if redact_fn is None:
+            content = as_written
+        else:
+            # The read runs past the cap by the redactor's own longest-token
+            # bound, so a credential straddling the cap is matched whole there.
+            # The body keeps only what redacting the capped text and redacting
+            # the whole read agree on: it holds no prefix the capped pass alone
+            # left unmatched, and no raw text from past the cap that the shorter
+            # redacted output exposes. A read that stops short of its bound holds
+            # the whole file. A full one is first cut back to an end no token
+            # crosses (``_read_safe_end``), so the whole-read pass is one batch
+            # call that never sees a severed token.
+            content = redact_fn(as_written)
+            if truncated:
+                whole = outcome.content
+                if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
+                    whole = whole[: _read_safe_end(whole, read_cap)]
+                content = os.path.commonprefix([content, redact_fn(whole)])
         _sel().log_tool_invocation(
             session_key="dashboard", tool_name="file_read", outcome="success", resources=path
         )
@@ -457,6 +458,18 @@ async def api_file_write(request: web.Request) -> web.Response:
         return web.json_response({"error": "failed to write file"}, status=500)
 
 
+def _too_large(status: str) -> dict:
+    """``/api/file-diff``'s answer for a pair past the panel's own pair budget.
+
+    The panel renders a whole pair itself only inside the budget
+    ``file_diff.pair_budget`` mirrors; past it no body is read or served here
+    and the caller adds ``diff_id`` for the paged ``/api/file-diff/*`` routes.
+    *status* is git's verdict on the file (``modified``, ``clean``, ``untracked``,
+    or ``error`` when git could not say), so the panel still opens a real edit.
+    """
+    return {"diff": "", "original": "", "status": status, "reason": "too_large"}
+
+
 async def api_file_diff(request: web.Request) -> web.Response:
     """GET /api/file-diff?path=... — returns git diff and HEAD content for a file."""
     owner_denied = await require_owner_dashboard_request(request, "file_diff")
@@ -471,6 +484,12 @@ async def api_file_diff(request: web.Request) -> web.Response:
             resources="empty_path",
         )
         return web.json_response({"diff": "", "original": ""})
+    # Lexical and before any probe: on Windows the realpath below would already
+    # send the user's credentials to the host an untrusted UNC path names.
+    if _unc_path_refused(raw_path):
+        return web.json_response(
+            {"error": _UNC_PATH_REFUSED_ERROR, "code": "unc_path_refused"}, status=400
+        )
     # Off-loop: realpath then the isfile probe, on a caller-supplied path.
     try:
         raw_path, path_is_file = await _run_path_probe(_resolve_diff_path, raw_path)
@@ -500,7 +519,9 @@ async def api_file_diff(request: web.Request) -> web.Response:
     dirpath = os.path.dirname(raw_path)
 
     # Disable textconv/filter drivers and fsmonitor to prevent code execution
-    # via .gitattributes or .git/config in untrusted repos.
+    # via .gitattributes or .git/config in untrusted repos. The paged diff
+    # (``file_diff.sides.GIT_HARDENED``) and the coder session browser run the same
+    # prefix; ``test_the_panel_diff_uses_the_file_panels_git_argv`` holds them equal.
     _git = [
         "git",
         "-c",
@@ -569,7 +590,59 @@ async def api_file_diff(request: web.Request) -> web.Response:
             # the same repository they do (`root` is a stripped display value).
             # Probed with the same bare `git` the calls below run.
             if repo_exec_driver_reason(dirpath, git="git"):
-                return {"diff": "", "original": "", "status": "error"}
+                return {
+                    "diff": "",
+                    "original": "",
+                    "status": "error",
+                    "reason": "unsafe_repo_driver",
+                }
+            # A pair too big for the panel to render itself is never read here:
+            # the answer names the paged diff instead (``_too_large``). Sized
+            # from git's object store and the stat, before any body is read.
+            size = platform_compat.run_killing_tree_on_timeout(
+                # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- fixed git argv; the path is repo-relative and passed as one argument
+                [*_git, "cat-file", "-s", f"HEAD:{rel}"],
+                cwd=dirpath,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                env=_env,
+            )
+            head_size = (
+                int(size.stdout.strip())
+                if size.returncode == 0 and size.stdout.strip().isdigit()
+                else 0
+            )
+            if bytes_over_budget(head_size + os.path.getsize(raw_path)):
+                if size.returncode != 0:
+                    # Not in HEAD (a new file, or a repository with no commit yet).
+                    return _too_large("untracked")
+                # No body is read, so git says only whether the file changed. A probe
+                # that fails or runs out of time costs the status only, never the
+                # paged diff the answer names.
+                try:
+                    quiet = platform_compat.run_killing_tree_on_timeout(
+                        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- fixed git argv; the path is passed as one argument after --
+                        [
+                            *_git,
+                            "diff",
+                            "--quiet",
+                            "--no-textconv",
+                            "--no-ext-diff",
+                            "HEAD",
+                            "--",
+                            raw_path,
+                        ],
+                        cwd=dirpath,
+                        capture_output=True,
+                        timeout=10,
+                        env=_env,
+                    )
+                except (subprocess.SubprocessError, OSError):
+                    return _too_large("error")
+                return _too_large({0: "clean", 1: "modified"}.get(quiet.returncode, "error"))
             head = platform_compat.run_killing_tree_on_timeout(
                 # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- fixed git argv; the path is repo-relative and passed as one argument
                 [*_git, "show", "--no-textconv", f"HEAD:{rel}"],
@@ -669,8 +742,12 @@ async def api_file_diff(request: web.Request) -> web.Response:
     # Same verdict as ``api_file_read`` for the same caller: the panel compares
     # the buffer that read served against this ``original``, so the two MUST be
     # redacted alike -- one side raw and the other masked renders an unchanged
-    # credential line as a hunk, in either direction.
-    bypass = await _owner_view_bypasses_credential_pass(request)
+    # credential line as a hunk, in either direction. None: the owner with their
+    # switch OFF, for whom no pass runs over either side.
+    redactor = await _file_view_redactor(request)
+
+    def redact_fn(text: str) -> str:
+        return text if redactor is None else redactor(text)
 
     def _run_redacted() -> dict:
         _env.update(git_command_env(), GIT_ATTR_NOSYSTEM="1")
@@ -682,11 +759,9 @@ async def api_file_diff(request: web.Request) -> web.Response:
         # masks. This runs in this worker thread rather than on the event loop
         # because the input is caller-sized.
         result = _run()
+        if result.get("reason") == "too_large":
+            return result
         rel = result.pop("_rel", None)
-
-        def redact_fn(text: str) -> str:
-            return redact_owner_view_via_context(text) if bypass else redact(text)
-
         original = result.get("original", "")
         raw_diff = result.get("diff", "")
         # Git's patch of the raw file is never served: it is only the verdict
@@ -698,6 +773,8 @@ async def api_file_diff(request: web.Request) -> web.Response:
             line.startswith("Binary files ") and line.endswith(" differ") for line in lines
         )
         result["original"] = redact_fn(original)
+        if not raw_diff and not within_pair_budget(result["original"], result["original"]):
+            return _too_large(result.get("status", "error"))
         if raw_diff and rel is not None:
             if is_binary:
                 name = redact_fn(rel).replace("\n", " ")
@@ -713,19 +790,23 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 )
                 if isinstance(checked, _OpenDenied):
                     raise OSError(checked.code)
+                # The size preflight in ``_run`` held the pair under the bytes
+                # bound; a file that grew past it since is too large, never cut.
+                bound = _FILE_DIFF_PAIR_MAX_BYTES
                 with checked.file as fh:
-                    data = bounded_read(fh, _FILE_DIFF_MAX_BYTES + 1)
-                if len(data) > _FILE_DIFF_MAX_BYTES:
-                    result["status"] = "error"
-                    return result
+                    data = bounded_read(fh, bound + 1)
+                if len(data) > bound:
+                    return _too_large(result.get("status", "error"))
                 # Universal newlines, as git's text-mode stdout gives HEAD, so
                 # a CRLF file does not diff as every line changed.
-                current = (
+                current = redact_fn(
                     data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
                 )
+                if not within_pair_budget(result["original"], current):
+                    return _too_large(result.get("status", "error"))
                 result["diff"] = _diff_redacted_bodies(
                     result["original"],
-                    redact_fn(current),
+                    current,
                     rel,
                     new_file=result.get("status") == "untracked",
                     redact_fn=redact_fn,
@@ -736,6 +817,11 @@ async def api_file_diff(request: web.Request) -> web.Response:
         return result
 
     result = await asyncio.to_thread(_run_redacted)
+    if result.get("reason") == "too_large":
+        # The paged diff of the same file and base, for the same audience: its
+        # id once its sides are staged (the client pages it, or polls its summary).
+        job, summary = await start_diff(raw_path, base="head", view="", redactor=redactor)
+        result["diff_id"] = (summary or {}).get("diff_id") or job.diff_id
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="file_diff",

@@ -14,6 +14,7 @@ from typing import Any, Callable
 from aiohttp import web
 
 from kiro_crew.dashboard import chat, handlers
+from kiro_crew.dashboard.file_diff import handlers as file_diff
 from kiro_crew.dashboard.handlers._shared import guarded_route
 from kiro_crew.dashboard.handlers.plantuml_render import api_plantuml_svg
 from kiro_crew.dashboard.remote_chat_guard import remote_chat_refusal
@@ -60,6 +61,10 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/file-watch", _local_files(handlers.api_file_watch))
     app.router.add_post("/api/file-write", _local_files(handlers.api_file_write))
     app.router.add_get("/api/file-diff", _local_files(handlers.api_file_diff))
+    app.router.add_get("/api/file-diff/summary", _local_files(file_diff.api_file_diff_summary))
+    app.router.add_get("/api/file-diff/hunks", _local_files(file_diff.api_file_diff_hunks))
+    app.router.add_get("/api/file-diff/lines", _local_files(file_diff.api_file_diff_lines))
+    app.router.add_get("/api/file-diff/blob", _local_files(file_diff.api_file_diff_blob))
     app.router.add_get("/api/file-search", handlers.api_file_search)
     app.router.add_get("/api/path-complete", handlers.api_path_complete)
     app.router.add_post("/api/file-grep", handlers.api_file_grep)

@@ -215,6 +215,12 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "is as written in every other case, and every other reader's pass runs after "
             "the cut"
         ),
+        "dashboard/file_diff/blob_store.py": (
+            "put_captured_text: a chat turn's snapshot side captured as redacted is "
+            "redacted in full on the store's thread, so a setting changed after the "
+            "capture cannot leave raw text under a redacted id; a side captured with the "
+            "setting off is stored as written and runs no pass"
+        ),
         "dashboard/file_api/channel_upload.py": (
             "_gate_upload_file decides whether a file, by its name or its text, may leave "
             "for a channel: a safety decision"

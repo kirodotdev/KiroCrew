@@ -31,6 +31,13 @@ vi.mock('../pierre', () => ({
   ),
 }))
 
+// The dashboard's own diff of a chat's edit; its paging is pinned in PagedFileDiff.test.tsx.
+vi.mock('../components/largeDiff/PagedFileDiff', () => ({
+  default: (p: { path: string; slot?: string; initialBase?: string; change?: string }) => (
+    <div data-testid="paged-diff" data-path={p.path} data-slot={p.slot ?? ''} data-base={p.initialBase ?? ''} data-change={p.change ?? ''} />
+  ),
+}))
+
 import { AppApiProvider, DiffView, SessionChanges, type AppApi } from '../app-sdk/index'
 import { AppScopedApiProvider, apiPathAllowed } from '../app-sdk/scopedApi'
 import { AppIdentityProvider } from '../app-sdk/identity'
@@ -214,6 +221,28 @@ describe('the App SDK SessionChanges', () => {
     expect(Object.values(mockApi).every(fn => fn.mock.calls.length === 0)).toBe(true)
   })
 
+  it.each([
+    ['snapshot: true', { path: FILE, available: false, snapshot: true, before: '', after: '', before_blob: 'b-old', after_blob: 'b-new' }],
+    ['blob ids beside an empty pair', { path: FILE, available: true, before: '', after: '', before_blob: 'b-old', after_blob: 'b-new' }],
+  ])('says the diff is unavailable for a change held as stored sides (%s), never an empty diff', async (_name, answer) => {
+    diffBody = answer
+    render(externalApp([SESSION_CHANGES_PATHS.sessionFiles, SESSION_CHANGES_PATHS.sessionFileDiff], changes))
+    await showChanges()
+    expect(await screen.findByTestId('app-session-changes-diff-unavailable', undefined, LAZY)).toBeInTheDocument()
+    expect(screen.queryByTestId('pierre-pair')).toBeNull()
+  })
+
+  it('draws the excerpt windows a large edit keeps beside its stored sides', async () => {
+    diffBody = {
+      path: FILE, available: true, snapshot: true, before_blob: 'b-old', after_blob: 'b-new',
+      before: '... (9000 lines not shown)\nconst a = 1', after: '... (9000 lines not shown)\nconst a = 2',
+    }
+    render(externalApp([SESSION_CHANGES_PATHS.sessionFiles, SESSION_CHANGES_PATHS.sessionFileDiff], changes))
+    await showChanges()
+    expect(await screen.findByTestId('pierre-new', undefined, LAZY)).toHaveTextContent('const a = 2')
+    expect(screen.queryByTestId('app-session-changes-diff-unavailable')).toBeNull()
+  })
+
   it('says so when the record holds no whole pair', async () => {
     diffBody = { path: FILE, available: false, before: '', after: '' }
     render(externalApp([SESSION_CHANGES_PATHS.sessionFiles, SESSION_CHANGES_PATHS.sessionFileDiff], changes))
@@ -222,7 +251,7 @@ describe('the App SDK SessionChanges', () => {
     expect(screen.queryByTestId('pierre-pair')).toBeNull()
   })
 
-  it('keeps the dashboard client for a builtin page, as the chat window has it', async () => {
+  it('keeps the dashboard client for a builtin page, and shows the whole edit against the chat\'s snapshot', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
@@ -230,9 +259,12 @@ describe('the App SDK SessionChanges', () => {
       </QueryClientProvider>,
     )
     await showChanges()
-    expect(await screen.findByTestId('pierre-new', undefined, LAZY)).toHaveTextContent('const a = 2')
+    const paged = await screen.findByTestId('paged-diff', undefined, LAZY)
+    expect([paged.dataset.path, paged.dataset.slot, paged.dataset.base]).toEqual([FILE, SLOT, 'snapshot'])
+    // The edit's time keys the summary, so a newer edit never reuses this one's.
+    expect(paged.dataset.change).toBe('2026-11-20T12:00:00Z')
     expect(mockApi.sessionFiles).toHaveBeenCalledWith(SLOT)
-    expect(mockApi.sessionFileDiff).toHaveBeenCalledWith(SLOT, FILE)
+    expect(mockApi.sessionFileDiff).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

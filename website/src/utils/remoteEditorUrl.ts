@@ -4,7 +4,7 @@
  * config/sections_dashboard.py). The id is the editor's URL scheme; the value is
  * its brand name, shown as is in every language.
  */
-export const REMOTE_EDITORS: Readonly<Record<string, string>> = { vscode: 'VS Code', kiro: 'Kiro' }
+export const REMOTE_EDITORS: Readonly<Record<string, string>> = { vscode: 'VS Code', kiro: 'Kiro IDE' }
 
 /** What follows `<editor>:` in a remote-editor link, up to the host. */
 const sshRemoteAuthority = '//vscode-remote/ssh-remote+'
@@ -33,14 +33,20 @@ const sshRemoteAuthority = '//vscode-remote/ssh-remote+'
  * desktop app's editor-link check accepts it; a name that check refuses (a
  * backslash or control character) or that cannot be encoded (a lone surrogate
  * from a non-UTF-8 file name) gets no link.
+ *
+ * `line` (a positive integer) replaces the `:1` of a file link, so the editor
+ * opens the file at that line; it is ignored for a folder and refused (no
+ * link) when it is not a positive integer.
  */
 export function remoteEditorUrl(
   editor: string,
   host: string,
   absPath: string,
   kind: 'file' | 'dir' = 'file',
+  line?: number,
 ): string | null {
   if (!Object.hasOwn(REMOTE_EDITORS, editor) || !host || !absPath.startsWith('/')) return null
+  if (line !== undefined && !(Number.isInteger(line) && line >= 1)) return null
   const segments = absPath.split('/')
   if (segments.some(s => s === '.' || s === '..')) return null
   // The desktop app's editor-link check refuses these, so its link would do nothing.
@@ -48,7 +54,7 @@ export function remoteEditorUrl(
   const encode = (segment: string) =>
     encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
   try {
-    return `${editor}:${sshRemoteAuthority}${host}${segments.map(encode).join('/')}${kind === 'file' ? ':1' : `?${new URLSearchParams({ windowId: '_blank' })}`}`
+    return `${editor}:${sshRemoteAuthority}${host}${segments.map(encode).join('/')}${kind === 'file' ? `:${line ?? 1}` : `?${new URLSearchParams({ windowId: '_blank' })}`}`
   } catch {
     return null
   }

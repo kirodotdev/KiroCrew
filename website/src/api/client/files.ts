@@ -93,13 +93,20 @@ export interface SessionFilesPayload {
 }
 
 /** GET /api/project/session-file-diff: the texts of the newest change this chat
- *  recorded to one file. `available` false: no whole pair is recorded, so the
- *  caller shows the working-tree diff instead. */
+ *  recorded to one file. `available` false: no whole pair is recorded inline,
+ *  so the caller shows the working-tree diff instead -- unless `snapshot` is
+ *  true: both whole sides are stored (`before_blob` / `after_blob`), which the
+ *  gateway's paged diff routes read with `base=snapshot&slot=` (owner-only, so
+ *  an app's scoped client cannot). Beside them an `available` pair is the
+ *  record's excerpt windows around a large edit. */
 export interface SessionFileDiffPayload {
   path: string
   available: boolean
   before: string
   after: string
+  snapshot?: boolean
+  before_blob?: string
+  after_blob?: string
 }
 
 /** Deadline for the whole-tree walks, `api.fileSearch` and `api.projectTree`. Its own literal,
@@ -288,7 +295,7 @@ export function createFilesEndpoints({ post, put, del, j, jfetch: fetch, checkSe
   const fileOps = {
     pickFiles: () => post('/api/upload').then(j) as Promise<{ paths: string[] }>,
     /** `slot` names the chat asking; the gateway refuses one that runs remotely. */
-    fileDiff: (path: string, slot?: string | null) => fetch('/api/file-diff?path=' + encodeURIComponent(path) + chatSlotParam(slot)).then(j) as Promise<{ diff: string; original: string; status?: 'clean' | 'modified' | 'untracked' | 'not_git' | 'error' }>,
+    fileDiff: (path: string, slot?: string | null) => fetch('/api/file-diff?path=' + encodeURIComponent(path) + chatSlotParam(slot)).then(j) as Promise<{ diff: string; original: string; status?: 'clean' | 'modified' | 'untracked' | 'not_git' | 'error'; reason?: import('../fileDiffTypes').FileDiffReason; diff_id?: string }>,
     /** Fuzzy file search for @-mention picker. `kind` distinguishes folder hits from files.
      *  `kinds` narrows the result set server-side — 'files' or 'dirs'; omitted returns both.
      *  Filtering server-side rather than dropping unwanted hits here matters because the

@@ -1777,7 +1777,7 @@ no longer destroy older turns.
   older than the chat's newest `session.file_changes_keep_turns` rows carrying
   `meta.file_changes` (default `0`, which turns the bound off and keeps every
   row's copies) loses each entry's `before`/`after`
-  text and keeps everything else, with `content_omitted: true` and
+  text and its `before_blob`/`after_blob` snapshot-store ids, and keeps everything else, with `content_omitted: true` and
   `omitted_reason: "older_turn"`, which the card renders as "File only" plus one
   sentence. Rows in the in-memory window count towards the newest N and are
   never changed. The changed rows' original lines are written to the session

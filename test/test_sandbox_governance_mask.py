@@ -420,6 +420,8 @@ class TestSecretsAreMaskedInEveryMode:
         "whatsapp",
         "apps/aws-control/data",
         "transfer-staging",
+        "file-diff-cache",
+        "file-snapshots",
         # Kept beside it until no host still holds data under it.
         "aws-control-staging",
         "workspace/md-notebook/pat",

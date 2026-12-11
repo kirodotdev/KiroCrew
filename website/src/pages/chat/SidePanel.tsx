@@ -1315,6 +1315,9 @@ export default function SidePanel({
                   // An Edited row's Show changes: the chat's recorded edit, in
                   // the same diff tab the transcript's change card opens.
                   onOpenDiff={tabsCtl.openDiff}
+                  // An edit past the inline limit: the same tab, drawn from the
+                  // chat's stored snapshot by the gateway's paged diff.
+                  onOpenSnapshotDiff={tabsCtl.openSnapshotDiff}
                   onAddToContext={onAddToContext}
                   // Withheld, not disabled, when the terminal feature is off or
                   // the host withdraws the terminal view — the same withdrawal
