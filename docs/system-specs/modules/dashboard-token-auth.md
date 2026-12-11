@@ -801,7 +801,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    grant's id (`stop_turns_of_grant`), and `POST /oauth/revoke` and a refused
    `POST /oauth/token` (a code or a rotated-out refresh token that came back) stop
    the turns of every grant that no longer works (`stop_turns_of_ended_grants`,
-   `LocalAuthorization.works_now`). The `client_id` is the calling
+   `LocalAuthorization.works_now`). While a turn's session compacts, a cooperative
+   stop is declined, so this stop, and a pause's, is forced then (`_stop_grant_turn`):
+   the compaction is cancelled and that one request's session restarts, its agent
+   keeping only a recent excerpt of the conversation, as after the owner's forced Stop.
+   The `client_id` is the calling
    program's own choice: it is written to the audit row only, as printable ASCII of at
    most 64 characters, and never becomes part of an identity. Each refusal writes one
    `crew_api.app_credential` row (`denied`, with `not-direct-local` or the audit
