@@ -33,6 +33,7 @@ disk, keeps the result and adds one line saying why.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -307,7 +308,7 @@ class _Copier:
             )
             return None
         except OSError as exc:
-            if exc.errno in (getattr(os, "ENOENT", -1),):
+            if exc.errno == errno.ENOENT:
                 return None  # gone already: nothing to copy, nothing to say
             self.notes.append(
                 f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "

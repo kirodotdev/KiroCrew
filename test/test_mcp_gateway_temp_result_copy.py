@@ -407,6 +407,14 @@ class TestPathFallback:
     def _path_branch(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(copy, "_WINDOWS", True)
 
+    def test_a_sentence_dot_after_the_path_is_kept_without_a_failure_note(self, home, temp_dir):
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"saved to {temp_dir}/a.md.")), temp_dir)
+
+        (copied,) = _copies(home)
+        assert copied.read_text(encoding="utf-8") == "x"
+        assert _content(out) == [_text(f"saved to {copied}.")]
+
     def test_a_file_and_a_folder_are_copied(self, home, temp_dir):
         (temp_dir / "a.txt").write_text("a", encoding="utf-8")
         (temp_dir / "doc").mkdir()
