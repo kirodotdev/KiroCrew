@@ -4016,7 +4016,8 @@ layout holding the launcher, and when the userns AppArmor profile will be
 attached but cannot also cover the update trees ([security](security.md), "The
 service attachment follows updates"). The SELinux context keeps the resolver's own path. On macOS, gateway start also rewrites a plain launcher that still execs a
 Toolbox version folder to the Toolbox launcher; a Dev Fleet cutover, a hand-edited
-launcher and a target outside a version folder are left alone. This repoint runs on
+launcher and a target outside a version folder are left alone. This repoint, and
+adding the app hop to an existing launcher (`macos.adopt_app_launch`), run on
 the desktop bundle's interpreter too, which is what a Toolbox install on macOS
 runs, so opening the app or starting a gateway by hand after an update heals the
 service; the bundle never restores a missing launcher, since that launcher would
