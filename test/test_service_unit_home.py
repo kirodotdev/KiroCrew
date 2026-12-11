@@ -60,7 +60,9 @@ def _systemd(monkeypatch, unit: Path | None, *, loaded: bool = True, tmp: Path |
 
 def test_systemd_matching_home_not_up_is_allowed(run, tmp_path, monkeypatch) -> None:
     unit = tmp_path / "kirocrew.service"
-    unit.write_text(UNIT.replace("/home/svc", "/home/x") + f'Environment="KIROCREW_HOME={run.caller}"\n')
+    unit.write_text(
+        UNIT.replace("/home/svc", "/home/x") + f'Environment="KIROCREW_HOME={run.caller}"\n'
+    )
     _systemd(monkeypatch, unit)
     assert run() == 0
     run.disable.assert_called_once()
@@ -75,7 +77,9 @@ def test_systemd_default_home_matches_the_units_own_home(run, tmp_path, monkeypa
     assert run() == 0
 
 
-def test_systemd_mismatching_home_not_up_is_refused_naming_both(run, tmp_path, monkeypatch, capsys) -> None:
+def test_systemd_mismatching_home_not_up_is_refused_naming_both(
+    run, tmp_path, monkeypatch, capsys
+) -> None:
     unit = tmp_path / "kirocrew.service"
     unit.write_text(UNIT)  # no KIROCREW_HOME: runs on /home/svc/.kiro/crew
     _systemd(monkeypatch, unit)
@@ -103,7 +107,9 @@ def test_the_callers_environment_is_not_the_proof(run, tmp_path, monkeypatch) ->
 
 
 @pytest.mark.parametrize("how", ["missing", "unreadable", "no_unit_file"])
-def test_systemd_unit_file_missing_or_unreadable_is_refused(run, tmp_path, monkeypatch, capsys, how) -> None:
+def test_systemd_unit_file_missing_or_unreadable_is_refused(
+    run, tmp_path, monkeypatch, capsys, how
+) -> None:
     unit = tmp_path / "kirocrew.service"
     if how == "unreadable":
         unit.write_bytes(b"\xff\xfe\x00")
