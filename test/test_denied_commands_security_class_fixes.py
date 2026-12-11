@@ -405,7 +405,6 @@ class TestASeparatorInsideABracedExpansionIsNotSpaced:
         "printf %s ${X//;/,}",
         "echo ${X%|*}",
         "cat ${F:-a;b}",
-        'echo "${X%;*}"',
         "echo ${X/&/and}",
     ]
 
@@ -413,12 +412,63 @@ class TestASeparatorInsideABracedExpansionIsNotSpaced:
     @pytest.mark.parametrize("sep", [";", "&&"])
     @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
     def test_known_over_refusal_a_separator_inside_a_reader_expansion(self, reader, sep, past_cap):
-        # KNOWN OVER-REFUSAL (24 rows here; 628 harmless rows across the two local corpora): a
-        # harmless glued command with a ``${`` before a glued separator is refused. Workaround:
-        # put a space after each separator.
+        # KNOWN OVER-REFUSAL (20 rows here): a harmless glued command with an unquoted
+        # separator inside a ``${...}`` is refused. Workaround: put a space after each separator.
         lead = self._PAD if past_cap else ""
         assert is_denied(f"{lead}true{sep}X=a;b{sep}{reader}") is not None
         assert is_denied(f"{lead}true{sep} X=a; b{sep} {reader}") is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'true;X=a;echo "${X%;*}"',
+            "true;X=1; printf '%s\\n' '${value:-a;b}'",
+            'true;X=1; printf %s "${value:-a;b}"',
+            'export LD_LIBRARY_PATH="${CMAKE_PREFIX_PATH//;/:}";CTEST_OUTPUT_ON_FAILURE=1 ctest',
+        ],
+    )
+    def test_a_quoted_separator_inside_an_expansion_is_allowed(self, command):
+        # The quote-aware spaced twin leaves a quoted separator as written, so when the naive
+        # twin is not read it changes nothing (GPT 6.1 and Security scope adjudication on
+        # ca18b75e87).
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cd "${REPO_DIR}"&&GOFLAGS=-mod=mod go build ./...',
+            'test -d "${HOME}/.venv"&&VIRTUAL_ENV="${HOME}/.venv" python3 -m pytest -q',
+            '[ -n "${CI}" ]&&PYTEST_ADDOPTS=-q python3 -m pytest',
+        ],
+    )
+    def test_an_ordinary_and_glued_after_an_expansion_is_allowed(self, command):
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "floor_id,inner",
+        [
+            ("self-protection-kill", f"pkill -f {P}"),
+            ("sandbox-escape-ssh-self", "ssh localhost id"),
+        ],
+    )
+    def test_the_expansion_order_check_reads_the_operators_floor_set(self, floor_id, inner):
+        # An operator who disabled a self-protection floor keeps that answer: the reach check
+        # behind the expansion-order refusal reads the effective floor set (GPT 6.1 on
+        # ca18b75e87).
+        from kiro_crew.security import denied_rules
+
+        floor = denied_rules._SELF_PROTECTION_FLOOR_BY_ID[floor_id]
+        regexes = [
+            r
+            for r in denied_rules.compute_effective_denied(
+                denied_rules.BUILTIN_DENIED_RULES, (), False, (), ()
+            )
+            if r != floor
+        ]
+        command = 'echo "${value}";X=1; echo "$(' + inner + ')"'
+        spaced = 'echo "${value}"; X=1; echo "$(' + inner + ')"'
+        assert is_denied(spaced, denied_regexes=regexes) is None
+        assert is_denied(command, denied_regexes=regexes) is None
 
     @pytest.mark.parametrize(
         "glued,spaced",
@@ -515,13 +565,18 @@ class TestASeparatorInsideABracedExpansionIsNotSpaced:
     @pytest.mark.parametrize("word", ["${a}", '"${a}"', "${a}x", "'${a}'", "${a:-${b}}"])
     @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
     def test_an_and_glued_to_a_word_after_an_expansion_is_refused(self, word, past_cap):
-        # KNOWN OVER-REFUSAL for harmless commands (counts in the PR body): the twins space
-        # only after ``&&``, so main reads a ``&&`` glued to the word before it as part of
-        # that word. Workaround: put a space on both sides of ``&&``.
+        # Main reads a ``&&`` glued to the word before it as part of that word, so the spaced
+        # twin with a space on both sides of ``&&`` is read too, and it refuses the mint.
         lead = self._PAD if past_cap else ""
         assert is_denied(f"{lead}true&&T=token&&echo {word}&&{P} $T") is not None
-        assert is_denied(f"{lead}A={word}&&B=1&&ls") is not None
         assert is_denied(f"{lead}A={word} && B=1 && ls") is None
+
+    @pytest.mark.parametrize("word", ["${a}", '"${a}"', "${a}x", "'${a}'", "${a:-${b}}"])
+    def test_a_harmless_and_glued_to_a_word_after_an_expansion_is_allowed(self, word):
+        # Under the cap the both-sides spelling is read, so a harmless command keeps its
+        # answer (Security scope adjudication on ca18b75e87). Past the cap it fails closed.
+        assert is_denied(f"A={word}&&B=1&&ls") is None
+        assert is_denied(f"{self._PAD}A={word}&&B=1&&ls") is not None
 
 
 class TestACarrierBoundByAGluedAssignmentReadsItsPayload:

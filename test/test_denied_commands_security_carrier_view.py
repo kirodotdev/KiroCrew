@@ -218,7 +218,6 @@ class TestTheCarrierViewIsOneWalk:
     # A per-frame re-walk made a long nested ``$(echo ...`` chain cost one payload walk per
     # frame once a trailing continuation reached it (about 13x the base). Asserted on the walk
     # count, not a clock.
-    _CHAIN = "A='" + "$(echo " * 30 + "x" + ")" * 30 + "'; echo $A"
 
     def _walks(self, monkeypatch, command):
         calls = []
@@ -232,7 +231,18 @@ class TestTheCarrierViewIsOneWalk:
         assert is_denied(command) is None
         return len(calls)
 
+    @staticmethod
+    def _chain(depth):
+        return "A='" + "$(echo " * depth + "x" + ")" * depth + "'; echo $A"
+
     def test_a_trailing_continuation_adds_no_walk_per_frame(self, monkeypatch):
-        plain = self._walks(monkeypatch, self._CHAIN)
-        continued = self._walks(monkeypatch, self._CHAIN + " \\\n")
-        assert continued <= plain + 2, (plain, continued)
+        # What a continuation adds must not grow with the chain's depth. A fixed count would
+        # also count readings that do not depend on the view, such as the Windows ssh-self
+        # floor's own reading of a command whose line ends in a continuation.
+        added = []
+        for depth in (5, 30):
+            plain = self._walks(monkeypatch, self._chain(depth))
+            continued = self._walks(monkeypatch, self._chain(depth) + " \\\n")
+            added.append(continued - plain)
+        assert added[0] == added[1], added
+        assert added[1] <= 3, added

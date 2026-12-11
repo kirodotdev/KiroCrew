@@ -151,6 +151,28 @@ def _spaced(text: str) -> str:
     return "".join(out)
 
 
+def _and_spaced(text: str) -> str:
+    """*text* with a space before each ACTIVE ``&&`` glued to the word before it
+    (``"${D}"&& A=1`` -> ``"${D}" && A=1``). :func:`_spaced` spaces only after a separator,
+    and after a ``${...}`` main's reader keeps a left-glued ``&&`` in the word before it, so
+    this spelling of the spaced twin is read too."""
+    out: "list[str]" = []
+    steps = list(_iter_shell_chars(text))
+    for idx, step in enumerate(steps):
+        if (
+            idx
+            and step.active
+            and step.char == "&"
+            and idx + 1 < len(steps)
+            and steps[idx + 1].active
+            and steps[idx + 1].char == "&"
+            and steps[idx - 1].char not in _TWIN_BLANKS + ";&|\n"
+        ):
+            out.append(" ")
+        out.append(step.text)
+    return "".join(out)
+
+
 #: Longest command whose spaced twins are read again by the whole gate. The second read
 #: runs the whole gate, and the worst shape (a glued computed-assignment chain with a
 #: trailing here-document) measured 4.9 s CPU at this length; a longer one is judged by
@@ -903,7 +925,9 @@ def _has_non_inert_live_substitution(
     return False
 
 
-def _over_cap_could_reach_product(text: str, floor_enabled: "frozenset[str] | None" = None) -> bool:
+def _over_cap_could_reach_product(
+    text: str, floor_enabled: "frozenset[str] | None" = None, *, expansion_order: bool = True
+) -> bool:
     """Whether a glued command past the twin-read cap could actually invoke the product, so
     the fail-closed refusal (which cannot read a twin there) is warranted. True on EITHER:
 
@@ -1024,7 +1048,7 @@ def _over_cap_could_reach_product(text: str, floor_enabled: "frozenset[str] | No
     # 20 KB a name-bearing command costs about main's own read of it.
     from . import argv_floor
 
-    if _separator_in_expansion_span(stripped):
+    if expansion_order and _separator_in_expansion_span(stripped):
         return True  # the twin may break a ``${...}`` pattern, so its read cannot clear this
     naive = _naively_spaced(stripped)
     return argv_floor._is_credential_mint(naive.lower(), raw_text=naive)
@@ -1034,34 +1058,57 @@ _EXPANSION_OPENER = re.compile(r"\$(?:\\\r?\n)*\{")  # ``${``, or ``$`` + contin
 _TWIN_SPACED_SEPARATOR = re.compile(r"(?:[;|]|&(?!>))(?=[^" + re.escape(_TWIN_BLANKS) + ";&|])")
 
 
-def _expansion_before_glued_separator(text: str) -> bool:
-    """Whether the twins' allow of *text* cannot stand because of a ``${...}``: a separator
-    they would space sits inside a ``${...}`` span (:func:`_separator_in_expansion_span`),
-    or a ``${`` comes anywhere before such a separator and the command could reach the
-    product (:func:`_over_cap_could_reach_product`). Outside every span the twins space the
-    separator as the shell reads it, so an ordinary command (``cd "${DIR}";A=1 make``) is
-    left to their answer unless it could run the product."""
-    if _separator_in_expansion_span(text):
+def _expansion_before_glued_separator(
+    text: str,
+    *,
+    quote_blind: bool = True,
+    floor_enabled: "frozenset[str] | None" = None,
+) -> bool:
+    """Whether the twins' allow of *text* cannot stand because of a ``${...}``.
+
+    - A separator a twin rewrites sits inside a ``${...}`` span, or after a brace the reader
+      cannot place (:func:`_expansion_span_kind` ``"span"``). *quote_blind* says whether the
+      quote-blind naive twin is read: when it is not, only the quote-aware spaced twin is,
+      and it leaves a quoted separator alone, so a quoted one inside a span changes nothing.
+    - Otherwise a ``${`` comes before such a separator, or a ``&&`` is glued to the word
+      before it after a ``${``, and the command could reach the product
+      (:func:`_over_cap_could_reach_product`, without its own expansion-order call, reading
+      the operator's effective *floor_enabled* set as the over-cap branch does). An ordinary
+      command (``cd "${DIR}"&&A=1 make``) is left to the twins' answer."""
+    kind = _expansion_span_kind(text, quote_blind=quote_blind)
+    if kind == "span":
         return True
+    broad = kind == "glued-and"
     for view in (text, _fold_line_continuations(text)):
         opener = _EXPANSION_OPENER.search(view)
         if opener is not None and _TWIN_SPACED_SEPARATOR.search(view, opener.start()):
-            return _over_cap_could_reach_product(text)
-    return False
+            broad = True
+    return broad and _over_cap_could_reach_product(text, floor_enabled, expansion_order=False)
 
 
 def _separator_in_expansion_span(text: str) -> bool:
-    """Whether a separator the twin builders would space sits inside a ``${...}`` in *text*
-    as written or continuation-folded. A ``;``, ``&`` or ``|`` there is pattern text, and
-    spacing it changes what the pattern strips, so the twins are not the shell's spaced
-    spelling and their allow proves nothing.
+    """Whether a separator the twin builders would space sits inside a ``${...}`` in *text*,
+    read quote-blind, or is a ``&&`` glued to the word before it after a ``${``. Past the cap
+    the naive twin, which spaces every separator, is what main's mint floor reads."""
+    return _expansion_span_kind(text, quote_blind=True) is not None
+
+
+def _expansion_span_kind(text: str, *, quote_blind: bool) -> "str | None":
+    """``"span"`` when a separator the twins would space sits inside a ``${...}`` in *text*
+    as written or continuation-folded, ``"glued-and"`` when the only such separator is a
+    ``&&`` glued to the word before it after a ``${``, else None. A ``;``, ``&`` or ``|``
+    inside a span is pattern text, and spacing it changes what the pattern strips, so a twin
+    that spaces it is not the shell's spaced spelling and its allow proves nothing.
 
     The span runs from each ``${`` (quote-blind, so a ``${`` bash does not open only adds a
     refusal) to the first ``}`` that the quote walk reads as an unescaped, unquoted closer in
     the quote state the opener was in and outside any unfinished ``$(...)`` or backtick pair.
-    Nested openers each need their own closer, and a
-    ``${`` with no such closer runs to the end of the text, so an unproven close counts as
-    inside. The separator itself is matched quote-blind."""
+    Nested openers each need their own closer, and a ``${`` with no such closer runs to the
+    end of the text, so an unproven close counts as inside. So does every separator after a
+    bare ``{`` in a span or a ``}`` straight after a close, whatever its quoting. Inside a
+    span, a separator the quote walk reads as quoted counts only when *quote_blind*: the
+    quote-aware spaced twin leaves it as written."""
+    found: "str | None" = None
     for view in (text, _fold_line_continuations(text)):
         openers = {m.end() - 1 for m in _EXPANSION_OPENER.finditer(view)}
         if not openers:
@@ -1090,23 +1137,20 @@ def _separator_in_expansion_span(text: str) -> bool:
                 if body.count("(") <= body.count(")") and body.count("`") % 2 == 0:
                     held.pop()
                     popped_at = step.offset
-
             elif step.char in ";&|" and _TWIN_SPACED_SEPARATOR.match(view, step.offset):
-                # The twins space a separator only AFTER it, so a ``&&`` glued to the word before
-                # it stays one word to main's reader; once a ``${`` has been seen that glued
-                # ``&&`` is not proven outside it.
+                if unproven or (held and (quote_blind or step.active)):
+                    return "span"
+                # The twins space a separator only AFTER it, so a ``&&`` glued to the word
+                # before it stays one word to main's reader; once a ``${`` has been seen that
+                # glued ``&&`` is not proven outside it.
                 if (
-                    held
-                    or unproven
-                    or (
-                        seen
-                        and step.char == "&"
-                        and view.startswith("&&", step.offset - 1)
-                        and view[step.offset - 2] not in _TWIN_BLANKS + ";&|\n"
-                    )
+                    seen
+                    and step.char == "&"
+                    and view.startswith("&&", step.offset - 1)
+                    and view[step.offset - 2] not in _TWIN_BLANKS + ";&|\n"
                 ):
-                    return True
-    return False
+                    found = "glued-and"
+    return found
 
 
 def _cap_could_mint(text: str) -> bool:

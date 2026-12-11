@@ -1787,6 +1787,12 @@ def _judge_with_twins(
         naive = glue._naively_spaced(base)
         if naive != base and naive not in twins:
             twins.append(naive)
+    if glue._EXPANSION_OPENER.search(glue._fold_line_continuations(base)):
+        # After a ``${...}`` main's reader keeps a left-glued ``&&`` in the word before it, so
+        # the spaced twin with a space on both sides of ``&&`` is read too.
+        both = glue._and_spaced(spaced)
+        if both != base and both not in twins:
+            twins.append(both)
     if glue._quote_walk_closes(base) and glue._glued_values_all_benign(base):
         # Every assignment glued to a separator is a benign computed value, so the twin
         # read would find no mint the as-written pass missed; keep its ALLOW verdict.
@@ -1807,7 +1813,17 @@ def _judge_with_twins(
             if mint_is_child_scoped and "credential-exfil-kirocrew-token" in verdict:
                 continue  # a child-scoped binding: main's scope-blind mint refusal, not ours
             return _twin_refusal_for(tool_name, verdict)
-    if glue._expansion_before_glued_separator(base):
+    _floor_rules = _submodule("denied_rules")
+    under_cap_floors = (
+        None
+        if denied_regexes is None
+        else frozenset(
+            p for p in denied_regexes if p in _floor_rules._SELF_PROTECTION_FLOOR_PATTERNS
+        )
+    )
+    if glue._expansion_before_glued_separator(
+        base, quote_blind=needs_naive, floor_enabled=under_cap_floors
+    ):
         # A separator inside a ``${...}`` is pattern text that the twins space, so their
         # allow does not show the spaced spelling's answer: fail closed.
         _rules = _submodule("denied_rules")
