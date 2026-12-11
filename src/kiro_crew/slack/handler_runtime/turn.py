@@ -1009,6 +1009,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             or sessions.is_cancelled(session_key, msg_ts)
         ):
             logger.info("Message %s stopped during its prompt hooks", msg_ts)
+            _give_back_unsent(is_new, resumed)
             await turn.clear_working_indicators()
             return False
 
