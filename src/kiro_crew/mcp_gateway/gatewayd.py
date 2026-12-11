@@ -994,6 +994,15 @@ async def run_gatewayd(
             )
         except Exception:  # pragma: no cover — defensive
             logger.debug("spill cleanup failed at startup", exc_info=True)
+        # And the folders a server named in its temp folder, copied there whole.
+        from kiro_crew.mcp_gateway import temp_result_copy  # lazy: no new facade name
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                maintenance_executor(), temp_result_copy.cleanup_spill_copy_folders
+            )
+        except Exception:  # pragma: no cover — defensive
+            logger.debug("copied-folder cleanup failed at startup", exc_info=True)
         logger.info(
             "gatewayd listening socket=%s max_backends=%d idle_timeout=%ds",
             socket_path,

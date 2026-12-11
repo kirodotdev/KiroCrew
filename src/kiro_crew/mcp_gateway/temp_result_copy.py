@@ -1,0 +1,520 @@
+"""Copy a file a backend names inside its own temp folder to where the chat can read it.
+
+Every gateway-spawned server gets ``TMPDIR`` under ``<data home>/run/t/<token>``
+(:mod:`kiro_crew.mcp_gateway.backend_tmp`). A server that saves a large result
+there and answers "saved to <path>" names a path the calling chat cannot open:
+``run`` is a read+write leaf of the file tools' sensitive-path floor
+(``security.paths_lists._CREW_SECRET_LEAVES``), because the gateway executes and
+trusts files under it. So the gateway copies each such file into ``mcp_spill/``,
+the folder that already holds Kiro Crew's own spilled results and that every chat
+reads, and rewrites the path in the result. Nothing under ``run`` becomes readable.
+
+The copy runs in the UNSANDBOXED gateway on a path the server chose, so the copy
+is the boundary: it must never hand the chat bytes the server could not read
+itself. Only a name relative to THIS backend's own temp folder is considered
+(a ``..`` step refuses), every folder on the way and the file itself are opened
+without following a link (``dir_fd`` plus ``O_NOFOLLOW`` on POSIX), and only a
+regular file with one link is copied. A FIFO, a socket or a device is refused; it is opened ``O_NONBLOCK``
+so a FIFO cannot hang the copy. Anything refused leaves the result as it was. On
+Windows no shared backend is sandboxed (``backend._sandboxed_backend_argv``), so
+the server can already read every file the gateway can; the checks there are
+plain path checks.
+
+Every copy is created, and every copied folder removed, relative to one handle of
+``mcp_spill/`` opened without following a link (:class:`_Dest`).
+
+A named FOLDER gets its regular files copied, one level: subfolders and other
+entries are left out, and one line in the result says how many. A file is copied
+at the size it had when it was checked, and only while the disk keeps
+``_DISK_RESERVE_BYTES`` free. A copy that would cross that, or that fails on the
+disk, keeps the result and adds one line saying why.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import stat
+import time
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
+
+from kiro_crew import platform_compat
+from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.mcp_gateway import spill
+
+logger = logging.getLogger(__name__)
+
+_WINDOWS = os.name == "nt"
+#: Path separators a name may use after the temp folder. On Windows a JSON string
+#: inside a text block doubles each backslash.
+_SEPARATORS = r"(?:\\\\|\\|/)" if _WINDOWS else "/"
+#: Characters that end a path inside free text. A space ends it too, so a name with
+#: a space in it is not copied and the result stays as it was.
+_PATH_CHARS = r"[^\s\"'`<>|*?()\[\]{},;/\\]"
+#: Punctuation that may close a sentence right after a path ("saved to /x/y.md.").
+_TRAILING = ".:!"
+#: Marks a copy in ``mcp_spill/``: ``<server>-copy-<token>-<name>``.
+COPY_TAG = "-copy-"
+_NAME_KEEP = re.compile(r"[^A-Za-z0-9._-]")
+_READ_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+class _Refused(Exception):
+    """The named path is not copied; the result keeps it as it was."""
+
+
+class _NoRoom(Exception):
+    """A copy would leave less than ``_DISK_RESERVE_BYTES`` free; the result says so."""
+
+
+def line_may_name_temp(line: bytes, temp_dir: Optional[Path]) -> bool:
+    """Cheap pre-check: does *line* contain this backend's temp folder name at all?"""
+    return isinstance(temp_dir, Path) and temp_dir.name.encode("ascii", "ignore") in line
+
+
+def _pattern(temp_dir: Path) -> re.Pattern[str]:
+    spellings = {str(temp_dir), os.path.realpath(temp_dir)}
+    if _WINDOWS:
+        spellings |= {s.replace("\\", "/") for s in spellings}
+        spellings |= {s.replace("\\", "\\\\") for s in spellings if "\\" in s}
+    alternatives = "|".join(re.escape(s) for s in sorted(spellings, key=len, reverse=True))
+    return re.compile(
+        rf"(?P<root>{alternatives})(?P<rest>(?:{_SEPARATORS}{_PATH_CHARS}+)+)",
+        re.IGNORECASE if _WINDOWS else 0,
+    )
+
+
+def _parts(rest: str) -> list[str]:
+    parts = [p for p in re.split(_SEPARATORS, rest) if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise _Refused("no name inside the temp folder, or a '..' step")
+    return parts
+
+
+def _safe_name(name: str) -> str:
+    return _NAME_KEEP.sub("_", name)[-120:] or "file"
+
+
+def _check_regular(info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode):
+        raise _Refused("not a regular file")
+    if info.st_nlink != 1:
+        raise _Refused("a file with another hard link")
+
+
+#: Free space a copy must leave on the data home's disk. It guards the disk every
+#: chat and the gateway's own state writes share: a server can name a sparse or
+#: huge file that costs it nothing and would cost the copy its full size. A copy
+#: that would cross it is not made; the result is kept and one line says why.
+_DISK_RESERVE_BYTES = 1024**3
+
+
+class _Dest:
+    """A folder the copy writes into, held open where the platform allows.
+
+    On POSIX the folder is opened once with ``O_NOFOLLOW`` and every name is
+    created, removed and opened relative to that fd, so every call reaches the
+    folder that was opened. On Windows (no ``dir_fd``) names are joined to the
+    path; neither the server nor a chat is sandboxed there.
+    """
+
+    def __init__(self, path: Path, fd: Optional[int]) -> None:
+        self.path = path
+        self.fd = fd
+
+    def _name(self, name: str) -> Any:
+        return name if self.fd is not None else self.path / name
+
+    def create(self, name: str) -> int:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        return os.open(self._name(name), flags, 0o600, dir_fd=self.fd)
+
+    def unlink(self, name: str) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self._name(name), dir_fd=self.fd)
+
+    def subfolder(self, name: str) -> "_Dest":
+        os.mkdir(self._name(name), 0o700, dir_fd=self.fd)
+        if self.fd is None:
+            platform_compat.restrict_dir_to_owner(self.path / name)
+            return _Dest(self.path / name, None)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        return _Dest(self.path / name, os.open(name, flags, dir_fd=self.fd))
+
+    def remove_tree(self, name: str) -> None:
+        if self.fd is None:
+            platform_compat.rmtree_force(self.path / name)
+        else:
+            shutil.rmtree(name, dir_fd=self.fd, ignore_errors=True)
+
+    def free_bytes(self) -> int:
+        if self.fd is None:
+            return shutil.disk_usage(self.path).free
+        info = os.fstatvfs(self.fd)
+        return info.f_bavail * info.f_frsize
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def _open_spill_dir() -> _Dest:
+    directory = spill._spill_dir()
+    if _WINDOWS:
+        if platform_compat.is_link_or_junction(directory):
+            raise _Refused("the spill folder is a link")
+        platform_compat.make_owner_only_dir(directory)
+        return _Dest(directory, None)
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(directory, 0o700)  # mkdir never follows a link at the name
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise _Refused(f"the spill folder is not a plain folder ({exc.strerror})") from exc
+    try:
+        if os.fstat(fd).st_uid != os.getuid():
+            raise _Refused("the spill folder belongs to another account")
+        os.fchmod(fd, 0o700)
+    except BaseException:
+        os.close(fd)
+        raise
+    return _Dest(directory, fd)
+
+
+def _open_posix(temp_dir: Path, parts: list[str]) -> int:
+    """An fd for ``temp_dir/parts``: no step and not the last name follows a link."""
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(temp_dir, dir_flags)
+    try:
+        for part in parts[:-1]:
+            try:
+                nxt = os.open(part, dir_flags, dir_fd=fd)
+            except OSError as exc:
+                raise _Refused(f"a step that is not a plain folder ({exc.strerror})") from exc
+            os.close(fd)
+            fd = nxt
+        try:
+            return os.open(parts[-1], _READ_FLAGS, dir_fd=fd)
+        except OSError as exc:
+            raise _Refused(f"not opened without following a link ({exc.strerror})") from exc
+    finally:
+        os.close(fd)
+
+
+def _windows_path(temp_dir: Path, parts: list[str]) -> Path:
+    """``temp_dir/parts`` after the path checks Windows can make (no fd walk there)."""
+    current = temp_dir
+    for part in parts:
+        current = current / part
+        if platform_compat.is_link_or_junction(current):
+            raise _Refused("a link or junction on the way")
+    root = os.path.realpath(temp_dir)
+    real = os.path.realpath(current)
+    if real == root or os.path.commonpath([root, real]) != root:
+        raise _Refused("outside the server's own temp folder")
+    return current
+
+
+def _copy_fd(fd: int, size: int, dest: _Dest, name: str) -> None:
+    """Copy the first *size* bytes of *fd* into a new owner-only *name* in *dest*.
+
+    Always closes *fd* and leaves no partial file. *size* is the file's size when
+    it was checked, so a file the server keeps growing is copied as it was then.
+    """
+    try:
+        if size > dest.free_bytes() - _DISK_RESERVE_BYTES:
+            raise _NoRoom()
+        out = dest.create(name)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        with os.fdopen(fd, "rb") as src, os.fdopen(out, "wb") as dst:
+            left = size
+            while left > 0 and (chunk := src.read(min(left, 1024 * 1024))):
+                dst.write(chunk)
+                left -= len(chunk)
+    except BaseException:
+        dest.unlink(name)
+        raise
+
+
+def _copy_regular(fd: int, dest: _Dest, name: str) -> None:
+    """Check the open *fd* is a plain file, then copy it. Always closes *fd*."""
+    try:
+        info = os.fstat(fd)
+        _check_regular(info)
+    except BaseException:
+        os.close(fd)
+        raise
+    _copy_fd(fd, info.st_size, dest, name)
+
+
+class _Copier:
+    """The copies for ONE result line. The same path named twice is copied once."""
+
+    def __init__(self, temp_dir: Path, server_name: str) -> None:
+        self.temp_dir = temp_dir
+        self.prefix = spill._sanitize_server_name(server_name) + COPY_TAG
+        self.done: dict[tuple[str, ...], Optional[str]] = {}
+        self.notes: list[str] = []
+
+    def copy(self, parts: list[str]) -> Optional[str]:
+        key = tuple(parts)
+        if key not in self.done:
+            self.done[key] = self._copy(parts)
+        return self.done[key]
+
+    def _copy(self, parts: list[str]) -> Optional[str]:
+        name = f"{self.prefix}{secrets.token_hex(4)}-{_safe_name(parts[-1])}"
+        try:
+            dest = _open_spill_dir()
+            try:
+                if _WINDOWS:
+                    self._copy_windows(parts, dest, name)
+                else:
+                    self._copy_posix(parts, dest, name)
+            finally:
+                dest.close()
+        except _Refused as exc:
+            logger.info("temp-copy: a path in %s is not copied: %s", self.temp_dir.name, exc)
+            return None
+        except _NoRoom:
+            self.notes.append(
+                f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
+                "cannot open: a copy would leave less than 1 GiB of free disk. Free some "
+                "space, then call the tool again.]"
+            )
+            return None
+        except OSError as exc:
+            if exc.errno in (getattr(os, "ENOENT", -1),):
+                return None  # gone already: nothing to copy, nothing to say
+            self.notes.append(
+                f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
+                f"cannot open: the copy failed ({exc.strerror or exc}). Call the tool again.]"
+            )
+            return None
+        return str(spill._spill_dir() / name)
+
+    def _copy_posix(self, parts: list[str], dest: _Dest, name: str) -> None:
+        fd = _open_posix(self.temp_dir, parts)
+        try:
+            is_dir = stat.S_ISDIR(os.fstat(fd).st_mode)
+        except BaseException:
+            os.close(fd)
+            raise
+        if not is_dir:
+            _copy_regular(fd, dest, name)
+            return
+        try:
+            names = sorted(entry.name for entry in os.scandir(fd))
+
+            def open_child(child: str) -> int:
+                return os.open(child, _READ_FLAGS, dir_fd=fd)
+
+            self._copy_folder(parts[-1], names, open_child, dest, name)
+        finally:
+            os.close(fd)
+
+    def _copy_windows(self, parts: list[str], dest: _Dest, name: str) -> None:
+        source = _windows_path(self.temp_dir, parts)
+        if not os.path.isdir(source):
+            _copy_regular(os.open(source, _READ_FLAGS), dest, name)
+            return
+
+        def open_child(child: str) -> int:
+            return os.open(_windows_path(self.temp_dir, [*parts, child]), _READ_FLAGS)
+
+        self._copy_folder(parts[-1], sorted(os.listdir(source)), open_child, dest, name)
+
+    def _copy_folder(
+        self, label: str, names: list[str], open_child: Any, dest: _Dest, name: str
+    ) -> None:
+        folder = dest.subfolder(name)
+        left_out = 0
+        try:
+            for child_name in names:
+                try:
+                    child = open_child(child_name)
+                except (_Refused, OSError):
+                    left_out += 1
+                    continue
+                try:
+                    _copy_regular(child, folder, _safe_name(child_name))
+                except _Refused:
+                    left_out += 1
+        except BaseException:
+            folder.close()
+            dest.remove_tree(name)
+            raise
+        folder.close()
+        if left_out:
+            entries = "entry" if left_out == 1 else "entries"
+            self.notes.append(
+                f"[Kiro Crew: copied the files of {label} so you can read them. {left_out} "
+                f"{entries} that are not plain files (a subfolder or a link) were left out.]"
+            )
+
+
+def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
+    def replace(match: re.Match[str]) -> str:
+        rest = match.group("rest")
+        stripped = rest.rstrip(_TRAILING)
+        for candidate in dict.fromkeys((rest, stripped)):
+            try:
+                parts = _parts(candidate)
+            except _Refused:
+                continue
+            copied = copier.copy(parts)
+            if copied is not None:
+                if "\\\\" in match.group("root"):
+                    copied = copied.replace("\\", "\\\\")
+                return copied + rest[len(candidate) :]
+        return match.group(0)
+
+    return pattern.sub(replace, text)
+
+
+def _rewrite_uri(uri: str, pattern: re.Pattern[str], copier: _Copier) -> str:
+    if not uri.lower().startswith("file:"):
+        return uri
+    path = unquote(urlsplit(uri).path)
+    if _WINDOWS and re.match(r"^/[A-Za-z]:", path):
+        path = path[1:]
+    match = pattern.fullmatch(path)
+    if match is None:
+        return uri
+    try:
+        copied = copier.copy(_parts(match.group("rest")))
+    except _Refused:
+        return uri
+    return uri if copied is None else Path(copied).as_uri()
+
+
+def _rewrite_item(item: Any, pattern: re.Pattern[str], copier: _Copier) -> Any:
+    if not isinstance(item, dict):
+        return item
+    kind = item.get("type")
+    if kind == "text" and isinstance(item.get("text"), str):
+        return {**item, "text": _rewrite_text(item["text"], pattern, copier)}
+    if kind == "resource_link" and isinstance(item.get("uri"), str):
+        return {**item, "uri": _rewrite_uri(item["uri"], pattern, copier)}
+    resource = item.get("resource")
+    if kind == "resource" and isinstance(resource, dict) and isinstance(resource.get("uri"), str):
+        uri = _rewrite_uri(resource["uri"], pattern, copier)
+        return {**item, "resource": {**resource, "uri": uri}}
+    return item
+
+
+def copy_named_temp_files(line: bytes, temp_dir: Path, server_name: str) -> bytes:
+    """*line* with every file it names inside *temp_dir* copied out and renamed.
+
+    Only a result's ``content`` items are read: text, a ``resource_link`` and an
+    embedded ``resource`` uri. Any failure returns the line unchanged: this
+    never breaks a result.
+    """
+    try:
+        msg = parse_json_object_line(line)
+        if msg is None or "method" in msg:
+            return line
+        result = msg.get("result")
+        if not isinstance(result, dict):
+            return line
+        content = result.get("content")
+        if not isinstance(content, list):
+            return line
+        pattern = _pattern(temp_dir)
+        copier = _Copier(temp_dir, server_name)
+        rewritten = [_rewrite_item(item, pattern, copier) for item in content]
+        if copier.notes:
+            rewritten.append({"type": "text", "text": "\n".join(copier.notes)})
+        if rewritten == content:
+            return line
+        out = {**msg, "result": {**result, "content": rewritten}}
+        return json.dumps(out, separators=(",", ":")).encode("utf-8") + b"\n"
+    except Exception:
+        logger.warning("temp-copy: could not rewrite a result of %s", server_name, exc_info=True)
+        return line
+
+
+def cleanup_spill_copy_folders() -> int:
+    """Remove copied folders older than the spill folder's own 24 h (gateway start)."""
+    return cleanup_old_copy_folders(spill._SPILL_MAX_AGE_SECS, time.time())
+
+
+def cleanup_old_copy_folders(max_age_secs: float, now: float) -> int:
+    """Remove copied FOLDERS in ``mcp_spill/`` older than *max_age_secs*.
+
+    ``spill.cleanup_old_spill_files`` removes copied files (regular files in that
+    folder); this takes the folders a named folder was copied into. A link at the
+    spill folder or at an entry is never followed, and each removal is pinned to
+    the folder that was judged (``rmtree_force(expect=...)``).
+    """
+    directory = spill._spill_dir()
+    if platform_compat.is_link_or_junction(directory) or not directory.is_dir():
+        return 0
+    if _WINDOWS:
+        return _cleanup_by_path(directory, max_age_secs, now)
+    # Listed, judged and removed through ONE fd opened without following a link
+    # (``rmtree`` with ``dir_fd`` refuses a link at the name too).
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0
+    removed = 0
+    try:
+        for entry in list(os.scandir(fd)):
+            if COPY_TAG not in entry.name:
+                continue
+            try:
+                info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(info.st_mode) or now - info.st_mtime <= max_age_secs:
+                continue
+            shutil.rmtree(entry.name, dir_fd=fd, ignore_errors=True)
+            try:
+                os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                removed += 1
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    return removed
+
+
+def _cleanup_by_path(directory: Path, max_age_secs: float, now: float) -> int:
+    removed = 0
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return 0
+    for entry in entries:
+        if COPY_TAG not in entry.name:
+            continue
+        try:
+            info = os.lstat(entry.path)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
+            continue
+        if now - info.st_mtime <= max_age_secs:
+            continue
+        if platform_compat.rmtree_force(entry.path, expect=(info.st_dev, info.st_ino)):
+            removed += 1
+    return removed

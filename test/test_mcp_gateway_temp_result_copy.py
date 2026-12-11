@@ -1,0 +1,379 @@
+"""A file a server names inside its own temp folder is copied where the chat can read it."""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import json
+import os
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from kiro_crew.mcp_gateway import backend_routing, spill
+from kiro_crew.mcp_gateway import temp_result_copy as copy
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, FIFOs and paths")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+@pytest.fixture
+def temp_dir(home) -> Path:
+    path = home / "run" / "t" / "abcd1234"
+    path.mkdir(parents=True)
+    return path
+
+
+def _line(*items: dict, msg_id: int = 3) -> bytes:
+    msg = {"jsonrpc": "2.0", "id": msg_id, "result": {"content": list(items)}}
+    return json.dumps(msg, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def _text(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def _content(line: bytes) -> list:
+    return json.loads(line)["result"]["content"]
+
+
+def _copies(home: Path) -> list[Path]:
+    spill_dir = home / spill._SPILL_DIR_NAME
+    return sorted(spill_dir.iterdir()) if spill_dir.exists() else []
+
+
+def _run(line: bytes, temp_dir: Path) -> bytes:
+    return copy.copy_named_temp_files(line, temp_dir, "browser")
+
+
+class TestCopied:
+    def test_a_named_file_is_copied_and_the_path_rewritten(self, home, temp_dir):
+        (temp_dir / "snap.txt").write_text("uid=1_2 button", encoding="utf-8")
+        out = _run(_line(_text(f"Saved the snapshot to {temp_dir}/snap.txt")), temp_dir)
+
+        (copied,) = _copies(home)
+        assert copied.read_text(encoding="utf-8") == "uid=1_2 button"
+        assert _content(out) == [_text(f"Saved the snapshot to {copied}")]
+        assert copied.name.startswith("browser-copy-") and copied.name.endswith("-snap.txt")
+        if sys.platform != "win32":
+            assert stat.S_IMODE(copied.stat().st_mode) == 0o600
+
+    def test_a_sentence_dot_after_the_path_is_kept(self, home, temp_dir):
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"saved to {temp_dir}/a.md.")), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out)[0]["text"] == f"saved to {copied}."
+
+    def test_a_nested_file_and_a_json_string_in_the_text(self, home, temp_dir):
+        (temp_dir / "doc-1").mkdir()
+        (temp_dir / "doc-1" / "notes.md").write_text("notes", encoding="utf-8")
+        text = json.dumps({"filePath": f"{temp_dir}/doc-1/notes.md", "ok": True})
+        out = _run(_line(_text(text)), temp_dir)
+        (copied,) = _copies(home)
+        assert json.loads(_content(out)[0]["text"]) == {"filePath": str(copied), "ok": True}
+
+    def test_file_uris_in_text_resource_link_and_resource(self, home, temp_dir):
+        (temp_dir / "shot.png").write_bytes(b"\x89PNG")
+        uri = (temp_dir / "shot.png").as_uri()
+        out = _run(
+            _line(
+                _text(f"see {uri}"),
+                {"type": "resource_link", "uri": uri, "name": "shot"},
+                {"type": "resource", "resource": {"uri": uri, "mimeType": "image/png"}},
+            ),
+            temp_dir,
+        )
+        (copied,) = _copies(home)  # one path named three times: one copy
+        text, link, resource = _content(out)
+        assert text["text"] == f"see file://{copied}"
+        assert link["uri"] == copied.as_uri() and link["name"] == "shot"
+        assert resource["resource"] == {"uri": copied.as_uri(), "mimeType": "image/png"}
+
+    @posix_only
+    def test_a_named_folder_copies_its_plain_files_one_level(self, home, temp_dir, tmp_path):
+        folder = temp_dir / "quick-mcp-doc-x"
+        folder.mkdir()
+        (folder / "notes.md").write_text("n", encoding="utf-8")
+        (folder / "b.csv").write_text("1,2", encoding="utf-8")
+        (folder / "sub").mkdir()
+        outside = tmp_path / "secret.txt"
+        outside.write_text("secret", encoding="utf-8")
+        os.symlink(outside, folder / "link.txt")
+
+        out = _run(_line(_text(f"downloaded to {folder}/")), temp_dir)
+
+        (copied,) = _copies(home)
+        assert sorted(p.name for p in copied.iterdir()) == ["b.csv", "notes.md"]
+        first, note = _content(out)
+        assert first["text"] == f"downloaded to {copied}/"
+        assert "2 entries that are not plain files" in note["text"]
+
+    def test_a_full_disk_keeps_the_result_and_says_why(self, home, temp_dir, monkeypatch):
+        (temp_dir / "big.txt").write_text("x", encoding="utf-8")
+
+        def full(fd, size, dest, name):
+            os.close(fd)
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(copy, "_copy_fd", full)
+        text = f"saved to {temp_dir}/big.txt"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text)
+        assert note["text"] == (
+            "[Kiro Crew: big.txt stays in the server's temp folder, which file tools cannot "
+            "open: the copy failed (No space left on device). Call the tool again.]"
+        )
+        assert _copies(home) == []
+
+    def test_a_copy_that_would_eat_the_disk_reserve_is_not_made(self, home, temp_dir, monkeypatch):
+        # A sparse file costs the server nothing and the copy its full size.
+        with open(temp_dir / "sparse.bin", "wb") as handle:
+            handle.truncate(10 * 1024**2)
+        monkeypatch.setattr(copy, "_DISK_RESERVE_BYTES", 0)
+        monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: 1024**2)
+        text = f"saved to {temp_dir}/sparse.bin"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text)
+        assert note["text"] == (
+            "[Kiro Crew: sparse.bin stays in the server's temp folder, which file tools "
+            "cannot open: a copy would leave less than 1 GiB of free disk. Free some space, "
+            "then call the tool again.]"
+        )
+        assert _copies(home) == []
+
+    def test_a_file_that_grows_after_the_check_is_copied_as_it_was(
+        self, home, temp_dir, monkeypatch
+    ):
+        path = temp_dir / "grow.txt"
+        path.write_bytes(b"first")
+        check = copy._check_regular
+
+        def check_then_grow(info):
+            check(info)
+            with open(path, "ab") as handle:
+                handle.write(b"x" * 4096)
+
+        monkeypatch.setattr(copy, "_check_regular", check_then_grow)
+        _run(_line(_text(f"saved to {path}")), temp_dir)
+        (copied,) = _copies(home)
+        assert copied.read_bytes() == b"first"
+
+
+@posix_only
+class TestRefused:
+    """Each case would copy a file the server could not name as its own if its guard went."""
+
+    def _assert_kept(self, home, temp_dir, path: str) -> None:
+        line = _line(_text(f"saved to {path}"))
+        assert _run(line, temp_dir) == line
+        assert [p for p in _copies(home) if p.is_file() or p.is_dir()] == []
+
+    def _secret(self, tmp_path) -> Path:
+        secret = tmp_path / "id_rsa"
+        secret.write_text("PRIVATE KEY", encoding="utf-8")
+        return secret
+
+    def test_a_link_to_a_file_outside(self, home, temp_dir, tmp_path):
+        os.symlink(self._secret(tmp_path), temp_dir / "out.txt")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/out.txt")
+
+    def test_a_linked_folder_on_the_way(self, home, temp_dir, tmp_path):
+        self._secret(tmp_path)
+        os.symlink(tmp_path, temp_dir / "sub")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/sub/id_rsa")
+
+    def test_a_hard_link_to_a_file_outside(self, home, temp_dir, tmp_path):
+        os.link(self._secret(tmp_path), temp_dir / "hard.txt")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/hard.txt")
+
+    def test_a_fifo_does_not_hang(self, home, temp_dir):
+        os.mkfifo(temp_dir / "pipe")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/pipe")
+
+    def test_a_dot_dot_step_into_another_backend(self, home, temp_dir):
+        other = temp_dir.parent / "ffff0000"
+        other.mkdir()
+        (other / "theirs.txt").write_text("other chat", encoding="utf-8")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/../ffff0000/theirs.txt")
+
+    def test_another_backends_folder_by_its_own_name(self, home, temp_dir):
+        other = temp_dir.parent / "ffff0000"
+        other.mkdir()
+        (other / "theirs.txt").write_text("other chat", encoding="utf-8")
+        self._assert_kept(home, temp_dir, f"{other}/theirs.txt")
+
+    def test_a_file_in_run_itself(self, home, temp_dir):
+        secret = home / "run" / "gateway-7776.secret"
+        secret.write_text("token", encoding="utf-8")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/../../gateway-7776.secret")
+        self._assert_kept(home, temp_dir, str(secret))
+
+    def test_the_temp_folder_itself(self, home, temp_dir):
+        (temp_dir / ".owner").write_text("1", encoding="utf-8")
+        self._assert_kept(home, temp_dir, f"{temp_dir}/")
+        self._assert_kept(home, temp_dir, str(temp_dir))
+
+    def test_a_file_that_is_gone(self, home, temp_dir):
+        self._assert_kept(home, temp_dir, f"{temp_dir}/never.txt")
+
+    def test_a_linked_spill_folder(self, home, temp_dir, tmp_path):
+        (temp_dir / "a.txt").write_text("x", encoding="utf-8")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        home.mkdir(exist_ok=True)
+        os.symlink(elsewhere, home / spill._SPILL_DIR_NAME)
+        line = _line(_text(f"saved to {temp_dir}/a.txt"))
+        assert _run(line, temp_dir) == line
+        assert list(elsewhere.iterdir()) == []
+
+    @pytest.mark.parametrize("named", ["a.json", "folder"])
+    def test_the_copy_writes_only_through_its_no_follow_handle(
+        self, home, temp_dir, tmp_path, monkeypatch, named
+    ):
+        # The path-level link check is made to read "plain folder", so only the
+        # handle decides where the copy is written.
+        (temp_dir / "a.json").write_text("{}", encoding="utf-8")
+        (temp_dir / "folder").mkdir()
+        (temp_dir / "folder" / "b.json").write_text("{}", encoding="utf-8")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        home.mkdir(exist_ok=True)
+        os.symlink(elsewhere, home / spill._SPILL_DIR_NAME)
+        monkeypatch.setattr(copy.platform_compat, "is_link_or_junction", lambda path: False)
+        line = _line(_text(f"saved to {temp_dir}/{named}"))
+        assert _run(line, temp_dir) == line
+        assert list(elsewhere.iterdir()) == []
+
+    def test_the_copied_folder_cleanup_removes_only_through_its_handle(
+        self, home, tmp_path, monkeypatch
+    ):
+        elsewhere = tmp_path / "elsewhere"
+        old = elsewhere / "x-copy-00000000-doc"
+        old.mkdir(parents=True)
+        day_ago = time.time() - 2 * 24 * 3600
+        os.utime(old, (day_ago, day_ago))
+        home.mkdir(exist_ok=True)
+        os.symlink(elsewhere, home / spill._SPILL_DIR_NAME)
+        monkeypatch.setattr(copy.platform_compat, "is_link_or_junction", lambda path: False)
+        copy.cleanup_old_copy_folders(24 * 3600, time.time())
+        assert old.exists()
+
+
+class TestLeftAlone:
+    def test_the_probe_needs_this_backends_own_folder_name(self, temp_dir):
+        assert copy.line_may_name_temp(_line(_text(f"{temp_dir}/x")), temp_dir)
+        assert not copy.line_may_name_temp(_line(_text("/tmp/x")), temp_dir)
+        # A server that declared its own TMPDIR has none: nothing is copied.
+        assert not copy.line_may_name_temp(_line(_text(f"{temp_dir}/x")), None)
+
+    def test_a_request_and_a_non_result_are_returned_as_is(self, temp_dir):
+        (temp_dir / "x").write_text("x", encoding="utf-8")
+        request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "m", "params": {}}).encode()
+        assert _run(request, temp_dir) is request
+        error = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"message": f"{temp_dir}/x"}})
+        assert _run(error.encode(), temp_dir) == error.encode()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator there")
+    def test_a_backslash_name_on_posix_is_not_a_path(self, home, temp_dir):
+        (temp_dir / "a.txt").write_text("x", encoding="utf-8")
+        line = _line(_text(f"saved to {temp_dir}\\a.txt"))
+        assert _run(line, temp_dir) == line
+
+
+def test_two_chats_on_one_shared_backend_at_once(home, temp_dir):
+    for name in ("a.txt", "b.txt"):
+        (temp_dir / name).write_text(name, encoding="utf-8")
+    lines = {
+        "a": _line(_text(f"chat a: {temp_dir}/a.txt"), msg_id=1),
+        "b": _line(_text(f"chat b: {temp_dir}/b.txt"), msg_id=2),
+        "same": _line(_text(f"chat c: {temp_dir}/a.txt"), msg_id=3),
+    }
+    results: dict[str, bytes] = {}
+    start = threading.Barrier(len(lines))
+
+    def call(key: str) -> None:
+        start.wait()
+        results[key] = _run(lines[key], temp_dir)
+
+    threads = [threading.Thread(target=call, args=(key,)) for key in lines]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    paths = {key: Path(_content(out)[0]["text"].split(": ", 1)[1]) for key, out in results.items()}
+    assert len(set(paths.values())) == 3  # each call gets its own copy
+    assert paths["a"].read_text(encoding="utf-8") == "a.txt"
+    assert paths["b"].read_text(encoding="utf-8") == "b.txt"
+    assert paths["same"].read_text(encoding="utf-8") == "a.txt"
+
+
+def test_the_gateway_pump_routes_the_rewritten_line(home, temp_dir):
+    (temp_dir / "snap.txt").write_text("snap", encoding="utf-8")
+    routed: list[bytes] = []
+
+    async def _route(line: bytes) -> None:
+        routed.append(line)
+
+    backend = SimpleNamespace(pool_key=SimpleNamespace(server_name="browser"), temp_dir=temp_dir)
+    backend._route_backend_line = _route
+    line = _line(_text(f"saved to {temp_dir}/snap.txt"))
+    asyncio.run(asyncio.wait_for(backend_routing._handle_stdout_line(backend, line), 30))
+
+    (copied,) = _copies(home)
+    assert _content(routed[0]) == [_text(f"saved to {copied}")]
+
+
+def test_the_copy_runs_on_its_own_pool(home, temp_dir, monkeypatch):
+    # A server picks the file, so a copy can be slow; it must not hold the
+    # maintenance pool that every server's results share.
+    (temp_dir / "snap.txt").write_text("snap", encoding="utf-8")
+    seen: list[str] = []
+    real = copy.copy_named_temp_files
+
+    def recording(*args):
+        seen.append(threading.current_thread().name)
+        return real(*args)
+
+    monkeypatch.setattr(copy, "copy_named_temp_files", recording)
+
+    async def _route(line: bytes) -> None:
+        return None
+
+    backend = SimpleNamespace(pool_key=SimpleNamespace(server_name="browser"), temp_dir=temp_dir)
+    backend._route_backend_line = _route
+    line = _line(_text(f"saved to {temp_dir}/snap.txt"))
+    asyncio.run(asyncio.wait_for(backend_routing._handle_stdout_line(backend, line), 30))
+    assert len(seen) == 1 and seen[0].startswith("mc-temp-copy")
+
+
+@posix_only
+def test_the_spill_cleanup_takes_old_copied_folders_only(home, tmp_path):
+    spill_dir = home / spill._SPILL_DIR_NAME
+    old = spill_dir / "browser-copy-00000000-doc"
+    fresh = spill_dir / "browser-copy-11111111-doc"
+    for folder in (old, fresh):
+        folder.mkdir(parents=True)
+        (folder / "notes.md").write_text("n", encoding="utf-8")
+    target = tmp_path / "keep"
+    target.mkdir()
+    (target / "file").write_text("k", encoding="utf-8")
+    os.symlink(target, spill_dir / "x-copy-22222222-link")
+    day_ago = time.time() - 2 * 24 * 3600
+    for path in (old, spill_dir / "x-copy-22222222-link"):
+        os.utime(path, (day_ago, day_ago), follow_symlinks=False)
+
+    copy.cleanup_spill_copy_folders()
+
+    assert not old.exists() and fresh.exists()
+    assert (target / "file").exists() and (spill_dir / "x-copy-22222222-link").is_symlink()
