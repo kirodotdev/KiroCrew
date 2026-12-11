@@ -68,8 +68,13 @@ export const DEFAULT_BUDGET_BYTES = 500 * KB
  * unused main-thread highlight.js: 11 chunks, 7,995,050 B (main alone 8,878,590 B;
  * chunk sizes from the Bundle Size Gate build log). Ceiling = 7,995,050 B * 1.05,
  * rounded up to whole KB.
+ *
+ * Lowered on that change plus the one that loads the side panel, the app host,
+ * the command palette and the guide engine with their first use: 11 chunks,
+ * 7,112,780 B (Bundle Size Gate build log). Ceiling = 7,112,780 B * 1.05,
+ * rounded up to whole KB.
  */
-export const FIRST_LOAD_BUDGET_BYTES = 8198 * KB
+export const FIRST_LOAD_BUDGET_BYTES = 7294 * KB
 
 /**
  * Explicit ceilings for the chunks that are already known-large, keyed by
@@ -195,7 +200,10 @@ export const CHUNK_BUDGETS = {
   // Lowered on main @ 89dafe12a8, same 5% rule: only the English keys the first
   // load names stay here (scripts/lib/enCatalogSplit.mjs), taking the chunk from
   // 2,540,660 B to 1,725,550 B.
-  'first-load-shared': 1770 * KB, // measured 1,725,550 B
+  //
+  // Lowered again, same 5% rule, when the side panel, the app host, the command
+  // palette and the guide engine moved to their first use: 1,527,550 B.
+  'first-load-shared': 1567 * KB, // measured 1,527,550 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
@@ -215,7 +223,9 @@ export const CHUNK_BUDGETS = {
   // ceiling, its headroom spent by first-load growth across many features since
   // 3e6036b8c1; ChatEmbed's per-chat drafts (#46797, about 510 B here) and the chat status
   // it reports to the app (#47261, about 350 B) added the last part.
-  'first-load-0': 1152 * KB, // measured 1,156,332 B
+  // Lowered, same 5% rule, with the four parts below, when the side panel, the app
+  // host, the command palette and the guide engine moved to their first use.
+  'first-load-0': 965 * KB, // measured 940,310 B
   //
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load
@@ -227,13 +237,13 @@ export const CHUNK_BUDGETS = {
   // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
   // Re-measured over main @ 4216053674 with 2% headroom: ChatEmbed's per-chat drafts grew the
   // first load 6,539 B, and the size cut put 2,056 B here, 1,520 B over its 1273 KB ceiling.
-  'first-load-1': 1189 * KB, // measured 1,192,747 B
-  'first-load-2': 1300 * KB, // measured 1,305,072 B
+  'first-load-1': 1084 * KB, // measured 1,056,330 B
+  'first-load-2': 1196 * KB, // measured 1,165,780 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
   // (#43195): it was 338 B over its 1410 KB ceiling, its headroom spent by
   // first-load growth across many features since 666d93c742.
-  main: 1481 * KB, // measured 1,444,178 B
+  main: 1377 * KB, // measured 1,342,110 B
 
   // The English keys the first load does not name (scripts/lib/enCatalogSplit.mjs),
   // loaded with the first lazy component, never on the first load. Catalog copy,
@@ -241,7 +251,7 @@ export const CHUNK_BUDGETS = {
   // chunks above (+7 KB between two main commits a few hours apart), and it takes
   // a ceiling well above its size for their reason: a 5% one would fail open PRs
   // within days. A key moving here from the first load also lands here.
-  'en-rest': 1024 * KB, // measured 791,210 B
+  'en-rest': 1024 * KB, // measured 926,150 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
   // which is why one decoder is this large. `utils/heicImage.ts`
