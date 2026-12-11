@@ -55,15 +55,33 @@ def _sensitive_refusal(resolved: str, *, operation: str, field: str) -> str | No
 
 
 def _validate_project_dir(raw: str) -> tuple[str, str | None]:
-    """Validate and normalize project_dir. Returns (resolved_path, error_msg)."""
+    """Validate and normalize project_dir. Returns (resolved_path, error_msg).
+
+    A UNC gate runs BEFORE resolution, as in ``_validate_steering_dirs``: on
+    Windows ``realpath``/``isdir`` on ``\\\\host\\share`` opens an SMB
+    connection to that host, so untrusted text must not reach the filesystem
+    unless it names a share this gateway already writes to
+    (``unc_probe_allowed``). The resolved path is checked again, so a local
+    spelling that resolves to a share is refused at save rather than stored.
+    """
     if not raw:
         return "", None
+    if is_unc_shape(raw) and not unc_probe_allowed(raw):
+        # Lexical check only; never touches the network. Before the
+        # absolute-path check on purpose: a UNC spelling is not "absolute" on
+        # POSIX, and this is the refusal that must win.
+        return "", "Project directory must not be a network (UNC) path"
     if not os.path.isabs(raw) and not raw.startswith("~"):
         return "", "Project directory must be an absolute path"
     try:
         resolved = os.path.realpath(os.path.expanduser(raw))
     except ValueError:  # a NUL byte or a lone surrogate in the path
         return "", "Project directory must be an existing directory"
+    if is_unc_shape(resolved) and not unc_probe_allowed(resolved):
+        # A mapped network drive (``Z:\\proj``) resolves to a share. Refuse it
+        # here too, or the stored resolved value fails the raw gate above on
+        # every later read and the folder saves but can never start a chat.
+        return "", "Project directory must not be a network (UNC) path"
     err = _sensitive_refusal(resolved, operation="chat.folder_project_dir", field="project_dir")
     if err:
         return "", err
@@ -220,16 +238,14 @@ def _refuse_principal_steering_dirs(
 def _validate_steering_dirs(value: object) -> tuple[list[str], str | None]:
     """Validate a folder's ``steering_dirs`` list. Returns (resolved, error_msg).
 
-    Reuses the ``_validate_project_dir`` contract per entry: absolute or
+    Reuses the ``_validate_project_dir`` contract per entry: the UNC gate
+    applied BEFORE resolution (see that function), absolute or
     ``~``-prefixed, ``expanduser`` + ``realpath``, sensitive-path rejection
     (SEL-logged like ``project_dir``), and must be an existing directory. Adds
     list-level rules a single project path does not need: a ``16``-entry cap,
-    a per-entry length bound, rejection of duplicates within one folder
+    a per-entry length bound, and rejection of duplicates within one folder
     (compared by the resolved realpath, so two spellings of one directory are
-    still a duplicate), and a UNC gate applied BEFORE resolution -- on Windows
-    ``realpath``/``isdir`` on ``\\\\host\\share`` opens an SMB connection to
-    that host, so untrusted text must not reach the filesystem unless it names
-    a share this gateway already writes to (``unc_probe_allowed``). An empty
+    still a duplicate). An empty
     list is valid and resolves to ``[]`` -- and is the ONE spelling that clears
     the field. An explicit ``None`` is refused like any other non-list: a
     ``PATCH {"steering_dirs": null}`` is one ordinary request any client can
