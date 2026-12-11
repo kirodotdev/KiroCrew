@@ -363,8 +363,7 @@ rule), and a file that is missing or cannot be read, never reaches a KAS session
 checks judge that template, so the turn runs and the file is not rewritten. The hooks
 Crew fires itself for `kirocrew-lite`, on any harness where Crew fires spec hooks, are
 read from that template too, so it fires none. Session
-broker stubs the template does not mount are withdrawn. When the file differs from the
-template, one WARNING names the keys that differ (never their values), once per change.
+broker stubs the template does not mount are withdrawn.
 kiro-cli loads the file on disk, so there anything in it is refused as before.
 
 1. Delivered ONLY when Crew governs the session's permission surface

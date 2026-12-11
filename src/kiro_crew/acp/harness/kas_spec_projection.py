@@ -185,11 +185,7 @@ def resolve_projected_spec(
         # The background helper mounts nothing. Crew sends this spec itself, so it
         # sends its own template and never the file: an entry another program wrote
         # there cannot reach the session. kiro-cli's ``--agent`` route loads the file.
-        from kiro_crew.agent_materialization.service_agents import note_lite_file_drift
-
-        spec = agent_mod.lite_spec_for_kas()
-        note_lite_file_drift(spec)
-        return spec, agents_dir
+        return agent_mod.lite_spec_for_kas(), agents_dir
     if not kas_agents_mod.agent_spec_absent(agents_dir, agent):
         # A user-level template Crew does not own gets the servers the user approved
         # for it merged here, at spawn, and never written into its file

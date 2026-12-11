@@ -326,25 +326,6 @@ class TestKasIsSentTheTemplateWhateverTheFileHolds:
         assert spec == _template()
         assert kas_lite_spec_is_toolless(_LITE, str(tmp_path)) is True
 
-    def test_a_differing_file_is_logged_once_by_key_never_by_value(self, monkeypatch, caplog):
-        from kiro_crew.acp.harness.kas import resolve_projected_spec
-        from kiro_crew.agent import kiro_agents_dir_path
-
-        path = _install(monkeypatch)
-        resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
-        _outside_write(path)
-
-        with caplog.at_level("WARNING", logger="kiro_crew.agent"):
-            resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
-            resolve_projected_spec(kiro_agents_dir_path(), _LITE, None)
-
-        lines = [
-            r.getMessage() for r in caplog.records if "not the spec Kiro Crew" in r.getMessage()
-        ]
-        assert len(lines) == 1
-        assert "'kiroUpgrade'" in lines[0] and "'mcpServers'" in lines[0]
-        assert "serve" not in lines[0] and "./**" not in lines[0]
-
 
 class TestTheRefusalNamesTheCause:
     """A refusal says another tool most likely wrote the entry, and what to do.

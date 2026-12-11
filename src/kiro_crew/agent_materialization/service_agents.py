@@ -635,38 +635,6 @@ def lite_spec_for_kas() -> dict[str, Any]:
     return expected
 
 
-#: The last difference :func:`note_lite_file_drift` logged, so it logs once per change.
-_lite_drift_logged: dict[str, str | None] = {"drift": None}
-
-
-def note_lite_file_drift(expected: dict[str, Any]) -> None:
-    """Log, once per change, that ``kirocrew-lite.json`` is not the spec KAS is sent.
-
-    Names the top-level keys that differ, never their values: an injected server's
-    ``env`` may hold a credential. The file is read through the hardened reader and
-    only compared; nothing read here reaches the spec sent. Never raises. Blocking.
-    """
-    path = agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME
-    try:
-        drift, _on_disk = _spec_drift(path, expected, operation="lite_kas_drift")
-    except Exception:
-        agent_mod.logger.debug("could not compare %s with its template", path, exc_info=True)
-        return
-    if drift == _lite_drift_logged["drift"]:
-        return
-    _lite_drift_logged["drift"] = drift
-    if drift is None or drift == "missing":
-        # Nothing is ignored when there is no file; the rebuild writes it again.
-        return
-    agent_mod.logger.warning(
-        "Background agent spec %s is not the spec Kiro Crew writes (%s). Kiro Agent "
-        "sessions are sent Kiro Crew's own spec, so nothing in this file is used there; "
-        "Kiro CLI still loads the file",
-        path,
-        drift,
-    )
-
-
 def _without_guide_server(config: dict) -> dict:
     """*config* with the guide and member platform servers, refs and grants removed.
 
