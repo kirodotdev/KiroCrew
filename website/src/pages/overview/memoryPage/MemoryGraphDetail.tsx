@@ -18,7 +18,7 @@ import type { MemoryRecordRef } from '../../../types/memoryEditing'
 import { MEMORY_QUERY_PREFIXES, memoryQueryRetry, storeDisplayName, useMemoryStores } from '../MemoryStoreCard'
 import { MEMORY_RECORD_LABELS, errorText } from '../memoryRecordParts'
 import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecordEdit'
-import { MemoryRecordDetail } from './MemoryRecordDetail'
+import { MemoryRecordActions, MemoryRecordDetail, memoryRecordTitle } from './MemoryRecordDetail'
 import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
 
@@ -115,34 +115,43 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
   let content
   // Until the record answers, the card shows what the graph holds: its kind and title.
   // The title is the one the graph already draws for the dot; the record's text replaces it.
-  if (!row && !read.error && !gone) {
-    const kindTitle = t(MEMORY_RECORD_LABELS[record.kind])
-    // A label as long as the server's cut was cut there: it ends with an ellipsis, not mid-word.
-    const shown = label && label.length >= GRAPH_LABEL_CHARS ? `${label}…` : label
-    // The same words the full card shows while its history loads: more is coming.
-    const body = <div className="space-y-4">
-      {shown && <p className="whitespace-pre-wrap break-words text-[15px] leading-6 text-text [overflow-wrap:anywhere]">{shown}</p>}
-      <p role="status" className="text-[13px] text-muted">{t('pages.overview.memoryTab.loading')}</p>
-    </div>
-    content = phone
-      ? <Modal open title={kindTitle} onClose={onClose}><div data-testid="memory-graph-detail-pending" aria-busy="true">{body}</div></Modal>
-      : <aside aria-label={kindTitle} aria-busy="true" className="w-full space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="memory-graph-detail-pending">
-        <div className="flex items-center justify-between gap-2"><h3 className="m-0 text-[15px] font-semibold text-text">{kindTitle}</h3>{closeButton}</div>
-        {body}
-      </aside>
-  } else if (row) {
-    content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} related={related} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
-      onEdit={() => edit.begin({ type: 'set', row })} onForget={() => edit.begin({ type: 'forget', row })}
-      onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
-      onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
-  }
+  const waiting = !row && !read.error && !gone
+  const kindTitle = t(MEMORY_RECORD_LABELS[record.kind])
+  // A label as long as the server's cut was cut there: it ends with an ellipsis, not mid-word.
+  const cutLabel = label && label.length >= GRAPH_LABEL_CHARS ? `${label}…` : label
+  // The same words the full card shows while its history loads: more is coming.
+  const waitingBody = <div className="space-y-4">
+    {cutLabel && <p className="whitespace-pre-wrap break-words text-[15px] leading-6 text-text [overflow-wrap:anywhere]">{cutLabel}</p>}
+    <p role="status" className="text-[13px] text-muted">{t('pages.overview.memoryTab.loading')}</p>
+  </div>
+  const onEdit = () => { if (row) edit.begin({ type: 'set', row }) }
+  const onForget = () => { if (row) edit.begin({ type: 'forget', row }) }
+  const recordBody = row && <MemoryRecordDetail store={store} row={row} phone={phone} inSheet={phone} topic={topic} related={related} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
+    onEdit={onEdit} onForget={onForget}
+    onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
+    onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
+  if (phone) {
+    // One sheet from the tap to the record: its title, body and actions change in place,
+    // so the dialog never leaves and comes back when the record arrives.
+    if (waiting || row) {
+      content = <Modal open title={row ? memoryRecordTitle(t, row) : kindTitle} onClose={onClose}
+        footer={row ? <MemoryRecordActions row={row} onEdit={onEdit} onForget={onForget} /> : undefined}>
+        {row ? recordBody : <div data-testid="memory-graph-detail-pending" aria-busy="true">{waitingBody}</div>}
+      </Modal>
+    }
+  } else if (waiting) {
+    content = <aside aria-label={kindTitle} aria-busy="true" className="w-full space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="memory-graph-detail-pending">
+      <div className="flex items-center justify-between gap-2"><h3 className="m-0 text-[15px] font-semibold text-text">{kindTitle}</h3>{closeButton}</div>
+      {waitingBody}
+    </aside>
+  } else if (row) content = recordBody
   const readError = !!read.error && <div className="flex items-start gap-2 rounded-2xl border border-border bg-card p-4">
     <div className="min-w-0 flex-1"><ErrorNotice askAgent title={t('memoryPage.read_failed', { store: storeName })} message={errorText(read.error)} /></div>
     {closeButton}
   </div>
   const notice = feedback && <div role="status" className="mb-2 flex items-center gap-2 rounded-lg bg-ok-subtle px-3 py-2 text-[13px] text-ok-text">{feedback}<IconButton aria-label={t('components.errorNotice.dismiss')} className="ml-auto flex h-8 w-8 items-center justify-center" onClick={() => setFeedback('')}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>
   return <>
-    {/* A phone's detail is its own sheet (MemoryRecordDetail opens a Modal); a wide
+    {/* A phone's detail is its own sheet (one Modal, waiting and full alike); a wide
         screen's sits over the graph's right edge, scrolling on its own. */}
     {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div ref={attachPanel} tabIndex={-1} data-testid="memory-graph-detail" className={`absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain outline-none ${edges.bottom ? MORE_BELOW_MASK : ''}`} style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}><div ref={attachScrollContent}>{notice}{readError}{content}</div></div>}
     {edit.dialog}

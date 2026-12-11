@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -12,6 +12,7 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+import { api } from '../api/client'
 import { GRAPH_LABEL_CHARS } from '../api/client/memory'
 import { i18nT } from '../i18n/t'
 import { MemoryGraphDetail } from '../pages/overview/memoryPage/MemoryGraphDetail'
@@ -23,6 +24,23 @@ function waiting(label: string, phone = false) {
   render(<QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'episode', id: 'aa' }} nodeRef="" label={label} phone={phone} onClose={() => {}} /></QueryClientProvider>)
   return screen.getByTestId('memory-graph-detail-pending')
 }
+
+describe('the phone sheet of a tapped memory', () => {
+  it('is one dialog from the tap to the record: it stays while its content changes', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryRecords).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    onTestFinished(() => client.clear())
+    render(<QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'directive', id: 'bb' }} nodeRef="bb00000000" label="a title" phone onClose={() => {}} /></QueryClientProvider>)
+    const sheet = screen.getByRole('dialog')
+    expect(within(sheet).getByTestId('memory-graph-detail-pending')).toBeTruthy()
+    await act(async () => { answer({ entries: [{ kind: 'directive', id: 'bb', text: 'bb the whole lesson', revision: 'r1', source: 'manual' }], total: 1, has_more: false }) })
+    await waitFor(() => expect(within(screen.getByRole('dialog')).queryByTestId('memory-graph-detail-pending')).toBeNull())
+    expect(screen.getByRole('dialog')).toBe(sheet)
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(within(sheet).getByRole('button', { name: i18nT('memoryV2.edit_action') })).toBeTruthy()
+  })
+})
 
 describe('the waiting card of a tapped memory', () => {
   it('ends a title the server cut with an ellipsis', () => {
