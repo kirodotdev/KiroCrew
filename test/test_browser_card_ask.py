@@ -224,7 +224,8 @@ async def test_with_no_dashboard_window_open_the_step_is_refused_not_left_waitin
     assert answer["code"] == "needs_person" and answer["error"] == card.NOBODY_TEXT
     assert state.opened == [] and _raw(sup) == []
     await asyncio.sleep(0)
-    assert state.marks[-1][0] == "clear"
+    # The phone hears only of a step someone can answer.
+    assert state.marks == []
 
 
 @pytest.mark.asyncio

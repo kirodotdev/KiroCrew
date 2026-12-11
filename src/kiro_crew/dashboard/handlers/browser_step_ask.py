@@ -145,26 +145,31 @@ async def open_step(
         _publish(key)
 
     step.on_settle = _settled
-    if not sess.state:
-        # A step before the turn opened any tab (an ``http_get`` first) still needs a
-        # card to sit on: the view shows its "waiting for the first frame" picture.
-        from kiro_crew.browser_harness.live_hub import STATE_LIVE
+    from kiro_crew.browser_harness.live_hub import STATE_LIVE, STATE_WAITING_ALLOW
 
+    if sess.state in ("", STATE_WAITING_ALLOW):
+        # A step before the turn opened any tab (an ``http_get`` first) still needs a
+        # card to sit on, the live view's "waiting for the first frame" picture. The
+        # browser is connected by now, so a Chrome Allow sheet the card still shows
+        # was already answered: the view the step sits on replaces it.
         sess.state = STATE_LIVE
     step.timer = asyncio.get_running_loop().call_later(WINDOW_S, _expire, key, step)
     sess.approvals.append(step)
     sess.approval_lapsed = ""
+    if not await get_live_hub().ask_changed(key):
+        # No dashboard window to show it in: nobody to ask, so the call is refused
+        # at once rather than left waiting (``needs_person``, as for no slot). No
+        # note was sent: the phone hears only of a step someone can answer.
+        step.on_settle = None
+        step.settle(sa.CANCELLED)
+        _drop(key, step)
+        _audit(_OPEN_OP, "no_window", op)
+        await get_live_hub().ask_changed(key)
+        return ""
     slot = (getattr(state, "_slots", None) or {}).get(slot_key)
     browser_step_notice.step_waiting(
         state, slot_key, step.id, str(getattr(slot, "display_title", "") or "")
     )
-    if not await get_live_hub().ask_changed(key):
-        # No dashboard window to show it in: nobody to ask, so the call is refused
-        # at once rather than left waiting (``needs_person``, as for no slot).
-        step.settle(sa.CANCELLED)
-        _drop(key, step)
-        _audit(_OPEN_OP, "no_window", op)
-        return ""
     _audit(_OPEN_OP, "pending", op)
     return step.id
 

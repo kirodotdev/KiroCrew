@@ -58,9 +58,6 @@ export async function resolveAskAfterSend(
   errorSlot?: string | null,
   getState: GetChatState = store.getState,
 ): Promise<boolean> {
-  // A browser step waiting on this chat's live view ends unrun the same way, so
-  // the agent reads the message instead of waiting out the step's window.
-  if (errorSlot && (accepted?.ok || accepted?.queued)) browserLiveStore.releaseStepsAfterSend(errorSlot, accepted.queued ? 'queued' : 'composer')
   if (!shouldResolveAskOnSend(accepted, askAtSend)) return false
   const askId = askAtSend as string
   const releaseReason = accepted?.queued ? 'queued' : 'composer'
@@ -96,6 +93,15 @@ export async function resolveAskAfterSend(
     dispatch(setQuestionRequestInFlight({ ask_id: askId, inFlight: false }))
   }
   return settled
+}
+
+/**
+ * End every browser step waiting on *slot*'s live view after an accepted send, so
+ * the agent reads the message instead of waiting out the step's window. A step is
+ * no pending question, so every send site calls this whatever its `askAtSend`.
+ */
+export function releaseBrowserStepsAfterSend(accepted: SendAcceptance | null | undefined, slot: string | null | undefined): void {
+  if (slot && (accepted?.ok || accepted?.queued)) browserLiveStore.releaseStepsAfterSend(slot, accepted.queued ? 'queued' : 'composer')
 }
 
 /** Hand the released card's unsent picks back to its slot's composer, with the restored-answer notice. */

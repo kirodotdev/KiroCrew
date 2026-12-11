@@ -22,7 +22,7 @@ import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { resolveAskAfterSend } from '../lib/resolveAskAfterSend'
+import { releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../lib/resolveAskAfterSend'
 import type { ComposerHandle } from '../chat-core/composer/Composer'
 import { isComposerSendHeld } from '../utils/composerSendHolds'
 import { i18nT } from '../i18n/t'
@@ -487,6 +487,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       // Blocking ask resolution, owned by doSend and run on every accepted
       // receipt. Guarded independently of the rulings above so a `steered` or
       // `queued` receipt still settles the ask correctly.
+      releaseBrowserStepsAfterSend(receipt.body, slotKey)
       if (!askAtSend) return delivered
       void resolveAskAfterSend(receipt.body, askAtSend, dispatch, slotKey)
       return delivered
@@ -612,6 +613,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       // A steer parks no replacement record, so the records it carried away retire on proof the server holds the text, or on an `unknown` answer, which accepted it and restores nothing.
       if (landed || receipt.status === 'unknown') for (const id of recovered?.ids ?? []) forgetSendRecovery(slotKey, id)
       // Release a blocking card only once the gateway accepted the steer, so the agent is told to read a message that arrived.
+      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slotKey)
       if (askAtSteer && (receipt.status === 'dispatched' || receipt.status === 'queued')) void resolveAskAfterSend(receipt.body, askAtSteer, dispatch, slotKey)
       return landed
     })

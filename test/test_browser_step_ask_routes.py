@@ -19,6 +19,7 @@ from test_browser_live_routes import _app, _post
 
 from kiro_crew.browser_harness import live_hub as lh
 from kiro_crew.browser_harness import step_approval as sa
+from kiro_crew.dashboard import browser_step_notice
 from kiro_crew.dashboard.handlers import browser_ask
 from kiro_crew.dashboard.handlers import browser_step_ask as steps
 
@@ -154,3 +155,32 @@ async def test_a_step_before_any_tab_still_gets_a_card_to_sit_on() -> None:
     hub.bind(_one_window, None)
     step_id = await steps.open_step(_Marks(), SESSION, KEY, "http_get", b"d", "http_get https://a/")
     assert step_id and lh.live_event(hub.get(KEY))["approval"]["id"] == step_id  # type: ignore[arg-type]
+
+
+async def test_a_step_replaces_a_chrome_allow_sheet_the_card_still_shows() -> None:
+    hub = lh.get_live_hub()
+    hub._session(KEY).state = lh.STATE_WAITING_ALLOW
+    hub.bind(_one_window, None)
+    step_id = await steps.open_step(_Marks(), SESSION, KEY, "http_get", b"d", "http_get https://a/")
+    session = hub.get(KEY)
+    assert session is not None and session.state == lh.STATE_LIVE
+    assert lh.live_event(session)["approval"]["id"] == step_id  # type: ignore[index]
+
+
+async def test_no_window_refuses_the_step_and_sends_no_note(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    notes: list[str] = []
+    _floor_monkeypatch.setattr(
+        browser_step_notice, "step_waiting", lambda _s, _k, step_id, _t: notes.append(step_id)
+    )
+
+    async def _no_window(_event: str, _data: Any) -> int:
+        return 0
+
+    hub = lh.get_live_hub()
+    hub._session(KEY).state = "live"
+    hub.bind(_no_window, None)
+    assert await steps.open_step(_Marks(), SESSION, KEY, "cdp", b"d", "cdp Page.reload {}") == ""
+    assert notes == []
+    assert lh.live_event(hub.get(KEY))["approval"] is None  # type: ignore[arg-type]

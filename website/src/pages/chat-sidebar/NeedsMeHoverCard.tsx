@@ -21,7 +21,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { ArrowUp, Check, FileText, MessageCircleQuestionMark, Reply, ShieldCheck, X } from 'lucide-react'
 import { store, useAppDispatch, useAppSelector } from '../../store'
 import { capturePendingAskId, resolveApprovalRow } from '../../store/chatSlice'
-import { resolveAskAfterSend } from '../../lib/resolveAskAfterSend'
+import { releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../../lib/resolveAskAfterSend'
 import { api, ApiError } from '../../api/client'
 import { OverlayPortal, useCloseWhenCrewHidden } from '../../components/overlayRoot'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -553,6 +553,7 @@ function QuickReply({ slotKey, title, replyRef, draftRef, drafts, inFlight, iden
     }
     // No receipt in time: delivery is unknown, so the text stays for the person to check.
     if (receipt.status === 'response-late') return { kind: 'unconfirmed' }
+    releaseBrowserStepsAfterSend(receipt.body, slotKey)
     if (askAtSend) void resolveAskAfterSend(receipt.body, askAtSend, dispatch, slotKey)
     // Clear only what was sent: text typed while the send was in flight stays.
     // The shared draft was settled above, so it is cleared even when the card

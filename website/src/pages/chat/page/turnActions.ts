@@ -10,7 +10,7 @@ import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { type MessageQuote, stripQuoteBlock } from '../../../chat-core/composer/messageQuote'
 import { markDictated } from '../../../chat-core/composer/dictationProvenance'
 import { api } from '../../../api/client'
-import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
+import { releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
 import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
 import { markDraftApplied, mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
@@ -247,6 +247,7 @@ export function useSteerDelivery({
         stashDemoted: () => undefined,
       })
       // Release a blocking card only once the gateway accepted the steer, so the agent is told to read a message that arrived.
+      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slot)
       if (askId && (receipt.status === 'dispatched' || receipt.status === 'queued')) {
         void resolveAskAfterSend(receipt.body, askId, dispatch, slot)
       }

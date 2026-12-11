@@ -28,7 +28,7 @@ import { isInterceptedSlashCommand, interceptSlashCommand } from '../ChatInput'
 import { loadChatConfig } from '../ChatSettings'
 import { api } from '../../../api/client'
 import type { LaunchOrigin } from '../../../api/client/chat'
-import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
+import { releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
 import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
@@ -1136,6 +1136,7 @@ export function useComposerSend({
     }
     // The user answered in the composer instead of the card; a blocking card
     // is resolved over the network, so this cannot be a store-only retirement.
+    releaseBrowserStepsAfterSend(body, slot)
     void resolveAskAfterSend(body, slot === entrySendSlot ? askAtSend : null, dispatch, slot)
     // The delivery verdict (see the callback's doc above). Only an explicit
     // `refused` reads as not-delivered here; `unknown` (a 2xx whose body did

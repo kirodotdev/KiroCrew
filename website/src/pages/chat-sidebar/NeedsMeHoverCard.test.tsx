@@ -11,7 +11,7 @@ import type { ChatMessage, ChatSlot } from '../../types'
 const sendTurn = vi.hoisted(() => vi.fn())
 vi.mock('../../chat-core/transport/sendTurn', () => ({ sendTurn, mintSendId: () => 'send-1' }))
 const resolveAskAfterSend = vi.hoisted(() => vi.fn(async () => true))
-vi.mock('../../lib/resolveAskAfterSend', () => ({ resolveAskAfterSend }))
+vi.mock('../../lib/resolveAskAfterSend', () => ({ resolveAskAfterSend, releaseBrowserStepsAfterSend: () => undefined }))
 // No shared-Crew revision read in these tests: the press-time base is simply unknown.
 vi.mock('../../hooks/sharedCrew/sendRevisionSeed', () => ({ baseRevisionForPress: async () => undefined }))
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), render: vi.fn() } }))

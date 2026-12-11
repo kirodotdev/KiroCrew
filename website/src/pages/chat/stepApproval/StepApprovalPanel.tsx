@@ -94,26 +94,28 @@ export function StepApprovalPanel({ sessionKey, approval, folded = false }: {
             {!host && noTrust && (
               <p className="mt-2 mb-0 text-[12px] text-muted" data-testid="step-approval-no-trust">{i18nT(NO_TRUST[noTrust])}</p>
             )}
-            <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
-              <Btn type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('deny') }} disabled={busy} data-testid="step-approval-deny">
-                {i18nT('pages.chat.stepApproval.deny')}
-              </Btn>
-              {host && (
+            {host && (
+              // Trust is a choice of its own, on its own row: it answers this step
+              // and the site's later ones, so it is not a peer of Allow once.
+              <div className="mt-3 flex flex-col items-stretch gap-1 sm:items-end" data-testid="step-approval-trust-row">
                 <Btn type="button" className="h-auto min-h-11 justify-center px-4 py-2 text-[15px] sm:min-h-9 sm:text-[13px]" onClick={() => { void send('trust') }} disabled={busy} data-testid="step-approval-trust">
                   <span className="min-w-0 break-words text-left">
                     <Trans i18nKey="pages.chat.stepApproval.trust" components={{ mono: <span className={chip}>{host}</span> }} />
                   </span>
                 </Btn>
-              )}
+                <p className="m-0 text-[12px] text-muted sm:text-right" data-testid="step-approval-trust-scope">
+                  <Trans i18nKey="pages.chat.stepApproval.trust_scope" components={{ mono: <span className="font-mono">{host}</span> }} />
+                </p>
+              </div>
+            )}
+            <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <Btn type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('deny') }} disabled={busy} data-testid="step-approval-deny">
+                {i18nT('pages.chat.stepApproval.deny')}
+              </Btn>
               <Btn primary type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('allow') }} disabled={busy} data-primary="" data-testid="step-approval-allow">
                 {i18nT('pages.chat.stepApproval.allow')}
               </Btn>
             </div>
-            {host && (
-              <p className="mt-2 mb-0 text-[12px] text-muted sm:text-right" data-testid="step-approval-trust-scope">
-                <Trans i18nKey="pages.chat.stepApproval.trust_scope" components={{ mono: <span className="font-mono">{host}</span> }} />
-              </p>
-            )}
             <ErrorNotice variant="inline" message={error} className="mt-2" askAgent testId="step-approval-error" />
           </motion.div>
         )}
