@@ -254,22 +254,15 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
       if (!outcome.ok) report(problemFrom(outcome.error))
       else {
         if (outcome.card) store(outcome.card)
-        // `theme.install` leaves the selected theme alone unless the person
-        // ticked "select it after install". The gateway cannot change a
-        // browser's theme, so the press does it here, after the install route
-        // returned the slug.
-        if (
-          op === 'apply' &&
-          card.kind === 'theme.install' &&
-          card.params.select === true &&
-          themeApi
-        ) {
+        // Every `theme.install` refreshes the catalog so the picker and a
+        // reinstalled active pack see the new files. Selection remains opt-in.
+        if (op === 'apply' && card.kind === 'theme.install' && themeApi) {
           const slug = (outcome.response as { slug?: unknown } | undefined)?.slug
-          if (typeof slug === 'string' && slug) {
-            void themeApi.loadCustomThemes().then(ok => {
-              if (ok) themeApi.setColorTheme(`custom-${slug}` as ColorTheme)
-            })
-          }
+          void themeApi.loadCustomThemes().then(ok => {
+            if (ok && card.params.select === true && typeof slug === 'string' && slug) {
+              themeApi.setColorTheme(`custom-${slug}` as ColorTheme)
+            }
+          })
         }
       }
     } catch (error) {
