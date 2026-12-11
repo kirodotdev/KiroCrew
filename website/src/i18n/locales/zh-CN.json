@@ -15648,6 +15648,8 @@
       "collapse_sessions": "折叠 {{name}} 下的会话",
       "collapse_tasks": "折叠 {{name}} 的任务",
       "columns": "列",
+      "config_mcp": "还会从自身配置启动 MCP 服务器：{{names}}",
+      "config_mcp_more_other": "另外 {{count}} 个",
       "could_not_read_sessions": "无法读取会话占用",
       "could_not_read_sessions_hint": "这个请求失败了，所以无法判断有哪些会话在运行。这与“没有会话在运行”不是一回事。",
       "could_not_refresh": "无法刷新 —— 显示的是上一次读到的数据。",

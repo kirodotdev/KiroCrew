@@ -1036,6 +1036,22 @@ class AcpRuntime:
         return self._process_instance if self._process is not None else ""
 
     @property
+    def config_mcp_server_names(self) -> tuple[str, ...]:
+        """The MCP servers this runtime's harness starts from its own config, by name.
+
+        The harness's answer for the last spawn
+        (:attr:`HarnessAdapter.config_mcp_server_names`); the Sessions tab names
+        them on this runtime's row.
+        """
+        return self._harness.config_mcp_server_names
+
+    @property
+    def config_mcp_servers_unnamed(self) -> int:
+        """How many more such servers the last spawn starts than
+        :attr:`config_mcp_server_names` names (its bound left them out)."""
+        return self._harness.config_mcp_servers_unnamed
+
+    @property
     def acp_backend(self) -> str:
         """Which ACP backend this runtime's process speaks.
 
