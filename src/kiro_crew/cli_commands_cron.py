@@ -825,6 +825,13 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         else None
     )
     if refusal:
+        # A script cron's child has its job's own gateway identity, so its write
+        # goes through the cron tools instead; an agent turn has none and is refused.
+        from kiro_crew import cli_cron_gateway
+
+        if action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller():
+            cli_cron_gateway.run_through_gateway(action, args)
+            return
         print(refusal, file=sys.stderr)
         sys.exit(1)
 
