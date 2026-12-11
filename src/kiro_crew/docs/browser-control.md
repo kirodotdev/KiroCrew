@@ -152,7 +152,7 @@ It asks you on its own card in the chat with **Allow** and **Deny** that lists
 every entry, marking a folder or a pattern, even on the default agent, unless you
 trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
 for this chat: read, click, type, upload and run scripts" on the upload card
-itself, or "Trust reading, clicking, typing and uploading on" that site from the
+(or a script card) itself, or "Trust reading, clicking, typing and uploading on" that site from the
 **Trust** menu of an approval card when your agent asks before each step (see
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
@@ -200,7 +200,13 @@ without asking. All three run without a card when you trust all tools or YOLO
 is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
-script or a DevTools command can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
+script or a DevTools command can then make it run one without asking. A `js` card
+for the agent's current tab also offers "Trust <site> for this chat: read, click,
+type, upload and run scripts", the same choice the upload card offers: it runs
+the script and stores that grant, so later scripts in the current tab and uploads
+on that site run without a card. A `js` that names another tab or frame, `cdp`
+and `http_get` never offer it. These cards have no box to type an answer in:
+press one of the choices. One Allow runs that one step. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
