@@ -78,7 +78,7 @@ _BUILD_INPUTS = ("package.json", "pyproject.toml", "setup.py", "requirements.txt
 #: leaves to another reading, each with its reason. Every other flag on that list, the
 #: one an automatic update waits for the owner on, is held to the copy, so a flag added
 #: to it later is held to the copy here with no edit.
-_NOT_COMPARED_HERE: dict[str, str] = {
+_LEFT_TO_ANOTHER_READING: dict[str, str] = {
     "hiddenSessions": (
         "it grants nothing: it moves only chats the app itself creates out of a list "
         "(app-kit-platform.md section 23a)"
@@ -318,7 +318,7 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     # Each flag an automatic update waits for the owner on (``update_consent``), read
     # from that list, so one added there is held to the copy here too.
     for flag in _BOOL_FIELDS:
-        if flag in _NOT_COMPARED_HERE:
+        if flag in _LEFT_TO_ANOTHER_READING:
             continue
         if getattr(new, flag) and not (old and getattr(old, flag)):
             return "permission_widening"

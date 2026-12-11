@@ -71,7 +71,8 @@ def test_the_repository_copy_turns_on_no_flag_the_wheel_copy_lacks(app, register
     lacking = [
         flag
         for flag in update_consent._BOOL_FIELDS
-        if flag not in checks._NOT_COMPARED_HERE and registered["permissions"].get(flag) is not True
+        if flag not in checks._LEFT_TO_ANOTHER_READING
+        and registered["permissions"].get(flag) is not True
     ]
     assert lacking, "the copy declares every flag, so nothing here is checked"
     for flag in lacking:

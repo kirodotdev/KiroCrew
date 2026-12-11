@@ -3,10 +3,11 @@
 An adoption has no owner step, like an automatic update. So
 ``builtin_adoption_checks.widening_refusal`` reads the automatic update's own list,
 ``update_consent._BOOL_FIELDS``, and an adopted copy turns a flag on only where the copy it
-replaces does; ``_NOT_COMPARED_HERE`` names the flags the loop leaves to another reading,
-each with its reason. The held-back check of E9 and the one of the adoption swap
+replaces does; ``_LEFT_TO_ANOTHER_READING`` names the flags the loop leaves to another
+reading, each with its reason. The held-back check of E9 and the one of the adoption swap
 (``manager_install.update_app``) carry the same families (``ADOPTION_CARRIED_FAMILIES``),
 so a tree E9 passes is one the real swap adopts, and one E9 holds back the swap refuses.
+A carried entry the copy's approval does not cover stays unapproved after the swap.
 
 The flag checks are pure. The swap cases run the real ``adopt_builtin_record`` on the
 adoption tests' fixture built-in, offline: the git fetch clones a local bare repository.
@@ -75,8 +76,12 @@ def test_a_pinned_tree_turns_on_no_update_gated_flag_its_copy_lacks(flag: str) -
 
 def test_the_flags_left_to_another_reading_are_named_each_with_its_reason() -> None:
     """A review list: a new exception is a decision a person reads, so the set is pinned."""
-    assert set(checks._NOT_COMPARED_HERE) == {_GRANTS_NOTHING, "sessionApproval", "memberThreads"}
-    for flag, reason in checks._NOT_COMPARED_HERE.items():
+    assert set(checks._LEFT_TO_ANOTHER_READING) == {
+        _GRANTS_NOTHING,
+        "sessionApproval",
+        "memberThreads",
+    }
+    for flag, reason in checks._LEFT_TO_ANOTHER_READING.items():
         assert flag in update_consent._BOOL_FIELDS, flag
         assert reason.strip(), flag
 
@@ -206,6 +211,10 @@ def test_the_real_swap_adopts_a_tree_e9_passes_for_each_carried_family(adoption,
     record = manager._read_installed(NAME)
     assert record is not None
     assert (record.origin, record.sourceCommit) == ("registry", world.commit)
+    # Carried, not approved: each held entry still waits for the owner after the swap.
+    stored = manager._read_approved_grants(NAME) or {}
+    for entry in held[family]:
+        assert entry not in stored.get(family, []), (family, entry)
 
 
 @requires_git

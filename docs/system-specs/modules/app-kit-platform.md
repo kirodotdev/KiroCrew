@@ -7834,7 +7834,7 @@ its own. `POST /api/chat/slots` and the auto-create on `POST /api/chat` accept
   it (`HiddenSessionsBox`); the `chatSlots` copy is unchanged, since chats opened through `ctx.chat_slots.open` stay listed unless the app passes `hidden=True`, which asks `may_hide_sessions` off the loop, creates the slot with `mode` equal to the app's id and `_app` stamped as for any SDK slot, and raises `ChatSlotRefused` (nothing created) when the app may not hide. An open chat lists by `hidden_sessions.listed_surface`, the resume rule: its slot `surface` turns `""` once its app may not hide it, so it shows in the sidebar and on /chat again. A mode that names no app (a built-in's worker mode, any other mode) mirrors as before. The listing reads only the set of hiding apps that `refresh_hiding_apps` computes in a worker thread at startup and after each app record write, owner disable, uninstall, trust write and live edit of an `agent.apps_*` trust setting (`watch_trust_config`), then resends the slots frame when the set changes; before a set is published, or when the refresh fails, the chat is shown. It grants nothing: the app's page already runs with the dashboard's
   authority, and the mode only moves a chat the app itself creates out of a list. For
   that reason adoption's E9 leaves it to the pinned tree, the one on/off permission it
-  does not hold to the copy (`builtin_adoption_checks._NOT_COMPARED_HERE`, § 33).
+  does not hold to the copy (`builtin_adoption_checks._LEFT_TO_ANOTHER_READING`, § 33).
   Writers: `apps/hidden_sessions.py`, `apps/chat_slot_sdk.py`, `dashboard/chat_api/slot_create.py`,
   `dashboard/chat_api/chat_send.py`,
   `dashboard/handlers/sessions_parts/history_reads.py`. Tests:
@@ -10742,19 +10742,21 @@ keeps is `data/`" above), while the ledger keeps its state; then:
 **E9 reads the automatic update's own list.** An adoption has no owner step, like an
 automatic update, so `builtin_adoption_checks.widening_refusal` holds each flag of
 `update_consent._BOOL_FIELDS` to the copy, read from that list: a flag added there is
-held at adoption with no edit. `_NOT_COMPARED_HERE` names the three the loop leaves to
-another reading, each with its reason: `sessionApproval` and its member-thread scope
-`memberThreads`, judged together by `manager._session_control_widening` exactly as the
-swap judges them, so STAGE's re-check and the swap give one answer; and `hiddenSessions`,
-which grants nothing (§ 23a). The held-back check of E9 and the one of the swap carry the
-same families, `builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES`: `agentTools` and
-`workflows`, each held to the copy's own declaration, and `members`, `unattended`,
-`slack` and `pods`, each flag held to the copy's and its approval read where it is used.
-E9 runs on the same verified tree just before the swap, so a tree E9 passes is one the
-swap adopts. The reason code stays `permission_widening`. Pinned by
+held at adoption with no edit. `_LEFT_TO_ANOTHER_READING` names the three the loop
+leaves to another reading, each with its reason: `sessionApproval` and its member-thread
+scope `memberThreads`, judged together by `manager._session_control_widening` exactly as
+the swap judges them, so STAGE's re-check and the swap give one answer; and
+`hiddenSessions`, which grants nothing (§ 23a). The held-back check of E9 and the one of
+the swap carry the same families, `builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES`:
+`agentTools` and `workflows`, each held to the copy's own declaration, and `members`,
+`unattended`, `slack` and `pods`, each flag held to the copy's and its approval read where
+it is used. E9 runs on the same verified tree just before the swap, so a tree E9 passes is
+one the swap adopts. The swap stores only what the baseline's approval already covers
+(`_approved_grants_after_manifest_change`), so a carried entry stays unapproved until the
+owner approves it. The reason code stays `permission_widening`. Pinned by
 `test/test_builtin_adoption_widening_parity.py` (every flag of the list, the three named
-exceptions, and the real swap agreeing with E9 on each carried family), the
-`update_gated_flag` and `member_threads` cases of
+exceptions, and the real swap agreeing with E9 on each carried family while leaving its
+held entries unapproved), the `update_gated_flag` and `member_threads` cases of
 `test_a_pin_that_declares_more_than_the_frozen_copy_is_held_back`, and, on the record
 path of the shipped copies, `test/test_builtin_permission_parity.py`.
 
