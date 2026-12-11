@@ -3857,7 +3857,22 @@ offers Continue, which sends the remaining steps only. An Undo that stopped
 between its steps publishes `undo_resume` the same way, and pressing Undo again
 continues it; every Undo step after the first re-checks what it still removes
 (the Bot's revision; a capability Undo's second step is held by its own
-preview token and revision) before it runs. The card's body carries no
+preview token and revision) before it runs. While the gateway runs one of the
+card's steps, the public card also carries `step_running: true` (a flag, never
+the admission record), and a write step's admission sends one `card_update`
+frame once it is saved, before its route runs. So every view of the card (a
+reload, a chat opened again, another tab) shows that step running and offers
+neither Continue nor Undo until the step reports back; the conversation row and
+the slot list still change only with the step's result. A sign-in poll (a
+`repeat` GET) sends no start frame and saves nothing before its request runs: a
+card waiting on one keeps its Continue steady in every view, and a Continue that
+meets another view's poll request (`card_busy`) waits for the next poll, or stops
+with the card's record once that poll has ended the wait. A tab reads its
+cards again every 60 s while one is live or still says a step runs, so a read
+answered mid-step that lands after the step's end frame does not stick. A write
+step that never reports back goes to review after `INFLIGHT_STALE_SECONDS` (10
+minutes), the verdict a restart gives it, and a stale poll is admitted again, so
+the flag never outlives its step. The card's body carries no
 free-text editor: a different value is a new card. Cards persist in
 `<data home>/change_cards.json` (24h proposal expiry, finished cards pruned after
 7 days). That file is a `VISIBLE` crew-home leaf the agent can write, so nothing

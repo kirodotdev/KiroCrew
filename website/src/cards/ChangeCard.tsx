@@ -164,10 +164,16 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const fields = userFields(card)
   const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed' && card.status !== 'expired'
   const expired = isCardExpired(card, now)
+  // A step the gateway is still running, for this view or another (a reload, a
+  // remount, a second tab): the card shows it running and offers no press. A
+  // sign-in poll runs only for its request between waits, so a card waiting on
+  // one keeps its Continue steady; a press that meets another view's poll waits
+  // its turn (`runCardPlan`).
+  const stepRunning = card.step_running === true && !card.progress?.waiting
   // An apply this tab is not running that stopped between two writes (a reload,
   // a dropped connection) or while waiting on an approval poll: it continues
   // from the step the gateway expects.
-  const stranded = card.status === 'applying' && running === null && !!card.resume
+  const stranded = card.status === 'applying' && running === null && !stepRunning && !!card.resume
     && (card.resume.step > 0 || !!card.progress?.waiting)
   const busy = running !== null || (card.status === 'applying' && !stranded) || previewing
   // The acknowledgement is required whenever the change grants something the
@@ -353,8 +359,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           card={card}
           spec={spec}
           headingId={headingId}
-          undoing={running === 'undo'}
-          statusText={running === 'undo' ? statusText : ''}
+          undoing={running === 'undo' || stepRunning}
+          statusText={running === 'undo' || stepRunning ? statusText : ''}
           problem={problem ?? (card.error && errorKey !== dismissedError ? { code: card.error.code, message: card.error.message } : null)}
           onUndo={() => void run('undo')}
           onRecover={recover}
@@ -562,7 +568,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               onBlur={e => { if (e.relatedTarget) applyFocused.current = false }}
               // A label naming a long server wraps inside the card, like the value chips.
               primary className="min-h-11 max-w-full px-4 [overflow-wrap:anywhere]" onClick={() => void run('apply')} disabled={!canApply} data-testid="change-card-apply">
-              {running === 'apply' && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+              {(running === 'apply' || stepRunning) && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
               {stranded ? i18nT('components.changeCards.continue_apply')
                 : card.status === 'failed' ? i18nT('components.changeCards.retry')
                 : isToolAccessCard(card) ? i18nT('components.changeCards.tool_access_turn_on')
