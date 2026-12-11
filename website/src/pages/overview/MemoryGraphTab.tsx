@@ -351,12 +351,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const total = (totals.episode || 0) + (totals.fact || 0) + (totals.lesson || 0)
   const selectedTotal = kinds ? kinds.reduce((n, k) => n + (totals[k] || 0), 0) : total
   const ready = overview?.status === 'ready' && total > 0
-  /** The kind counts of the last graph shown here: the controls keep them while a dropped picture is read again. */
-  const shownTotals = useRef<typeof totals | null>(null)
-  if (ready) shownTotals.current = totals
-  /** When the last drawn picture was read: its age keeps its place, unseen, through a re-read. */
-  const shownSavedAt = useRef<number | undefined>(undefined)
-  if (ready && pic.picture) shownSavedAt.current = pic.picture.savedAt
   const boundsRef = useRef(overview?.bounds)
   boundsRef.current = overview?.bounds
   const totalRef = useRef(selectedTotal)
@@ -1433,6 +1427,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     })
     return () => { live = false }
   }, [search, mode, kinds, ready, store, flyTo, reloads, overview?.layout])
+  // A drawn picture the server could not check stays drawn until the fresh read swaps in:
+  // an opened detail then stays only when that picture holds its memory, as after a drop.
+  useEffect(() => { if (pic.untrusts) keptThroughDrop.current = true }, [pic.untrusts])
   // The one new-picture path (dropped, or another build): nothing that held the old picture's ids stays.
   useNewPicture(pic.picture, pic.drops, () => {
     // A drop keeps the opened detail (its edit box and typed text) until the fresh
@@ -1652,7 +1649,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // that failure, and the next one shows. A failure that is all an area shows (the first read,
   // the canvas that could not start) is that area's state and has no close control.
   const [loadShown, closeLoad] = useClosable(pic.error, pic.refreshing)
-  const controls = (counts: Record<string, number>, o: { hidden?: boolean; off?: boolean }) => <GraphControls phone={phone} {...o}
+  const controls = (counts: Record<string, number>, o: { hidden?: boolean }) => <GraphControls phone={phone} {...o}
     mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="w-full" messagePlacement="below" onDismiss={closeLoad}
@@ -1664,14 +1661,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // never wrap the row and move what is under it; wider, they wrap only when the
   // title row is too narrow for them.
   const name = <span className={phone ? 'inline-flex basis-full items-center gap-2 whitespace-nowrap' : 'inline-flex items-center gap-2 whitespace-nowrap'}><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
-  // A dropped picture read again: the frame, the title row and the controls stay, off; only the canvas is cleared.
-  const rereading = !overview && pic.drops > 0 && pic.refreshing && shownTotals.current !== null
   // One title row in every state, the Card's first child, so it is the same element
-  // (and a grouped frame lifts it out of the box alike) when a re-read starts and ends.
+  // (and a grouped frame lifts it out of the box alike) in every state.
   const title = <CardTitle className="flex-wrap gap-y-1">
     {name}
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
-    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} due={pic.due} onRefresh={reload} held={rereading} /></span>}
+    {overview && <span className={drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} due={pic.due} onRefresh={reload} /></span>}
   </CardTitle>
   // The opened detail, with its edit box and typed text, is mounted by its own state,
   // never by which state the page is in: one portal into one element (`detailHost`),
@@ -1695,15 +1690,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   </div>{detailRoom}</Card>)
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
-  if (!overview && !rereading) return withDetail(<Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}{detailRoom}</Card>)
-  if (!ready && !rereading) return withDetail(<Card>{title}{loadShown != null && <div className="mb-3">{loadError}</div>}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
+  // A drawn picture is never replaced by this bar: a read over it swaps in place.
+  if (!overview) return withDetail(<Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}{detailRoom}</Card>)
+  if (!ready) return withDetail(<Card>{title}{loadShown != null && <div className="mb-3">{loadError}</div>}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
 
-  // While a dropped picture is read again, the controls keep the counts last drawn.
-  const shown = rereading ? shownTotals.current! : totals
-  const counts = { fact: shown.fact || 0, directive: shown.lesson || 0, episode: shown.episode || 0 }
+  const counts = { fact: totals.fact || 0, directive: totals.lesson || 0, episode: totals.episode || 0 }
   // Until the canvas's first frame of dots the controls hold their place unseen
   // and the wait shows over the canvas (it enters after 300 ms, so a quick return shows none).
-  const held = !rereading && !drawn && canvasError == null
+  const held = !drawn && canvasError == null
   /** The height kept free at the graph area's bottom: the zoom controls, and the select line over them while it shows. */
   // An open panel on a wide screen: the column stands beside it when the canvas has room for both
   // (676 px: 12 + NOTICES_MIN_PX + PANEL_PX + 24); narrower, the column takes the full width and the
@@ -1713,19 +1707,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const keptFree = (size: { width: number; height: number }) => Math.max(CONTROLS_BOX(size, touch).height, touchSelect ? size.height - SELECT_HINT_BOX(size, touch).y : 0)
   return withDetail(<Card className="mb-0 max-w-none">
     {title}
-    {controls(counts, rereading ? { off: true } : { hidden: held })}
+    {controls(counts, { hidden: held })}
     <div ref={wrapRef} className="relative">
-      {/* A dropped picture read again: nothing of it is drawn or takes input; only the
-          canvas is cleared, and the read's step shows inside it (after 300 ms,
-          `animate-rise-late`). The frame, the title row, the controls (off) and an
-          opened detail with its edit box stay mounted. */}
-      {rereading ? <div key="cleared" data-testid="memory-graph-canvas-cleared" className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated" style={{ height }} />
-      // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's
-      : <div key="canvas" ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's */}
+      <div key="canvas" ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
         aria-label={i18nT('pages.overview.memoryGraphTab.memory_graph')} aria-describedby="memory-graph-keys"
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
         className={`relative w-full overflow-hidden rounded-md border ${touchSelect ? 'border-accent' : 'border-border'} bg-bg-elevated focus-ring`}
-        style={touch ? { height, transition: 'none' } : { height }} />}
+        style={touch ? { height, transition: 'none' } : { height }} />
       <p id="memory-graph-keys" className="sr-only">{i18nT('pages.overview.memoryGraphTab.keyboard_hint')}</p>
       <p className="sr-only" aria-live="polite">{focusedText}</p>
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
@@ -1736,7 +1725,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
-      {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className={`pointer-events-none absolute m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm ${touch ? 'bottom-[58px] right-2 max-w-[calc(100%-16px)]' : 'bottom-3 left-3'}`}>{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
       {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} outOff={outOff} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
@@ -1753,7 +1741,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           }} />
         {copy.status && <Over>{copy.status}</Over>}
         {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands or it is closed. */}
-        {!rereading && loadShown != null && <Over>{loadError}</Over>}
+        {loadShown != null && <Over>{loadError}</Over>}
       </GraphNotices>
     </div>
   </Card>)
