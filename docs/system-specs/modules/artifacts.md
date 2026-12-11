@@ -878,6 +878,8 @@ contribution loses only itself.
   items in it.
 - The viewer's More menu lists the items except while editing, since an action
   acts on the saved artifact.
+- A canvas artifact opens the canvas viewer, which has no header, so it shows no
+  contributed menu items and no detail line.
 - The core registers nothing. With no contribution every surface renders what it
   did before the seam (`artifactActions.stock.test.tsx`); `artifactActions.test.tsx`
   covers a build that registers some. The seam only draws: an action goes through
