@@ -2932,7 +2932,17 @@ and a crew's window). That chat's sidebar row reads "Turn interrupted · Sign
 in, then Resume", from the slot summary's `interrupted_by_sign_in`: the browser
 holds no transcript for a chat that is not open, so the gateway answers the same
 question (`newest_error_is_sign_in`), and
-`test/fixtures/sign_in_newest_rows.json` holds both to one table. A
+`test/fixtures/sign_in_newest_rows.json` holds both to one table. The browser's
+predicates let go of the card, and the gateway's `newest_error_is_sign_in` of the
+sidebar wording, at a later reply with text or a row that opens a turn (the
+browser reads it through `followsUpError`, the gateway through
+`system_notices.newest_first_past_file_changes_row`). Both read past the row a
+turn's file changes ride on (a text-less assistant row with `meta.file_changes`) when
+it follows that turn's error row with only notice or status rows between; after a
+tool row it is a later turn's quiet ending (an agent-started turn writes no opener)
+and ends the card's claim. `is_turn_interrupted` and `selectTurnInterrupted` look
+through every text-less assistant row. The image repair
+card also looks through its own `session_reload` notice. A
 split-view pane of an ordinary chat is the same `ChatPane` and offers the same
 Resume.
 

@@ -53,9 +53,11 @@ from kiro_crew.constants import (
 )
 from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
 from kiro_crew.dashboard.system_notices import (
+    is_file_changes_row,
     is_restart_notice,
     is_speech_row,
     is_system_notice,
+    is_turn_row,
 )
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.option_marker_scan import option_labels
@@ -380,6 +382,7 @@ def summarize_rows(
     last_reply_ts = ""
     last_unread_ts = ""
     unread_failed = False
+    failure_from_older_row = False
     found_conv = False
     # A goal-loop cycle's prompt is a ``nudge`` row, and a cycle that ends with
     # ``nothing_to_do`` writes no reply after it. The loop has run past an
@@ -431,6 +434,11 @@ def summarize_rows(
         # A prompt badges live only when mirrored from a channel, which the row does not record.
         if not last_unread_ts and role != "user" and role not in transient_roles and not recycled:
             last_unread_ts, unread_failed = message.get("ts") or "", failed
+            # The row a turn's file changes ride on can follow its error row, so the
+            # failure is read from the nearest older turn row.
+            failure_from_older_row = is_file_changes_row(message)
+        elif failure_from_older_row and is_turn_row(message):
+            unread_failed, failure_from_older_row = failed, False
         if role in ("user", "assistant") and not notice:
             text = message.get("content") or ""
             if text:

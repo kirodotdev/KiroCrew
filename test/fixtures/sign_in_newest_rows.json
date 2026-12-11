@@ -60,6 +60,64 @@
       "expected": false
     },
     {
+      "name": "the empty row a turn's file changes ride on, after the sign-in error",
+      "rows": [
+        { "role": "user", "content": "edit the notes" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "", "meta": { "file_changes": [{ "path": "notes.md" }] } }
+      ],
+      "expected": true
+    },
+    {
+      "name": "a notice between the sign-in error and the row its turn's file changes ride on",
+      "rows": [
+        { "role": "user", "content": "edit the notes" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "notice", "content": "Fell back to another engine." },
+        { "role": "assistant", "content": "", "meta": { "file_changes": [{ "path": "notes.md" }] } }
+      ],
+      "expected": true
+    },
+    {
+      "name": "a later turn that ran tools and changed files with no opener row",
+      "rows": [
+        { "role": "user", "content": "edit the notes" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "tool", "content": "fs_write notes.md" },
+        { "role": "assistant", "content": "", "meta": { "file_changes": [{ "path": "notes.md" }] } }
+      ],
+      "expected": false
+    },
+    {
+      "name": "a text-less row with no file changes after the sign-in error",
+      "rows": [
+        { "role": "user", "content": "show the board" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "", "meta": { "origin": { "kind": "agent" } } }
+      ],
+      "expected": false
+    },
+    {
+      "name": "a later turn's tool call before the row its file changes ride on",
+      "rows": [
+        { "role": "user", "content": "edit the notes" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "tool_call", "content": "fs_write notes.md" },
+        { "role": "assistant", "content": "", "meta": { "file_changes": [{ "path": "notes.md" }] } }
+      ],
+      "expected": false
+    },
+    {
+      "name": "a reply after the row the turn's file changes ride on",
+      "rows": [
+        { "role": "user", "content": "edit the notes" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "", "meta": { "file_changes": [{ "path": "notes.md" }] } },
+        { "role": "assistant", "content": "Hi." }
+      ],
+      "expected": false
+    },
+    {
       "name": "a new message after the sign-in error",
       "rows": [
         { "role": "user", "content": "hello" },
