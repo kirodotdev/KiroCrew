@@ -167,7 +167,7 @@ def idle_held_sessions(state: Any) -> frozenset[str]:
     that waits for a person (``attention``). A run paused for any other reason,
     a finished one, one with no live process and one whose chat is gone hold
     nothing, so such a chat expires on the usual clock. Never raises: rows that
-    cannot be read hold nothing for that sweep.
+    cannot be read hold nothing here (the idle chat sweep keeps the chat then).
     """
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.kas_workflows import router as router_mod
