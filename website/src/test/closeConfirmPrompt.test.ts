@@ -87,6 +87,9 @@ describe('closeBusyReasons', () => {
     // Each live-work signal the sidebar's Working lane reads must still ask.
     expect(closeBusyReasons(stateWith({ running: true }), KEY)).toEqual(['turn'])
     expect(closeBusyReasons(stateWith({ subagents_running: true }), KEY)).toEqual(['subagents'])
+    // A cron run's or a nested child only the tab's panel draws is not the
+    // tab's own (close retires its own key's children), so it does not ask.
+    expect(closeBusyReasons(stateWith({ subagents_running_routed: true }), KEY)).toEqual([])
     expect(closeBusyReasons(stateWith({ queue_depth: 1 }), KEY)).toEqual(['queue'])
     // workflowActive: a running dynamic workflow linked to this session.
     expect(closeBusyReasons(stateWith({}, {

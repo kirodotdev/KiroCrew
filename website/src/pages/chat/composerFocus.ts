@@ -1,6 +1,7 @@
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { activeElementIsEditable } from '../../utils/editableTarget'
 import { isTouchDevice } from '../../utils/isTouchDevice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * Putting the caret in the chat composer after creating a session.
@@ -542,6 +543,11 @@ export function focusComposerForResumedSession(
  * for what is a single-frame handshake.
  */
 let composerReleaseArmedAt = 0 // 0 = unarmed; else Date.now() at arming
+/** Test seam: the release unarmed, as at load. */
+function __resetComposerReleaseForTests(): void {
+  composerReleaseArmedAt = 0
+}
+registerModuleStateReset(__resetComposerReleaseForTests)
 
 /**
  * The legitimate consumer (ChatInput's autoFocusKey effect) runs in the same

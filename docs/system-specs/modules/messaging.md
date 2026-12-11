@@ -900,7 +900,7 @@ Its contract:
 
 `test/test_outbound_files.py` pins each contract item above. Discord, Teams, Slack, Telegram, Webex, WeCom, WhatsApp, Feishu and Weixin are routed onto it (`files_outbound=True`; see Discord's upload half below, "Teams' file halves", WeCom's outbound media, the Feishu channel section and Weixin's outbound pictures); iMessage keeps `files_outbound=False` and prints paths. An adopter may be NARROWER than this module — Teams accepts only the raster subtypes it can render inline — but the one contract item it may not restate is the refusal: a reference this module accepted and the channel then cannot send must still be reported, and the path must still be visible.
 
-`iter_local_refs(text) -> list[LocalRef]` is the scan both consumers share — every complete reference decidable from the text alone (inline-code and fenced ones, malformed markup and remote/`data:` destinations already excluded). Which destinations those are is `is_remote_destination(dest)`, shared with `image_artifacts` so the two directions cannot disagree about one string: `//host/share/...` is BOTH a protocol-relative URL and, on Windows, the only spelling of a UNC path a markdown destination can carry, which is what a roaming profile's data home produces for its own stored attachments. It is treated as local exactly where `hooks.unc_probe_allowed` — the lexical allowlist the filesystem gate in `local_destination` already applies — admits it, and stays remote everywhere else, POSIX included. `open_ref_start(text)` reports where markup OPENS and never closes, and `protected_ref_spans(text)` is the union of the two: the single answer to "where is image markup", used by the rotation guard and by `hide_local_refs(text) -> str`, the text-only cut a streaming channel uses to keep markup off live frames. An unterminated opener owns the rest of the text, because a buffer chunked while the reply is still arriving legitimately ends mid-markup — protecting only complete references is what lets a cut bisect `![alt](` and lose the attachment. `hide_local_refs` is deliberately more permissive than `extract_local_refs`: a reference it hides but extraction then rejects reappears in the sealed message, which is the safe direction; the reverse would flash a path and vanish.
+`iter_local_refs(text) -> list[LocalRef]` is the scan both consumers share — every complete reference decidable from the text alone (inline-code and fenced ones, malformed markup and remote/`data:` destinations already excluded). Which destinations those are is `is_remote_destination(dest)`, shared with `image_artifacts` so the two directions cannot disagree about one string: `//host/share/...` is BOTH a protocol-relative URL and, on Windows, the only spelling of a UNC path a markdown destination can carry, which is what a roaming profile's data home produces for its own stored attachments. It is treated as local exactly where `hooks.unc_probe_allowed` — the lexical allowlist the filesystem gate in `local_destination` already applies — admits it, and stays remote everywhere else, POSIX included. `open_ref_start(text)` reports where markup OPENS and never closes, and `protected_ref_spans(text)` is the union of the two: the single answer to "where is image markup", used by the rotation guard and by `hide_local_refs(text) -> str`, the text-only cut a streaming channel uses to keep markup off live frames. An unterminated opener owns the rest of the text, because a buffer chunked while the reply is still arriving legitimately ends mid-markup — protecting only complete references is what lets a cut bisect `![alt](` and lose the attachment. `hide_local_refs` is deliberately more permissive than `extract_local_refs`: a reference it hides but extraction then rejects reappears in the sealed message, which is the safe direction; the reverse would flash a path and vanish. `hide_complete_local_refs(text) -> str` cuts only the complete references, for a finished reply that frames hid that way: nothing more arrives, so an opener that never closed (`news![1]`) stays as written, as it does for extraction.
 
 ### Discord's upload half (`discord/`)
 
@@ -1413,7 +1413,11 @@ sound and deliberately out of scope here.
 differ by two channels.** `channel_type` names a conversation -- the calling session's, or an
 explicit `target_id` -- and infers no recipient. A channel `session` infers one via
 `_owner_dm_target`, whose safety claim is that the agent can only reach somebody the
-USER configured. The inference itself is `messaging.transport.sole_direct_target`
+USER configured. The rule is `messaging.transport.owner_direct_target`: a channel
+with an explicit owner setting the way Slack has `owner_id` (Discord's
+`discord.owner_id`, through `MessagingTransport.explicit_owner_target`) names that
+owner, only as one of its own configured, available `user:` targets; every other
+channel infers it with `sole_direct_target`
 (exactly one configured `user:` target among `configured_targets()`, named only
 while it is available, else nobody: an unavailable one still counts, so who has
 written to the bot never decides who the owner is),
@@ -4574,8 +4578,9 @@ skipped rather than sent, because Discord rejects the ENTIRE array on one bad
 row. `gateway.py` fires it as a background task rather than awaiting it: the
 product is discoverability alone, the gateway boot path must not grow an awaited
 network step, and the `!` text commands are the floor if it fails. For the same
-reason, when `discord.allowed_user_ids` holds exactly one user, `gateway.py`
-re-opens that owner's DM in the background once READY (`_reopen_owner_dm`, the
+reason, when Discord names an owner (`discord.owner_id`, else the only entry in
+`discord.allowed_user_ids`), `gateway.py` re-opens that owner's DM in the
+background once READY (`_reopen_owner_dm`, the
 same `create_dm_channel` call the dashboard's connect row makes): the DM-channel
 to user pairing lives only in the client's memory, and without it a session
 mirrored to the owner's DM before a restart is refused by the owner-DM check
@@ -6654,8 +6659,9 @@ whose `Action.Submit` returns as an ordinary message activity, so it needs no `i
 handler — plus its own display redaction and command spellings. Three properties are
 Teams-specific and load-bearing:
 
-- **Owner-only, and STRICTER than Discord's rule.** Discord requires exactly one
-  configured user id. Teams' allow-list routinely holds several people, and a dashboard
+- **Owner-only, and STRICTER than Discord's rule.** Discord's owner is
+  `discord.owner_id` while that id is allow-listed, or the only configured user id
+  when the setting is empty. Teams' allow-list routinely holds several people, and a dashboard
   session is the operator's whole working transcript, so listing is refused unless
   `teams.allowed_emails` holds exactly one identity. With more than one it refuses
   everybody rather than picking the first entry — the same premise that scopes nothing
@@ -7413,9 +7419,14 @@ neonize's own example edits once per character); and past the window the server
 refuses, so the bubble seals instead of silently dropping progress. A turn that
 ends while that flush is inside a send waits for the send rather than cancelling
 it: a cancelled await cannot recall a message the platform already holds, and the
-final pass would then open the reply a second time. An unprompted
-group turn never streams, because it may still choose silence and a streamed
-prefix cannot be unsent.
+final pass would then open the reply a second time. The finished reply keeps the
+words after an image opener that never closed, which every frame hid, and leaves
+each message already sent as it was: when that text would move a boundary under
+one, it starts a line of its own, which no inline markup crosses, and the reply is
+still converted and screened whole; if a construct across lines would still move
+one, the reply ends as the frames left it.
+An unprompted group turn never streams, because it may still choose silence and a
+streamed prefix cannot be unsent.
 
 **Media.** Inbound images, stickers, voice notes, audio and documents go through
 `whatsapp/media.py` (which decides what arrived, from the protobuf alone) and

@@ -883,6 +883,11 @@ class Permissions:
     #: A staged grant family (``apps/slack_grant.py``): shown at
     #: the trust prompt, held on an update that adds it, read on every call.
     slack: bool = False
+    #: May call a running pod's API, and mint the pod's sign-in token for the owner's own
+    #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
+    #: (``apps/pods_sdk.py``). A staged grant family (``apps/pods_grant.py``): shown at
+    #: the trust prompt, held on an update that adds it, read on every call.
+    pods: bool = False
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -969,6 +974,8 @@ class Permissions:
             d["unattended"] = True
         if self.slack:
             d["slack"] = True
+        if self.pods:
+            d["pods"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
@@ -1058,6 +1065,7 @@ class Permissions:
             members=data.get("members") is True,
             unattended=data.get("unattended") is True,
             slack=data.get("slack") is True,
+            pods=data.get("pods") is True,
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815

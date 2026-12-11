@@ -249,6 +249,7 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_GRANT_FAMILY
     from kiro_crew.apps.manager import _approved_grants_after_manifest_change, _held_back_entries
     from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
+    from kiro_crew.apps.pods_grant import GRANT_FAMILY as PODS_GRANT_FAMILY
     from kiro_crew.apps.point_grants import grant_source
     from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
     from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
@@ -275,6 +276,9 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     # The same for its Slack posts, also declared at the trust prompt.
     if manifest.permissions.slack and not (old and old.slack):
         return "permission_widening"
+    # The same for its pod calls, also declared at the trust prompt.
+    if manifest.permissions.pods and not (old and old.pods):
+        return "permission_widening"
     # The same for the chats its page may open: no prefix, folder, agent or memory
     # mode the wheel copy does not declare.
     launch = manifest.permissions.chatLaunch
@@ -299,14 +303,22 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
         return "permission_widening"
     held.pop(WORKFLOWS_GRANT_FAMILY, None)
     # ``permissions.members`` is the flag compared with the wheel copy's above. Its
-    # approval is the owner's, asked on the app's page and read on every call
-    # (``app_members_sdk.grant_refusal``), so it is no widening when both declare it.
+    # approval is read on every call (``app_members_sdk.grant_refusal``), so it is no
+    # widening when both declare it. On a built-in that approval is the copy's own: the
+    # copy approves it by shipping (``manager.builtin_approved_grants``), and the swap
+    # carries it.
     held.pop(MEMBERS_GRANT_FAMILY, None)
     # ``permissions.unattended`` likewise: compared above, its approval read before every
-    # unattended task (``flag_grant.FlagGrant.refusal``).
+    # unattended task (``flag_grant.FlagGrant.refusal``). It is the owner's even on a
+    # built-in, whose copy never approves it, so the swap carries the owner's stored
+    # approval and, with none stored, carries it held until the owner approves it:
+    # ``manager_install.update_app``'s own held check pops it too.
     held.pop(UNATTENDED_GRANT_FAMILY, None)
-    # ``permissions.slack`` likewise: compared above, its approval read on every call.
+    # ``permissions.slack`` likewise: compared above, its approval read on every call,
+    # and on a built-in the copy's own, as for members.
     held.pop(SLACK_GRANT_FAMILY, None)
+    # ``permissions.pods`` likewise: compared above, its approval read on every call.
+    held.pop(PODS_GRANT_FAMILY, None)
     if any(held.values()):
         return "permission_widening"
     return None

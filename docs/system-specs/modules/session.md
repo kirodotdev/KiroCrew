@@ -1356,8 +1356,12 @@ to the conversation the next workflow reuse ends.
   exited by then, and the engine finds a record by its id from any process. At most 50
   records are sent per tick, and no further delete starts once the sweep has spent 15
   seconds on deletes (`_SWEEP_BUDGET_SECS`). The hooks after this one wait for the sweep,
-  so an engine that stops answering costs a tick about the budget, not one teardown
-  timeout per record; the check runs before each delete, once the background session is
+  so an engine that stops answering costs a tick about the budget plus one delete wait,
+  not one wait per record. Each delete waits up to 30 seconds (`_DELETE_TIMEOUT_SECS`),
+  longer than the teardown timeout, because the engine scans its whole store on each
+  delete and nobody waits on the sweep. A delete that fails moves its entry's due time
+  10 minutes on (`_RETRY_AFTER_SECS`), so the entries behind it are tried on the next
+  ticks; the sweep stops the batch once the background runtime is dead. The check runs before each delete, once the background session is
   acquired, so the delete in flight and that session's own setup and teardown come on top.
   A delete the engine refuses does not stop the rest of the batch. An entry is dropped
   only once the engine answered, and only if, checked just before the unlink, it still
@@ -1560,6 +1564,14 @@ authenticated as a different account. A spawn stamp proves a wrong account only
 through its store or vault component, never its key component: a harness that
 strips the key (a Crew-owned KAS relay) is unaffected by a key rotation, which the ordinary
 baseline comparison still reports.
+**Read sharing**: every store read writes an `invoked` and a terminal SEL audit
+row (`kiro_prerequisite.identity_fingerprint`). Status readers (`allow_cached`)
+reuse a value read in the last 5 s, and those that miss it together share one
+read, shielded so a poll whose client went away cannot cancel it for the others.
+A caller acting on the answer (`allow_cached=False`: the turn gate, a probe, a
+spawn stamp, the boot seed) always reads the store itself and never joins a read
+already in flight, since that read may predate a logout
+(`test/test_identity_fingerprint_read_sharing.py`).
 **Boot-seeded baseline** (`seed_sessions_baseline`): the running-children
 baseline is adopted from the store at gateway startup, before anything can
 spawn a kiro-backed child, so every child postdates the read. This removes the
@@ -2825,10 +2837,17 @@ against sweep completeness, and are torn down at `close_all`.
   such a turn emits no stall WARNING at all. This loop has its own timer and no
   dependency on any consumer. Considers only sessions whose semaphore is held
   (the only in-flight signal at this layer), reads `parked_for_secs()` /
-  `parked_since` / `awaiting_permission` duck-typed off `provider._handle` so any
-  transport growing those accessors is covered, and latches on the park's
-  monotonic start so a park outliving the tick is reported once rather than every
-  pass. **Detection only**, deliberately: a turn awaiting a human is excluded
+  `parked_since` / `awaiting_permission` duck-typed off the handle
+  `_watchdog_handle_of(provider)` finds (`provider._handle`, else
+  `provider._client._handle`, where a default Kiro chat keeps it; the lookup
+  takes a handle with `rebind_watchdog()`), so any transport growing those
+  accessors is covered, and latches on the park's monotonic start so a park outliving the
+  tick is reported once rather than every pass. A turn that is not parked is
+  judged on `first_event_wait_secs()` / `first_event_due_since` instead: the
+  time since its prompt went out with no event of its own back yet, which a
+  park cannot measure (nothing was handed to the consumer) and the in-band
+  model-wait arm may defer for up to its hard cap. So a silent engine gets the
+  same notice at the same threshold. **Detection only**, deliberately: a turn awaiting a human is excluded
   because `agent.tool_approval_timeout_secs` already bounds that wait; ending a
   live turn stays with the in-band path that owns the terminal-event seam and the
   non-lethal continue-nudge; and what the park is blocked on is not knowable from
@@ -7599,7 +7618,18 @@ wider one. The memory checks that stand apart from the gates are not touched: wh
 host memory is critical `resource_status.admission_check` defers background work (an
 `every` or `at` cron firing, a task-runner step, a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
-pre-warms as memory tightens. The narrower common runtime chokepoint adds
+pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
+would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,
+0.5 GB) is at least one, so the re-probe after registration does not end the session
+it just started. Between chat signals, `dashboard/prewarm_pressure.py` hands each
+resource-pressure sample (every 5 s while tight or critical) to
+`trim_prefetches_for_pressure`, which ends unclaimed pre-warms beyond that posture's
+allowance, oldest first, through `remove_if_unclaimed` (a claimed session, a running
+turn or one with children stays). After a trim that ended a session, or a re-probe that
+ended the start it followed, the gateway's `PrewarmHold` (`state.prewarm_hold`) lets no
+more pre-warms be live than that allowance until memory has read ample, without a break,
+for `PREWARM_REARM_HOLD_SECS` (120 s); an `unknown` reading neither breaks nor extends
+that run. The narrower common runtime chokepoint adds
 a gateway-wide `AcpRuntime.spawn()` coordinator capped at
 `agent.runtime_spawn_concurrency` concurrent spawn + `initialize` handshakes. Both
 default to `"auto"`, which `cold_start_sizing` derives from the effective

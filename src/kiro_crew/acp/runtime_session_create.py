@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
@@ -70,6 +71,7 @@ from kiro_crew.acp.session_frame_queue import SessionFrameQueue, set_parked
 from kiro_crew.acp.session_handle import (
     AcpFrameTooLarge,
     AcpRequestTimeout,
+    AcpRuntimeDead,
     AcpRuntimeError,
     AcpSessionHandle,
     _load_watchdog_settings,
@@ -862,6 +864,16 @@ async def create_session(
         if kas_workflows_on:
             note_kas_workflow_session(session_id, on=True)
         runtime_start._record_session_start(start_t0, ok=True)
+    except AcpRuntimeDead as exc:
+        permit.release()
+        runtime_start._record_session_start(start_t0, ok=False)
+        # Runtime death wakes every pending request with the same exception, so
+        # only the failed session start may carry attribution. Its own tag, not
+        # ``session_start_failed``: a death feeds the self-wake start streak but
+        # keeps the plain error card and Resume a human chat has on main.
+        start_exc = copy(exc)
+        setattr(start_exc, "session_start_died", True)
+        raise start_exc from exc.__cause__
     except AcpFrameTooLarge as exc:
         # The reply was dropped as oversize: a start that failed, never one
         # a retry fixes. Tagged like a stalled start so a self-driving caller

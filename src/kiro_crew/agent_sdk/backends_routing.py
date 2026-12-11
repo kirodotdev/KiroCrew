@@ -731,7 +731,10 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
 #: session there if the HARNESS moves itself, which is why a member here is watched
 #: for the whole session (``AcpClient._tripwire_session_config``): a
 #: ``config_option_update`` reporting the permission option off its required value,
-#: or a ``current_mode_update`` naming one of these modes, stops the harness. Copilot
+#: or a ``current_mode_update`` naming one of these modes, stops the harness. For a
+#: member whose permission option IS ``mode`` (Antigravity), a ``current_mode_update``
+#: naming any mode other than the required one stops it, so this row is not what
+#: decides there. Copilot
 #: CLI 1.0.100's ``autopilot`` mode is described by the harness as one that "enables
 #: allow-all and runs until task completion without user interaction", and a
 #: ``mode`` write of it was measured turning ``allow_all`` on. Crew never writes a
@@ -754,14 +757,25 @@ def session_config_drift_issue(backend: str, update: object) -> str:
     if forbidden is None or not isinstance(update, dict):
         return ""
     kind = update.get("sessionUpdate")
+    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     if kind == "current_mode_update":
         mode = update.get("currentModeId")
+        if option_id == "mode":
+            # The routed value IS a session mode, so every other mode id is drift: an
+            # allowlist of one. A list of the modes known to approve tools would pass a
+            # mode a later release adds or renames (the agy CLI calls its auto-approve
+            # modes ``accept-edits`` and ``auto``).
+            if mode != required:
+                return (
+                    f"the harness switched itself to mode {mode!r}; "
+                    f"Kiro Crew requires {required!r}"
+                )
+            return ""
         if isinstance(mode, str) and mode in forbidden:
             return f"the harness switched itself to mode {mode!r}, which approves tools on its own"
         return ""
     if kind != "config_option_update":
         return ""
-    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     options = update.get("configOptions")
     if not option_id or not isinstance(options, list):
         return ""

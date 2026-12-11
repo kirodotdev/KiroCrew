@@ -2354,7 +2354,10 @@ below), which is substituted instead. `extends` is monotonic narrowing
 profile, or `extends` a parent that is missing or itself extends one), and a refusal
 it makes reads `profile denies: <that reason>` instead of the empty allow-set's
 `'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
-an allow list.
+an allow list. The store's load warnings (a profiles directory it cannot list, an
+unreadable or invalid file) name the error in the message and carry no traceback. The same error, in plain words, is kept per
+substituted stem (`fallback_profile_cause`) for `kirocrew policy` only, never in
+`fallback_reason`: a refusal reaches the agent, and a parse error can quote the file.
 
 **Configurable fallback (policy-only).** By default the substitute for an unusable
 profile is the most-restrictive deny-all. A policy MAY declare a top-level
@@ -4764,7 +4767,12 @@ issuer string. `validate` reads the profile store's unrecoverable set before it 
 profiles directory: a directory it could not list (a file at that path, or `EACCES`, recorded as a
 `<dir:...>` entry) prints INVALID and exits 1 under a policy ceiling, as the boot gate
 (`assert_profiles_within_ceiling`) would refuse it, and only warns on a standalone host; a missing
-directory still prints `(no profiles directory)`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
+directory still prints `(no profiles directory)`. Under each profile the store substituted, `validate`
+prints a `cause:` line, and `profile <name>` puts the same cause in its fallback warning
+(`fallback_profile_cause`: the read error, the parser's message such as the field it refused, or
+the `extends` parent that is missing, chained or failed to load). `show` and `profile` print each
+control in words (`allow only: a, b`, `allow all except: x`, `enabled`, an ordinal's value), not as
+a dataclass repr; each entry, key and cause goes through `safe_terminal_line`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
 the question `gate_decision`'s main loop asks of each pair, though its alias groups, deny-only
 aliases and `own_scopes` off-scope pairs refuse on an allow-mode miss less often (an explicit deny
 binds in all of them) — and, as `gate verdict`, `gate_decision` over the item read as a display

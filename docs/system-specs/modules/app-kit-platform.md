@@ -3637,12 +3637,15 @@ the one-time import first, so the import's lock is the only lock needed.
   the two records that stops halfway, puts it back (uninstall holds `app_record_lock` throughout, so a
   concurrent enable or disable waits and its record is never rolled back)
   (`protected_app_state.snapshot_app` / `restore_app`). A gateway-shipped builtin
-  stores what its SHIPPED manifest declares at every start (`register_builtin_apps`):
-  it changes with the gateway, not through an update, and the `app.json` copy in its
-  agent-writable folder grants nothing.
+  stores what its SHIPPED manifest declares at every start (`register_builtin_apps`),
+  an unattended grant excepted ("Unattended tasks (level 44)"): it changes with the
+  gateway, not through an update, and the `app.json` copy in its agent-writable folder
+  grants nothing.
 - **Import and backfill.** The first read in the gateway carries every app's
   set over once (`_import_app_tree_grants`): an `apps/<name>/approved-grants.json`
-  from an older build is copied, a record that never stored a set
+  from an older build is copied, but never an `unattended` entry (no build wrote that
+  family to an app tree, so a file there that names it is not the owner's), a record
+  that never stored a set
   (`approvedGrantsStored` absent) is stored as `{"approveDeclared": true}`, and a
   record that stored a set and lost the file, or whose file is unreadable or not a
   mapping, is stored with an empty list for every family (a family left out would
@@ -7402,7 +7405,7 @@ change lands in its owner.
 | `registry_pipeline/sources.py` | Which registries are in force: the bundled seed and edition rows, pinned and effective registries, identity keys, trust tiers, clone-host trust and sandbox mode, and the owner-designated same-repo carve-out with its SEL records |
 | `registry_pipeline/recovery.py` | The checkout slot (`app_source_dir`), move-aside with a refreshed retention clock, restore, the restorable subset, and the sweep of `.stale-*` / `.partial-*` siblings |
 | `registry_pipeline/clone_metadata.py` | The bounded, sensitive-path-gated reads of an existing checkout's git metadata (`.git/HEAD`, loose refs, `packed-refs`): `_read_git_metadata_bounded`, `_read_clone_branch`, `_clone_branch_matches` and their size limits |
-| `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`) |
+| `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`). Every probe of the destination and the mkdir of its parent run off the loop, no probe runs between a move-aside and the `try` whose `finally` restores it, and a cancel landing on that `finally`'s probe (`_probe_settled`) is held until the restore has run |
 | `registry_pipeline/store_art.py` | Store art for a not-installed app: the manifest paths that name it, and the owner-tier prewarm that writes its manifest and image bytes into the caches the blob proxy serves from, right after a fresh index fetch |
 | `registry_pipeline/indexes.py` | External index fetch, the configured-branch rule, fetch-then-swap caching, load with stale fallback, and the install-time owner-tier confirmation (`_owner_tier_confirmed`). A failed index clone that carries no URL or proxy credential logs git's exit code beside its redacted stderr tail, since the tail of a silent ssh failure is only git's generic `fatal` line |
 | `registry_pipeline/manifests.py` | An app's `app.json` for the store: subdirectory containment, fetch from the verified checkout or a throwaway clone, resolution through the cache, and the merge with its blob-proxy asset paths |
@@ -8810,10 +8813,10 @@ kebab-case string, the grammar only, not the reserved names) before building a p
 dotted name is no grant (`False`), is not granted (`False`, logged, nothing written),
 and revokes as the no-grant no-op (`True`, nothing removed).
 
-A built-in approves what it ships (`register_builtin_apps`, every start), and an
-adopted copy keeps the record's approved set and its `enabled` flag; the marker is
-per-name under `host-exec-grants/`, outside the app's tree, so the swap leaves it in
-place. Create Folders From Project, the app these routes are for, declares
+A built-in approves what it ships (`register_builtin_apps`, every start; an unattended
+grant is the one exception, "Unattended tasks (level 44)"), and an adopted copy keeps
+the record's approved set and its `enabled` flag; the marker is per-name under
+`host-exec-grants/`, outside the app's tree, so the swap leaves it in place. Create Folders From Project, the app these routes are for, declares
 `/api/project-scaffold` in its pinned repository and in its pin row's `deletedCopy`
 alike and ships `defaultEnabled: false`, so the owner turns it on through `enable_app`,
 which writes the marker: the routes answer exactly while it is enabled and its enable is
@@ -9321,6 +9324,10 @@ level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app 
 trust, at the strict tier only (§40);
 level 78 adds `service` on `GET /api/gateway/live-target`, the gateway's service facts
 (§52);
+level 79 adds `permissions.pods` and the gateway-only `ctx.pods`: one read of a
+running pod's API with the credential minted and dropped in the gateway, and the pod's
+sign-in token for the machine owner's own request, each only for a pod pinned to the
+checkout the app names (§40);
 level 80 adds the page SDK's `useGuideTarget`, which marks a declared guide target
 for `app.show` (§18o).
 Several seams
@@ -9791,6 +9798,30 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   an added one with the other held-back grants; an adopted copy may declare it only where
   the wheel copy does (E9, `builtin_adoption_checks.widening_refusal`), and the pin tool
   counts it at level 44.
+* **Never approved by a wheel copy.** A built-in approves what its copy ships at every
+  start (`manager_builtins.builtin_approved_grants`), except this family: it keeps only
+  the entries the record's stored set already holds and the copy still declares, and only
+  the owner's approval on the app's page (`enable_app`'s `grants_consent`) adds one. A
+  first record, an unreadable set and a call that passes no set approve none. A deleted
+  copy's baseline (`builtin_adoption_baseline.no_copy_baseline`) runs the same rule on the
+  record's stored set, read from the protected store by the reader a start uses
+  (`_read_approved_grants`): it keeps the owner's stored approval; with none stored it is
+  held. E9 and the swap read that one baseline (`builtin_adoption_apply._apply_verified`).
+  An approval leaves the set when a copy stops declaring the flag, and a later copy that
+  declares it again waits for the owner. E9 passes a pinned tree that declares it where
+  the copy does, and so does the swap's own held check, which skips this family as E9
+  does (`manager_install.update_app`). With no approval stored, the swap carries the
+  entry as held (`_approved_grants_after_manifest_change` keeps only approved entries)
+  and succeeds with it staged, so the adopted app's unattended tasks are refused
+  (`not_approved`) until the owner approves them. Only this family is held: a built-in
+  still approves its other explicit-only families by shipping, `members` and `slack`
+  included, so on a built-in their approval is the copy's, not the owner's. The one-time
+  import of an older build's set from the app's
+  own tree (`manager_records._import_app_tree_grants_locked`) never carries this family,
+  for any app: no build wrote it to an app tree, so a file there that names it is not the
+  owner's. The import skips an app whose protected set exists, so an approval already
+  stored stands. Pinned by `test/test_builtin_unattended_held.py` and, for the import of
+  any app, `test/test_protected_app_state.py`.
 * **Backed before it starts.** An unattended task must name its agent, whose spec must
   approve no call itself (`preapproves`, as for an allowlist, judged again of the spec the
   turn launches); it needs the gateway's hook manager (none refuses the call) and names
@@ -10459,9 +10490,11 @@ held to it, since that copy keeps serving the app while E3 refuses the pin. Pinn
 **The row freezes the deleted copy for E9.** While a copy ships, `register_builtin_apps`
 rewrites the builtin-owned record from it at every start: its `app.json` copy and an
 approved set of everything the copy declares (`manager.builtin_approved_grants`, every
-staged family, explicit-only ones included). Once the copy is gone nothing rewrites
-them, so a host that never booted the last release with the copy keeps an older,
-narrower record. The release that deletes a copy therefore adds `deletedCopy` to its
+staged family, explicit-only ones included, except an unattended grant, which keeps only
+the owner's stored approval, "Unattended tasks (level 44)"). Once the copy is gone
+nothing rewrites them, so a host that never booted the last release with the copy keeps
+an older, narrower record. The release that deletes a copy therefore adds `deletedCopy`
+to its
 row (`builtin_adoption_baseline.freeze_deleted_copy` of the copy's package directory,
 printed by `adoption_pin.py freeze <name>` from the copy it is about to remove). Its E9
 half (`freeze_grant_inputs`) is `permissions`,
@@ -10473,11 +10506,13 @@ the families the row's own `permissions` and `agentTools` derive are also checke
 offline (`test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gone`).
 With no wheel copy, E9
 (`permission_refusal` through `widening_refusal`) and the swap's own re-check in
-`update_app` (`AdoptionProvenance.baseline`) both read `no_copy_baseline(pin)`
-instead of the record: the direct checks (`sessionApproval`, `memberThreads`,
-`chatSlots`, `chatLaunch`) read the frozen `permissions`, the held-back check starts
-from `builtin_approved_grants(grants)`, and the swap stores what that leaves of the
-pinned tree's declaration. A host that skipped the last release with the copy thus
+`update_app` (`AdoptionProvenance.baseline`) both read the one `no_copy_baseline(pin)`
+that `_apply_verified` reads for them, instead of the record: the direct checks
+(`sessionApproval`, `memberThreads`, `chatSlots`, `chatLaunch`) read the frozen
+`permissions`, the held-back check starts from `builtin_approved_grants(grants, stored)`,
+*stored* being the record's set as the protected store holds it, and the swap stores
+what that leaves of the pinned tree's declaration. A host that skipped the last release
+with the copy thus
 adopts exactly as one that booted it and upgraded, with the same grants, and never
 more than the pinned tree declares; a pin that declares more than the frozen copy is
 `permission_widening`, re-checked at every pass, as against a wheel copy. One source
@@ -10971,8 +11006,9 @@ on hold, never "until then".
 
 **Permission parity of the wheel copies.** E9 compares the pinned tree's grants with
 what the built-in record approved, and a built-in approves what its wheel copy ships
-(`register_builtin_apps` stores that set at every start); once the copy is deleted, it
-compares with the copy the pin row froze ("The row freezes the deleted copy for E9"),
+(`register_builtin_apps` stores that set at every start), an unattended grant excepted
+("Unattended tasks (level 44)"); once the copy is deleted, it compares with the copy
+the pin row froze ("The row freezes the deleted copy for E9"),
 so the parity a deletion PR leaves is the parity its last copy had. The compiled built-in page
 calls the host as dashboard code, while the adopted bundle calls it through the scoped
 client, which refuses a path its `permissions.api` does not declare. So, under the
@@ -12410,6 +12446,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
+| In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one `asyncio.to_thread` call, `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -13699,9 +13736,14 @@ look" differ. `pod up <name> --checkout <path>` boots `<path>` instead of the ch
 name resolves to. `<path>` is expanded (`~`) and resolved once with
 `os.path.realpath(..., strict=True)`, every link on the way followed, and that one real
 path is the one provisioned, compared, pinned, booted and named as the handle's
-`checkout`, so a link swapped after an app checked the path cannot change which checkout
-runs. A path that does not resolve, or resolves to something other than a directory,
-refuses before anything is written. `read_json.repin_refusal` lets an `absent` or `unset`
+`checkout`. The resolution is made when `pod up` runs, not when an app checked the path:
+a path changed between the app's check and the call resolves as it stands then, and a
+component of the pinned real path swapped after the pin is followed when the pod boots.
+Only a link passed as `PATH` and re-pointed after the call changes nothing, since the pin
+holds the real path it resolved to. So an app passes the real path it checked, never a
+link to it, and compares the handle's `checkout` with that path. A path that does not
+resolve, or resolves to something other than a directory, refuses before anything is
+written. `read_json.repin_refusal` lets an `absent` or `unset`
 pin, or one naming the same directory (`pin_refusal`'s identity compare), take the
 checkout; a pin naming another checkout, or an `unreadable` one, refuses with one SEL row
 (operation `pod.up`, outcome `denied`, resources `name=<pod>`, error the reason) and exits
@@ -13865,6 +13907,124 @@ counts `redeem_sandboxed_plan` as a routed, cgroup-scoped spawn token, and
 `_KEYWORD_LEVELS` (level 70's reason: the word is in nearly every app tree); a tree that
 passes it names `spawn_limited` too, so the pin is 75 either way. Pinned by
 `test/test_app_backend_sdk_spawn_limited.py`.
+
+**Pod calls in the gateway** (level 79, the F6b ruling on #26967: no raw pod credential in
+app code except for an owner request). Two steps of an app that runs pods need the pod's
+lock held across a pin compare and a credential the gateway mints, which no CLI child can
+hold for it: an agent's read of a pod, and the token the owner's Open button hands the
+browser. A sandboxed child cannot mint at all, since the pod's `/api/token/local` refuses
+a caller outside its gateway's namespaces (`member_owner_token_refused`). So
+`ctx.pods` (`apps/pods_sdk.py`) does both in the gateway, for an app that declares
+`permissions.pods`:
+
+* *Declared.* `permissions.pods` is the literal `true`, a staged flag grant
+  (`apps/pods_grant.py`, family `pods`, entry `pinnedCheckouts`, row key `podsGrant`),
+  registered explicit-only, so a stored set from before it approves none of it.
+  `ctx.pods` is `None` without the declaration. Every call reads
+  `FlagGrant.refusal` again: the live manifest, the owner's approval and the sealed enable
+  marker, and refuses with `not_declared`, `not_approved` or `not_enabled`. It reads it
+  before the pod's lock and again once the lock is held, before the pin, the mint and the
+  send, with the same codes, so a call queued behind another hold of the lock acts only
+  if the grant still holds when its turn comes.
+* *Shown at install.* The trust prompt's `trust-pods` box, the CLI's install summary line
+  `Pods:`, the store's disclosure (`_DISCLOSED_PERMISSIONS`) and, for an update that adds
+  it, the held-back line on the app's page (`grants_reconsent_pods`), approved with the
+  rest by `grantsConsent.pods`. An update that adds it is a widening
+  (`update_consent._BOOL_FIELDS`), and an adopted copy may declare it only where the wheel
+  copy does (`builtin_adoption_checks.widening_refusal`).
+* *Pinned to the checkout the app names.* Both calls take `expected_checkout`, the real
+  path of the checkout the app checked, an absolute path. Inside one hold of
+  `pod_name_mutex`, the pin is compared by `read_json.pin_refusal`, the compare `pod down
+  --expect-checkout` makes (level 56), and the request or the mint runs in the same hold,
+  so no `pod up` or `pod down` of the name lands between the two. Every refusal of that
+  compare is `checkout_mismatch` with its reason, and nothing is sent or minted.
+* *A hold is bounded.* From the moment the lock is taken, every exchange with the pod in
+  that hold, the mint included, ends by one deadline `HOLD_BUDGET_SECS` (60 s) later:
+  `runtime_client.pod_api` and `mint_token` take it as `deadline=`, and
+  `loopback_http`'s deadline socket gives each connect, send and receive at most the time
+  left. The pod serves a checkout an agent writes, so a pod that sends a byte inside each
+  wait's own timeout (30 s for the request, 20 s for the mint), in the head as in the
+  body, still lets go of the lock by then, far inside the 300 s a `pod up` or `pod down`
+  of the name waits for it. Past the deadline the response, an error answer's included,
+  is closed and its partial body dropped before the lock is let go, one `failure` row is
+  written with error `PodError`, and the call raises `ctx.pods.Failed` naming only the
+  method, the path, the pod and the seconds. Since the grant is read again once the lock
+  is held, disabling the app refuses every call still waiting for the lock; a hold
+  already running ends within the budget. The CLI and the built-in Dev Fleet pass no
+  deadline, so each wait there keeps only its own timeout.
+* *`api(name, method, path, body=None, *, expected_checkout)`.* The request is
+  `pod.runtime.pod_api`'s, sent as a read: the path rooted under `/api` (`api_path`,
+  which refuses a `token` query); the credential minted in the gateway, sent only over
+  the pod's private socket and dropped, and every form of it scrubbed from the answer
+  (`_scrub_token`). The pod answers its owner and an
+  app is never the owner alone, so a route that mints, returns or manages a credential,
+  or defines a process that could mint one, is refused as `credential_route` before the
+  lock, with nothing sent: the routes a relayed instance pane may not reach either
+  (`instance_pane_route_class._DENY_LISTED`, among them the mobile sign-in link, whose QR
+  code is a credential no text pass can see). The gateway holds no router of the pod, so
+  `is_credential_route` matches that set erring toward a match: the path as sent and
+  percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
+  and each `{token}` matching any run of characters. A read the pane keeps but whose
+  answer no text pass can bound is refused the same way, matched the same way
+  (`is_owner_only_read`, the set `OWNER_ONLY_READS`): a file's content at a path the
+  caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
+  outbox file, a skill file), a stored channel credential's preview
+  (`/api/<channel>/config`), an MCP server's stored env, header and argument values
+  (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
+  and the config's env maps (`/api/config/kirocrew`). Every other answer takes the app
+  credential pass (`app_redaction.redacted_for_app`, registered as the sink "An app's pod
+  calls"), and a host that cannot run it hands back no answer. It returns
+  `PodApiAnswer(status, body)`, a non-2xx answer included. The whole answer must arrive
+  within the hold's budget, so a route that streams (`/api/stream`, `/api/live`, an
+  events or log stream) cannot be read through the seam: it fails as `pod_failed`. The
+  residual: a credential route only the pod's own checkout has, which the host's table
+  does not list, is not refused, and its answer takes the text pass alone.
+* *Reads only* (the F6b read-only ruling). The method is compared as an exact `str`
+  with `READ_METHODS`, `("GET", "HEAD")`, with no case folding or strip, so `"get"`,
+  `"GET "`, `OPTIONS`, `TRACE`, `CONNECT` and every write method are refused as
+  `write_not_allowed`, first after the name and before the path, the grant, the lock,
+  the pin read, the mint and the send, with one denied row. A read with a body is
+  refused as `invalid_argument`, and the seam takes no caller header, so no
+  method-override header reaches the pod. Both reads reach the pod as `GET`, and a
+  `HEAD` answer keeps its status and drops its body: a handler a GET route serves may
+  branch on its method and take anything but `GET` as its write (the provider migration
+  and benchmark-run handlers cancel on it), so `GET` is the one method the pod sees. A
+  write reaches the pod as its owner, with the
+  owner's whole authority over it: its config (`PATCH /api/config/kirocrew`), its safety
+  switches and denied commands, its MCP servers, hooks and skills, and any file the
+  owner's editor writes (`/api/file-write`, uploads, imports). No route list bounds that
+  set, so writes have no seam at all, there is no write switch to pass, and the owner
+  keeps `kirocrew pod api --allow-write` from their own terminal. A read still spends the
+  owner credential, so its safety rests on the pod's reads having no side effects and on
+  the credential-route refusal and the app pass covering every read that returns a
+  secret.
+* *`mint_token(name, *, expected_checkout, request)`.* For the machine owner's own
+  dashboard request alone: `no_request` without one, `app_token` for a request carrying an
+  app's claim (the app's own included), then `require_owner_dashboard_request`, whose own
+  refusal leaves its `non_owner_block` row, and `is_host_owner_dashboard_request`, so a
+  Shared Crew teammate who passes the owner gate is refused too (`not_owner`). It returns
+  `PodSignIn(token, base_url)`, a two-hour token for that one response; the gateway logs
+  and keeps none of it. The pod must answer the mint within the hold's budget, or the call
+  fails as `pod_failed`.
+* *Failures.* A gateway that cannot prove which process holds the pod's port withholds the
+  credential (`ownership_unproven`, from `PodOwnershipUnproven`). Any other `PodError` is
+  `ctx.pods.Failed` with its message through the same app pass, and an unforeseen
+  exception only its type name. A hold that runs out of its budget is `ctx.pods.Failed`
+  with `<METHOD> <path> on pod '<pod>' did not finish within 60 seconds`, or
+  `the sign-in for pod '<pod>' did not finish within 60 seconds` for a mint.
+* *Every call is recorded.* One SEL row per call, caller `app:<name>`, source
+  `app_context`, never the credential: operation `pod.api` with resources
+  `name=<pod> method=<METHOD> path=<path without its query> status=<n>`, or operation
+  `pod.token` with resources `name=<pod> ttl=2h`; outcome `allowed`, `denied` with the
+  refusal code as the error, or
+  `failure` (`status=<n>` for a non-2xx answer, else the exception's type name), the
+  vocabulary the CLI's own `pod.api` and `pod.token` rows use.
+* *Gateway-only.* The backend SDK names nothing of it, and a spawned backend has no
+  context, so a sandboxed caller's mint stays refused. It adds no route and, being a
+  context seam and not an LLM-facing command, no MCP tool
+  ([mcp](../../architecture/mcp.md), "The MCP-first rule").
+
+Pinned by `test/test_app_pods_sdk.py` and `website/src/test/TrustAppModalPods.test.tsx`.
 
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong

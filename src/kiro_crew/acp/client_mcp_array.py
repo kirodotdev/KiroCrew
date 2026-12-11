@@ -9,7 +9,8 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_path``,
-``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_mount_opened_at``,
+``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_lag_dropped``,
+``_mcp_mount_opened_at``,
 ``_mcp_mount_servers``, ``_mcp_pruned``, ``_mcp_pruned_names``, ``_mcp_pruned_omitted``,
 ``_mcp_report_frame_floor``, ``_mcp_withheld``, ``_member_dispatch_mounted``,
 ``_member_stub_allowlist``,
@@ -40,7 +41,7 @@ from typing import TYPE_CHECKING, Any, Collection
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
-from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
+from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned, seed_lag_dropped
 from kiro_crew.acp.mcp_ref_guard import (
     warn_remote_header_secret_refs,
     warn_unresolved_server_refs,
@@ -406,6 +407,7 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # What this array leaves out of the spec, for the report (:meth:`_begin_session_report`):
     # set only by the mirror arm below, so every other return records nothing.
     self._mcp_withheld = ()
+    self._mcp_lag_dropped = ()
     mirror = mirror_for(self.backend)
     if mirror is None:
         if self.backend == ACP_BACKEND_PI:
@@ -534,6 +536,8 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         from kiro_crew.bot_chat_app_tools import mark_seed_lag_reproject
 
         mark_seed_lag_reproject(self._session_key or "")
+        # Failed, not withheld, on the report: a new session writes the settings again.
+        self._mcp_lag_dropped = seed_lag_dropped(out)
         _record_bot_chat_mounts(self, [])
         return []
     # The restriction half of the projection's withhold set, from the SAME parse the
@@ -1646,9 +1650,14 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # failure, and recording it first would erase it.
     pruned, self._mcp_pruned = getattr(self, "_mcp_pruned", ()), ()
     omitted, self._mcp_pruned_omitted = getattr(self, "_mcp_pruned_omitted", 0), 0
-    # The spec writer's drops are left out of every attempt alike, so they are read,
-    # not consumed. The array never carries one, so none repeats a pruned name.
-    pruned = (*pruned, *getattr(self, "_mcp_spec_dropped", ()))
+    # The spec writer's drops and a seed lag's whole array are left out of every attempt
+    # alike, so they are read, not consumed. The array never carries one, so none
+    # repeats a pruned name.
+    pruned = (
+        *pruned,
+        *getattr(self, "_mcp_spec_dropped", ()),
+        *getattr(self, "_mcp_lag_dropped", ()),
+    )
     # Only a server the report admitted counts as configured for the ref guard:
     # a name the failed bucket refused must get no row anywhere.
     self._mcp_pruned_names = record_pruned(self._mcp_report, pruned, omitted)

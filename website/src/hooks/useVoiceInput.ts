@@ -9,6 +9,7 @@ import { beginTranscription, settleTranscription, subscribeTranscripts, failedCa
 import type { SttModelProgress } from '../lib/sttProviders'
 import { i18nT } from '../i18n/t'
 import type { TranscriptParts } from '../lib/dictationText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return ''
@@ -39,6 +40,7 @@ const WARM_IDLE_MS = 15000
  */
 const MODEL_WARM_THROTTLE_MS = 60000
 let lastModelWarmAt = 0
+registerModuleStateReset(() => { lastModelWarmAt = 0 })
 
 /**
  * Ask the gateway to load the speech model and run one throwaway decode.

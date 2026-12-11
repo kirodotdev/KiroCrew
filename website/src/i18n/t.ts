@@ -32,6 +32,7 @@
  */
 
 import { i18next } from './index'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Translate `key`, returning the English fallback when it is missing and the
@@ -81,6 +82,7 @@ let watchedStore: typeof i18next.store | undefined
 function dropPlainCache(): void {
   plainCache.clear()
 }
+registerModuleStateReset(dropPlainCache)
 function watchStore(): void {
   watchedStore?.off('added', dropPlainCache)
   watchedStore?.off('removed', dropPlainCache)

@@ -35,6 +35,7 @@ import {
 } from '../../store/chatSlice'
 import { observedPaneSlots } from '../../api/slotMessagesQuery'
 import type { ChatSlot } from '../../types'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** A hide shorter than this re-reads nothing on the return: the gateway's
  *  status frame comes every 5s, so a shorter hide cannot have outlived a frame
@@ -105,6 +106,7 @@ const behindReads = new Map<string, string>()
 export function clearBehindReads(): void {
   behindReads.clear()
 }
+registerModuleStateReset(clearBehindReads)
 
 /** What a row says about its slot's newest turn, for `behindReads`. */
 function rowReading(row: ChatSlot): string {

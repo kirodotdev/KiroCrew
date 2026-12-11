@@ -26,6 +26,7 @@ _HELPER = "rewrite_spans"
 _READERS = {
     "dashboard/chat_history_search.py::row_images": "collects each reference's own path",
     "dashboard/chat_history_search.py::row_videos": "collects each reference's own path",
+    "dashboard/chat_history_search.py::_ref_alts": "collects each reference's own alt text",
     "dashboard/chat_turn/recipient.py::_cross_surface_images": "asks whether any reference exists",
     "discord/renderer.py::DiscordRenderer._rotate_on_length": "reads whether spans exist and where the first starts",
     "discord/renderer.py::DiscordRenderer._flush_thinking": "asks whether any span exists",
@@ -37,6 +38,8 @@ _READERS = {
     "messaging/outbound_files.py::protected_ref_spans": "returns the spans in order for the readers above",
     "messaging/outbound_files.py::extract_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
     "messaging/outbound_files.py::hide_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
+    "messaging/outbound_files.py::hide_complete_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
+    "whatsapp/turn_renderer.py::_image_cut_start": "reads where the run of spans reaching the end starts",
 }
 
 
