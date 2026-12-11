@@ -120,6 +120,20 @@ function MenuItemsError({ error, surface }: { error: Error; surface: ArtifactAct
   )
 }
 
+/** A failed detail line's notice. It sits in a narrow column (a table's name
+ *  cell), so its message takes its own line under the title instead of a
+ *  column beside it, which would squeeze the title to a letter per line. */
+function detailNotice(error: Error) {
+  return {
+    variant: 'inline' as const,
+    className: 'whitespace-normal',
+    title: i18nT('components.errorBoundary.something_went_wrong'),
+    message: error.message || error.name,
+    messagePlacement: 'below' as const,
+    messageClassName: 'sr-only',
+  }
+}
+
 /** Every contribution's detail line, each isolated by its own ErrorBoundary. */
 export function ArtifactActionDetails({ artifact, surface, overOpenButton = surface === 'list' }: ArtifactActionProps & {
   /** The entry is one stretched open button the line must sit above (Home
@@ -137,11 +151,11 @@ export function ArtifactActionDetails({ artifact, surface, overOpenButton = surf
           // the hand-off finds the journalled report for this exception.
           fallback={(error) => surface === 'list'
             // The hand-off is on: a list entry holds no unsaved input.
-            ? <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message || error.name} messageClassName="sr-only" askAgent />
+            ? <ErrorNotice {...detailNotice(error)} askAgent />
             // No hand-off: the viewer can hold an unsaved edit buffer, an unsent
             // comment draft or a board waiting to autosave, and leaving for chat
             // would drop it.
-            : <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message || error.name} messageClassName="sr-only" />}
+            : <ErrorNotice {...detailNotice(error)} />}
         >
           <c.detail artifact={artifact} surface={surface} />
         </ErrorBoundary>
