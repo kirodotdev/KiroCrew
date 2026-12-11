@@ -279,38 +279,40 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Twelve structural tags, read here without looking at the prose. Four are set
+    Thirteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
-    a spent plan allowance (``usage_limit``) and a context overflow
+    a spent plan allowance (``usage_limit``), a context overflow
     (``context_overflow``, whose fix is a fresh conversation, not a retry on
-    any model). The entitlement verdict wins
+    any model) and a request the model service could not parse
+    (``malformed_request``, which shares the overflow's row kind for the same
+    fix). The entitlement verdict wins
     when it is set, because its fix (pick a served model) is the one the prose
-    describes; the other two are exclusive at raise time. A fifth,
+    describes; the other two are exclusive at raise time. A sixth,
     ``image_dimension_wedge``, is set from the raw frame when an image already in
     native history exceeds the provider's 2000px many-image cap; it ranks ABOVE
     ``context_overflow`` because its fix is more specific and loses no turns
     (downscale the oversized images in place rather than reset), and the two are
-    mutually exclusive at raise time. The sixth,
+    mutually exclusive at raise time. The seventh,
     ``session_start_failed``, is set at the ACP session-start timeout raise
     sites on BOTH exception families (``AcpError`` on the dedicated client,
     ``AcpRequestTimeout`` on the shared runtime, which share no base -- hence
     ``getattr``) and ranks below them: a start that failed because the process is
-    signed out has a fix, and that fix is what the card should show. The seventh,
+    signed out has a fix, and that fix is what the card should show. The eighth,
     ``agent_unavailable``, is set by the session start that finds no definition
     for its agent (``AcpAgentUnavailable``); its row is the app-agent refusal,
     because a retry finds the same missing definition and the prose names the fix.
-    The eighth, ``kiro_cli_missing``, is set where the kiro-cli binary is not
+    The ninth, ``kiro_cli_missing``, is set where the kiro-cli binary is not
     found at spawn (``AcpKiroCliMissing`` on the runtime path, ``AcpError`` on the
     dedicated client); its row lets a feature-request chat offer the form. The
-    ninth, ``windows_spawn_blocked``, is set where Windows policy refused the
+    tenth, ``windows_spawn_blocked``, is set where Windows policy refused the
     agent binary at spawn (``AcpSpawnBlocked``); its row carries a notice token
-    naming the file. The tenth, ``install_removed``, is set where an update removed
+    naming the file. The eleventh, ``install_removed``, is set where an update removed
     the folder this gateway runs from (``AcpInstallRemoved``); its row carries a
-    notice token and whether a restart from this gateway can run. The eleventh,
+    notice token and whether a restart from this gateway can run. The twelfth,
     ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
     KAS readiness deadline; its row carries a notice token so the card reads
-    plainly. The twelfth, ``model_unavailable``,
+    plainly. The thirteenth, ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -381,7 +383,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
-    if getattr(exc, "context_overflow", False) is True:
+    # A request the model service could not parse takes the overflow's card: the
+    # same history is refused on every retry and by ``/compact``, and the card's
+    # fresh session, seeded from the transcript's text, is the way past it.
+    if (
+        getattr(exc, "context_overflow", False) is True
+        or getattr(exc, "malformed_request", False) is True
+    ):
         return {"kind": CONTEXT_OVERFLOW_KIND}
     if getattr(exc, "session_start_failed", False) is True:
         return {"kind": SESSION_START_FAILED_KIND}
