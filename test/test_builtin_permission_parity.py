@@ -13,12 +13,15 @@ the wheel copies".
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 import test_aws_control_permission_parity as aws_control
 import test_dev_fleet_permission_parity as dev_fleet
 
 from kiro_crew.apps import builtin_adoption_checks as checks
-from kiro_crew.apps import manager
+from kiro_crew.apps import manager, update_consent
+from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.dashboard import token_auth_app_scope as scope
 
 APPS = [aws_control, dev_fleet]
@@ -61,3 +64,19 @@ def test_a_registered_builtin_approves_what_the_wheel_ships(app, registered):
 def test_the_repository_copy_adopts_without_widening(app, registered):
     manifest = app._repository_manifest(app.OWN + app.HOST)
     assert checks.permission_refusal(app.NAME, manifest) is None
+
+
+def test_the_repository_copy_turns_on_no_flag_the_wheel_copy_lacks(app, registered):
+    """E9 reads the record ``register_builtin_apps`` wrote: a flag past the copy waits."""
+    lacking = [
+        flag
+        for flag in update_consent._BOOL_FIELDS
+        if flag not in checks._NOT_COMPARED_HERE and registered["permissions"].get(flag) is not True
+    ]
+    assert lacking, "the copy declares every flag, so nothing here is checked"
+    for flag in lacking:
+        data = copy.deepcopy(registered)
+        data["permissions"]["api"] = app.OWN + app.HOST
+        data["permissions"][flag] = True
+        refusal = checks.permission_refusal(app.NAME, AppManifest.from_dict(data))
+        assert refusal == "permission_widening", flag

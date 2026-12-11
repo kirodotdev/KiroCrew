@@ -79,8 +79,8 @@ WORKER_SLOT_MODE_CALL = "register_worker_slot_mode"
 class GrantBaseline:
     """The replaced side of E9 and of the adoption swap, in place of the record's copy.
 
-    ``permissions`` is the parsed ``permissions`` the direct checks read
-    (``sessionApproval``, ``memberThreads``, ``chatSlots``, ``chatLaunch``);
+    ``permissions`` is the parsed ``permissions`` the direct checks read (each on/off
+    flag E9 holds to the copy, session control and ``chatLaunch``);
     ``grants`` is ``point_grants.grant_source`` of the same copy; ``approved`` is the
     approved set the held-back check starts from. On the record path each is what the
     record holds, None where it holds nothing (no readable copy, no stored set).

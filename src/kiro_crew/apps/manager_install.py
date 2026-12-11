@@ -682,8 +682,9 @@ def update_app(
     builtin-owned record becomes a registry record of *repository* at *commit*
     (``origin=registry``, ``lifecycle=gateway``) in the same transaction. It is
     refused BEFORE anything is mutated unless the record is builtin-owned and the
-    new manifest neither holds back a grant nor adds ``sessionApproval``, so an
-    adopted app keeps its ``enabled`` flag and every approved grant.
+    new manifest neither holds back a grant outside the families E9 carries
+    (``builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES``) nor widens session control,
+    so an adopted app keeps its ``enabled`` flag and every approved grant.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -832,15 +833,13 @@ def update_app(
                 error_code="not_builtin_owned",
             )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
-        from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
+        from kiro_crew.apps.builtin_adoption_checks import ADOPTION_CARRIED_FAMILIES
 
-        # An adopted record's agent tools are held to the wheel copy's
-        # (``app_agent_tools._within_wheel_copy``), never to an approved set.
+        # The families E9 carries held, each held to the copy by a check of its own and
+        # its approval read where it is used, so E9 and the swap agree on one tree.
         adoption_held = _held_back_entries(approved_grants, grant_source(manifest))
-        adoption_held.pop("agentTools", None)
-        # Its approval is read before every unattended task (``FlagGrant.refusal``), so
-        # the swap carries it held, as E9 does.
-        adoption_held.pop(UNATTENDED_GRANT_FAMILY, None)
+        for family in ADOPTION_CARRIED_FAMILIES:
+            adoption_held.pop(family, None)
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,
