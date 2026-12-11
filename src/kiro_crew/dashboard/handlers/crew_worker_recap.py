@@ -249,6 +249,26 @@ def _is_ask_question(name: Any) -> bool:
     return tail == ASK_QUESTION_TOOL or tail.endswith("_" + ASK_QUESTION_TOOL)
 
 
+def _saved_parent(worker: str) -> str:
+    """*worker*'s direct dispatcher in the session tree's fold, ``""`` when unknown.
+
+    The fold ``crew_workers._closed_workers`` walks to admit a closed session, read
+    only once it is seeded for the store in use, as there.
+    """
+    try:
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        tree = projection()
+        if not tree.seeded_for_current_store:
+            return ""
+        node = tree.nodes().get(worker)
+    except Exception:
+        logger.debug("crew recap: no session tree for this session", exc_info=True)
+        return ""
+    parent = getattr(node, "parent_slot", None) if node is not None else None
+    return parent if isinstance(parent, str) else ""
+
+
 def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
     """(excerpt, time) of the newest message a session in *senders* sent, else ``("", "")``.
 
@@ -308,14 +328,11 @@ def build_recap(
     task, task_at = "", ""
     if not (getattr(item, "summary", "") or getattr(item, "status", "")):
         # No report to show: the task the Bot last gave this session stands in for it.
-        rows = (
-            summary_rows(slot) if slot is not None else crew_workers._closed_rows(state, worker)
-        )
+        rows = summary_rows(slot) if slot is not None else crew_workers._closed_rows(state, worker)
         # The Bot is the root, or for a grandchild the sub-conductor that dispatched it;
-        # a sibling's message is not the task. shortcut: a closed session has no row to
-        # name its dispatcher, so only the root counts there; read the saved
-        # dispatcher stamp when a closed grandchild needs its sub-conductor's task.
-        dispatcher = crew_workers._dispatcher_of(row) if row is not None else ""
+        # a sibling's message is not the task. A closed session has no row, so its
+        # dispatcher comes from the saved session tree the route's own check reads.
+        dispatcher = crew_workers._dispatcher_of(row) if row is not None else _saved_parent(worker)
         task, task_at = _last_task(rows or [], {root, dispatcher} - {"", worker})
     return {
         "key": worker,

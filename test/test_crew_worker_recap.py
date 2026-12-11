@@ -412,7 +412,7 @@ def _closed_with(monkeypatch, rows: list[dict[str, Any]]) -> None:
 
 @pytest.mark.asyncio
 async def test_a_session_with_no_report_shows_the_task_the_bot_last_gave_it(recap, monkeypatch):
-    """#36177: no item, or an item with no report, reads the Bot's latest message, not
+    """No item, or an item with no report, reads the Bot's latest message, not
     "No report yet": the excerpt is a few lines of it, with its time."""
     rows = [
         _sent(MATE, "Old task"),
@@ -497,3 +497,34 @@ async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypa
     state.get_slot = lambda key: SimpleNamespace(messages=[_sent(MATE, "Live task")])
     body = json.loads((await _get(recap, state, MATE, "m2")).text)
     assert str(body.get("task")) == "Live task"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_grandchild_reads_its_sub_conductors_task(recap, monkeypatch):
+    """A closed session has no row: its dispatcher comes from the saved session tree,
+    so a closed grandchild still shows the task its sub-conductor gave it."""
+    from kiro_crew.dashboard.handlers import crew_worker_recap, crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_workers", lambda root, live: ["gone"])
+    monkeypatch.setattr(
+        crew_worker_recap, "_saved_parent", lambda key: "m1" if key == "gone" else ""
+    )
+    _closed_with(monkeypatch, [_sent("m1", "Task from the sub-conductor"), _sent("m2", "Not mine")])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "gone")).text)
+    assert body["live"] is False
+    assert str(body.get("task")) == "Task from the sub-conductor"
+
+
+def test_the_saved_parent_is_the_session_trees_parent_slot(monkeypatch):
+    from kiro_crew.crew_log import session_tree_projection
+    from kiro_crew.dashboard.handlers import crew_worker_recap
+
+    tree = SimpleNamespace(
+        seeded_for_current_store=True,
+        nodes=lambda: {"gone": SimpleNamespace(parent_slot="m1")},
+    )
+    monkeypatch.setattr(session_tree_projection, "projection", lambda: tree)
+    assert crew_worker_recap._saved_parent("gone") == "m1"
+    assert crew_worker_recap._saved_parent("other") == ""
+    tree.seeded_for_current_store = False
+    assert crew_worker_recap._saved_parent("gone") == ""
