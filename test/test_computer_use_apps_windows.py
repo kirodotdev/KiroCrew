@@ -442,6 +442,54 @@ class TestHwndOwnsPointFailsClosed:
         monkeypatch.setattr(ffi, "root_window_at_point", boom)
         assert apps_windows.hwnd_owns_point(self._app(), 10.0, 20.0) is False
 
+    def test_a_popup_the_window_OWNS_is_still_refused(self, monkeypatch) -> None:
+        """``GA_ROOT`` stops at an owned menu, so its pixel is not the window's own."""
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x500)
+        assert apps_windows.hwnd_owns_point(self._app(), 10.0, 20.0) is False
+
+
+class TestPointInOwnedPopup:
+    """Chooses the refusal's wording only: an owned popup is not 'another window'."""
+
+    @staticmethod
+    def _app(window_id: int = 0x500) -> AppRef:
+        return AppRef(
+            name="target", pid=42, bundle_id="target.exe", window_id=window_id, window_title="T"
+        )
+
+    def _patch(self, monkeypatch, root: int, owner: int) -> None:
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: root)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: owner)
+
+    def test_a_popup_owned_by_the_window_is_recognised(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x600, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is True
+
+    def test_another_applications_window_is_not_a_popup(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x999, owner=0x999)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
+    def test_the_window_itself_is_not_a_popup(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x500, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
+    def test_no_window_and_no_window_id_are_not_popups(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+        assert apps_windows.point_in_owned_popup(self._app(window_id=0), 1.0, 1.0) is False
+
+    def test_a_raising_lookup_is_not_a_popup(self, monkeypatch) -> None:
+        def boom(x, y):
+            raise OSError("the window server said no")
+
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", boom)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
 
 @contextmanager
 def _null_scope():

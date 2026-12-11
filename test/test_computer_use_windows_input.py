@@ -351,7 +351,7 @@ class TestPointerConfinement:
     """A global event lands on whatever owns the pixel, so the pixel is checked."""
 
     @staticmethod
-    def _owns(monkeypatch, verdict: bool) -> list:
+    def _owns(monkeypatch, verdict: bool, popup: bool = False) -> list:
         seen: list = []
 
         def owns(app, x, y):
@@ -359,6 +359,9 @@ class TestPointerConfinement:
             return verdict
 
         monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", owns)
+        monkeypatch.setattr(
+            windows_driver.apps_windows, "point_in_owned_popup", lambda app, x, y: popup
+        )
         monkeypatch.setattr(ffi, "post_mouse_click", lambda *a, **k: None)
         monkeypatch.setattr(ffi, "post_mouse_drag", lambda *a, **k: None)
         monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
@@ -375,6 +378,7 @@ class TestPointerConfinement:
         )
         assert result.ok is False
         assert "not owned by" in result.text
+        assert "another window is on top" in result.text
         # The refusal must name a move that can SUCCEED. "Re-read the window bounds"
         # could not terminate: the check compares the window that OWNS the pixel, so a
         # point inside the rect but under another window refuses while
@@ -382,6 +386,30 @@ class TestPointerConfinement:
         # forever. An element-addressed action needs no coordinate at all.
         assert "element_index" in result.text
         assert "Re-read the window bounds" not in result.text
+
+    def test_a_click_on_an_OWNED_popup_is_refused_without_blaming_another_window(
+        self, driver: WindowsBackend, monkeypatch
+    ) -> None:
+        """A menu the app owns is not 'another window on top': that wording would send
+        the model looking for a window that is not there."""
+        self._owns(monkeypatch, False, popup=True)
+        result = driver.click(
+            _APP, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(5.0, 6.0))
+        )
+        assert result.ok is False
+        assert "popup or menu" in result.text
+        assert "another window" not in result.text
+        assert "element_index" in result.text
+
+    def test_a_drag_over_an_OWNED_popup_says_so(self, driver: WindowsBackend, monkeypatch) -> None:
+        self._owns(monkeypatch, False, popup=True)
+        result = driver.drag(
+            _APP,
+            DragRequest(start=(1.0, 2.0), end=(3.0, 4.0), method=CLICK_METHOD_GLOBAL),
+        )
+        assert result.ok is False
+        assert "popup or menu" in result.text
+        assert "another window" not in result.text
 
     def test_a_click_inside_the_window_proceeds(self, driver: WindowsBackend, monkeypatch) -> None:
         seen = self._owns(monkeypatch, True)

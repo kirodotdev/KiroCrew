@@ -864,6 +864,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DPI_AWARENESS_CONTEXT_UNAWARE,
         E_ACCESSDENIED,
         GA_ROOT,
+        GA_ROOTOWNER,
         GUID,
         POINT,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -988,5 +989,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         window_pid,
         window_render_scale,
         window_root,
+        window_root_owner,
         window_text,
     )

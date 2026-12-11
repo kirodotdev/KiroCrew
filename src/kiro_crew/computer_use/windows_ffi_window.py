@@ -21,6 +21,7 @@ from kiro_crew.computer_use.types import ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     GA_ROOT,
+    GA_ROOTOWNER,
     POINT,
     PROCESS_QUERY_LIMITED_INFORMATION,
     RECT,
@@ -168,6 +169,17 @@ def window_root(hwnd: int) -> int:
     libs = _libraries()
     root = libs["user32"].GetAncestor(ctypes.c_void_p(int(hwnd)), GA_ROOT)
     return int(root or int(hwnd))
+
+
+def window_root_owner(hwnd: int) -> int:
+    """The window that owns *hwnd*'s root, climbing owners, or *hwnd* itself.
+
+    ``GA_ROOT`` stops at an owned popup (a menu, a drop-down list); ``GA_ROOTOWNER``
+    climbs on to the window that owns it.
+    """
+    libs = _libraries()
+    owner = libs["user32"].GetAncestor(ctypes.c_void_p(int(hwnd)), GA_ROOTOWNER)
+    return int(owner or int(hwnd))
 
 
 def window_bounds(hwnd: int) -> "tuple[float, float, float, float] | None":
