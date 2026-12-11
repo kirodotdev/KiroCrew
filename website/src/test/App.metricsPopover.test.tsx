@@ -13,7 +13,7 @@
  * reproduced by giving the probe the same `display:none` the rung would, which
  * is exactly the signal the component reads.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -85,7 +85,8 @@ globalThis.ResizeObserver = class {
 } as unknown as typeof ResizeObserver
 
 import App from '../App'
-import { api } from '../api/client'
+import { api, isAuthBannerShown } from '../api/client'
+import { sseDisconnected } from '../store/dashboardSlice'
 
 /** Reproduce the rung's own verdict: the readings (and so the probe that
  *  carries their class) are dropped at this width. */
@@ -108,6 +109,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
   afterEach(() => {
     injected?.remove()
     injected = null
+    vi.mocked(isAuthBannerShown).mockReset().mockReturnValue(false)
   })
 
   it('opens a popover with the readings instead of writing a preference nothing renders', async () => {
@@ -367,43 +369,114 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await waitFor(() => expect(screen.queryByRole('tooltip', { name: /System metrics/ })).toBeNull())
   })
 
-  it('shows a failed metrics refetch in the expanded-readout hover dialog', async () => {
+  // A read counts as failed only once it has failed for longer than 90 s,
+  // counted from the last good frame or, with none, from the first failed
+  // read (metricsReadout.tsx, METRICS_STALE_MS). Both react-query's stamps and
+  // the readout read Date.now, so the tests pin it.
+  const pinClock = (at: number) => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at)
+    onTestFinished(() => now.mockRestore())
+    return now
+  }
+  const repoll = (queryClient: { refetchQueries: (f: { queryKey: string[] }) => Promise<unknown> }) =>
+    act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
+
+  it('adds nothing for one missed poll behind a frame, then says it beside the capsule once the frame is 90 s old', async () => {
     localStorage.setItem('mc-topbar-metrics', '1')
+    const now = pinClock(1_000_000)
     vi.mocked(api.system)
       .mockResolvedValueOnce({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 })
       .mockRejectedValue(new Error('metrics unavailable'))
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     const readout = (await screen.findByText(/CPU 25%/)).closest('button')!
 
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ['system-metrics'] })
-    })
+    now.mockReturnValue(1_030_000)
+    await repoll(queryClient)
     expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error')
-
+    // One missed poll: the frame stays as it was, nothing is added.
+    expect(readout.classList.contains('opacity-60')).toBe(false)
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
     fireEvent.mouseEnter(readout)
-
-    // Nothing to press on the card any more, so the hover form stays a
-    // tooltip that describes the trigger, and the failure is one muted line.
-    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    let card = await screen.findByRole('tooltip', { name: /System metrics/ })
     expect(card.textContent).toMatch(/4\/16\s*GB/)
-    expect(within(card).getByTestId('metrics-card-fetch-failed').textContent).toBe('The last metrics update failed')
-    expect(card.querySelector('[role="alert"]')).toBeNull()
-    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
-    expect(readout.getAttribute('aria-describedby')).toBe(card.id)
+    expect(card.textContent).not.toContain('Last updated more than 90 seconds ago')
+    fireEvent.mouseLeave(readout)
+
+    now.mockReturnValue(1_090_001)
+    await repoll(queryClient)
+    const notice = await screen.findByTestId('topbar-metrics-error')
+    expect(notice.textContent).toContain('metrics unavailable')
+    // `minor`: read politely and muted, never an alert.
+    expect(notice.getAttribute('role')).toBe('status')
+    expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
+    expect(readout.classList.contains('opacity-60')).toBe(true)
+    // The card says its rows are old and holds nothing to press.
+    fireEvent.mouseEnter(readout)
+    card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    expect(card.textContent).toContain('Last updated more than 90 seconds ago')
+    expect(card.querySelector('[role="alert"],[role="status"]')).toBeNull()
+    expect(within(card).queryByRole('button')).toBeNull()
   })
 
-  it('shows a failed metrics fetch on one muted line of the bare-icon hover card', async () => {
+  it('says a read that keeps failing beside the capsule with the readout off, and not in the card', async () => {
+    const now = pinClock(1_000_000)
     vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     const btn = await screen.findByLabelText('System metrics')
-
     await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
-    fireEvent.mouseEnter(btn)
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
 
+    now.mockReturnValue(1_090_001)
+    await repoll(queryClient)
+    const notice = await screen.findByTestId('topbar-metrics-error')
+    expect(notice.getAttribute('role')).toBe('status')
+    expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
+
+    fireEvent.mouseEnter(btn)
     const card = await screen.findByRole('tooltip', { name: /System metrics/ })
-    expect(within(card).getByTestId('metrics-card-fetch-failed').textContent).toBe('The last metrics update failed')
-    expect(card.querySelector('[role="alert"]')).toBeNull()
-    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+    expect(card.querySelector('[role="alert"],[role="status"]')).toBeNull()
+    expect(within(card).queryByRole('button')).toBeNull()
+  })
+
+  it('shows nothing for a gateway restart: two failed reads, then a good one inside 90 s', async () => {
+    localStorage.setItem('mc-topbar-metrics', '1')
+    const now = pinClock(1_000_000)
+    vi.mocked(api.system)
+      .mockRejectedValueOnce(new Error('Service Unavailable'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+
+    now.mockReturnValue(1_060_000)
+    await repoll(queryClient)
+    expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error')
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+
+    now.mockReturnValue(1_085_000)
+    await repoll(queryClient)
+    await screen.findByText(/CPU 25%/)
+    // Long after the restart: the good read reset the count, so still nothing.
+    now.mockReturnValue(1_200_000)
+    await repoll(queryClient)
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+  })
+
+  it.each([
+    ['the socket is closed', 'offline'],
+    ['the session has expired', 'auth'],
+  ])('adds no metrics notice while %s, whose own surface already says why', async (_why, how) => {
+    if (how === 'auth') vi.mocked(isAuthBannerShown).mockReturnValue(true)
+    const now = pinClock(1_000_000)
+    vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
+    const { queryClient, store } = renderWithProviders(<App />, { route: '/chat' })
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
+    if (how === 'offline') act(() => { store.dispatch(sseDisconnected(null)) })
+
+    now.mockReturnValue(1_090_001)
+    await repoll(queryClient)
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
   })
 
   it.each([
@@ -411,9 +484,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     // The keyboard opener is ArrowDown on the focused control (useHoverIntent):
     // focus alone opens nothing, so Tab can pass the control.
     ['the keyboard', (el: HTMLElement) => { el.focus(); fireEvent.keyDown(el, { key: 'ArrowDown' }) }],
-  ])('opens the card from %s over the wide-band dashes when the read keeps failing', async (_how, open) => {
-    // Wide band, readings on, no frame ever: the dashes are the control's
-    // only form, so the card is where the failure is told.
+  ])('opens the card from %s over the wide-band dashes while the read fails', async (_how, open) => {
     vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
     localStorage.setItem('mc-topbar-metrics', '1')
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
@@ -425,8 +496,8 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     open(btn)
 
     const card = await screen.findByRole('tooltip', { name: /System metrics/ })
-    expect(within(card).getByTestId('metrics-card-fetch-failed').textContent).toBe('The last metrics update failed')
-    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+    expect(card.textContent).toContain('Click to hide')
+    expect(within(card).queryByRole('button')).toBeNull()
     expect(btn.getAttribute('aria-describedby')).toBe(card.id)
   })
 
@@ -511,7 +582,8 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await waitFor(() => expect(localStorage.getItem('mc-topbar-metrics')).toBe('0'))
   })
 
-  it('says the last update failed on one muted card line in the collapsed band, with no Ask the agent', async () => {
+  it('tells a read that keeps failing beside the capsule in the collapsed band, not in the pinned card', async () => {
+    const now = pinClock(1_000_000)
     vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
     localStorage.setItem('mc-topbar-metrics', '1')
     injected = collapseTheLadder()
@@ -520,16 +592,15 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     const btn = await screen.findByRole('button', { name: 'System metrics' })
     expect(btn.getAttribute('aria-haspopup')).toBe('dialog')
 
-    fireEvent.click(btn)
+    now.mockReturnValue(1_090_001)
+    await repoll(queryClient)
+    const notice = await screen.findByTestId('topbar-metrics-error')
+    expect(notice.classList.contains('text-muted')).toBe(true)
+    expect(notice.closest('[role="alert"]')).toBeNull()
 
+    fireEvent.click(btn)
     const card = await screen.findByRole('dialog', { name: 'System metrics' })
-    const line = within(card).getByTestId('metrics-card-fetch-failed')
-    expect(line.textContent).toBe('The last metrics update failed')
-    // A minor ErrorNotice: read politely, muted, and nothing to press.
-    expect(line.getAttribute('role')).toBe('status')
-    expect(line.classList.contains('text-muted')).toBe(true)
-    expect(line.querySelector('button')).toBeNull()
-    expect(card.querySelector('[role="alert"]')).toBeNull()
+    expect(card.querySelector('[role="alert"],[role="status"]')).toBeNull()
     expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
     expect(localStorage.getItem('mc-topbar-metrics')).toBe('1')
   })

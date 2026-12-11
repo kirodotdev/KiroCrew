@@ -66,6 +66,10 @@ export function readMetricsFrame(raw: SysMetricsFrame) {
   }
 }
 
+/** How old the last good frame may be before the readout is stale: three of
+ *  the open readout's 30 s polls. */
+const METRICS_STALE_MS = 90_000
+
 /**
  * The readout capsule's own state: its collapse to the bare connection dot, and
  * the system-metrics control — the inline readings, the narrow-band popover, the
@@ -125,21 +129,38 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   const metricsCardId = 'topbar-metrics-card'
   const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
   // A failing query that never produced a frame refetches through `pending`,
-  // which clears `isError` for the length of each retry: the card's
-  // failed-update line would blink on every poll. The last settled result is
-  // still the failure until a frame lands.
+  // which clears `isError` for the length of each retry, so `isError` alone
+  // would blink on every poll. The last settled result is still the failure
+  // until a frame lands.
   const sysMetricsError = isError || (!sysMetrics && errorUpdatedAt > sysMetricsUpdatedAt)
-  // Tick every 10s while widget is open so `sysMetricsStale` re-evaluates even when the query stops refetching (backgrounded tab, network drop).
+  // When the current run of failed reads began: the last good frame, or, with
+  // no frame yet, the first failed read. Kept as state because react-query
+  // only keeps the LATEST error's time. Adjusted during render (React's
+  // "storing information from previous renders"), so no extra commit runs.
+  // shortcut: `errorUpdatedAt` is stamped after the read's one retry, about
+  // 1 s after the first failed attempt; record the attempt itself if that
+  // second ever matters.
+  const [firstFailedAt, setFirstFailedAt] = useState(0)
+  const firstFailedNow = sysMetrics || !sysMetricsError ? 0 : firstFailedAt || errorUpdatedAt
+  if (firstFailedNow !== firstFailedAt) setFirstFailedAt(firstFailedNow)
+  const failingSince = sysMetrics ? sysMetricsUpdatedAt : firstFailedNow
+  // Tick every 10s while widget is open so `sysMetricsStale` re-evaluates even
+  // when the query stops refetching (backgrounded tab, network drop), and while
+  // a read is failing, so `metricsFailed` turns on at 90 s with the readout off.
   const [, setStaleTick] = useState(0)
   useEffect(() => {
-    if (!metricsOpen && !metricsCardOpen) return
+    if (!metricsOpen && !metricsCardOpen && !sysMetricsError) return
     const id = setInterval(() => setStaleTick(t => t + 1), 10_000)
     return () => clearInterval(id)
-  }, [metricsOpen, metricsCardOpen])
+  }, [metricsOpen, metricsCardOpen, sysMetricsError])
   // Consider metrics stale if last successful fetch was > 90s ago (3x the 30s poll interval) while the widget is open.
-  const sysMetricsStale = (metricsOpen || metricsCardOpen) && (sysMetricsError || (sysMetricsUpdatedAt > 0 && Date.now() - sysMetricsUpdatedAt > 90_000))
+  const sysMetricsStale = (metricsOpen || metricsCardOpen) && sysMetricsUpdatedAt > 0 && Date.now() - sysMetricsUpdatedAt > METRICS_STALE_MS
+  // A read counts as failed only once it has failed for longer than that, so
+  // one missed poll, or a gateway restart (a 503, or a fetch that never got an
+  // answer, then a good read), shows nothing.
+  const metricsFailed = sysMetricsError && failingSince > 0 && Date.now() - failingSince > METRICS_STALE_MS
   // A pinned card is a dialog; a hover preview is a tooltip: it holds nothing
-  // to press, the failed-update line included.
+  // to press.
   const metricsCardRole: 'dialog' | 'tooltip' = metricsPopoverOpen ? 'dialog' : 'tooltip'
   // Only the tooltip form describes the trigger. The dialog form carries its
   // own aria-label, so describing the trigger with it would announce
@@ -222,7 +243,7 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
     metricsOpen, setMetricsOpen, metricsInlineFits, metricsPopoverOpen, metricsProbeRef, metricsGroupRef, metricsBtnRef,
     metricsPopoverRef, capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, metricsHover,
     metricsHoverAnchor, metricsCardAnchor, metricsCardOpen, metricsCardId, sysMetrics, sysMetricsError, sysMetricsStale,
-    metricsCardRole, metricsDescribedBy, toggleMetricsPopover, closeMetricsPopover,
+    metricsFailed, metricsCardRole, metricsDescribedBy, toggleMetricsPopover, closeMetricsPopover,
   }
 }
 
@@ -279,11 +300,10 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
     // reported "the metrics doesn't open". The control has to
     // outlive the data it displays.
     {
-      // A failed read draws the same muted dashes as a pending one: the
-      // read fails only when the gateway is unreachable, which the
-      // connection dot already shows, or when one collection raises,
-      // which the next poll recovers. The metrics card carries the one
-      // muted line that says the last update failed.
+      // A failed read draws the same muted dashes as a pending one. Once
+      // it has failed for longer than METRICS_STALE_MS, MetricsErrorNotice
+      // says so beside the capsule (and in the fold popover); the button
+      // itself never changes form for it.
       //
       // Em dashes, not a spinner. The sibling usage segment draws the
       // same distinction for the same reason: a spinner asserts a
@@ -303,8 +323,7 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
       // backdrop (see .topbar-glass in index.css), so the two halves
       // of this fix meet here.
       // Wired like the loaded readout: hover and keyboard focus open the
-      // metrics card, which carries the click-to-hide hint and, on a
-      // failed read, its one failed-update line.
+      // metrics card, which carries the click-to-hide hint.
       return (<HoverTip key="metrics"><button className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-pressed': true, onClick: () => { metricsHover.close(); setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
         {/* Same two-form structure as the loaded readout: the
             container query picks the icon on the narrow rung, and the
@@ -371,8 +390,8 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
 /** The metrics card, pinned by a click in the narrow band or previewed on hover. */
 export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
   const {
-    metricsOpen, metricsInlineFits, metricsPopoverOpen, metricsPopoverRef, metricsHover, metricsCardAnchor, metricsCardOpen,
-    metricsCardId, sysMetrics, sysMetricsError, sysMetricsStale, metricsCardRole, closeMetricsPopover,
+    metricsOpen, metricsInlineFits, metricsPopoverOpen, metricsPopoverRef, metricsHover, metricsCardAnchor,
+    metricsCardId, sysMetrics, sysMetricsStale, metricsCardRole, closeMetricsPopover,
   } = metrics
   // The pinned card closes on a Crew switch like a click outside; its own
   // listeners live in useMetricsReadout, above the overlay root.
@@ -404,8 +423,8 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
         // Same derivation as both readouts, from the one helper, so the
         // popover cannot disagree with the inline form about what a partial
         // frame means.
-        // No frame yet: nothing to list. A failed read says so on the one
-        // muted line below.
+        // No frame yet: nothing to list. A read that keeps failing is told
+        // by MetricsErrorNotice beside the capsule, not in this card.
         if (!sysMetrics) return !metricsPopoverOpen && metricsOpen && metricsInlineFits ? <div className="text-[10px] text-muted">{i18nT('app.click_to_hide')}</div> : null
         const { cpuValid, memValid, dskValid, m } = readMetricsFrame(sysMetrics)
         const dskUsed = m.diskTotal - m.diskFree
@@ -456,24 +475,42 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
                 that affordance is announced now that the button carries no
                 title tooltip. */}
             {!metricsPopoverOpen && metricsOpen && metricsInlineFits && <div className="text-[10px] text-muted">{i18nT('app.click_to_hide')}</div>}
-            {/* Old data with no failed fetch is not an error, so it gets a
-                muted note that explains the dimmed readout. */}
-            {sysMetricsStale && !sysMetricsError && <div className="text-[10px] text-muted">{i18nT('app.metrics_card_old_data')}</div>}
+            {/* Old rows are never shown as current: once the last good
+                frame is older than METRICS_STALE_MS the card says so, whether
+                the reads since have failed or not come back. The failure
+                itself is told by MetricsErrorNotice beside the capsule. */}
+            {sysMetricsStale && <div className="text-[10px] text-muted">{i18nT('app.metrics_card_old_data')}</div>}
           </>
         )
       })()}
-      {/* `minor`: the surface is the top bar, and the metrics readout is one
-          detail of it; only a detail is missing and nothing the user does
-          depends on it. Owner decision, 2026-12-10. */}
-      {metricsCardOpen && sysMetricsError && (
-        <ErrorNotice
-          variant="inline"
-          impact="minor"
-          noHandoffReason="The read goes to the gateway every agent runs through; when it is unreachable, an agent opened from here fails the same way. A single failed read clears on the next 30-second poll."
-          message={i18nT('app.metrics_card_fetch_failed')}
-          testId="metrics-card-fetch-failed"
-        />
-      )}
     </div>
   }</OverlayPortal>
+}
+
+/**
+ * A metrics read that has failed for longer than METRICS_STALE_MS, said once,
+ * in grey, beside the capsule or inside its fold popover. The host decides
+ * where it may show (shellHeader.tsx): only while the socket is up and the
+ * session is valid, so an agent the hand-off opens can run.
+ */
+export function MetricsErrorNotice({ metrics, inFold = false }: { metrics: MetricsReadout; inFold?: boolean }) {
+  const { capsuleCollapsed, metricsFailed } = metrics
+  // The bar's copy goes with the capsule's readouts when the person collapses
+  // it; the fold popover shows its readouts whatever that toggle says.
+  if (!metricsFailed || (!inFold && capsuleCollapsed)) return null
+  // `minor`: only a detail of the top bar is missing and nothing the user does
+  // depends on it; the readout is opt-in and off by default (`metricsOpen`).
+  // `askAgent`: nothing here can be lost, and the agent can run (the host's
+  // gate); the button also hides itself while the gateway is not connected.
+  return (
+    <ErrorNotice
+      variant="inline"
+      impact="minor"
+      askAgent
+      message={i18nT('app.metrics_unavailable')}
+      messageClassName="truncate min-w-0"
+      className={inFold ? 'min-w-0' : 'tb-metrics-notice shrink-0 min-w-0'}
+      testId={inFold ? 'topbar-metrics-error-fold' : 'topbar-metrics-error'}
+    />
+  )
 }

@@ -334,6 +334,14 @@
    keeps for a readable name (`min-w-[calc(5ch+…)]` in InstanceTabBar.tsx), so
    the chips go icon-only instead of holding blank width.
 
+   The metrics fetch failure (`.tb-metrics-notice`) keeps its natural width, since
+   its text is short and fixed, and the actions ladder makes room for it like any
+   other item. Rung tbr-5 hides it with the capsule's readouts: the fold popover
+   (capsuleFold.tsx) carries its own copy, so the failure is never reduced to a
+   bare icon in the bar. The bar's copy is hidden by this rule, never unmounted
+   from the fold state in JS: the fold is read back from this ladder, and an
+   unmount would narrow the group and unfold the bar again.
+
    The offline cause (`.tb-offline-notice`) is text beside the connection dot and
    is the last thing the ladder takes: rung tbr-6 hides its message visually
    (the same sr-only set) and drops its icon, so the capsule's red dot is the
@@ -355,6 +363,7 @@
   .tb-measured.tbr-3 .tb-right .tb-drop-usage{display:none}
   .tb-measured.tbr-4 .tb-right .tb-drop-feedback{display:none}
   .tb-measured.tbr-5 .tb-right .tb-capsule > .tb-capsule-keep ~ *{display:none}
+  .tb-measured.tbr-5 .tb-right .tb-metrics-notice{display:none}
   .tb-measured.tbr-6 .tb-right .tb-drop-update-label{display:none}
   .tb-measured.tbr-6 .tb-right .tb-offline-notice-msg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
   .tb-measured.tbr-6 .tb-right .tb-offline-notice > svg{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}

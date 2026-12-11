@@ -295,7 +295,6 @@
     "kiro_credit_usage_config_unreadable": "Kiro account & credits — could not read the backend setting; open to retry",
     "kiro_account_credits": "Kiro account & credits — view usage, manage subscription",
     "metrics_card_old_data": "Last updated more than 90 seconds ago",
-    "metrics_card_fetch_failed": "The last metrics update failed",
     "metrics_card_cores_one": "{{count}} core",
     "metrics_card_cores_other": "{{count}} cores",
     "relay_remote_control_off": "Remote access to this Crew is off",

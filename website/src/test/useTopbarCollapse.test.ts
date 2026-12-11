@@ -365,12 +365,23 @@ describe('index.css measured ladders', () => {
     ],
   }
 
+  /** Items that go with a rung's own group instead of adding a rung: the
+   *  metrics failure notice leaves the bar with the capsule's readouts, because
+   *  the fold popover that rung opens carries its own copy. */
+  const FOLLOWERS: Record<TopbarSide, [number, string][]> = {
+    left: [],
+    right: [[5, '.tb-right .tb-metrics-notice']],
+  }
+
   it('hides one more group of items per rung, in order, for exactly the levels the hook steps through', async () => {
     const s = await css()
     for (const side of SIDES) {
       const prefix = side === 'left' ? 'tbl' : 'tbr'
-      const rules = [...s.matchAll(new RegExp(`\\.tb-measured\\.${prefix}-(\\d+) ([^{]+)\\{display:none\\}`, 'g'))]
-        .map(m => [Number(m[1]), m[2].trim()])
+      const all = [...s.matchAll(new RegExp(`\\.tb-measured\\.${prefix}-(\\d+) ([^{]+)\\{display:none\\}`, 'g'))]
+        .map(m => [Number(m[1]), m[2].trim()] as [number, string])
+      const isFollower = ([level, sel]: [number, string]) => FOLLOWERS[side].some(([l, f]) => l === level && f === sel)
+      expect(all.filter(isFollower), side).toEqual(FOLLOWERS[side])
+      const rules = all.filter(r => !isFollower(r))
       expect(rules, side).toEqual(LADDERS[side].map((hides, i) => [i + 1, hides]))
       expect(LADDERS[side], side).toHaveLength(TOPBAR_LEVELS[side])
     }
@@ -474,6 +485,18 @@ describe('index.css measured ladders', () => {
     expect(s).toMatch(/\.topbar\.tb-measured \.tb-left \.tb-crew-notice-msg\{width:0;flex:1 1 auto;max-width:max-content\}/)
     expect(s).toMatch(/\.topbar\.tb-measured \.tb-left \.tb-crew-grow:has\(> \.tb-crew-notice\) > \.tb-crew-grow\{display:contents\}/)
     expect(s).not.toMatch(/:has\(> \.tb-crew-notice\) > \.tb-crew-grow\{[^}]*flex-grow:0/)
+  })
+
+  it('hides the metrics notice at the capsule rung, where the fold popover carries it, and never folds it to an icon', async () => {
+    // The notice's text is short and fixed, so it keeps its natural width and
+    // the actions ladder makes room for it. Rung tbr-5 hides the whole notice
+    // with the capsule's readouts; the fold popover renders its own copy. A
+    // bare icon in the bar would leave the failure with no visible words.
+    const s = await css()
+    expect(s).toMatch(/\.tb-measured\.tbr-5 \.tb-right \.tb-metrics-notice\{display:none\}/)
+    expect(s).not.toMatch(/\.tb-metrics-notice button\{font-size:0/)
+    expect(s).not.toMatch(/\.tb-metrics-notice-msg\{position:absolute/)
+    expect(s).not.toMatch(/\.tbr-[1-4] [^{]*\.tb-metrics-notice/)
   })
 
   it('folds the offline notice to its dot only at the last actions rung', async () => {

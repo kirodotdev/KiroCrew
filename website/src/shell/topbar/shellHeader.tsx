@@ -1,7 +1,7 @@
 import { useEffect, useState, lazy, Suspense, isValidElement, type ReactNode } from 'react'
 import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
 import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
-import { metricsSegment } from './metricsReadout'
+import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
 import { CapsuleFoldPopover } from './capsuleFold'
 import { ResourcePostureChip } from './resourcePostureChip'
 import { Bell, BellOff, Fullscreen, Loader2, Menu, Plug, Unplug } from 'lucide-react'
@@ -256,6 +256,9 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
   // Desktop only: the phone form has no full-width search to hide (its centre
   // track is already `auto`), and its layout is not this setting's to change.
   const searchHidden = !isMobile && (!topbarSearch || tabStripOnly)
+  // Where the metrics failure notice may show: the agent its hand-off opens
+  // can run only with the socket up and the session valid.
+  const metricsNoticeAllowed = connected && !authRequired && !relayRetrying
   // The search trigger names the gesture that opens search on this computer:
   // ⌘K on a Mac, Ctrl+K elsewhere, or whatever Settings → Shortcuts picked;
   // '' when no gesture opens it (shortcuts off, an unreachable custom chord).
@@ -802,6 +805,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 {capsuleFold.open && (
                   <CapsuleFoldPopover fold={capsuleFold}>
                     {withSeparators(readouts(true, true))}
+                    {metricsNoticeAllowed && <MetricsErrorNotice metrics={metrics} inFold />}
                   </CapsuleFoldPopover>
                 )}
               </motion.div>
@@ -812,8 +816,9 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               and the phone's strip below cannot do this job here: the header
               is its own stacking layer, so the rail and the chat panes paint
               over anything hanging below it. In flow in the actions group, so
-              the collapse ladder makes room for it (shell-chrome.css). An
-              inline ErrorNotice with `announce` off: the dot's `role="status"` span already announces
+              the collapse ladder makes room for it (shell-chrome.css). The
+              same inline ErrorNotice as MetricsErrorNotice beside it, with
+              `announce` off: the dot's `role="status"` span already announces
               `gatewayStatusAnnounce`. Quiet while the session-expired banner speaks,
               and while the first socket is still opening. */}
           {/* A relay Crew window still retrying says so quietly: a warn dot and
@@ -836,8 +841,14 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               testId="topbar-offline-notice"
             />
           )}
+          {/* A metrics read that keeps failing, said beside the capsule. Only
+              while the socket is up and the session is valid, so the agent its
+              hand-off opens can run; an offline gateway, an expired session and
+              a retrying relay window each have their own surface above. */}
+          {!isMobile && !tabStripOnly && metricsNoticeAllowed && <MetricsErrorNotice metrics={metrics} />}
           {/* Explore (RFC "Milestones for New-User Feature Discovery" 4.6): its
-              own pill next to the readout capsule, not a capsule segment, so the capsule's row of
+              own pill next to the readout capsule (after the capsule's own
+              metrics notice), not a capsule segment, so the capsule's row of
               buttons does not grow. Renders nothing until the milestones read
               says it is on. */}
           {explore && !isMobile && !tabStripOnly && <MilestonesPill />}

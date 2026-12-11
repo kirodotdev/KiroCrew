@@ -7,7 +7,7 @@
  * (The activity-panel open toggle lives in the ChatTitleOverlay session header, not
  * the top bar — see ChatPage.responsivePanel.test.tsx for its coverage.)
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { safeSetItem } from '../utils/safeStorage'
@@ -212,9 +212,11 @@ describe('App top bar — readout capsule collapse', () => {
     it.each([
       ['collapsed', '1'],
       ['expanded', '0'],
-    ])('shows a failed read as the muted dashes with no notice, bar and popover, capsule %s', async (_label, collapsed) => {
+    ])('shows a failed read as the muted dashes, and after 90 s the notice in the popover, capsule %s', async (_label, collapsed) => {
       safeSetItem('mc-topbar-capsule-collapsed', collapsed)
       safeSetItem('mc-topbar-metrics', '1')
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+      onTestFinished(() => now.mockRestore())
       vi.mocked(api.system).mockRejectedValue(new Error('metrics down'))
       const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
       await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
@@ -227,12 +229,18 @@ describe('App top bar — readout capsule collapse', () => {
       const inBar = within(bar).queryAllByRole('button', { name: /System metrics/ })
       expect(inBar).toHaveLength(collapsed === '1' ? 0 : 1)
       for (const b of inBar) expect(b.textContent).toMatch(/CPU —/)
+      // Not failed for 90 s yet: no notice anywhere.
       expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
-      // Scoped to the capsule: the bell's Do Not Disturb badge has its own
-      // hand-off when its read fails in this file's setup.
-      const capsule = bar.querySelector('.tb-capsule') as HTMLElement
-      expect(within(capsule).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
-      expect(within(popover).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+      expect(screen.queryByTestId('topbar-metrics-error-fold')).toBeNull()
+
+      now.mockReturnValue(1_090_001)
+      await act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
+      const inFold = await within(popover).findByTestId('topbar-metrics-error-fold')
+      expect(inFold.textContent).toContain('metrics unavailable')
+      expect(within(inFold).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
+      // The bar's copy follows the capsule's readouts: gone while collapsed,
+      // and while expanded mounted but hidden by the fold rung's CSS.
+      expect(screen.queryAllByTestId('topbar-metrics-error')).toHaveLength(collapsed === '1' ? 0 : 1)
     })
 
     it('closes on Escape and hands focus back to the dot', async () => {
