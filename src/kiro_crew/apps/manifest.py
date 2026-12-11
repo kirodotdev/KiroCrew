@@ -172,6 +172,12 @@ from kiro_crew.apps.manifest_names import (  # noqa: F401
     is_app_dir_name,
     is_reserved_app_name,
 )
+from kiro_crew.apps.manifest_release_notes import (  # noqa: F401
+    _RELEASE_NOTES_KEYS,
+    _WHERE,
+    MAX_RELEASE_NOTES_PATH,
+    ReleaseNotesConfig,
+)
 from kiro_crew.apps.manifest_sections import (  # noqa: F401
     _CHANNEL_PRIORITIES,
     _L10N_QUOTED_CHARS,
@@ -244,6 +250,7 @@ from kiro_crew.user_json import loads_user_json
 #   ``manifest_contributes`` -- the ``contributes`` block and its caps
 #   ``manifest_session_create`` -- the ``contributes.sessionCreateItems`` rows
 #   ``manifest_guide_targets`` -- the ``contributes.guideTargets`` controls
+#   ``manifest_release_notes`` -- the ``contributes.releaseNotes`` changelog file
 
 
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
@@ -707,6 +714,10 @@ class AppManifest:
             refusal = path_refusal(tab.entry)
             if refusal:
                 report_path(refusal, f"contributes.panelTabs entry {refusal}: {tab.entry!r}")
+        notes_file = self.contributes.releaseNotes.file
+        refusal = path_refusal(notes_file)
+        if refusal:
+            report_path(refusal, f"contributes.releaseNotes.file {refusal}: {notes_file!r}")
         # A desktop window's entry is mounted by the same ESM host as a panel tab.
         errors.extend(self.desktop.validate())
         for window in self.desktop.windows:

@@ -219,6 +219,8 @@ GET /api/outbox
 GET /api/projects
 GET /api/projects/{id}
 GET /api/ready
+GET /api/release-notes/apps
+GET /api/release-notes/apps/{name}
 GET /api/resource-subscriptions
 GET /api/security/config-pending
 GET /api/sel/events
@@ -505,6 +507,8 @@ POST /api/project-scaffold/create
 POST /api/project-scaffold/scan
 POST /api/projects
 POST /api/relay-viewer/token
+POST /api/release-notes/apps/{name}/mute
+POST /api/release-notes/apps/{name}/seen
 POST /api/resource-subscriptions
 POST /api/resource-subscriptions/operator
 POST /api/resource-subscriptions/remove

@@ -589,8 +589,8 @@ all of these hold:
   `screenshotsDark`, `heroImage`, `heroImageDark`, `heroImageDetail`,
   `heroImageDetailDark`, `highlights`, `useCases`, `configuration`, `ui`, `desktop`
   and `contributes`.
-  `contributes` may hold every point except `fileMenuItems` and
-  `sessionCreateItems`, `ui.overlays` must be
+  `contributes` may hold every point except `fileMenuItems`,
+  `sessionCreateItems` and `releaseNotes`, `ui.overlays` must be
   empty, and the app must not manage its own resources. Any other key, including
   one added to the manifest format later, is refused.
 - The owner approved its startup entry at its current version and code, from a

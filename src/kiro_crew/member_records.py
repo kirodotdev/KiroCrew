@@ -7,9 +7,10 @@ each. App records hold the
 owner's decisions about each installed app: its approved permissions, disable and
 startup approval (``app-grants/``, ``app-disabled/`` and ``app-startup/``,
 ``apps.protected_app_state``) and the crewmates it may reach (``app-bot-grants/``,
-``apps.bot_grant_store``), and the Slack messages the gateway posted for it and the
-threads it linked (``app-slack-posts/``, ``apps.app_slack_posts``); they never had an old
-layout. They live in the
+``apps.bot_grant_store``), the Slack messages the gateway posted for it and the
+threads it linked (``app-slack-posts/``, ``apps.app_slack_posts``), and which of its
+release notes the owner has seen (``app-release-notes/``,
+``apps.release_notes_state``); they never had an old layout. They live in the
 top-level ``<data home>/member-records/`` directory, which the OS sandbox masks in every
 mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the agent file tools refuse
 (``security.paths_lists._CREW_SECRET_LEAVES``). Nothing that runs inside a sandbox reads
@@ -53,8 +54,8 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``protected_app_ui.APP_UI_KIND``, ``crew_api_approval_records.APPROVALS_KIND``,
 #: ``crew_api_response_records.RESPONSES_KIND``,
 #: ``crew_api_conversations.CONVERSATIONS_KIND``, ``app_turn_transcripts.KIND``,
-#: ``crew_api_idempotency.IDEMPOTENCY_KIND``, ``app_slack_posts.KIND`` and
-#: ``member_space.SOUL_DIR_NAME``;
+#: ``crew_api_idempotency.IDEMPOTENCY_KIND``, ``app_slack_posts.KIND``,
+#: ``member_space.SOUL_DIR_NAME`` and ``protected_app_state.APP_RELEASE_NOTES_KIND``;
 #: a test pins them. Only
 #: :data:`MIGRATED_KINDS` had an old layout under ``trust/``.
 RECORD_KINDS: tuple[str, ...] = (
@@ -78,6 +79,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "crew-api-idempotency",
     "app-slack-posts",
     "member-soul",
+    "app-release-notes",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept

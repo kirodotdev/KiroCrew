@@ -720,6 +720,17 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     from kiro_crew.memory_provider.consent import revoke_app_soft
 
     revoke_app_soft(name)
+    # The release-notes entry follows the app's data: kept with it, so an
+    # uninstall-then-install update still shows the new sections, and removed by a
+    # purge, so a reinstall starts with a silent first sight.
+    from kiro_crew.apps import release_notes_read, release_notes_state
+
+    release_notes_read.forget_cached(name)
+    if not keep_data:
+        try:
+            release_notes_state.forget(name)
+        except (OSError, ValueError):
+            logger.warning("could not remove a purged app's release-notes state", exc_info=True)
     protected_app_ui.forget(name)
     refresh_app_config_keys()
     # Deferred: frame_sources stays off an MCP server's pre-list import budget.
