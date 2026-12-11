@@ -94,8 +94,8 @@ class ClaudeSharedSession(ClaudeAcpClient):
         self._claude_adapter_disk_version = (
             installed or claude_mod._claude_adapter_handshake_versions.get(tuple(argv), "")
         )
-        await self._seed_session_settings()
         await self._prepare_claude_side_read_denies()
+        await self._seed_session_settings()
         # The held-limit asks of the Bot behind this session, read off the loop like
         # the per-session client's. The array is not known yet, so this is the
         # built-in part; ``ClaudeHarness.session_meta`` adds the ``mcp__<server>``

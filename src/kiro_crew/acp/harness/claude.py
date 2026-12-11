@@ -493,16 +493,17 @@ async def prepare_claude_session(session: ClaudeProcessSession, argv: list[str])
     session._claude_adapter_disk_version = installed or _claude_adapter_handshake_versions.get(
         tuple(argv), ""
     )
+    # A Side Chat session carries deny rules for the host's sensitive paths in
+    # its session options; they are built here, off the loop, because the
+    # envelope that ships them is built synchronously at session/new. Before the
+    # seed: an exclusion counts them against the command-line ceiling.
+    await session._prepare_claude_side_read_denies()
     # Per-session settings seed: permissions.defaultMode, the served ``model``
     # once the advertised cache is warm, and the availableModels allowlist when
     # another settings source defines one. It MUST run on the PRIMARY spawn
     # path — not only the rare model-substitution retry — or the session
     # starts without them.
     await session._seed_session_settings()
-    # A Side Chat session carries deny rules for the host's sensitive paths in
-    # its session options; they are built here, off the loop, because the
-    # envelope that ships them is built synchronously at session/new.
-    await session._prepare_claude_side_read_denies()
     # Translate the agent spec into the session MCP array HERE, and only AFTER
     # the seed above: the array is withheld entirely unless Crew authored
     # settings.local.json, so resolving it first would read the ownership flag

@@ -78,13 +78,13 @@ async def new_conversation(self: ClaudeAcpClient) -> None:
     old_bridges, self._crew_bridge_snapshots = self._crew_bridge_snapshots, []
     try:
         governed = self._permission_surface_governed
+        await self._prepare_claude_side_read_denies()
         await self._seed_session_settings()
         if governed and not self._permission_surface_governed:
             # Crew's settings file was replaced since the last session. Only a fresh
             # client leaves such a file out of the setting sources and pins the
             # asking mode, so this reset gives way to the cold start.
             raise AcpError("the session's settings file was replaced; starting it afresh")
-        await self._prepare_claude_side_read_denies()
         await self._prepare_session_mcp()
         await self._prepare_claude_held_asks()
         req_id = await self._send_request(METHOD_SESSION_CLOSE, {"sessionId": old_sid})

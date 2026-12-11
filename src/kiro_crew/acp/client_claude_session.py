@@ -138,6 +138,12 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "To use Crew's tools here, remove those settings from it, or work in another "
     "folder, then start a new session.",
 )
+_CLAUDE_WITHHELD_PROJECT_FILE_TOO_LARGE = (
+    "the folder's .claude/{name} has {count} deny and ask rules, too many for Crew to "
+    "carry on the claude command line when it leaves that file out",
+    "To use Crew's tools here, move that file out of the folder or remove rules from "
+    "it, or work in another folder, then start a new session.",
+)
 
 #: The ``permissions.ask`` rules every seed, and every claude session envelope but a
 #: zero-tool or Side Chat one (``_claude_session_meta``), carries for Claude Code's own
@@ -164,6 +170,13 @@ _CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S = 5.0
 #: rules: the SDK passes ``settings`` to the CLI as ONE argument, and a spawn past
 #: the platform's argument limit fails with ``E2BIG``.
 _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 96_000
+
+#: The most UTF-8 bytes the exclusion's inline settings may reach with every rule they
+#: must carry: past it the spawn fails with ``E2BIG`` (Linux's ``MAX_ARG_STRLEN`` is
+#: 131,072 bytes per argument, a Windows command line 32,767 characters in all), so the
+#: exclusion is refused instead. Below those limits, to leave room for what the
+#: envelope adds later (``_claude_session_meta``).
+_CLAUDE_INLINE_SETTINGS_ARGV_CEILING = 24_000 if platform_compat.IS_WINDOWS else 120_000
 
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
@@ -244,8 +257,25 @@ def _fits_credential_ask_argv_budget(settings: dict[str, Any]) -> bool:
     A lone surrogate, such as a held project server name, counts as the three bytes of
     the U+FFFD the frame carries in its place (``transport_framing.encode_frame``).
     """
+    return _settings_argv_bytes(settings) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
+
+
+def _settings_argv_bytes(settings: dict[str, Any]) -> int:
+    """The UTF-8 bytes envelope *settings* take as their one command-line argument."""
     text = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
-    return len(text.encode("utf-8", "surrogatepass")) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _with_side_denies(
+    client: ClaudeAcpClient, settings: dict[str, Any], side: bool
+) -> dict[str, Any]:
+    """*settings* with the deny rules a Side Chat's envelope adds to them, else as they are."""
+    denies = tuple(getattr(client, "_claude_side_read_denies", ())) if side else ()
+    if not denies:
+        return settings
+    permissions = dict(settings.get("permissions") or {})
+    permissions["deny"] = [*(permissions.get("deny") or []), *denies]
+    return {**settings, "permissions": permissions}
 
 
 def _log_credential_asks_over_argv_budget() -> None:
@@ -293,6 +323,12 @@ CLAUDE_ACP_STEERING_MIN_VERSION = (0, 65, 0)
 #: ``sessionCapabilities.fork`` too but copy the whole session, so below it, or
 #: when the adapter reports no version, a rewind does not fork.
 CLAUDE_ACP_FORK_POINT_MIN_VERSION = (0, 71, 0)
+
+#: The oldest claude-agent-acp whose own settings delivery, which an envelope past the
+#: argv budget leaves to it (``harness.claude.name_settings_delivery``), is stdin rather
+#: than the ``--settings`` argument. Below it, or when the adapter reports no version,
+#: inline settings past :data:`_CLAUDE_INLINE_SETTINGS_ARGV_CEILING` refuse the exclusion.
+CLAUDE_ACP_STDIN_SETTINGS_MIN_VERSION = (0, 114, 0)
 
 
 def _adapter_version_at_least(agent_version: str, floor: tuple[int, int, int]) -> bool:
@@ -430,8 +466,10 @@ def _exclude_foreign_local_settings(
     permission mode other than :data:`_CLAUDE_PINNED_MODE` or one of
     :data:`_CLAUDE_GATE_ESCAPING_MODES` (the pin sets only the asking mode, so a
     request for that mode is honoured and a request for ``auto`` runs in it), when
-    a project file cannot be examined or sets ``hooks`` or ``sandbox``, or
-    when the adapter that
+    a project file cannot be examined or sets ``hooks`` or ``sandbox``, when the
+    inline settings with every project rule would pass
+    :data:`_CLAUDE_INLINE_SETTINGS_ARGV_CEILING` on an adapter below
+    :data:`CLAUDE_ACP_STDIN_SETTINGS_MIN_VERSION`, or when the adapter that
     answered the handshake is below
     :data:`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` or reported no version.
     Before the handshake the floor is read from the version the launch read (the
@@ -481,6 +519,7 @@ def _exclude_foreign_local_settings(
     if not isinstance(inline, dict):
         return False
     project_rules: list[tuple[str, str]] = []
+    rule_counts: dict[str, int] = {}
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
         found = _project_settings_restrictions_for(self, local_settings.parent / name)
         if found is None:
@@ -496,6 +535,7 @@ def _exclude_foreign_local_settings(
             self._claude_tools_withheld_reason = (why.format(name=name), fix)
             return False
         project_rules.extend(found)
+        rule_counts[name] = len(found)
     if project_rules:
         permissions = inline.setdefault("permissions", {})
         if not isinstance(permissions, dict):
@@ -509,14 +549,36 @@ def _exclude_foreign_local_settings(
     # Inline settings ride the command line, and a Side Chat adds deny rules for the
     # credential paths to them. Crew's own copies of its file asks go as they must, a
     # sibling Crew seed's copy with them (_project_settings_restrictions_for).
+    side = getattr(self, "_side_read_only", False)
     _fit_inline_own_file_asks(
         self,
         inline,
         {rule for kind, rule in project_rules if kind == "ask"},
-        side=getattr(self, "_side_read_only", False),
+        side=side,
         fits=_fits_credential_ask_argv_budget,
         log_credential_over=_log_credential_asks_over_argv_budget,
     )
+    # The project's rules must all ride, so settings still past the per-argument
+    # ceiling would fail the spawn with E2BIG on every try: refuse instead.
+    if not _adapter_version_at_least(
+        _claude_adapter_seen_version(self), CLAUDE_ACP_STDIN_SETTINGS_MIN_VERSION
+    ) and _settings_argv_bytes(_with_side_denies(self, inline, side)) > (
+        _CLAUDE_INLINE_SETTINGS_ARGV_CEILING
+    ):
+        name = max(rule_counts, key=lambda key: rule_counts[key])
+        logger.warning(
+            "%s %s and the project's %d deny/ask rule(s) are too many to carry inline on "
+            "the claude command line, so the session runs without Crew's MCP tools.",
+            local_settings,
+            whose,
+            len(project_rules),
+        )
+        why, fix = _CLAUDE_WITHHELD_PROJECT_FILE_TOO_LARGE
+        self._claude_tools_withheld_reason = (
+            why.format(name=name, count=rule_counts[name]),
+            fix,
+        )
+        return False
     self._claude_inline_settings = inline
     self._claude_local_settings_excluded = True
     if requested in _CLAUDE_GATE_ESCAPING_MODES:
@@ -554,11 +616,14 @@ def _claude_adapter_below_setting_sources_floor(self: ClaudeAcpClient) -> bool:
     handshake. Unknown reads as below the floor, so the exclusion is never taken
     on a guess.
     """
-    if getattr(self, "_agent_version_read", False):
-        version = getattr(self, "_agent_version", "")
-    else:
-        version = getattr(self, "_claude_adapter_disk_version", "")
-    return not _claude_adapter_honours_setting_sources(version)
+    return not _claude_adapter_honours_setting_sources(_claude_adapter_seen_version(self))
+
+
+def _claude_adapter_seen_version(client: ClaudeAcpClient) -> str:
+    """The handshake's ``agentInfo.version``, else the one the launch read, else ``""``."""
+    if getattr(client, "_agent_version_read", False):
+        return getattr(client, "_agent_version", "")
+    return getattr(client, "_claude_adapter_disk_version", "")
 
 
 def _note_claude_adapter_version(self: ClaudeAcpClient) -> None:

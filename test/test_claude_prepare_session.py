@@ -48,7 +48,7 @@ class _Session:
         self.steps.append((f"floor:{installed_version}", self._seen()))
 
 
-def test_the_version_is_read_then_the_seed_then_side_denies_then_the_array_then_held_asks(
+def test_the_version_is_read_then_side_denies_then_the_seed_then_the_array_then_held_asks(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(claude_mod, "_claude_adapter_installed_version", lambda _argv: "0.94.0")
@@ -56,8 +56,9 @@ def test_the_version_is_read_then_the_seed_then_side_denies_then_the_array_then_
     asyncio.run(claude_mod.prepare_claude_session(session, ["/opt/bin/claude-agent-acp"]))
     seen = {"read": False, "argv": ("/opt/bin/claude-agent-acp",), "disk": "0.94.0"}
     assert session.steps == [
-        ("seed", seen),
+        # The seed's exclusion counts a Side Chat's deny rules against the ceiling.
         ("side", seen),
+        ("seed", seen),
         ("mcp", seen),
         # The held asks name the array's servers, so they are read after it.
         ("held", seen),
