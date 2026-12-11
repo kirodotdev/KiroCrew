@@ -799,7 +799,12 @@ class _RunContext:
                 "error": error,
             },
         )
-        return result
+        # The script gets its own copy: editing a result in place must not change the
+        # value stored for this call, which a rerun replays and a prior run still holds.
+        try:
+            return copy.deepcopy(result)
+        except Exception:  # noqa: BLE001 - a result that cannot be copied is returned as is
+            return result
 
     # --- scheduling (delegate to the dsl combinators with the run's cap) ---
     # Each combinator bounds ITS OWN fan-out (which also covers non-agent thunks);
