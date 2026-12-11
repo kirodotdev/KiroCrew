@@ -282,5 +282,8 @@
  * row whose `content` is not a string or whose `variants` is not an array.
  * Level 86 adds `useClaimChatLinks`: the routed page on screen takes a hover card's
  * `/chat?sid=<key>` link as a session key and shows that chat itself.
+ * Level 87 adds the backend SDK's `spawn_python`, the backend's own interpreter on a file
+ * whose SHA-256 it pinned, at the calling process's own confinement; a page gains nothing
+ * at that level.
  */
-export const APP_SDK_LEVEL = 86
+export const APP_SDK_LEVEL = 87

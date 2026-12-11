@@ -200,6 +200,7 @@ if TYPE_CHECKING:
         rmtree_force,
         stat_owned_by_current_user,
     )
+    from kiro_crew.apps.backend_sdk.python_spawn import spawn_python  # noqa: F401
     from kiro_crew.apps.backend_sdk.redaction import (  # noqa: F401
         ScrubResult,
         redact_local_paths,
@@ -346,6 +347,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "open_lock_file": "process",
     "rmtree_force": "process",
     "stat_owned_by_current_user": "process",
+    "spawn_python": "python_spawn",
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
     "scrub_outbound": "redaction",
@@ -491,6 +493,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "spawn_limited": 75,
     "run_git_isolated": 77,
     "nested_repo_driver_reason": 81,
+    "spawn_python": 87,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
@@ -510,7 +513,8 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: gateway refuses the keyword with ``TypeError``. ``tree`` on ``kill_and_reap`` (level 75)
 #: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
 #: every app tree. An app passes ``tree=True`` only for a ``Process`` from
-#: ``spawn_limited``, a level-75 name the tool does count, so the pin is 75 either way.
+#: ``spawn_limited`` or ``spawn_python``, a level-75 or level-87 name the tool does count,
+#: so the pin is at least 75 either way.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
