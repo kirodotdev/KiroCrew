@@ -11,6 +11,7 @@ import asyncio
 import errno
 import os
 import stat
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -256,6 +257,64 @@ class TestBuildSeatbeltProfile:
         assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
         assert f'(deny file-read* (subpath "{home / ".config" / "gh"}"))' in profile
         assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
+    @pytest.mark.parametrize("guarded", [True, False], ids=["with_deny_rule", "without_deny_rule"])
+    def test_the_kernel_refuses_to_rename_the_folder_above_a_masked_tree(
+        self, guarded, monkeypatch, tmp_path
+    ):
+        """Run the rendered profile under the real ``sandbox-exec`` (macOS only).
+
+        With the product's profile, ``mv ~/.config ~/.config2`` fails and leaves the folder
+        in place, while creating and writing inside ``~/.config`` still works. The
+        ``without_deny_rule`` case drops the one ``deny file-write*`` rule this change adds
+        and shows the rename then succeeds, so the first case does not pass by accident.
+        Only a temporary HOME is used.
+        """
+        if sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"):
+            pytest.skip("needs macOS sandbox-exec")
+        probe = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            pytest.skip("already inside a sandbox: sandbox_apply is refused")
+        # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
+        home = (tmp_path / "home").resolve()
+        creds = home / ".config" / "gcloud" / "creds"
+        creds.parent.mkdir(parents=True)
+        creds.write_text("secret")
+        monkeypatch.setenv("HOME", str(home))
+        rule = f'(deny file-write* (literal "{home / ".config"}"))'
+
+        profile = _build_seatbelt_profile("standard")
+        assert rule in profile
+        if not guarded:
+            profile = profile.replace(rule, "")
+            assert rule not in profile
+
+        def run(*cmd: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                ["/usr/bin/sandbox-exec", "-p", profile, *cmd],
+                capture_output=True,
+                check=False,
+                timeout=60,
+            )
+
+        moved = run("/bin/mv", str(home / ".config"), str(home / ".config2"))
+        if guarded:
+            assert moved.returncode != 0, moved.stderr
+            assert creds.read_text() == "secret"
+            assert not (home / ".config2").exists()
+        else:
+            assert moved.returncode == 0, moved.stderr
+            assert (home / ".config2" / "gcloud" / "creds").exists()
+            (home / ".config2").rename(home / ".config")
+        made = run("/bin/mkdir", str(home / ".config" / "x"))
+        assert made.returncode == 0, made.stderr
+        wrote = run("/bin/sh", "-c", f": > '{home / '.config' / 'x' / 'f'}'")
+        assert wrote.returncode == 0, wrote.stderr
+        assert (home / ".config" / "x" / "f").exists()
 
     def test_strict_denies_ssh_write(self):
         profile = _build_seatbelt_profile("strict")
