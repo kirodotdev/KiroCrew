@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Frame, type Page, type Request, type WebSocketRoute } from '@playwright/test'
+import { test, expect, type BrowserContext, type Frame, type Page, type Request, type Response, type WebSocketRoute } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -6,23 +6,16 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
- * Which dashboard surfaces still need `'unsafe-inline'` in the shell's `script-src`.
+ * Every dashboard surface runs under the shell's strict `script-src`.
  *
- * The shell policy (`_BASE_CSP` in `dashboard/server.py`) allows inline script and
- * four CDN hosts. A document the shell builds in the browser (a `srcdoc` frame, a
- * `blob:` page) inherits that policy, so dropping either breaks every such surface
- * silently: a blank frame and a console line. This spec adds the policy the shell is
- * meant to end with as `Content-Security-Policy-Report-Only` to every document that
- * still relies on the permissive one, opens each surface, and compares the violations
- * with {@link EXPECTED}. A report-only policy is inherited the way the enforced one is,
- * so the browser reports what would break without breaking it.
+ * The shell policy (`_BASE_CSP` in `dashboard/server.py`) allows no inline script
+ * except by hash and no script host. A document the shell builds in the browser (a
+ * `srcdoc` frame, a `blob:` page) inherits that policy, so a surface that still runs
+ * inline script there breaks silently: a blank frame and a console line. This spec
+ * checks the header the gateway sends (no `'unsafe-inline'`, no host, a hash for each
+ * inline script of the body it served: {@link expectStrictPolicy}), opens each surface
+ * and fails on any script the enforced policy blocked.
  *
- * The target keeps the shell's own inline scripts, by hash: the built HTML files are
- * hashed here the way the server would hash them, so a violation means a surface,
- * not the shell's bootstrap.
- *
- * Each entry of {@link EXPECTED} is one surface that still breaks. A change that moves
- * a surface off the inherited policy deletes its entry; a new violation fails here.
  * The surfaces that draw a model-written document (a widget, an MCP App) get it the
  * way the gateway would hand it over: a frame added to the dashboard socket, or a
  * stubbed app API. Script hosts those documents name are
@@ -55,26 +48,44 @@ function inlineScriptHashes(html: string): string[] {
 // The fixture app the app-frame fallback test draws; the gateway serves its module.
 const LP_MODULE = join(HERE, 'fixtures', 'lp-register-app', 'ui', 'lp.mjs')
 
-let frameHashes: string[] | undefined
+let frameHashes: { bootstrap: string[]; fixture: string } | undefined
 /**
  * The hashes an app frame's srcdoc fallback needs (`apps/frame_script_hashes.py`):
- * every point's own module, and the inline module the frame runs from an app's entry,
- * here the fixture's, which this spec stubs in rather than installs. Computed, not yet
- * in the shell's header: the target names them.
+ * every point's own module, which the gateway publishes, and the inline module the
+ * frame runs from an app's entry, here the fixture's. This spec stubs the fixture app
+ * in rather than installs it, so the gateway does not publish that one.
  */
-function frameScriptHashes(): string[] {
-  frameHashes ??= execFileSync(PYTHON, ['-c', [
-    'import sys, pathlib',
-    'from kiro_crew.apps import frame_script_hashes as f',
-    'print(" ".join(f.bootstrap_hashes() + [f.app_module_hash(pathlib.Path(sys.argv[1]).read_bytes())]))',
-  ].join('\n'), LP_MODULE], { encoding: 'utf8' }).trim().split(/\s+/)
+function frameScriptHashes(): { bootstrap: string[]; fixture: string } {
+  frameHashes ??= (() => {
+    const [fixture, ...bootstrap] = execFileSync(PYTHON, ['-c', [
+      'import sys, pathlib',
+      'from kiro_crew.apps import frame_script_hashes as f',
+      'print(" ".join([f.app_module_hash(pathlib.Path(sys.argv[1]).read_bytes())] + f.bootstrap_hashes()))',
+    ].join('\n'), LP_MODULE], { encoding: 'utf8' }).trim().split(/\s+/)
+    return { bootstrap, fixture }
+  })()
   return frameHashes
 }
 
-function targetPolicy(): string {
-  const files = [join(DIST, 'index.html'), ...windowRoutes().map((r) => join(WINDOWS, r.split('/').slice(2).join('/')))]
-  const hashes = [...new Set(files.flatMap((f) => inlineScriptHashes(readFileSync(f, 'utf8'))))]
-  return ["script-src 'self' 'wasm-unsafe-eval'", ...hashes, ...frameScriptHashes(), "'report-sample'"].join(' ')
+/** The sources of the `script-src` in the first policy of *header*. */
+function scriptSrc(header: string): string[] {
+  const directive = header.split(',')[0].split(';').map((d) => d.trim().split(/\s+/)).find(([name]) => name === 'script-src')
+  return directive ? directive.slice(1) : []
+}
+
+/**
+ * The gateway's policy for *response*, a page it served: no inline script allowed
+ * wholesale, no script host, and a hash for each inline script of the body it sent.
+ * A page with a policy of its own (the sign-in page) passes the same check.
+ */
+async function expectStrictPolicy(response: Response | null, { appFrames = true } = {}) {
+  expect(response, 'the page was served').toBeTruthy()
+  const header = response!.headers()['content-security-policy'] ?? ''
+  const sources = scriptSrc(header)
+  expect(sources, header).not.toContain("'unsafe-inline'")
+  expect(sources.filter((s) => s !== "'self'" && s !== "'wasm-unsafe-eval'" && !s.startsWith("'sha256-")), header).toEqual([])
+  for (const hash of inlineScriptHashes(await response!.text())) expect(sources, header).toContain(hash)
+  if (appFrames) for (const hash of frameScriptHashes().bootstrap) expect(sources, header).toContain(hash)
 }
 
 type Violation = { directive: string; blocked: string; sample: string; document: string }
@@ -85,7 +96,7 @@ const SENTINEL = 'https://strict-script-policy-probe.invalid'
 /**
  * Which kind of document raised a violation: one the browser built from a string
  * (`srcdoc`), a `blob:` page, or a document the gateway served (`page`). The first
- * two inherit the shell policy; each later change moves one of them to a served URL.
+ * two inherit the shell policy.
  */
 function documentKind(uri: string): string {
   if (uri === 'about:srcdoc') return 'srcdoc'
@@ -93,18 +104,14 @@ function documentKind(uri: string): string {
   return 'page'
 }
 
-/** One surface's violations as sorted `document directive blocked` strings, the {@link EXPECTED} form. */
+/** One surface's violations as sorted `document directive blocked` strings. */
 function summarize(violations: Violation[]): string[] {
   return [...new Set(violations.map((v) => `${documentKind(v.document)} ${v.directive} ${v.blocked}`))].sort()
 }
 
-/**
- * Report every document in *context* that relies on an inline-permitting `script-src`
- * against the target policy, and collect what it would block.
- */
+/** Collect every script the enforced policy blocks in any document of *context*. */
 async function probe(context: BrowserContext): Promise<Violation[]> {
   const seen: Violation[] = []
-  const target = targetPolicy()
   // A null-origin frame loads its runtime (Tailwind, Mermaid) from the gateway on
   // loopback, which Chromium refuses without the local network access permission.
   // A headless browser cannot ask for it, so the probe grants it: otherwise the
@@ -119,7 +126,7 @@ async function probe(context: BrowserContext): Promise<Violation[]> {
     // there. The event bubbles from the document to its window.
     window.addEventListener('securitypolicyviolation', (e) => {
       const blocked = /^https?:/.test(e.blockedURI) ? new URL(e.blockedURI).origin : e.blockedURI
-      if (e.disposition !== 'report' && blocked !== sentinel) return
+      if (e.disposition !== 'enforce' && blocked !== sentinel) return
       ;(window as unknown as { __strictScriptPolicyReport: (v: unknown) => void }).__strictScriptPolicyReport({
         directive: e.effectiveDirective,
         blocked,
@@ -129,15 +136,6 @@ async function probe(context: BrowserContext): Promise<Violation[]> {
       })
     })
   }, SENTINEL)
-  await context.route('**/*', async (route) => {
-    if (route.request().resourceType() !== 'document') return route.fallback()
-    const response = await route.fetch()
-    const headers = response.headers()
-    if (!/(^|;)\s*script-src[^;]*'unsafe-inline'/.test(headers['content-security-policy'] ?? '')) {
-      return route.fulfill({ response })
-    }
-    return route.fulfill({ response, headers: { ...headers, 'content-security-policy-report-only': target } })
-  })
   return seen
 }
 
@@ -145,8 +143,8 @@ async function probe(context: BrowserContext): Promise<Violation[]> {
  * Wait until every report *page*'s document has raised so far has arrived. Reports
  * come back through a binding, asynchronously but in order, so a script from a host no
  * policy allows, added last, is a marker: once its report is in, the earlier ones are
- * too. It is a URL rather than inline text so that a page with a strict policy of its
- * own, which the target policy is not added to, still reports it.
+ * too. It is a URL rather than inline text so that a document whose own policy allows
+ * inline script (a served widget or MCP App) still reports it.
  */
 async function settle(target: Page | Frame, seen: Violation[]): Promise<Violation[]> {
   const markers = () => seen.filter((v) => v.blocked === SENTINEL).length
@@ -238,35 +236,16 @@ const WIDGET_MESSAGE = `<mcwidget title="${WIDGET_TITLE}">${WIDGET}</mcwidget>`
 // A fixed stamp for the rows the tests hand over; only their content matters here.
 const MESSAGE_TS = '2026-01-01T00:00:00.000Z'
 
-/** What each surface would still block under the target policy. */
-const EXPECTED: Record<string, string[]> = {
-  shell: [],
-  'app windows': [],
-  'sign-in page': [],
-  // WidgetFrame.tsx openInNewTab(): the blob: page loads its link bridge from the
-  // dashboard's origin and holds the widget as a served /sandbox-doc/ document, as
-  // the transcript does.
-  'chat widget pop-out': [],
-  // Mochi's openWidgetExternal(): the blob: page carries no script of its own and
-  // holds the widget as a served /sandbox-doc/ document.
-  'Mochi widget pop-out': [],
-  // McpAppFrame.tsx: the app is a served /sandbox-doc/ document, but its header's second
-  // policy is the shell's own (sandbox_doc._inherited_dashboard_policy), so the bridge
-  // guard, the app's own module and the host its metadata names still follow the shell's
-  // script-src. The change that drops 'unsafe-inline' freezes that copy and deletes this
-  // entry; skipping /sandbox-doc/ here instead would hide the policy it has to change.
-  'MCP App': ['page script-src-elem https://esm.sh', 'page script-src-elem inline'],
-}
-
 // The service worker answers the shell from its cache, around this spec's routes.
 test.use({ serviceWorkers: 'block' })
 
 test('the shell runs under the strict script policy', async ({ page }) => {
   const seen = await probe(page.context())
-  await page.goto('/')
+  const response = await page.goto('/')
+  await expectStrictPolicy(response)
   await expect(page.locator('#root > *').first()).toBeVisible({ timeout: 15_000 })
   const found = await settle(page, seen)
-  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED.shell)
+  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
 
 test('every app window runs under the strict script policy', async ({ page }) => {
@@ -277,10 +256,11 @@ test('every app window runs under the strict script policy', async ({ page }) =>
   for (const route of routes) {
     const response = await page.goto(route)
     expect(response?.status(), route).toBe(200)
+    await expectStrictPolicy(response)
     found.push(...await settle(page, seen))
     seen.length = 0
   }
-  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['app windows'])
+  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
 
 test('the sign-in page runs under the strict script policy', async ({ browser }) => {
@@ -292,11 +272,13 @@ test('the sign-in page runs under the strict script policy', async ({ browser })
     // with the sign-in page rather than answered with the dashboard.
     const response = await page.goto(windowRoutes()[0])
     expect(response?.status()).toBe(403)
+    // Its own policy, which names its one script and draws no app frame.
+    await expectStrictPolicy(response, { appFrames: false })
     await expect(page.getByRole('heading', { name: /Sign in required/ })).toBeVisible()
     await page.getByRole('button', { name: 'Connect' }).click()
     await page.getByRole('textbox').press('Enter')
     const found = await settle(page, seen)
-    expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['sign-in page'])
+    expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
     // The page's script still runs under whatever policy it is served with.
     await page.getByRole('textbox').fill('probe-token')
     await page.getByRole('button', { name: 'Connect' }).click()
@@ -326,6 +308,19 @@ test('the app-frame srcdoc fallback runs under the strict script policy', async 
     }
   }
   const login = { status: 403, contentType: 'text/html; charset=UTF-8', body: '<!doctype html><title>Access Required</title>' }
+  // The gateway publishes the hash of an installed app's entry (pinned in
+  // test/test_app_frame_script_hashes.py). This app is stubbed in, so the shell's
+  // header gets the one hash the gateway would have added for it.
+  await page.route('**/', async (route) => {
+    if (route.request().resourceType() !== 'document') return route.fallback()
+    const response = await route.fetch()
+    const headers = response.headers()
+    const policy = headers['content-security-policy'] ?? ''
+    return route.fulfill({
+      response,
+      headers: { ...headers, 'content-security-policy': policy.replace(/script-src /, `script-src ${frameScriptHashes().fixture} `) },
+    })
+  })
   await page.route('**/api/apps', (route) => route.fulfill({
     json: [{
       name: app,
@@ -348,7 +343,7 @@ test('the app-frame srcdoc fallback runs under the strict script policy', async 
   const card = page.frameLocator(`iframe[data-link-preview-frame="${app}:cards"]`).locator('#probe-card')
   await expect(card).toHaveText(/Probe card:/, { timeout: 12_000 })
   // sandboxFrame.ts fallBack(): the frame document's module and the app module it runs
-  // inline are both covered by those hashes, so the srcdoc adds nothing.
+  // inline are both named by hash, so the srcdoc frame blocks nothing.
   const found = await settle(page, seen)
   expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
@@ -380,8 +375,10 @@ test('a chat widget and its pop-out run under the strict script policy', async (
   await expect(popup.frameLocator('iframe[src*="/sandbox-doc/"]').locator('#probe-widget')).toHaveText('Probe widget ran')
   const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
   expect(served.length, 'the transcript widget is a served document').toBeGreaterThan(0)
+  // The pop-out's blob: page loads its link bridge from the dashboard's origin and
+  // holds the widget as a served /sandbox-doc/ document, as the transcript does.
   const found = await settleAll([page, ...served, popup, ...popup.frames()], seen)
-  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['chat widget pop-out'])
+  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
 
 test('a Mochi widget and its pop-out run under the strict script policy', async ({ page }) => {
@@ -405,8 +402,9 @@ test('a Mochi widget and its pop-out run under the strict script policy', async 
   await page.getByRole('button', { name: 'Open in browser' }).click()
   const popup = await popupOpened
   await expect(popup.frameLocator('iframe[src*="/sandbox-doc/"]').locator('#probe-widget')).toHaveText('Probe widget ran')
+  // The blob: page carries no script of its own and holds a served /sandbox-doc/ widget.
   const popped = await settleAll([popup, ...popup.frames()], seen)
-  expect(summarize(popped), JSON.stringify(popped, null, 2)).toEqual(EXPECTED['Mochi widget pop-out'])
+  expect(summarize(popped), JSON.stringify(popped, null, 2)).toEqual([])
 })
 
 test('an MCP App runs under the strict script policy', async ({ page }) => {
@@ -443,13 +441,16 @@ test('an MCP App runs under the strict script policy', async ({ page }) => {
     spool_id: 'spool-strict-script-policy',
     callback_secret: 'probe-secret',
   })
+  // The app is a served /sandbox-doc/ document under its own header, whose second
+  // policy (sandbox_doc._MCP_APP_CAP_POLICY) still lets its bridge guard, its own
+  // module and the host its metadata names run.
   await expect(page.frameLocator('iframe[title="probe / draw"][src*="/sandbox-doc/"]').locator('#probe-app'))
     .toHaveText('Probe app ran', { timeout: 15_000 })
   const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
   expect(served.length, 'the app is a served document').toBeGreaterThan(0)
   expect(framesAt(page, 'about:srcdoc'), 'no app document is inline').toEqual([])
   const found = await settleAll([page, ...served], seen)
-  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['MCP App'])
+  expect(summarize(found), JSON.stringify(found, null, 2)).toEqual([])
 })
 
 async function hoverProbeLink(page: Page) {

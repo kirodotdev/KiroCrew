@@ -34,6 +34,24 @@ def _forget_app_auto_update_state():
 
 
 @per_test_guard
+def _forget_frame_script_hashes():
+    """Give every test no published app-frame script hashes.
+
+    ``frame_script_hashes._published`` holds the hashes the last refresh found under
+    that test's data home; left set, the next test on the worker would read hashes
+    for apps it never installed from ``frame_script_src_extra()``. Cleared before
+    and after, so a test that never imported the module pays one dict lookup.
+    """
+    hashes = sys.modules.get("kiro_crew.apps.frame_script_hashes")
+    if hashes is not None:
+        hashes._published = ""
+    yield
+    hashes = sys.modules.get("kiro_crew.apps.frame_script_hashes")
+    if hashes is not None:
+        hashes._published = ""
+
+
+@per_test_guard
 def _forget_hook_load_backoff():
     """Give every test an app hook reconciler with no failed load on record.
 
