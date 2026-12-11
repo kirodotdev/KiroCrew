@@ -1,0 +1,26 @@
++1237
+The ssh-to-self floor descends into the folded payload of a shell that runs a
+script and judges it, so a self-ssh on a later line of a bare or nested
+multi-line `bash -c '...'` / `sh -c` / `$SHELL -c` / `env -S` body, on a line a
+`;` `&` `|` separator hides from the line read, or inside a `$(...)` / backtick
+substitution or a `$(cat <<'TAG' ... TAG)` printed script, is refused, not just
+the first command. _folded_scanner_reaches_self descends into every
+executed-script payload _nested_shell_payloads reports and hands each nested
+command to _is_ssh_to_self at the floor's own DNS posture, so a pending dotted
+host inside a script frame fails closed. Each frame's own line continuations are
+folded first (bash removes them before it runs a script), so a verb split across
+one is read whole. The scheduler reading (crontab / at / batch bodies and their
+echo/printf producers) is deferred to a follow-up and is not part of this floor;
+an extglob word is read by its own check (ssh-self-extglob-text-check). The print-only exemption suppresses the
+descent only when it was inherited clean (the frame's data bodies were cuttable
+and nothing on the frame can change what a bare consumer name runs). A command's
+head is read literally: a frame is a print only when its first word as written is
+`echo` or `printf`, because a normalized or resolved head (a path, a wrapper,
+`env -S`, a quoted or escaped `\(echo\)` / `"FOO=1"`) names a program the agent
+controls and so never proves a command inert. A quoted assignment script that
+opens with a leading assignment is judged folded, so a verb split by a
+continuation on a later line behind the assignment is read. The descent's payload
+dedup is keyed on the inherited cut state, not the text alone, so a dirty copy of
+a print frame is not collapsed onto a clean one. A quoted here-document body a
+shell executes is NOT re-folded by this floor; that surface, which main also
+leaves open, is a follow-up.

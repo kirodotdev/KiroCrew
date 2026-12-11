@@ -79,6 +79,9 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
+#   ``argv_floor_ssh_extglob`` -- the refuse-only read of an extglob word that could name an
+#   ssh program, run before every other ssh reading
+#   ``argv_floor_ssh_extglob_scope`` -- where that read applies: only what a shell may run
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
 #   and run-time hostname-substitution helpers
 #   ``argv_floor_ssh_assign`` -- the same-line variable-assignment reader the ssh and git/tar
@@ -101,6 +104,8 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
+    "kiro_crew.security.argv_floor_ssh_extglob",
+    "kiro_crew.security.argv_floor_ssh_extglob_scope",
     "kiro_crew.security.argv_floor_ssh_operand",
     "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh_words",
@@ -465,13 +470,104 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.argv_floor_ssh_bodies import (  # noqa: F401
         _COMMAND_SEPARATORS,
+        _COMPOUND_HEADS,
+        _GIT_COMMIT_DATA_LONG,
+        _GIT_COMMIT_DATA_SHORT,
+        _GIT_COMMIT_LONG,
+        _GLOB_META,
+        _NONSHELL_CONSUMER_HEADS,
         _PATH_SEPARATOR_BACKSLASH_RE,
+        _PLAIN_WORD_RE,
+        _PRINTED_SCRIPT_RE,
+        _PROCSUB_CONTINUATION_RE,
         _PROGRAM_WORD_RE,
+        _RESOLUTION_REDEF_RE,
+        _carry_case,
+        _cased_body,
+        _commit_long_option,
+        _commit_reads_its_message_from_stdin,
+        _consumer_resolution_redefined,
+        _cut_data_bodies,
+        _dequote,
+        _fold_outside_quoted_heredocs,
+        _folded_as_written,
+        _folded_scanner_reaches_self,
+        _frame_may_write,
+        _frame_output_may_run,
+        _is_inert_trailing_command,
+        _is_nonshell_consumer,
+        _judged,
+        _leg_judge,
+        _leg_tokens,
         _line_may_name_ssh_verb,
+        _list_may_run_a_body,
         _live_substitutions,
+        _only_prints,
         _reaches_self_over_ssh,
+        _steps_expand_nothing,
         _substitution_reaches_self,
+        _tokens,
+        _unglued,
         _with_backslash_path_separators,
+        _without_escaped_opener_spans,
+    )
+    from kiro_crew.security.argv_floor_ssh_extglob import (  # noqa: F401
+        _ANY,
+        _ASSEMBLED,
+        _BLANK_OR_BREAK,
+        _BRACKET,
+        _FAMILY,
+        _FOLD,
+        _GROUP_ANY,
+        _GROUP_CAP,
+        _IN_WORD,
+        _LITERAL,
+        _NO_NAME,
+        _OPENER,
+        _QUOTES,
+        _TARGETS,
+        _TOKEN_START,
+        _WORD_CAP,
+        _WORD_END,
+        _WORD_START,
+        _advance,
+        _can_name,
+        _class_chars,
+        _closes_a_group_no_name_holds,
+        _glob_word,
+        _glued_redirect_word,
+        _group,
+        _Piece,
+        _prefix,
+        _strip,
+        _subscript_start,
+        _suffix,
+        _View,
+        _views,
+        _Word,
+        extglob_could_name_ssh_verb,
+    )
+    from kiro_crew.security.argv_floor_ssh_extglob_scope import (  # noqa: F401
+        _CODE_DENY,
+        _GH_VERB,
+        _GIT_DENY,
+        _GIT_SUB,
+        _GROUP,
+        _N,
+        _PLAIN,
+        _REBIND,
+        _RUNS_TEXT,
+        _SIMPLE,
+        _TAG,
+        _TAG_NOISE,
+        _TAG_WORD,
+        _TAR_EXEC,
+        _U,
+        _blank,
+        _blankable,
+        _body_blankable,
+        _data_spans,
+        extglob_names_ssh_where_run,
     )
     from kiro_crew.security.argv_floor_ssh_gate import (  # noqa: F401
         _GATE_WORD_SEPARATORS,
@@ -557,7 +653,12 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
     from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
-    from kiro_crew.security.call_views import substitution_budget  # noqa: F401
+    from kiro_crew.security.call_views import (  # noqa: F401
+        _CALL_VIEWS,
+        once_per_call,
+        sharing_views,
+        substitution_budget,
+    )
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )
@@ -581,6 +682,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     )
     from kiro_crew.security.self_kill_windows import _windows_self_kill  # noqa: F401
     from kiro_crew.security.shell_commands import (  # noqa: F401
+        SUBST,
         _double_quoted_substitution_bodies,
         _double_quoted_substitution_spans,
         _heredoc_body_substitutions,
@@ -608,11 +710,13 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _decode_shell_quoted_literals,
         _dequote_token,
         _ends_argv,
+        _fold_line_continuations,
         _glob_could_expand_to,
         _is_mint_verb,
         _is_self_program,
         _iter_shell_chars,
         _matching_close_paren,
+        _modes_may_diverge,
         _nested_shell_payloads,
         _only_single_quoted_openers,
         _opens_comment,
@@ -626,6 +730,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _shell_join_continuations,
         _shell_payload_walk,
         _shell_quote_walk,
+        _shell_tokens,
         _split_push_command_segments,
         _split_shell_words,
         _strip_redirect,

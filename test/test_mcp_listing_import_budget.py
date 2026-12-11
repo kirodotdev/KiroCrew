@@ -239,14 +239,20 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
 #: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
 #: imports beside the other block owners; it imports nothing of the package.
+#: Raised by 2 more for every server by the ssh-to-self floor, which adds
+#: ``shell_normalizer_quote_pairs`` (the empty-quote collapse), loaded through ``_OWNERS`` when
+#: the floor is imported, before tool listing, and ``argv_floor_ssh_extglob``, the refuse-only
+#: extglob text check the floor runs first. Raised by 1 more for ``mcp-core`` (531 to 532):
+#: ``argv_floor_ssh_extglob_scope``, where that check reads, a new owner the facade imports;
+#: the other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 529,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
-    "mcp-work": 382,
-    "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-core": 532,
+    "mcp-cron": 389,
+    "mcp-guide": 383,
+    "mcp-mate": 387,
+    "mcp-work": 384,
+    "mcp-panel": 459,
+    "mcp-dashboard": 386,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
