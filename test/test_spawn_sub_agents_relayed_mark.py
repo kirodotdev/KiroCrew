@@ -190,6 +190,21 @@ def test_a_pooled_reply_is_the_direct_one_and_marked_relayed_with_its_digest(
         assert backend.marks == [{"parent_session": CHANNEL, "ids": ["a1", "a2"], "written": True}]
 
 
+@pytest.mark.parametrize("relayed", [True, False], ids=["relayed", "written"])
+def test_a_relayed_mark_is_posted_once_when_the_post_fails(relayed: bool) -> None:
+    """A relayed mark is sent from the dispatch thread that answers every session of
+    the backend, so a failed POST is not retried; a written mark is retried once."""
+    from kiro_crew.subagent_read_collected import MARK_TIMEOUTS, post_mark_collected
+
+    with patch.object(mcp_core, "_post", side_effect=OSError("refused")) as post:
+        post_mark_collected(
+            ["a1"], CHANNEL, tool="spawn_sub_agents", relayed="reply" if relayed else None
+        )
+
+    assert post.call_count == (1 if relayed else len(MARK_TIMEOUTS))
+    assert len(MARK_TIMEOUTS) > 1
+
+
 def test_a_pooled_reply_marks_nothing_without_a_whole_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -525,6 +540,16 @@ def _on_kiro_cli(sessions: Any, key: str) -> None:
     provider.session_id = SCOPE
 
 
+def _on_another_harness(sessions: Any, key: str) -> None:
+    """The parent's provider is another harness with a real session id: only its
+    capabilities record refuses the relayed mark."""
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    provider = sessions.get_provider(key)
+    provider.capabilities = capabilities_for("codex")
+    provider.session_id = SCOPE
+
+
 async def _post_marks(
     state: Any, bodies: list[dict[str, Any]], status: int = 200, code: str = ""
 ) -> None:
@@ -559,6 +584,8 @@ async def _channel_parent(
     await sessions.get_or_create(CHANNEL)
     if kiro:
         _on_kiro_cli(sessions, CHANNEL)
+    else:
+        _on_another_harness(sessions, CHANNEL)
     _poll_done(sessions, gateway.subagent_mgr, CHANNEL, *ids)
     state = _state(subagents=gateway.subagent_mgr, sessions=sessions)
     state.get_slot.return_value = None
