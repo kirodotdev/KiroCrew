@@ -222,6 +222,9 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
   theme; the user's press runs the same Install Theme code. Do NOT ask the user
   to click through Settings — the card is the one-click path. The selected theme
   changes only if the user ticks **Select it after install** (off by default).
+  The press installs the pack exactly as the card previewed it: finish editing
+  before you propose, because a source changed after the preview is refused and
+  needs a new card or a refreshed preview.
 - **Person:** Settings → Display → Appearance → Install Theme (local folder
   path, a `github.com` repo URL, or a `.zip` file).
 
