@@ -1198,6 +1198,12 @@ its own once the cache refreshes with a list that carries it.
 - The predicate is only meaningful where the advertised ids share a namespace with the
   id being tested, and callers gate on that. Comparing ids across two harnesses'
   namespaces calls every legitimate model unusable (harness-parity invariant `H12`).
+- **A chat's own pick stored in another spelling of a list row** reads as that row in
+  the model chips: the selection-capabilities read names the row as `pin_row`
+  (`slot_effort._pin_row_field`) when the pick applies to the harness
+  (`model_scope.pin_applies`) and `resolve_pin_spelling` finds it in the live session's
+  list, else in the harness's last advertised list. `displayPinnedModel` reads the pick
+  as that row while its own list has it; nothing else about the chip changes.
 
 Member create and update validation pass the DM slot's backend to the shared
 model-pin check. When the configured default harness (`agent.acp_backend`) and

@@ -388,15 +388,32 @@ one remains foreground work unless the same sentence delivers the content after 
 colon.
 
 **A tool deny is explained IN-BAND first, and the injection above is the
-fallback.** ACP's permission response carries only `outcome`/`optionId`, so the
-host cannot attach a reason to a rejection — kiro-cli hands the model the fixed
-tool result `"User denied tool execution"`, which reads as the person having
-clicked No. `chat_turn.deny_chokepoints._steer_policy_notice` therefore steers
-`state.build_refusal_steer_notice`'s body into the turn **before** answering the
-permission request. Holding the unanswered request is what makes that race-free:
-the turn is provably in flight, so the notice is queued and folded in at the next
-model-inference boundary — the one right after the rejected tool resolves — and
-the model adapts inside the SAME turn. It is opt-in by positive capability
+fallback.** On kiro-cli and most harnesses the permission response carries only
+`outcome`/`optionId`, so the host cannot attach a reason to a rejection — kiro-cli
+hands the model the fixed tool result `"User denied tool execution"`, which reads
+as the person having clicked No. `chat_turn.deny_chokepoints._steer_policy_notice`
+therefore steers `state.build_refusal_steer_notice`'s body into the turn **before**
+answering the permission request. Holding the unanswered request is what makes the
+steer land in the right turn: the turn is provably in flight, so the notice is
+queued rather than dropped. When the model reads it is the backend's choice: it is
+folded in where the backend drains its steer queue, and on KAS the model can act
+on the rejection (another tool call) before that.
+
+KAS is the exception to "no reason": its one-time Deny takes
+`_meta.kiro.rejectionReason` and puts it into the tool result after its own
+`The user rejected this tool call:`. So these host refusals on KAS also send
+`deny_notice.host_reject_reason` with the reject (`deny_notice.host_reject_kwargs`):
+the dashboard's `_reject_*` helpers, its host auto-declines, both transports'
+floor and identity refusals (`approve_tool`, `_handle_permission`,
+`_reject_with_host_notice`) and the batch guard. The other surfaces' rejects (the
+headless funnel, Slack, channels, the batch cascade) still send the bare reject
+and rely on the steer alone. The reason is a fixed "Not the user: Kiro Crew
+refused this call itself; it <cause clause>." plus the redacted first line of the
+reason, within `rejection_reason.REJECTION_REASON_MAX_CHARS`. It is sent only when
+the event takes a reason (`AcpEvent.takes_rejection_reason`), never on another
+harness, and never as `_sent_reason`: a person's own typed reason, and what the
+dashboard does with it, are unchanged. The steered notice is still sent and still
+carries the whole reason. It is opt-in by positive capability
 (`supports_refusal_steer`, i.e. `ACP_BACKENDS_STEER`), so a harness without mid-turn
 steer is unchanged, and so is codex: its user steer rides `_session/steering`, but its
 approval answer cancels the turn and drops what was injected into it.

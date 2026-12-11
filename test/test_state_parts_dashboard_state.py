@@ -128,7 +128,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: 'Any', slot_name: 'str', thread_ts: 'str', " "channel_id: 'str') -> 'None'",
+        "(self, slot: 'Any', slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
+        "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "_notify_channel_compaction": (
         "function",
@@ -364,6 +365,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, *, announce: 'bool' = False) -> 'None'",
     ),
     "close_all_ws": ("function", True, False, "(self) -> 'None'"),
+    "close_ws_for_shutdown": ("function", True, False, "(self) -> 'None'"),
     "context_snapshot_for": ("function", False, False, "(self, slot_key: 'str') -> 'dict | None'"),
     "create_cron_folder": (
         "function",
@@ -465,7 +467,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str') -> 'None'",
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
+        "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),

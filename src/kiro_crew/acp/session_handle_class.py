@@ -404,6 +404,11 @@ class AcpSessionHandle:
         # after that turn timed out or was cancelled, whether the prompt reached
         # the backend.
         self.prompts_written: int = 0
+        # Whether the engine may hold state for this session that Kiro Crew did not
+        # write itself: set before a prompt or a KAS command goes out, and on a load
+        # that replayed turns. ``kas_record_retirement`` deletes the engine record of
+        # a session that ends with it still False.
+        self.holds_engine_state: bool = False
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.

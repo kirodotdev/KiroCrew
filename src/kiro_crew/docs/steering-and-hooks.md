@@ -484,7 +484,9 @@ test the path in its command. The sandbox stays the boundary.
 An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
 proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
 a **Does** line first (one plain sentence the agent wrote about what the hook stops,
-shown above the warning and not saved with the hook), then the hook's matcher, its
+shown above the warning and not saved with the hook), the line the agent reads when
+the hook stops a step (the first line the command prints to stderr; the command must
+hold it word for word, and it is not saved with the hook either), then the hook's matcher, its
 whole command, a **Why** line (the agent's own account of its mistake, in the first
 person), and tick boxes for where it runs: the bot
 and its tasks when the chat is a bot's, the folder of the chat's project when it has
@@ -694,6 +696,12 @@ agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
+
+On the Kiro Agent backend, a project's own `.kiro/hooks/*.json` files (the
+format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
+kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
+that folder. After a Turn on, editing, adding or renaming a file turns off all
+of that folder's project hooks, its agent file's included, until you press it again.
 
 ## `register_hook` is a different thing
 

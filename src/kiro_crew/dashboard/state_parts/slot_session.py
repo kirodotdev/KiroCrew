@@ -369,6 +369,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._telemetry_notice_shown = ""
     self._project_hook_files_notice_shown = ""
     self._session_notice_marks = []
+    self._project_hooks_last_shown = {}
     # Set by api_chat_slot_project; consumed in _run_chat instead of
     # inline because the endpoint can be reached from inside the kiro-cli
     # process group via the set_project MCP tool.

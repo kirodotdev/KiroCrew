@@ -130,7 +130,14 @@ Four cases, and the difference between them is the whole answer:
   `fallbackAction: "deny"` allowlist, a granted tool beside `deniedCommands` or
   write `deniedPaths`, a `web_fetch.blocked` entry KAS cannot carry as a host
   deny, or its own `preToolUse` hooks, which Crew's gate applies
-  only to the agent a chat runs; an agent that declares a Kiro Crew server (such
+  only to the agent a chat runs (an agent with `preToolUse` hooks is carried
+  when its file and the chat's own agent file are both in `~/.kiro/agents/`,
+  not a project's `.kiro/agents/`, and the chat's own agent file has each of
+  them as the same entry, with the
+  same matcher, command, timeout and output cap, in the same order, and the
+  agent has no other kind of hook: the chat then runs them on its calls too;
+  see [Subagents](subagents.md#an-agent-that-cant-be-used-from-this-chat));
+  an agent that declares a Kiro Crew server (such
   as `kirocrew-core`) the chat's own agent does not load; an agent that sets up a
   pooled MCP server (one the MCP gateway shares) differently from the chat's own
   agent, or that the chat's own agent does not declare, since every agent in the
@@ -1168,7 +1175,7 @@ every other mirrored harness.
 | `tools` | honoured | wire field; absent means NO tools | roster only |
 | `allowedTools` | honoured | translated to `permissions` | not read |
 | `excludedTools` | honoured | wire field | read by Tool Search only |
-| `permissions` | ignored (kiro-cli field set); refused below 2.23.0, so not written there | Crew-derived, plus the author's own block intersected with the ceiling; a block refused whole (a malformed or oversized block) is named in the session-start notice; a `policies` bundle is left out with the `allow` rules beside it while its `deny` and `ask` rules travel, and the notice names it as `permissions.policies` with: "Allow rules beside a policies bundle aren't used, so those tools ask first. To skip the ask, write the rules out without the bundle, or list the tools in allowedTools."; and so is an `allow` left out for an `exclude` too long to send; a shell `deny` in the author's block that no command escapes (a `*` in `match`, or no `match`, and no `exclude`) travels as written, and the session-start notice says the agent refuses every shell command and names the agent's file, adding what to change when the file carries kiro-cli's `kiroUpgrade` stamp; the notice's `deniedCommands` sentences then say neither that a command runs without a refusal nor that it is not refused | not read |
+| `permissions` | ignored (kiro-cli field set); refused below 2.23.0, so not written there | Crew-derived, plus the author's own block intersected with the ceiling; a block refused whole (a malformed or oversized block) is named in the session-start notice; a `policies` bundle is left out with the `allow` rules beside it while its `deny` and `ask` rules travel, and the notice names it as `permissions.policies` with: "Allow rules beside a policies bundle aren't used, so those tools ask first. To skip the ask, write the rules out without the bundle, or list the tools in allowedTools."; and so is an `allow` left out for an `exclude` too long to send; a shell `deny` in the author's block that no command escapes (a `*` in `match`, or no `match`, and no `exclude`) travels as written, and the session-start notice says the agent refuses every shell command and names the agent's file (a link with the file it points to), adding what to change when the file carries kiro-cli's `kiroUpgrade` stamp; an enabled app's own copy of the agent gets the app's name with its registered file, and a Bot's worker the Bot's own file when that file holds the rule; the notice's `deniedCommands` sentences then say neither that a command runs without a refusal nor that it is not refused | not read |
 | `mcpServers` | honoured | projected, minus `env` / `headers` | session array instead |
 | `includeMcpJson` | honoured; absent: kiro-cli reads `false`, but Crew's rewriter still pools the global `mcp.json` servers the agent's `tools` names, and refuses with a stub each other one holding a `secret://` reference, unless the spec states `false` under either spelling (`useLegacyMcpJson` included) | wire field only when the spec states `false`; undeclared mcp.json servers excluded unless the spec states `true`, or the file predates the rule and states no key | not read |
 | `includePowers` | not read | wire field when the spec states a bool | not read |

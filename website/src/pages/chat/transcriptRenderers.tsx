@@ -45,7 +45,7 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
@@ -890,6 +890,11 @@ export function createTranscriptRenderers(
         // keeps today's card exactly: Resume, same words.
         const sessionStartRepeat =
           newest && isSessionStartFailed(m) && sessionStartFailureStreak(ctx.messages) >= SESSION_START_REPEAT_REFUSAL_AT
+        // The install this gateway runs from was removed and a restart from it
+        // can run: the remedy is the card's restart press. Only on the newest
+        // row, like the repeat above: an older one is settled history.
+        const installRemovedRestart =
+          newest && installRemoved && installRemovedCanRestart(m) && installRemovedIsNewest(ctx.messages)
         // A context overflow never offers Resume (it re-sends the history that
         // overflowed). The fresh-session press is offered only while this row
         // is the transcript's newest state: an older row, or one a later turn
@@ -922,7 +927,8 @@ export function createTranscriptRenderers(
             meta={m.meta}
             onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}
-            onRestartGateway={sessionStartRepeat ? o.onRestartGateway : undefined}
+            onRestartGateway={sessionStartRepeat || installRemovedRestart ? o.onRestartGateway : undefined}
+            installRemovedRestart={installRemovedRestart}
             continuing={o.continuing}
             onPickModel={pickModelFix ? o.onPickModel : undefined}
             onOpenDefaultModel={pickModelFix ? o.onOpenDefaultModel : undefined}

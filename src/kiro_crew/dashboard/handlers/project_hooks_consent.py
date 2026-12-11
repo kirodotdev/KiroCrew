@@ -1,6 +1,6 @@
 """Dashboard handler for the owner's per-folder project-hooks choice.
 
-``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool}`` records
+``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "chat"?: str}`` records
 whether a KAS session in *folder* runs a folder agent's own ``hooks``
 (``kiro_crew.project_hooks_consent``). ``GET /api/project-hooks/consent?folder=``
 reads one folder's current state back, read-only. Both are OWNER-gated, the same
@@ -32,6 +32,7 @@ _CODE_INVALID_JSON = "invalid_json"
 _CODE_INVALID_BODY = "project_hooks_consent_invalid_body"
 _CODE_WRITE_FAILED = "project_hooks_consent_write_failed"
 _CODE_STORE_FULL = "project_hooks_consent_store_full"
+_CODE_RECORD_UNREADABLE = "project_hooks_consent_record_unreadable"
 
 #: The longest folder path accepted, so a request cannot grow the record unbounded.
 _MAX_FOLDER_CHARS = 4096
@@ -64,28 +65,42 @@ def _folder_param_ok(folder: object) -> TypeGuard[str]:
 
 
 def _folder_state(folder: str) -> dict | None:
-    """``{"state", "enabled"}`` for one folder, or ``None`` when it is not a directory.
+    """``{"state", "enabled", "blocked", "record_blocked"}`` for one folder, or ``None``
+    when it is not a directory.
 
     ``state`` is the owner's Crew choice (``on``, ``off``, or ``unset``; a record
-    that cannot be read is ``off``) and ``enabled`` whether the hooks run now
-    (kiro-cli's trust included). Only these two values: no other folder, path or
-    record content. Read-only, and any failure reads as off.
+    that cannot be read is ``off``), ``enabled`` whether the hooks run now
+    (kiro-cli's trust included), and ``blocked`` whether the folder is turned on but
+    a hook file could not be read, so its tool calls are refused
+    (``project_hooks_consent.folder_gate_state``, the one read the notice row and
+    the gate's decision share). Only these three values: no other folder, path or
+    record content. ``record_blocked``: the block is Crew's own record of choices,
+    which no click can save past, so the card offers none. Read-only, and any
+    failure reads as off.
     """
     if project_hooks_consent.folder_key(folder) is None:
         return None
     try:
-        choice = project_hooks_consent.crew_choice(folder)
-        enabled, _source = project_hooks_consent.hooks_enabled(folder)
+        gate = project_hooks_consent.folder_gate_state(folder)
     except Exception:  # noqa: BLE001 - fail closed: an unread state is off
         logger.debug("could not read the project-hooks choice", exc_info=True)
-        return {"state": "off", "enabled": False}
+        return {"state": "off", "enabled": False, "blocked": False, "record_blocked": False}
+    if gate is None:
+        return None
+    choice, enabled, blocked = gate.choice, gate.enabled, gate.blocked_path is not None
     if choice is None:
         state = "unset"
     elif choice == project_hooks_consent.ON:
         state = "on"
     else:  # OFF, or UNREADABLE
         state = "off"
-    return {"state": state, "enabled": bool(enabled)}
+    record_blocked = gate.blocked_path == project_hooks_consent.CONSENT_RECORD
+    return {
+        "state": state,
+        "enabled": bool(enabled),
+        "blocked": blocked,
+        "record_blocked": record_blocked,
+    }
 
 
 async def api_project_hooks_consent_get(request: web.Request) -> web.Response:
@@ -140,6 +155,16 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
         )
     except project_hooks_consent.StoreFull as exc:
         return web.json_response({"error": str(exc), "code": _CODE_STORE_FULL}, status=409)
+    except project_hooks_consent.StoreUnreadable:
+        # The record of choices does not read, so nothing can be saved into it
+        # until it is deleted; the row says so and offers no click.
+        return web.json_response(
+            {
+                "error": "the record of project-hook choices cannot be read; delete it to start over",
+                "code": _CODE_RECORD_UNREADABLE,
+            },
+            status=409,
+        )
     except OSError as exc:
         logger.error("could not record the project-hooks choice: %s", type(exc).__name__)
         return web.json_response(
@@ -148,4 +173,30 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
     await asyncio.to_thread(
         _audit, caller=caller, outcome="enabled" if enabled else "disabled", detail=key
     )
+    _note_click(request, body.get("chat"), folder, enabled)
     return web.json_response({"ok": True, "enabled": enabled})
+
+
+def _note_click(request: web.Request, chat: object, folder: str, enabled: bool) -> None:
+    """Tell the chat whose card was clicked that its card shows the result.
+
+    *chat* is the row's own ``project_hooks_chat``. It selects whose "last shown"
+    value is set and nothing else: the choice was already recorded above for the
+    owner, and this decides no hook. It takes only the owner's own dashboard chat
+    (no creator recorded, as a cron, a session tool or a person's shared chat has)
+    that already showed this folder's row; anything else is ignored, and that chat's
+    next turn shows the new state as a row, which is the fallback.
+    """
+    if not isinstance(chat, str) or not chat or len(chat) > _MAX_FOLDER_CHARS:
+        return
+    try:
+        from kiro_crew.dashboard.project_hooks_last_shown import note_project_hooks_click
+
+        slot = request.app["state"]._slots.get(chat)
+        if slot is None:
+            return
+        if getattr(slot, "_created_by", "") or getattr(slot, "_saved_created_by", ""):
+            return
+        note_project_hooks_click(slot, folder, enabled)
+    except Exception:  # noqa: BLE001 - a missed note costs one repeated row, never the save
+        logger.debug("could not note the project-hooks click on its chat", exc_info=True)

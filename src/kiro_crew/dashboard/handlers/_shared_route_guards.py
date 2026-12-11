@@ -491,7 +491,7 @@ async def _member_admitted_to_chat_folder_tag_route(request: web.Request, scope:
     return True
 
 
-async def member_scope_denied_refusal(operation: str) -> web.Response:
+async def member_scope_denied_refusal(operation: str, resources: str = "") -> web.Response:
     """The ``member_scope_denied`` 403, audited under *operation*.
 
     Extracted so a caller that has ALREADY resolved a private scope (the
@@ -501,7 +501,7 @@ async def member_scope_denied_refusal(operation: str) -> web.Response:
     implementation, so the two paths cannot drift on the wording or the audit.
     """
     await _audit_private_memory_denial(
-        operation, "Agent tools cannot use the owner's aggregate controls."
+        operation, "Agent tools cannot use the owner's aggregate controls.", resources
     )
     return web.json_response(
         {

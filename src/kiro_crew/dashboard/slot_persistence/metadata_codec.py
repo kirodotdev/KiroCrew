@@ -1875,10 +1875,12 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
     else:
         args["app"] = meta.get("app", "")
         if purpose.purpose == RESTORE:
-            # PERSISTED provenance only: a name is not evidence.
-            args["channel_origin"] = bool(meta.get("channel_origin")) or bool(
-                own_linked_session_key(meta, slot_transcript_key(purpose.name))
-            )
+            # PERSISTED provenance only: a name is not evidence. A job's tab is not a channel's.
+            from kiro_crew.dashboard import chat_persistence as cp
+
+            own = own_linked_session_key(meta, slot_transcript_key(purpose.name))
+            flagged = bool(meta.get("channel_origin") or own)
+            args["channel_origin"] = flagged and not cp.is_cron_link(own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 

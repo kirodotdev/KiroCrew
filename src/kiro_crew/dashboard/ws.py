@@ -46,7 +46,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
 )
 from kiro_crew.dashboard.warm_task_brief import handle_focus_frame, note_view_closed
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_CAPABILITY, SLOT_PATCH_WS_FLAG
-from kiro_crew.dashboard.ws_close_log import log_close, log_open, note_exception
+from kiro_crew.dashboard.ws_close_log import close_from_server, log_close, log_open, note_exception
 from kiro_crew.dashboard.ws_event_scope import (
     DASHBOARD_USER_AUDITEE,
     _audit_allow,
@@ -680,6 +680,13 @@ async def _serve_ws(
     # reads as soon as the handshake is answered, so a change after one of them must
     # reach this socket. The hub holds those frames until the connect snapshot is out
     # (``ws_snapshot_hold``), so the snapshot stays the first frame.
+    #
+    # A stop that began during the awaits above has already closed the sockets it
+    # found registered, so this one is closed here instead. No await between
+    # this check and ``register_ws``: the stop's sweep cannot run in between.
+    if shutdown_event.is_set():
+        await close_from_server(ws, WSCloseCode.GOING_AWAY, b"")
+        return ws
     hold_frames(ws)
     state.register_ws(ws, owner=owner_request)
     registered.append(ws)
@@ -1806,7 +1813,16 @@ async def api_ws(request: web.Request) -> web.StreamResponse:
     handler: it runs on a clean close, on an exception, on the ``CancelledError`` a
     cancelled handler raises at any of its awaits, and on the ``GeneratorExit``
     that closes a suspended one.
+
+    Once a stop has begun no socket opens: the stop closes every socket first,
+    and a page that reconnected would read "online" from a gateway whose
+    listener is about to close. The browser reads the refused upgrade as an
+    outage and keeps retrying with its backoff.
     """
+    if shutdown_event.is_set():
+        return web.json_response(
+            {"error": "gateway is stopping", "code": "gateway_stopping"}, status=503
+        )
     registered: list[web.WebSocketResponse] = []
     try:
         return await _serve_ws(request, registered)

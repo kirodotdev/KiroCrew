@@ -24,8 +24,8 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_tool_call_kind``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
 ``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``,
 ``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``,
-``last_compaction_transient``, ``last_infra_error``, ``last_prompt_stats``,
-``prompts_written``, ``undelivered_host_refusals``.
+``holds_engine_state``, ``last_compaction_transient``, ``last_infra_error``,
+``last_prompt_stats``, ``prompts_written``, ``undelivered_host_refusals``.
 
 Instance fields read: ``_abandoned_steering``, ``_awaited_responses``, ``_batch_window``,
 ``_cloud_replayed_permissions``, ``_drained_child_events``, ``_engine_fallback``, ``_mode_model_unjudged``,
@@ -1040,6 +1040,9 @@ async def _run_turn(
         # consumes the queue. The BaseException guard unmarks on any
         # failure so a dead write cannot leave the session permanently
         # routed-to.
+        # Before the frame goes out: a write that raises may still have reached
+        # the engine, and an agent-started turn is the engine's own.
+        self.holds_engine_state = True
         if agent_started:
             # Nothing to send: the agent's own frames are already queued.
             _params: dict[str, Any] = {}

@@ -297,7 +297,7 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     agent binary at spawn (``AcpSpawnBlocked``); its row carries a notice token
     naming the file. The tenth, ``install_removed``, is set where an update removed
     the folder this gateway runs from (``AcpInstallRemoved``); its row carries a
-    notice token naming the missing interpreter. The eleventh,
+    notice token and whether a restart from this gateway can run. The eleventh,
     ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
     KAS readiness deadline; its row carries a notice token so the card reads
     plainly. The twelfth, ``model_unavailable``,
@@ -391,14 +391,14 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         )
     if getattr(exc, "install_removed", False) is True:
         # An update removed the folder this gateway runs from (``AcpInstallRemoved``):
-        # the token words the card, naming the missing interpreter, in the reader's
-        # language.
+        # the token words the card in the reader's language, and ``restart``
+        # says whether a restart from this process can run, so the card offers
+        # its restart button only then.
         from kiro_crew.dashboard import gateway_notice as gn
 
-        path = getattr(exc, "executable", "")
         return gn.gateway_notice_meta(
             gn.GATEWAY_NOTICE_INSTALL_REMOVED,
-            path=path if isinstance(path, str) else "",
+            restart=1 if getattr(exc, "restart_available", False) is True else 0,
         )
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
