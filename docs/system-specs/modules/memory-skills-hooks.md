@@ -2637,9 +2637,11 @@ live region, and the bar keeps `aria-valuenow`. Each node carries
 `weight`, recall's weight for it (`episodic_search.recall_weight`, the same age
 decay recall ranks by, computed for the start of the current UTC day by
 `memory_graph_service._weight_day`, the same day that keys the refresh), refreshed at the UTC day change (seen by the first refresh after it), when the tier's effective
-default or per-tag decay rates change, or when the row itself changes (its importance, its tags, or a new row), which sets an experience's fade (never below 45%
-opacity); a V2 store does not decay (`memory_decay.applies`), so its
-experiences carry weight 1 and none fades. The look follows data-map tools
+default or per-tag decay rates change, or when the row itself changes (its importance, its tags, or a new row); a V2 store does not decay (`memory_decay.applies`), so its
+experiences carry weight 1. The weight ranks which memory a name is placed for
+first; it does not fade a dot. Every kind, fact, lesson and experience, is drawn at
+one opacity (`graphView.DOT_ALPHA`, 1 / PHI), which the zoom's ink multiplies in the
+shader, so no kind's view reads brighter than another. The look follows data-map tools
 (DataMapPlot, Embedding Atlas, deepscatter). A memory takes its topic cluster's
 colour (`graphColors.topicColors`): a muted OKLCH hue that the cluster centre's
 angle around the middle of the layout sets, so neighbouring topics get related
@@ -2657,8 +2659,9 @@ neighbours sit about 70 px apart and a phone's view still holds dozens of
 memories; a pan keeps the view's centre over the layout's bounds (`panBy`), so
 neither ever leaves the canvas showing empty space, which read as a blank canvas
 on a phone. Its opacity follows the screen-saturation rule (`inkAlpha`): a
-topic's dots ink about 60% of its round on screen, never below 18% opacity,
-so a crowded view reads light at the overview and turns solid as it spreads.
+topic's dots ink about 60% of its round on screen, the ink never below 0.18,
+so a crowded view reads light at the overview and grows stronger as it spreads;
+the ink is a share of the dot's own opacity (`DOT_ALPHA`), so no dot is drawn solid.
 The view takes one ink for every dot (`viewInk`): the build sizes each round by
 √count, so `inkAlpha` gives every topic the same value right after a build, and
 the view's ink is the one for the median r²/count of every topic the overview
@@ -2796,7 +2799,19 @@ its own box (`CONNECTED_LIST_PX`, five and a half rows, fading while more sit be
 `NAMING_LANES` = 4 at a time, the next one asked as each read ends, whatever it brought) and joins the
 list when it lands; one the picture does not place, or whose
 read brings no title, is left out of the list. A press on a row moves the keyboard focus into the new
-card (`focusOnOpen`). Once the view settles it draws at most 6,000 links, the closest
+card (`focusOnOpen`). Once every connected memory is listed (each with its record read), the list's
+header offers Select all, when the opened memory and its connected memories number at most
+`MANUAL_LIMIT` (500, the server's `MAX_EXPLICIT_ROWS` and `_MAX_REFS`, pinned equal by
+`test_the_pages_hand_pick_limit_is_the_servers`; above that no button; a made-up 22,841-memory store had
+at most 69 links on one memory, 19 at p99), and while no search is lit (one dim at a time). A press makes the opened memory and all of them the graph's selection as an id
+pick (`GraphIdPick` beside the box's `GraphBoxPick`, `GraphPick` in `memoryJump.ts`), with the chip's count
+and actions and no count request; Copy to sends its records as `items`, Show in Memories as `refs`. The
+canvas paints the pick's ids (they keep their colour, the rest stays dim) whether or not a card is open,
+and while it stands an opened memory dims nothing on top and lights its own lines only when every
+memory they reach is in the pick. It clears as a box does (`clearSelection`: the
+chip's ×, Escape, a new box, a kind change, a new search, Copy to, a new build), never on closing the card
+or opening another memory; a forget drops the gone memory from it. On a phone the press closes the sheet.
+Once the view settles it draws at most 6,000 links, the closest
 pairs with both ends in view (`linksInView`, `LINK_BUDGET`): drawing all 54k of
 the 23k-memory store stalled frames for 0.5 to 1 s in software WebGL. Links of
 one chat are not drawn. The + and − buttons and keys and Fit to view move the
