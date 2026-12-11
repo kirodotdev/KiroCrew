@@ -364,7 +364,7 @@ class TestHandleSessionEnd:
             await interactions._handle_session_end(payload, action, "C1", "ts1", "U_OWNER")
 
         mock_orch.sessions.find_key_by_sid.assert_called_once_with(value)
-        mock_orch.sessions.remove.assert_called_once_with(removed)
+        mock_orch.sessions.remove.assert_called_once_with(removed, forget_unused_start=True)
         assert _ended(audit) == [("slack.session_end", value)]
 
     @pytest.mark.asyncio
@@ -409,7 +409,7 @@ class TestHandleSessionEnd:
             await interactions._handle_session_end(payload, action, "C1", "ts1", "U_OWNER")
 
         mock_orch.consolidator.consolidate_session.assert_called_once_with("key-1")
-        mock_orch.sessions.remove.assert_called_once_with("key-1")
+        mock_orch.sessions.remove.assert_called_once_with("key-1", forget_unused_start=True)
         # The consolidation is audited against the resolved key, not the raw value.
         assert _ended(audit) == [
             ("slack.session_end", "sid-with-consol"),

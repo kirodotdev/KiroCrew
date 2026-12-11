@@ -698,7 +698,7 @@ class TestIdleCleanupSparesArmedLoops:
         async def _hook(slot_key: str) -> None:
             notified.append(slot_key)
 
-        async def _boom(key: str) -> None:
+        async def _boom(key: str, **_kw: object) -> None:
             raise RuntimeError("ACP session teardown failed")
 
         from kiro_crew.apps import teardown
