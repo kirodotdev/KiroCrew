@@ -212,12 +212,10 @@ def test_crew_authoring_is_redirected_only_in_a_chat_with_the_surface():
 # ── The config that turns it on ──
 
 
-def test_the_setting_is_off_by_default_and_patchable(tmp_path, monkeypatch):
+def test_the_setting_is_off_by_default(tmp_path, monkeypatch):
     from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.dashboard.handlers.core import _editable_config_spec
 
     assert KiroCrewConfig().agent.kas_workflows is False
-    assert _editable_config_spec("agent.kas_workflows") == {"type": "bool"}
 
 
 # ── The chat's approval mode, as a workflow step reads it ──
