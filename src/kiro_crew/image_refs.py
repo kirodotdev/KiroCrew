@@ -404,10 +404,11 @@ def mask_literal_spans(text: str, *, first_line_indent_is_code: bool = True) -> 
 
     A literal span is one a reader takes as text ABOUT a path rather than a
     reference to a picture: a closed fenced block and inline code
-    (:func:`_mask_code_spans`), a four-column-indented line (indented code), and
-    escaped ``\\![x](...)`` markup. The last two are judged by the same
-    predicate :func:`~kiro_crew.messaging.outbound_files.iter_local_refs` uses
-    for a markdown marker. Every masked character becomes :data:`_MASKED`,
+    (:func:`_mask_code_spans`), a four-column-indented line that is not a list
+    item's content (indented code), and escaped ``\\![x](...)`` markup. The last
+    two are judged by the same predicate
+    :func:`~kiro_crew.messaging.outbound_files.iter_local_refs` uses for a
+    markdown marker. Every masked character becomes :data:`_MASKED`,
     which no path class holds, and newlines are kept, so offsets from a scan of
     the result index straight into *text*.
 
@@ -431,11 +432,8 @@ def mask_literal_spans(text: str, *, first_line_indent_is_code: bool = True) -> 
     line in an attached file's body cannot close it after them.
     """
     # Deferred: see this module's IMPORT RULE.
-    from kiro_crew.messaging.outbound_files import (
-        _MarkerReader,
-        is_code_indent,
-        iter_image_destinations,
-    )
+    from kiro_crew.messaging.literal_markers import is_code_indent, list_content_lines
+    from kiro_crew.messaging.outbound_files import _MarkerReader, iter_image_destinations
     from kiro_crew.messaging.split import iter_fence_spans
 
     fenced = list(iter_fence_spans(text))
@@ -447,11 +445,13 @@ def mask_literal_spans(text: str, *, first_line_indent_is_code: bool = True) -> 
         if probe and probe[-1][1] == len(text) + 2:
             fenced.pop()
     masked = _mask_code_spans(text, lambda _text: fenced)
+    listed = list_content_lines(text) if "\n " in text or "\n\t" in text else frozenset()
     spans: list[tuple[int, int]] = [
         m.span()
         for m in _LINE_RE.finditer(text)
         if (first_line_indent_is_code or m.start() > 0)
         and is_code_indent(text[m.start() : m.start() + 4])
+        and m.start() not in listed
     ]
     if "![" in text:
         reader = _MarkerReader(text, fenced)
