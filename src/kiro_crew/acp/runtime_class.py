@@ -993,10 +993,12 @@ class AcpRuntime:
 
         Such a session may still own processes in the harness tree, so
         ``session_tenancy`` proves nothing while any is listed. Only a success
-        reply removes an id: one that timed out, was refused or went out as a
-        notification stays, so this runtime gives no cleanup targets for the rest
-        of its life. A success reply is taken as the host's word that the session
-        and its processes are gone. Created on first use, like the set above.
+        reply removes an id, including a KAS delete's answer that arrives after the
+        wait ended (``_LATE_ANSWER_METHODS``). An id whose teardown was refused, went
+        out as a notification, or timed out and was never answered stays, so this
+        runtime gives no cleanup targets for the rest of its life. A success reply is
+        taken as the host's word that the session and its processes are gone.
+        Created on first use, like the set above.
         """
         found = self.__dict__.get("_unconfirmed_teardown_ids")
         if found is None:
