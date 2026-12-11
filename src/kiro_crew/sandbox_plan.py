@@ -170,6 +170,9 @@ class PlanHost:
     cc_expose_files: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home ceilings, sealed read-only.
     crew_readonly_targets: tuple[str, ...] = ()
+    #: Crew-home leaves among those whose seal a spawn runs without, rather than
+    #: refusing, when it cannot be set up (:attr:`ConfinementPlan.optional_seals`).
+    optional_seal_leaves: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home leaves the sandbox hides.
     crew_hidden_dirs: tuple[str, ...] = ()
     #: Masked trees whose namespace stand-in is sealed read-only, private windows
@@ -458,6 +461,10 @@ class ConfinementPlan:
     #: the namespace launcher remounts each one ``MS_RDONLY`` after binding it, and
     #: Seatbelt carves each one out of its mask's read deny only.
     readonly_windows: tuple[str, ...] = ()
+    #: The :attr:`readonly` entries the namespace launcher skips with a warning, rather
+    #: than refusing the spawn, when their seal cannot be set up. Each is a file the
+    #: sandbox seals for a program outside it, never a ceiling the agent is governed by.
+    optional_seals: tuple[str, ...] = ()
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -1376,13 +1383,19 @@ def _namespace_plan(
             else ()
         ),
     )
+    readonly = list(
+        dict.fromkeys((*readonly, *(p for p in host.project_mcp_targets if p not in kept)))
+    )
     return ConfinementPlan(
         backend=request.backend,
         tier=tier,
         home=home,
         masks=masks,
-        readonly=tuple(
-            dict.fromkeys((*readonly, *(p for p in host.project_mcp_targets if p not in kept)))
+        readonly=tuple(readonly),
+        optional_seals=tuple(
+            path
+            for path in readonly
+            if any(path.endswith("/" + leaf) for leaf in host.optional_seal_leaves)
         ),
         runtime_parents=tuple(runtime_parents),
         runtime_ancestor_guards=tuple(
@@ -1747,6 +1760,9 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
     # Only when a spawn asked for one, so every other spawn renders the same launcher.
     if plan.readonly_windows:
         payload["readonly_windows"] = list(plan.readonly_windows)
+    # Only when the plan has one, so a host without such a leaf renders the same launcher.
+    if plan.optional_seals:
+        payload["optional_seals"] = list(plan.optional_seals)
     # Only when the operator configured the layer, so an unset key renders the launcher
     # it rendered before the layer existed, byte for byte.
     if plan.operator_readonly:

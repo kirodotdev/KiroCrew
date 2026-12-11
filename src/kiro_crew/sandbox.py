@@ -388,6 +388,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CREW_HIDDEN_LEAVES,
         _CREW_HOME_DEFAULT,
         _CREW_HOME_PREFIXES,
+        _CREW_OPTIONAL_SEAL_LEAVES,
         _CREW_READONLY_LEAVES,
         _CREW_READONLY_TARGETS,
         _CREW_SANDBOX_VISIBLE_LEAVES,

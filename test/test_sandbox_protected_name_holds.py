@@ -336,6 +336,9 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             # Gateway-written app data beside the app's agent-writable logs.
             "<crew>/apps/aws-control/data",
             "<crew>/apps/meetings/data/edits",
+            # ``kiro-files/`` is the Kiro Files client's own folder, which it writes; only
+            # the credential helper's argv in it is sealed, and it keeps its inode.
+            "<crew>/kiro-files/credential-helper.json",
             # ``mcp/`` holds writable siblings beside the resolved launch executables.
             "<crew>/mcp/resolved",
             # ``run/`` is sealed read-only, and a seal holds nothing beneath it.
@@ -437,6 +440,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/inbound-spool": "standard",
         "<crew>/kas": "standard",
         "<crew>/kas-mcp-launch": "standard",
+        "<crew>/kiro-files/credential-helper.json": "standard",
         "<crew>/kirocrew-bin": "standard",
         "<crew>/ledger": "standard",
         "<crew>/ledgers": "standard",

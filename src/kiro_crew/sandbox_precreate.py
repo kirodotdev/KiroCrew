@@ -584,6 +584,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # stop. An empty lock file is absent-equivalent by definition: its content
     # is never read, only its identity is locked.
     "agent_model_state.json.lock",
+    # The Kiro Files helper argv (``kiro_files_helper``), pre-created so its seal exists
+    # from the first spawn rather than only after the gateway's background publish. ``{}``
+    # names no command, so a Kiro Files client cannot run it and goes on to its next
+    # source, as it does when no helper is published; the publish then rewrites the file
+    # in place. Its seal is optional (``sandbox_leaves._CREW_OPTIONAL_SEAL_LEAVES``), so
+    # its pre-create never refuses a spawn either (``sandbox_seals``).
+    "kiro-files/credential-helper.json",
 )
 
 #: The one masked leaf that carries its own argument (see the sibling-gap note

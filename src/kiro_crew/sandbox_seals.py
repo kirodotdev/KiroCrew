@@ -19,6 +19,7 @@ from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
+from kiro_crew.sandbox_leaves import _CREW_OPTIONAL_SEAL_LEAVES
 from kiro_crew.sandbox_precreate import (
     _CEILING_TEMP_PREFIX,
     _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
@@ -1165,6 +1166,11 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
         _note_established(established, target)
 
     for target in file_targets:
+        if any(
+            target.endswith(os.sep + os.path.normpath(leaf)) for leaf in _CREW_OPTIONAL_SEAL_LEAVES
+        ):
+            _materialize_optional_seal_file(target, created)
+            continue
         parent = os.path.dirname(target)
         _refuse_if_dangling_symlink(target)
         if os.path.exists(target):
@@ -1236,6 +1242,33 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
             f"cannot record the cron store layout in {home}: {exc}"
         ) from exc
     return created
+
+
+def _materialize_optional_seal_file(target: str, created: list[str]) -> None:
+    """Create an absent optional-seal file as ``{}`` (0o600), its folder 0o700. Never raises.
+
+    The same publish as every pre-created ceiling, minus every refusal: a spawn that runs
+    without this file's seal is a spawn as main runs it (``_CREW_OPTIONAL_SEAL_LEAVES``).
+    Only its own folder is created, and only directly under a data home that exists. A
+    name already taken, by a file or a link, is left as it is, and the target is not
+    recorded as established, so the launcher never requires it.
+    """
+    parent = os.path.dirname(target)
+    try:
+        if os.path.lexists(target):
+            return
+        if not os.path.isdir(parent):
+            os.mkdir(parent, 0o700)
+        if os.path.islink(parent) or not os.path.isdir(parent):
+            raise OSError(errno.ENOTDIR, "not a directory", parent)
+        if _publish_empty_ceiling(target, parent):
+            created.append(target)
+    except OSError as exc:
+        logger.warning(
+            "sandbox: %s was not pre-created (%s); the sandbox runs without its seal",
+            safe_terminal_line(target),
+            type(exc).__name__,
+        )
 
 
 def _warn_aliased_strict_leaves() -> None:

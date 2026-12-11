@@ -87,6 +87,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",
+        # The Kiro Files credential helper's gateway leg (``kiro_files_helper``): it
+        # mints a Files session from the gateway's Kiro sign-in for a local caller that
+        # holds the internal secret. No browser caller.
+        "/api/kiro-files/session",
         # Computer use: the live-view (PiP) frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser

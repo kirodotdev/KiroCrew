@@ -262,6 +262,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kas-login/device"),
         ("POST", "/api/kas-login/loopback"),
         ("POST", "/api/kas-login/poll"),
+        # The Kiro Files credential helper's leg: it answers a Files session minted
+        # from the remote's Kiro sign-in, so it is never relayed.
+        ("POST", "/api/kiro-files/session"),
         # Defense in depth for the routes that return or establish a credential
         # the remote otherwise gates on ``is_direct_local_request`` (the relay now
         # marks its upstream request RELAYED so that gate fails closed, but these

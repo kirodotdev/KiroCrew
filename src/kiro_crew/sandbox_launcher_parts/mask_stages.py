@@ -345,32 +345,72 @@ def pin_mask_parents(launch):
 
 
 def _pin_over_themselves(launch, pins, what):
-    """Bind each of *pins* over itself, shallowest first; refuse if one moves meanwhile."""
+    """Bind each of *pins* over itself, shallowest first; refuse if one moves meanwhile.
+
+    A pin that only optional seals need (:func:`_only_optional_below`) is skipped with a
+    warning instead of refusing, as their seals are (:func:`_seal_readonly_path`).
+    """
     for d in sorted(pins, key=lambda p: (p.count("/"), p)):
-        target = _path_bytes(d)
-        _pin_fd, _pin_target = _hold_seal_parent(launch, target)
-        if _pin_target is None:
+        if not _only_optional_below(launch, d):
+            _pin_one(launch, d, what)
             continue
         try:
-            _pin_id = os.fstat(_pin_fd)
-            _mount_or_die(
-                launch, _pin_target, _pin_target, _MS_BIND | _MS_REC, "pinning %s %s" % (what, d)
-            )
+            _pin_one(launch, d, what)
+        except SystemExit:
+            _warn_optional_skipped(d, "pin")
+
+
+def _pin_one(launch, d, what):
+    """Bind *d* over itself, or refuse if it moves meanwhile. An absent name is skipped."""
+    target = _path_bytes(d)
+    _pin_fd, _pin_target = _hold_seal_parent(launch, target)
+    if _pin_target is None:
+        return
+    try:
+        _pin_id = os.fstat(_pin_fd)
+        _mount_or_die(
+            launch, _pin_target, _pin_target, _MS_BIND | _MS_REC, "pinning %s %s" % (what, d)
+        )
+    finally:
+        os.close(_pin_fd)
+    _post_fd, _post_target = _hold_seal_parent(launch, target)
+    _same = False
+    if _post_target is not None:
+        try:
+            _post_id = os.fstat(_post_fd)
+            _same = (_post_id.st_dev, _post_id.st_ino) == (_pin_id.st_dev, _pin_id.st_ino)
         finally:
-            os.close(_pin_fd)
-        _post_fd, _post_target = _hold_seal_parent(launch, target)
-        _same = False
-        if _post_target is not None:
-            try:
-                _post_id = os.fstat(_post_fd)
-                _same = (_post_id.st_dev, _post_id.st_ino) == (_pin_id.st_dev, _pin_id.st_ino)
-            finally:
-                os.close(_post_fd)
-        if not _same:
-            sys.exit(
-                "sandbox: BLOCKED -- %s changed while it was being pinned, so %s could not "
-                "be held in place." % (d, what)
-            )
+            os.close(_post_fd)
+    if not _same:
+        sys.exit(
+            "sandbox: BLOCKED -- %s changed while it was being pinned, so %s could not "
+            "be held in place." % (d, what)
+        )
+
+
+def _only_optional_below(launch, d):
+    """Whether every seal and mask below the directory *d* is an optional seal.
+
+    Such a pin exists only for an optional seal, so it degrades the way that seal does.
+    A pin any other seal or mask needs keeps refusing.
+    """
+    if not launch.optional_seals:
+        return False
+    below = d.rstrip("/") + "/"
+    under = [
+        p
+        for p in (*launch.readonly_dirs, *launch.sensitive_dirs, *launch.sensitive_files)
+        if _path_text(p).startswith(below)
+    ]
+    return bool(under) and all(_path_text(p) in launch.optional_seals for p in under)
+
+
+def _warn_optional_skipped(d, what):
+    """The one line an optional seal or its pin writes when it is skipped. Names a path only."""
+    sys.stderr.write(
+        "sandbox: WARNING -- the read-only %s of %s could not be set up (it changed or "
+        "went missing while this sandbox started); continuing without it\n" % (what, d)
+    )
 
 
 def seal_readonly(launch):
@@ -394,8 +434,25 @@ def seal_readonly(launch):
     purpose, so a window's stage bind is never taken from an already-sealed source.
     """
     for d in launch.readonly_dirs:
-        target = _path_bytes(d)
-        _seal_path(launch, d, _MS_BIND, _mask_required(launch, target))
+        _seal_readonly_path(launch, d)
+
+
+def _seal_readonly_path(launch, d):
+    """Seal *d* read-only; an optional seal that cannot be set up is skipped, never refused.
+
+    The plan's ``optional_seals`` are files the sandbox seals for a client outside it, not
+    a ceiling the agent is governed by: a spawn without the seal runs as it did before
+    the seal existed, and refusing that spawn would be worse. Every other seal refuses as
+    :func:`_seal_path` does. A seal skipped after its bind leaves that bind of the same
+    object over itself, which grants nothing.
+    """
+    if d not in launch.optional_seals:
+        _seal_path(launch, d, _MS_BIND, _mask_required(launch, _path_bytes(d)))
+        return
+    try:
+        _seal_path(launch, d, _MS_BIND, False)
+    except SystemExit:
+        _warn_optional_skipped(d, "seal")
 
 
 def _seal_path(launch, d, bind_flags, require_present):
@@ -1034,7 +1091,7 @@ def mask_sensitive(launch):
             )
             for _sealed in launch.readonly_dirs:
                 if _sealed.startswith(_below):
-                    _seal_path(launch, _sealed, _MS_BIND, _mask_required(launch, _sealed))
+                    _seal_readonly_path(launch, _sealed)
         # No window inside this mask means no in-sandbox writer should reach it: seal the
         # empty stand-in read-only so a write fails loudly rather than landing in the
         # throwaway tmpfs. A windowed mask keeps its stand-in writable (the window IS the

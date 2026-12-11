@@ -1043,9 +1043,17 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # run and ``mcp/resolved`` supplies the substituted executable. ``gateway_id`` is the id the
     # Remote Crew cycle guard compares; a write would choose whether a loop is detected. All
     # are written by the gateway, and reading them decides nothing inside the sandbox.
+    # ``kiro-files/credential-helper.json`` names the command a Kiro Files client runs
+    # outside the sandbox (``kiro_files_helper``).
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
-    for leaf in ("mcp-launch-approvals", "mcp/resolved", "gateway_id", "skill-projection")
+    for leaf in (
+        "mcp-launch-approvals",
+        "mcp/resolved",
+        "gateway_id",
+        "skill-projection",
+        "kiro-files/credential-helper.json",
+    )
 ]
 
 
