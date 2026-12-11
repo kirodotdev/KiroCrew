@@ -645,8 +645,9 @@ installed until the person presses the card's button, which runs the same
 install code as Settings → Display → Install Theme under the owner's dashboard
 session. The agent never receives a token and gains no install route of its own.
 The press installs only the pack the card previewed (same slug, level and file
-digest). A source changed after the preview is refused until the card is
-previewed again.
+digest) into the destination the card previewed (same resolved destination and
+installed-tree digest, including legacy `themes/custom` continuity). A changed
+source or destination is refused until the card is previewed again.
 
 Installing leaves the selected theme unchanged. The card's **Select it after
 install** checkbox is off by default; ticking it switches to the new pack once
