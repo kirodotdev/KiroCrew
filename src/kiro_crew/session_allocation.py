@@ -1021,6 +1021,16 @@ class SessionAllocationService:
                         cwd=cwd,
                         start_priority=start_priority,
                     )
+        if getattr(runtime, "defers_mcp_tools", False) is True:
+            # That process defers MCP tools for its own chat's agent only
+            # (``kas_engine_loader``), so the step keeps its own process.
+            return await owner.get_or_create(
+                key,
+                agent=agent,
+                approval_policy=approval_policy,
+                cwd=cwd,
+                start_priority=start_priority,
+            )
         # Reserve the key for the create-and-register window, as
         # ``get_or_create`` does, so ``has_allocation_reservation`` and
         # ``session_keys`` see a per-step session that is still being created.

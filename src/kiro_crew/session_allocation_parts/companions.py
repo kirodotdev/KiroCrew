@@ -441,6 +441,9 @@ async def _get_or_bootstrap_run_runtime(
                 )
         provider = owner._provider_factory(parent_session_key, agent=agent, cwd=cwd)
         provider.start_priority = start_priority
+        # Steps and sub-agents of other specs run on this process, so it never defers
+        # MCP tools behind KAS's loader (``acp_runtime_start._founder_session_key``).
+        provider.hosts_other_sessions = True
         # A task run's own process: background unless a person opened the run.
         provider.background_qos = start_priority is StartPriority.BACKGROUND
         pre_spawn = await pre_spawn_identity(getattr(owner, "spawn_identity_reader", None))

@@ -1,34 +1,38 @@
 """KAS: a spec that names no ``tool_search`` defers its MCP tools behind the engine's own loader.
 
 KAS gives every session ``load_resource``, ``tool_load`` and ``tool_call`` itself,
-and only ``excludedTools`` can take them away. These tests pin Crew's side: which
-spec may defer (the predicate, the engine version, the operator's list, sub-agent
-targets), what stays loaded when it does (one-by-one picks, the still-starting
-wait, Connection servers, job tools), and the session refusal on a process that
-defers.
+and only ``excludedTools`` can take them away. These tests pin Crew's side: the
+closed list of rows the spawn asks (``kas_engine_loader.GATE_ROWS``), that no check
+can raise out of the handshake, what stays loaded when the spawn defers, that the
+wire still says ``enabled: false`` so no session is refused, and that a deferring
+process takes no other chat, sub-agent or run step.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
+import pathlib
+import re
 
 import pytest
 
 from kiro_crew.acp import kas_engine_loader
 from kiro_crew.acp.harness._common import MANDATORY_MCPS_ENV
-from kiro_crew.acp.runtime import AcpRuntime, AcpToolSurfaceBindingError
+from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.tool_search import (
     ToolSearchSettings,
     engine_loader_never_defer_ids,
+    job_tool_ids,
     kas_engine_loader_survives,
 )
 
 #: What KAS's own tool filter did with each ``excludedTools`` entry, run from the
-#: engine bundles 0.66.104 and 0.66.157 (the same answer on both; ``[`` is a literal
-#: character to the engine, not a class): True when every
-#: loader tool was left in the session's list. The entry is the spec's; the
-#: engine was handed :func:`kas_engine_loader.kas_exclusions` of it.
+#: engine bundles 0.66.104, 0.66.117 and 0.66.157 (the same answer on each; ``[`` is
+#: a literal character to the engine, not a class): True when every loader tool was
+#: left in the session's list. The engine was handed
+#: :func:`kas_engine_loader.kas_exclusions` of the entry.
 ENGINE_TABLE = [
     ([], True),
     (["read"], False),
@@ -70,9 +74,11 @@ ENGINE_TABLE = [
 #: The servers the probe cache answers for in the handshake tests.
 _TOOLS = {
     "srv": ["one", "two", "three"],
-    "linear": ["get_issue", "list_issues"],
     "kirocrew-core": ["mcp_server_wait", "memory_recall", "spawn_run"],
 }
+
+#: A dashboard chat's key (``messaging.link.telemetry_channel_of`` answers "dashboard").
+_CHAT = "chat-1-2"
 
 
 @pytest.mark.parametrize(
@@ -81,19 +87,13 @@ _TOOLS = {
 def test_the_predicate_answers_as_the_engine_s_own_filter(excluded, survives):
     projected = kas_engine_loader.kas_exclusions({"excludedTools": excluded})
     assert kas_engine_loader_survives(projected) is survives
-    assert kas_engine_loader.spec_keeps_engine_loader({"excludedTools": excluded}) is survives
-
-
-def test_a_spec_with_no_exclusions_keeps_the_loader():
-    assert kas_engine_loader_survives(None) is True
-    assert kas_engine_loader.spec_keeps_engine_loader({"tools": ["@srv"]}) is True
-    assert kas_engine_loader.spec_keeps_engine_loader(None) is False
 
 
 @pytest.mark.parametrize(
     ("version", "gives"),
     [
         ("0.66.157-node22.23.4", True),
+        ("0.66.117-node22.23.4", True),
         ("0.66.104", True),
         ("0.66.103", False),
         ("", False),
@@ -122,309 +122,323 @@ def test_the_engine_version_gate(version, gives):
         ({"rules": [{"capability": "all", "effect": "deny"}]}, True),
         ({"rules": [{"capability": "mcp", "effect": "ask", "match": ["linear/*"]}]}, False),
         ([{"capability": "shell", "effect": "deny"}], False),
-        ([{"capability": "mcp", "effect": "allow"}], False),
         ({"rules": "garbled"}, True),
         (["garbled"], True),
     ],
 )
-def test_a_capability_deny_on_mcp_keeps_every_tool_loaded(permissions, denies):
-    """A pinned tool such a rule denies is hidden by the engine; a deferred one is
-    still listed in the loader's catalogue. Until a refused call is shown, such a spec
-    keeps today's pinning."""
-    spec = (
-        {"tools": ["@srv"]}
-        if permissions is None
-        else {"tools": ["@srv"], "permissions": permissions}
-    )
+def test_a_capability_deny_on_mcp_is_read(permissions, denies):
+    spec = {"tools": ["@srv"]} if permissions is None else {"permissions": permissions}
     assert kas_engine_loader.denies_mcp(spec) is denies
 
 
-class TestWhatStaysLoaded:
-    def test_a_tool_named_one_by_one_stays_loaded(self):
-        """The owner's answer 2: a pick the author made (``@server/tool``) stays loaded;
-        a whole-server grant and a glob defer."""
-        spec = {"tools": ["read", "@srv", "@other/pick", "@glob/read_*", "@builtin", "@builtin/x"]}
-        assert engine_loader_never_defer_ids(spec, _TOOLS.get) == ["other::pick"]
-
-    def test_the_still_starting_wait_stays_loaded(self):
-        spec = {"tools": ["@kirocrew-core", "@srv"]}
-        assert engine_loader_never_defer_ids(spec, _TOOLS.get) == ["kirocrew-core::mcp_server_wait"]
-
-    def test_a_connection_server_stays_loaded_whole(self):
-        """The owner's answer 1: until a Connection tool called through the loader
-        stops being refused, every granted tool of a Connection server stays loaded."""
-        spec = {"tools": ["@linear", "@srv"]}
-        got = engine_loader_never_defer_ids(spec, _TOOLS.get, connection_servers={"linear"})
-        assert got == ["linear::get_issue", "linear::list_issues"]
-        assert engine_loader_never_defer_ids(spec, _TOOLS.get) == []
-
-    def test_crew_s_added_servers_stay_behind_the_loader(self):
-        spec = {"tools": ["@kirocrew-core", "@kirocrew-core/memory_recall"]}
-        got = engine_loader_never_defer_ids(
-            spec, _TOOLS.get, connection_servers={"kirocrew-core"}, added_servers={"kirocrew-core"}
-        )
-        assert got == ["kirocrew-core::mcp_server_wait", "kirocrew-core::memory_recall"]
+def test_what_stays_loaded_is_the_picks_and_the_wait():
+    """The owner's answer 2: a pick the author made (``@server/tool``) stays loaded;
+    a whole-server grant and a glob defer."""
+    spec = {"tools": ["read", "@srv", "@other/pick", "@glob/read_*", "@builtin", "@kirocrew-core"]}
+    assert engine_loader_never_defer_ids(spec) == ["kirocrew-core::mcp_server_wait", "other::pick"]
 
 
-class TestConnectionServers:
-    def test_the_projection_s_own_test_names_them(self, monkeypatch):
-        from kiro_crew.acp import kas_env_launch
-
-        def slug(name, entry, backend):
-            assert backend == ACP_BACKEND_KAS
-            if name == "broken":
-                raise RuntimeError("config unreadable")
-            return "linear" if name == "linear" else ""
-
-        monkeypatch.setattr(kas_env_launch, "crew_connection_slug", slug)
-        spec = {"mcpServers": {"linear": {"url": "u"}, "srv": {}, "broken": {}, "bad": "x"}}
-        # A server the test cannot answer for stays loaded, as a Connection would.
-        assert kas_engine_loader.connection_servers(spec, ACP_BACKEND_KAS) == {"linear", "broken"}
-        assert kas_engine_loader.connection_servers({}, ACP_BACKEND_KAS) == frozenset()
-
-
-class TestSubAgentTargets:
-    def _patch(self, monkeypatch, targets):
-        from kiro_crew.acp import kas_subagent_targets
-        from kiro_crew.acp.harness import kas as kas_harness
-
-        monkeypatch.setattr(
-            kas_subagent_targets,
-            "_target_names",
-            lambda parent, globs, work_dir: (list(targets), set(targets), {}),
-        )
-
-        def resolve(agents_dir, name, work_dir):
-            if targets[name] is None:
-                raise OSError("unreadable")
-            return (targets[name],)
-
-        monkeypatch.setattr(kas_harness, "resolve_projected_spec", resolve)
-
-    def _spec(self):
-        return {"tools": ["@srv"], "toolsSettings": {"subagent": {"availableAgents": ["helper"]}}}
-
-    def test_no_list_registers_nothing(self):
-        assert kas_engine_loader.targets_keep_engine_loader("a", {"tools": ["@srv"]}, None) is True
-
-    def test_a_target_that_keeps_the_loader_passes(self, monkeypatch):
-        self._patch(monkeypatch, {"helper": {"tools": ["@srv"]}})
-        assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is True
-
-    def test_a_target_that_removes_the_loader_keeps_every_tool_loaded(self, monkeypatch):
-        self._patch(monkeypatch, {"helper": {"tools": ["@srv"], "excludedTools": ["@builtin"]}})
-        assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is False
-
-    def test_a_target_that_denies_mcp_keeps_every_tool_loaded(self, monkeypatch):
-        """The session check judges every registered entry's ``permissions`` too, so
-        the spawn must, or the founder's own session is refused on every runtime."""
-        deny = [{"capability": "mcp", "match": ["srv/delete_*"], "effect": "deny"}]
-        self._patch(monkeypatch, {"helper": {"tools": ["@srv"], "permissions": deny}})
-        assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is False
-
-    def test_an_unreadable_target_keeps_every_tool_loaded(self, monkeypatch):
-        self._patch(monkeypatch, {"helper": None})
-        assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is False
-
-
-class TestHandshake:
-    """The ``initialize`` request for a spec that names no loader, on KAS."""
+class _Gate:
+    """The gate's inputs, every row clear unless a test changes one."""
 
     @pytest.fixture(autouse=True)
-    def _no_operator_list(self, _floor_monkeypatch):
-        """A host that exports the operator list would decide these tests; the ones
-        about it set it themselves."""
-        _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
+    def _clear(self, _floor_monkeypatch, monkeypatch):
+        from kiro_crew.acp import kas_engine_subagents, kas_env_launch
+        from kiro_crew.apps import manager
 
-    def _wire(
-        self, monkeypatch, spec, *, engine="0.66.157-node22.23.4", enabled=True, agent="my-agent"
-    ):
-        from kiro_crew.acp import kas_env_launch, kas_secret_storage, runtime_spawn_launch
+        _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
+        monkeypatch.setattr(kas_env_launch, "crew_connection_slug", lambda n, e, b: "")
+        monkeypatch.setattr(manager, "owning_app_for_agent", lambda agent, **_: None)
+        monkeypatch.setattr(kas_engine_subagents, "kas_subagents_preview_on", lambda cfg: False)
+
+    @staticmethod
+    def spec(**extra):
+        return {
+            "tools": ["read", "shell", "@srv", "@other/pick"],
+            "mcpServers": {"srv": {}},
+            **extra,
+        }
+
+    @staticmethod
+    def harness(engine="0.66.157-node22.23.4"):
+        return type("H", (), {"bundle_engine_version": engine, "relay_engine_version": ""})()
+
+    def defers(self, spec=None, *, key=_CHAT, engine="0.66.157-node22.23.4", agent="my-agent"):
+        return kas_engine_loader.defers_behind_engine_loader(
+            self.harness(engine), agent, self.spec() if spec is None else spec, key, ACP_BACKEND_KAS
+        )
+
+
+class TestGateClosure(_Gate):
+    def test_every_row_clear_defers(self):
+        assert self.defers() is True
+
+    def test_the_rows_are_the_closed_list(self):
+        rows = kas_engine_loader._gate_rows(self.harness(), "a", self.spec(), _CHAT, "kas")
+        assert tuple(name for name, _ in rows) == kas_engine_loader.GATE_ROWS
+
+    def test_a_row_not_on_the_list_pins(self, monkeypatch):
+        real = kas_engine_loader._gate_rows
+        monkeypatch.setattr(
+            kas_engine_loader,
+            "_gate_rows",
+            lambda *a: (*real(*a), ("unlisted", lambda: True)),
+        )
+        assert self.defers() is False
+
+    def test_every_gate_input_is_read_by_a_row(self):
+        """A new input to the gate must come with its row: the two signatures match,
+        and each input names the rows that read it."""
+        reads = {
+            "harness": {"engine_gives_loader"},
+            "agent": {"no_app"},
+            "spec": {"spec_keeps_loader", "no_sub_agents", "no_connection_server"},
+            "founder_session_key": {"founder_is_dashboard_chat", "no_app"},
+            "backend": {"no_connection_server"},
+        }
+        gate = list(inspect.signature(kas_engine_loader.defers_behind_engine_loader).parameters)
+        rows = list(inspect.signature(kas_engine_loader._gate_rows).parameters)
+        assert gate == rows == list(reads)
+        assert set().union(*reads.values()) <= set(kas_engine_loader.GATE_ROWS)
+
+
+class TestEachRowPins(_Gate):
+    def test_the_operator_list_pins(self, monkeypatch):
+        monkeypatch.setenv(MANDATORY_MCPS_ENV, "")
+        assert self.defers() is False
+
+    @pytest.mark.parametrize("engine", ["", "0.66.103"])
+    def test_an_unknown_or_older_engine_pins(self, engine):
+        assert self.defers(engine=engine) is False
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"excludedTools": ["read"]},
+            {"excludedTools": ["@builtin"]},
+            {"permissions": [{"capability": "mcp", "effect": "deny"}]},
+        ],
+    )
+    def test_a_spec_that_drops_the_loader_pins(self, extra):
+        assert self.defers(self.spec(**extra)) is False
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            {"tools": "*"},
+            {"mcpServers": {}},
+            {"tools": ["read", "use_subagent"]},
+            {"tools": ["read", "@builtin"]},
+            {"tools": ["read", "subagent/helper"]},
+            {"tools": ["read"], "toolsSettings": {"subagent": {"availableAgents": []}}},
+        ],
+    )
+    def test_a_spec_that_can_start_a_sub_agent_pins(self, spec):
+        assert self.defers(spec) is False
+
+    def test_the_kas_subagents_preview_pins(self, monkeypatch):
+        from kiro_crew.acp import kas_engine_subagents
+
+        monkeypatch.setattr(kas_engine_subagents, "kas_subagents_preview_on", lambda cfg: True)
+        assert self.defers() is False
+
+    def test_a_connection_server_pins(self, monkeypatch):
+        from kiro_crew.acp import kas_env_launch
+
+        monkeypatch.setattr(
+            kas_env_launch, "crew_connection_slug", lambda n, e, b: "linear" if n == "srv" else ""
+        )
+        assert self.defers() is False
+
+    def test_an_owning_app_pins(self, monkeypatch):
+        from kiro_crew.apps import manager
+
+        monkeypatch.setattr(manager, "owning_app_for_agent", lambda agent, **_: object())
+        assert self.defers() is False
+
+    def test_an_app_binding_of_the_founder_pins(self):
+        from kiro_crew.apps import agent_launch
+
+        agent_launch.bind_session_app_agent(_CHAT, "some-app", "my-agent")
+        try:
+            assert self.defers() is False
+        finally:
+            agent_launch.unbind_session_app_agent(_CHAT)
+        assert self.defers() is True
+
+
+class TestFounderEntry(_Gate):
+    @pytest.mark.parametrize("key", ["", "cron:job", "subagent:abc", "slack:C1:1.2", "x"])
+    def test_a_key_that_is_not_a_dashboard_chat_pins_before_any_other_row(self, monkeypatch, key):
+        from kiro_crew.acp.harness import _common
+
+        def asked():
+            raise AssertionError("asked past the founder row")
+
+        monkeypatch.setattr(_common, "operator_mandatory_mcps", asked)
+        assert self.defers(key=key) is False
+
+    def test_a_dashboard_chat_s_key_reaches_the_other_rows(self, monkeypatch):
+        from kiro_crew.acp.harness import _common
+
+        seen = []
+        monkeypatch.setattr(_common, "operator_mandatory_mcps", lambda: seen.append(1) or ["x"])
+        assert self.defers() is False
+        assert seen == [1]
+
+
+class TestHandshake(_Gate):
+    """The ``initialize`` request on KAS."""
+
+    def _wire(self, monkeypatch, spec, *, key=_CHAT, enabled=True, agent="my-agent"):
+        from kiro_crew.acp import kas_secret_storage, runtime_spawn_launch
 
         monkeypatch.setattr(kas_secret_storage, "persistence_enabled", lambda: False)
         monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", _TOOLS.get)
-        monkeypatch.setattr(
-            kas_env_launch,
-            "crew_connection_slug",
-            lambda name, entry, backend: "linear" if name == "linear" else "",
-        )
-        rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+        rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS, founder_session_key=key)
         rt._agent = agent
-        rt._harness.bundle_engine_version = engine
+        rt._harness.bundle_engine_version = "0.66.157-node22.23.4"
         rt._tool_search = ToolSearchSettings(enabled, 5, 50_000)
         rt._projected_spawn_spec = lambda: spec
         caps = asyncio.run(runtime_spawn_launch._handshake_client_capabilities(rt))
         return rt, caps["_meta"]["kiro"]["settings"]["toolSearch"]
 
-    def _hand_written_spec(self, **extra):
-        return {
-            "tools": ["read", "shell", "@srv", "@linear", "@other/pick", "@kirocrew-core"],
-            "mcpServers": {"srv": {}, "linear": {"url": "https://example.invalid/mcp"}},
-            **extra,
-        }
+    def test_a_deferring_spawn_sends_enabled_false_and_the_short_list(self, monkeypatch):
+        rt, wire = self._wire(monkeypatch, self.spec())
+        assert wire["enabled"] is False
+        assert wire["neverDefer"] == ["other::pick"]
+        assert rt.defers_mcp_tools is True
+        # The one reader lets the session start: no session is refused.
+        assert rt._refuse_if_loader_unreachable("other-agent", [{"id": "other-agent"}]) is None
 
-    def test_a_spec_with_no_loader_defers_on_an_engine_that_gives_one(self, monkeypatch):
-        _, wire = self._wire(monkeypatch, self._hand_written_spec())
+    def test_a_key_less_spawn_pins_as_main_does(self, monkeypatch):
+        rt, wire = self._wire(monkeypatch, self.spec(), key="")
+        assert wire["enabled"] is False
+        assert {"srv::one", "srv::two", "srv::three", "other::pick"} <= set(wire["neverDefer"])
+        assert rt.defers_mcp_tools is False
+
+    def test_tool_search_off_pins(self, monkeypatch):
+        rt, wire = self._wire(monkeypatch, self.spec(), enabled=False)
+        assert "srv::one" in wire["neverDefer"]
+        assert rt.defers_mcp_tools is False
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            "_is_dashboard_chat",
+            "engine_gives_loader",
+            "kas_exclusions",
+            "denies_mcp",
+            "_has_sub_agents",
+            "_names_connection_server",
+            "_has_app",
+            "_gate_rows",
+        ],
+    )
+    def test_a_check_that_raises_pins_and_never_leaves_the_handshake(self, monkeypatch, broken):
+        def boom(*_a, **_k):
+            raise RuntimeError(broken)
+
+        monkeypatch.setattr(kas_engine_loader, broken, boom)
+        rt, wire = self._wire(monkeypatch, self.spec())
+        assert "srv::one" in wire["neverDefer"]
+        assert rt.defers_mcp_tools is False
+
+    def test_the_operator_list_check_raising_pins(self, monkeypatch):
+        from kiro_crew.acp.harness import _common
+
+        monkeypatch.setattr(_common, "operator_mandatory_mcps", lambda: 1 / 0)
+        rt, _ = self._wire(monkeypatch, self.spec())
+        assert rt.defers_mcp_tools is False
+
+    @pytest.mark.parametrize("operator_list", [None, ""])
+    def test_a_loader_granting_spec_keeps_main_s_branch(self, monkeypatch, operator_list):
+        if operator_list is not None:
+            monkeypatch.setenv(MANDATORY_MCPS_ENV, operator_list)
+        spec = {"tools": ["tool_search", "@kirocrew-core", "@srv"]}
+        rt, wire = self._wire(monkeypatch, spec, agent="kirocrew")
         assert wire["enabled"] is True
-        assert wire["neverDefer"] == [
-            "kirocrew-core::mcp_server_wait",
-            "linear::get_issue",
-            "linear::list_issues",
-            "other::pick",
-        ]
+        expected = [] if operator_list is not None else job_tool_ids("kirocrew", spec)
+        assert wire.get("neverDefer", []) == expected
+        assert rt.defers_mcp_tools is False
 
-    @pytest.mark.parametrize("excluded", [["read"], ["@builtin"], ["tool_call"]])
-    def test_an_exclusion_that_removes_the_loader_keeps_every_tool_loaded(
-        self, monkeypatch, excluded
-    ):
-        _, wire = self._wire(monkeypatch, self._hand_written_spec(excludedTools=excluded))
-        assert wire["enabled"] is False
-        assert "srv::one" in wire["neverDefer"]
-
-    @pytest.mark.parametrize("engine", ["", "0.66.103"])
-    def test_an_unknown_or_older_engine_keeps_every_tool_loaded(self, monkeypatch, engine):
-        _, wire = self._wire(monkeypatch, self._hand_written_spec(), engine=engine)
-        assert wire["enabled"] is False
-        assert "srv::one" in wire["neverDefer"]
-
-    def test_tool_search_off_keeps_every_tool_loaded(self, monkeypatch):
-        _, wire = self._wire(monkeypatch, self._hand_written_spec(), enabled=False)
-        assert wire["enabled"] is False
-        assert "srv::one" in wire["neverDefer"]
-
-    def test_an_operator_list_keeps_every_tool_loaded(self, monkeypatch):
-        monkeypatch.setenv(MANDATORY_MCPS_ENV, "")
-        _, wire = self._wire(monkeypatch, self._hand_written_spec())
-        assert wire["enabled"] is False
-        assert "srv::one" in wire["neverDefer"]
-
-    def test_a_sub_agent_that_removes_the_loader_keeps_every_tool_loaded(self, monkeypatch):
-        monkeypatch.setattr(
-            kas_engine_loader, "targets_keep_engine_loader", lambda agent, spec, work_dir: False
-        )
-        _, wire = self._wire(monkeypatch, self._hand_written_spec())
-        assert wire["enabled"] is False
-        assert "srv::one" in wire["neverDefer"]
-
-    def test_a_custom_agent_keeps_its_job_tools_and_defers_crew_s_servers(self, monkeypatch):
-        from kiro_crew.acp import runtime_spawn_launch
-
-        monkeypatch.setattr(
-            runtime_spawn_launch, "crew_added_servers", lambda agent, spec: ("kirocrew-core",)
-        )
-        _, wire = self._wire(monkeypatch, self._hand_written_spec(), agent="mine")
-        assert wire["enabled"] is True
-        assert "kirocrew-core::spawn_run" in wire["neverDefer"]
-        assert "kirocrew-core::memory_recall" not in wire["neverDefer"]
-        assert "srv::one" not in wire["neverDefer"]
-
-    def test_a_capability_deny_keeps_every_tool_loaded(self, monkeypatch):
-        spec = self._hand_written_spec(permissions=[{"capability": "mcp", "effect": "deny"}])
-        _, wire = self._wire(monkeypatch, spec)
-        assert wire["enabled"] is False
-        assert "srv::one" in wire["neverDefer"]
-
-    def test_the_founder_s_own_session_is_not_refused(self, monkeypatch):
-        """The founder's own session, projected: its loader survives on this engine and
-        its pick is on the list the handshake sent."""
-        rt, wire = self._wire(monkeypatch, self._hand_written_spec())
-        entry = {"id": "my-agent", "tools": ["read", "@srv", "@other/pick"]}
-        assert "other::pick" in wire["neverDefer"]
-        assert rt._refuse_if_loader_unreachable("my-agent", [entry]) is None
-
-
-class TestSessionRefusal:
-    ON = {"toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000}}
-
-    @pytest.fixture(autouse=True)
-    def _no_operator_list(self, _floor_monkeypatch):
-        """A host that exports the operator list would decide these tests; the ones
-        about it set it themselves."""
-        _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
-
-    def _rt(self, engine, never_defer=None):
-        rt = object.__new__(AcpRuntime)
-        rt._agent = "my-agent"
-        wire = {"toolSearch": dict(self.ON["toolSearch"])}
-        if never_defer is not None:
-            wire["toolSearch"]["neverDefer"] = never_defer
-        rt._tool_search_wire = wire
-        harness = type("H", (), {"bundle_engine_version": engine, "relay_engine_version": ""})()
-        rt._harness_resolved = harness
-        return rt
-
-    def test_a_session_that_keeps_the_engine_loader_passes(self):
-        rt = self._rt("0.66.157")
-        assert (
-            rt._refuse_if_loader_unreachable("worker", [{"id": "worker", "tools": ["@srv"]}])
-            is None
-        )
-
-    def test_a_session_that_removes_the_loader_is_refused(self):
-        rt = self._rt("0.66.157")
-        with pytest.raises(AcpToolSurfaceBindingError):
-            rt._refuse_if_loader_unreachable(
-                "worker", [{"id": "worker", "tools": ["@srv"], "excludedTools": ["read"]}]
-            )
-
-    def test_a_registered_sub_agent_that_removes_the_loader_refuses_the_session(self):
-        rt = self._rt("0.66.157")
-        batch = [
-            {"id": "worker", "tools": ["@srv"]},
-            {"id": "helper", "tools": ["@srv"], "excludedTools": ["@builtin"]},
-        ]
-        with pytest.raises(AcpToolSurfaceBindingError):
-            rt._refuse_if_loader_unreachable("worker", batch)
-
-    def test_an_engine_not_known_to_give_the_loader_refuses_as_before(self):
-        rt = self._rt("")
-        with pytest.raises(AcpToolSurfaceBindingError):
-            rt._refuse_if_loader_unreachable("worker", [{"id": "worker", "tools": ["@srv"]}])
-
-    def test_a_session_whose_pick_is_not_on_the_list_is_refused(self):
-        """``neverDefer`` was set from another spec: a pick this session needs loaded
-        is not on it, so the session gets a runtime of its own."""
-        entry = {"id": "worker", "tools": ["@srv", "@srv/one"]}
-        with pytest.raises(AcpToolSurfaceBindingError):
-            self._rt("0.66.157", ["other::x"])._refuse_if_loader_unreachable("worker", [entry])
-        assert (
-            self._rt("0.66.157", ["srv::one"])._refuse_if_loader_unreachable("worker", [entry])
-            is None
-        )
-
-    def test_a_session_whose_connection_tools_are_not_on_the_list_is_refused(self, monkeypatch):
-        """The owner's answer 1 at session time: a Connection this session's projection
-        bridged (added after the spawn, or another agent's) must be on the list."""
-        from kiro_crew.acp import runtime_spawn_launch
-        from kiro_crew.connections import crew_oauth_proxy
-
-        monkeypatch.setattr(
-            crew_oauth_proxy,
-            "is_connection_server",
-            lambda session_key, server: (session_key, server) == ("s1", "linear"),
-        )
-        monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", _TOOLS.get)
-        entry = {"id": "worker", "tools": ["@srv", "@linear"], "mcpServers": {"linear": {}}}
-        refuse = AcpRuntime._refuse_if_loader_unreachable
-        with pytest.raises(AcpToolSurfaceBindingError):
-            refuse(self._rt("0.66.157", []), "worker", [entry], "s1")
-        both = ["linear::get_issue", "linear::list_issues"]
-        assert refuse(self._rt("0.66.157", both), "worker", [entry], "s1") is None
-        # Another session's bridge of the same name is not this session's Connection.
-        assert refuse(self._rt("0.66.157", []), "worker", [entry], "s2") is None
-
-    def test_a_session_that_denies_mcp_by_capability_is_refused(self):
-        entry = {
-            "id": "worker",
-            "tools": ["@srv"],
-            "permissions": [{"capability": "mcp", "effect": "deny"}],
+    def test_the_reporter_s_shape_defers_and_every_tool_stays_reachable(self, monkeypatch):
+        """44 servers and 476 tools, granted whole with ``read`` and ``shell``: the
+        spawn defers, the short list holds only the picks, and the loader survives,
+        so every other tool is in the engine's catalogue (the engine run over 0.66.117
+        and 0.66.157 listed 476 of 476 callable)."""
+        servers = {f"s{i}": [f"t{j}" for j in range(11 if i < 36 else 10)] for i in range(44)}
+        assert sum(map(len, servers.values())) == 476
+        spec = {
+            "tools": ["read", "shell", *(f"@{s}" for s in servers), "@s0/t0"],
+            "mcpServers": {s: {} for s in servers},
         }
-        with pytest.raises(AcpToolSurfaceBindingError):
-            self._rt("0.66.157")._refuse_if_loader_unreachable("worker", [entry])
+        monkeypatch.setattr(kas_engine_loader, "_has_app", lambda key, agent: False)
+        rt, wire = self._wire(monkeypatch, spec)
+        assert rt.defers_mcp_tools is True
+        assert wire["neverDefer"] == ["s0::t0"]
+        assert kas_engine_loader_survives(kas_engine_loader.kas_exclusions(spec)) is True
 
-    def test_an_operator_list_refuses_as_before(self, monkeypatch):
-        monkeypatch.setenv(MANDATORY_MCPS_ENV, "")
-        with pytest.raises(AcpToolSurfaceBindingError):
-            self._rt("0.66.157")._refuse_if_loader_unreachable(
-                "worker", [{"id": "worker", "tools": ["@srv"]}]
-            )
+
+class TestADeferringProcessTakesNoOneElse:
+    def test_it_is_published_closed_to_other_chats(self, monkeypatch):
+        from kiro_crew.acp import runtime_spawn_entry
+
+        src = inspect.getsource(runtime_spawn_entry)
+        assert "self.chat_joinable = verdict is True and self.defers_mcp_tools is not True" in src
+
+    def test_a_run_step_takes_its_own_process_and_a_run_s_process_never_defers(self):
+        from kiro_crew import session_allocation
+        from kiro_crew.session_allocation_parts import companions
+
+        assert 'if getattr(runtime, "defers_mcp_tools", False) is True:' in inspect.getsource(
+            session_allocation
+        )
+        assert "provider.hosts_other_sessions = True" in inspect.getsource(companions)
+
+    def test_its_sub_agents_take_their_own_process(self):
+        from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
+
+        rt = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+        rt.can_release = lambda: True
+        rt.defers_mcp_tools = True
+        assert "defers MCP tools" in subagent_host_refusal(rt)
+
+    def test_a_task_run_s_bootstrap_provider_passes_no_founder(self):
+        from kiro_crew.providers.acp_runtime_start import _founder_session_key
+
+        from kiro_crew.providers.acp import AcpProvider
+
+        provider = object.__new__(AcpProvider)
+        provider._client = type("C", (), {"_session_key": _CHAT})()
+        assert _founder_session_key(provider) == _CHAT
+        provider.hosts_other_sessions = True
+        assert _founder_session_key(provider) == ""
+
+    def test_every_runtime_construction_with_a_founder_is_in_the_provider_start(self):
+        root = pathlib.Path(kas_engine_loader.__file__).resolve().parents[1]
+        users = {
+            p.relative_to(root).as_posix()
+            for p in root.rglob("*.py")
+            if "founder_session_key=" in p.read_text(encoding="utf-8")
+        }
+        assert users == {"providers/acp_runtime_start.py"}
+        text = (root / "providers/acp_runtime_start.py").read_text(encoding="utf-8")
+        assert text.count("founder_session_key=_founder_session_key(self)") == 3
+
+
+def test_the_wire_value_has_one_reader():
+    """``enabled: false`` on a deferring process is safe only while the refusal in
+    ``runtime_session_setup`` is the one code that reads what was sent."""
+    root = pathlib.Path(kas_engine_loader.__file__).resolve().parents[1]
+    uses = {}
+    for path in root.rglob("*.py"):
+        code = re.sub(r'"""[\s\S]*?"""|#.*', "", path.read_text(encoding="utf-8"))
+        n = code.count("_tool_search_wire")
+        if n:
+            uses[path.relative_to(root).as_posix()] = n
+    assert uses == {
+        "acp/runtime_class.py": 1,
+        "acp/runtime_spawn_launch.py": 1,
+        "acp/runtime_session_setup.py": 1,
+    }

@@ -424,6 +424,13 @@ def _owning_session_key(self: AcpProvider) -> str:
     return skey if isinstance(skey, str) else ""
 
 
+def _founder_session_key(provider: AcpProvider) -> str:
+    """The chat key a KAS process may defer MCP tools for (``kas_engine_loader``):
+    ``""`` for a provider that starts a process other sessions run on (a task run's,
+    ``hosts_other_sessions``), which then keeps every granted tool loaded."""
+    return "" if provider.hosts_other_sessions is True else provider._owning_session_key()
+
+
 def _owning_channel_id(self: AcpProvider) -> str | None:
     """The channel this provider's session belongs to, or ``None``.
 
@@ -815,6 +822,7 @@ async def _start_kiro_runtime_impl(
         # The session this provider serves and the app it runs under, read for
         # the profiles its KAS projection meets.
         governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
+        founder_session_key=_founder_session_key(self),
         background_qos=self.background_qos,
     )
     # One priority for both start queues this path enters, set by the session
@@ -1041,6 +1049,7 @@ async def _start_kiro_runtime_impl(
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
+            founder_session_key=_founder_session_key(self),
         )
         await _spawn_checked(fresh)
         return fresh
@@ -1207,6 +1216,7 @@ async def _start_kiro_runtime_impl(
                         self._owning_session_key(),
                         getattr(self, "owning_app", "") or "",
                     ),
+                    founder_session_key=_founder_session_key(self),
                     background_qos=self.background_qos,
                 )
                 if remote is not None:

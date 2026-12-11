@@ -14,7 +14,7 @@ Instance fields written: ``_session_start_timeout``, ``_start_collect_timeout``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_bound_workspace_fd``, ``_child_env_names``, ``_expect_mcp_reports``, ``_extra_env``,
-``_governance_scope``, ``_harness_resolved``, ``_kiro_native_spec_lookup``, ``_launch_agent``,
+``_governance_scope``, ``_kiro_native_spec_lookup``, ``_launch_agent``,
 ``_launch_copy_spec``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``,
 ``_member_context``, ``_native_launch_resources``, ``_native_launch_sources``,
 ``_native_launch_view_alias``, ``_native_skill_projection``, ``_remote_workspace``,
@@ -41,7 +41,6 @@ from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.harness.codex import drop_config_transport_clashes
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
-from kiro_crew.acp.kas_engine_loader import session_reaches_deferred_tools
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
 from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
 from kiro_crew.acp.mcp_ref_guard import (
@@ -72,6 +71,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.agent_sdk.project_mcp_holds import hold_project_servers
+from kiro_crew.agent_sdk.tool_search import spec_grants_tool_search
 from kiro_crew.config import live
 from kiro_crew.mcp_gateway.claim import (
     mint_stub_session_token,
@@ -450,9 +450,7 @@ def _ensure_unbound_session_workspace(path: str | Path | None) -> None:
         logger.debug("session cwd check failed for %s", candidate, exc_info=True)
 
 
-def _refuse_if_loader_unreachable(
-    self: AcpRuntime, active_agent: str, kas_agents: Any, session_key: str = ""
-) -> None:
+def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agents: Any) -> None:
     """Refuse a session whose projected spec cannot load what this process defers.
 
     The Tool Search setting is process-wide on a wire-settings host: it was
@@ -469,20 +467,24 @@ def _refuse_if_loader_unreachable(
     # ``getattr``: a bare runtime built with ``object.__new__`` for the
     # projection alone (the same shape ``_kas_custom_agents`` tolerates for
     # ``_work_dir``) has never handshaken and so has nothing to enforce.
+    # The one reader of ``_tool_search_wire``. A process deferring behind KAS's own
+    # loader (``kas_engine_loader``) sent ``enabled`` false, which KAS ignores, so
+    # this lets its session start; that is safe only while this stays the one reader.
     wire = getattr(self, "_tool_search_wire", {}).get("toolSearch")
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
-    # The session's own grant, else the engine's own loader for the session and
-    # every sub-agent registered beside it (``kas_engine_loader``), on the engine
-    # this process's spawn placed.
-    harness = getattr(self, "_harness_resolved", None)
-    never_defer = wire.get("neverDefer", ())
-    if session_reaches_deferred_tools(active_agent, kas_agents, harness, never_defer, session_key):
+    # The session's own entry only: a sub-agent registered beside it
+    # (``kas_subagent_targets``) lends the session none of its tools.
+    if any(
+        spec_grants_tool_search(a)
+        for a in kas_agents
+        if isinstance(a, dict) and a.get("id") == active_agent
+    ):
         return
     raise AcpToolSurfaceBindingError(
-        f"agent {active_agent!r} cannot reach every MCP tool this process "
-        f"(spawned for {self._agent!r}) defers under MCP Tool Search; "
-        "create a runtime for the agent"
+        f"agent {active_agent!r} grants no tool_search loader, but this process "
+        f"(spawned for {self._agent!r}) runs with MCP Tool Search deferral on; "
+        "its MCP tools would be unreachable -- create a runtime for the agent"
     )
 
 
@@ -638,7 +640,7 @@ async def _kas_custom_agents(
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
-    self._refuse_if_loader_unreachable(agent, extras.custom_agents, session_key)
+    self._refuse_if_loader_unreachable(agent, extras.custom_agents)
     if extras.custom_agents is not None and not remote:
         # Read from the engine the harness spawned; kiro builds no payload and skips it.
         hoist = kas_engine_features.engine_reads_session_mcp_timeout(self._harness)

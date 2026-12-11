@@ -1371,18 +1371,17 @@ unless your own `allowedTools` names the server (and, on KAS, no wildcard does).
 your own servers, not the deferral of Crew's. Claude Code and Codex add none, for
 the reason they add no app server.
 
-On KAS with Tool Search on, an agent whose `tools` does not grant `tool_search`
-defers its MCP tools too: KAS gives every session its own loader (`load_resource`,
-`tool_load`, `tool_call`) whatever `tools` names, so the model can still load and
-call each one. What stays in every request: each tool you name one by one
-(`@server/tool`), `mcp_server_wait`, every tool Crew already knows of a Connection
-server Crew signs in to for you, and the agent's job tools. Every granted tool stays loaded instead, as before, when your
-`excludedTools` takes the loader away (an entry matching one of those three tools
-or their tags `read`, `@builtin`, `@mcp-disclosure`, such as `read`, `@builtin` or
-`tool_*`), when a sub-agent your `availableAgents` names does, when the operator set
-`ASBX_KIRO_MANDATORY_MCPS`, when your `permissions` deny the `mcp` (or `all`)
-capability, or when Crew cannot tell that the engine gives the loader
-(`acp/kas_engine_loader.py`).
+On KAS with Tool Search on, a dashboard chat whose agent does not grant
+`tool_search` may defer its MCP tools too: KAS gives every session its own loader
+(`load_resource`, `tool_load`, `tool_call`), so the model can still load and call each
+one. What stays in every request: each tool you name one by one (`@server/tool`),
+`mcp_server_wait` and the agent's job tools. Every tool stays loaded instead, as before,
+when your `excludedTools` takes the loader away (such as `read`, `@builtin` or
+`tool_*`), your `permissions` deny `mcp` or `all`, the agent can start sub-agents, a
+server is a Connection Crew signs in to for you, an app owns the agent, the operator set
+`ASBX_KIRO_MANDATORY_MCPS`, or Crew cannot tell the engine's version
+(`acp/kas_engine_loader.py`). An edit made mid-chat applies when the chat's process
+next starts: a new chat, a restart, or an hour idle.
 
 On KAS the tools of `kirocrew-core` and `kirocrew-cron` are deferred: the model
 sees them in the loader's

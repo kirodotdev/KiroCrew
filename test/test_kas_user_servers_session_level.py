@@ -230,7 +230,7 @@ async def test_the_payload_seam_sets_the_flag_from_the_spawned_engine(
         session_extras=AsyncMock(return_value=extras), bundle_engine_version=engine
     )
     rt._remote_workspace = remote
-    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda *_a: None)
+    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda agent, agents: None)
     assert (await rt._kas_custom_agents("probe")).hoist_user_servers is hoists
 
 
@@ -247,7 +247,7 @@ async def test_the_payload_seam_moves_crews_registry_pointers_only_where_the_sit
         session_extras=AsyncMock(return_value=SessionExtras(custom_agents=[{"id": "probe"}])),
         bundle_engine_version="0.66.117",
     )
-    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda *_a: None)
+    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda agent, agents: None)
     kas_registry_loopback.set_listening(served)
     assert (await rt._kas_custom_agents("probe")).hoist_registry_pointers is served
 
@@ -287,7 +287,7 @@ async def test_the_request_sends_the_user_server_session_level_on_new_and_load(
     harness = rt._harness
     monkeypatch.setattr(harness, "session_extras", _fake_extras)
     monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117" if moves else "0.66.102")
-    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda *_a: None)
+    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda agent, agents: None)
 
     if resume:
         await rt.load_session("", "sid-kas-load", cwd="/work", agent="kirocrew")

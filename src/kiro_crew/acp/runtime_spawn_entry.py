@@ -17,7 +17,7 @@ Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 
 Instance fields read: ``_acp_backend``, ``_answer_tasks``, ``_broken_kas_server_path``,
 ``_initialized``, ``_process``, ``_remote_workspace``, ``_session_queues``,
-``_spawn_admitted_repairing_kas_extract``.
+``_spawn_admitted_repairing_kas_extract``, ``defers_mcp_tools``.
 """
 
 from __future__ import annotations
@@ -90,7 +90,9 @@ async def spawn(
             # it closed, so absence of evidence keeps one process per chat, at any
             # cap (``RuntimeOwnership.acquire``).
             verdict = getattr(self._harness, "spawn_engine_shares_chats", None)
-            self.chat_joinable = verdict is True
+            # A process deferring MCP tools for its own chat (``defers_mcp_tools``)
+            # takes no other.
+            self.chat_joinable = verdict is True and self.defers_mcp_tools is not True
         else:
             await self._spawn_admitted_rederiving_once()
         outcome = "ready"

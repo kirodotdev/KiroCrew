@@ -22,14 +22,14 @@ takes a different road to each:
   it: for a spec that grants no ``tool_search``, and for any spec while Tool
   Search is turned off, it lists every MCP tool the spec can call in
   ``neverDefer`` (:func:`kas_never_defer_ids`), so those tools stay direct. ``enabled`` still goes out -- true only when the spec grants the
-  loader (or keeps KAS's own, below), an explicit false otherwise -- for a host that does read it.
+  loader, an explicit false otherwise -- for a host that does read it.
 
   The pair KAS injects is its own: it gives every session ``load_resource``,
   ``tool_load`` and ``tool_call`` whatever ``tools`` names, and only
   ``excludedTools`` takes them away (:func:`kas_engine_loader_survives`). So a spec
   that names no ``tool_search`` but keeps those tools can defer after all; the
   KAS spawn decides that (``acp.kas_engine_loader``) and then sends
-  :func:`engine_loader_never_defer_ids` with ``enabled`` true.
+  :func:`engine_loader_never_defer_ids`, still with ``enabled`` false.
 
   A whole-server grant (``@server``) names no tools, and KAS's ``neverDefer``
   has no server-level or wildcard form, so such a grant is expanded from the
@@ -462,31 +462,15 @@ def kas_engine_loader_survives(excluded: object) -> bool:
     )
 
 
-def engine_loader_never_defer_ids(
-    spec: dict[str, Any] | None,
-    server_tools: Callable[[str], Iterable[str] | None],
-    *,
-    connection_servers: Collection[str] = (),
-    added_servers: Collection[str] = (),
-) -> list[str]:
+def engine_loader_never_defer_ids(spec: dict[str, Any] | None) -> list[str]:
     """``neverDefer`` for a spec that names no loader but keeps KAS's own.
 
     Every other MCP tool it grants is deferred behind the engine's loader. Kept
     loaded: each tool the spec names one by one (``@server/tool``, no glob), since
-    its author picked it; the still-starting wait (:data:`_MCP_LOADING`) it mounts;
-    and every granted tool of a Crew-owned Connection server in
-    *connection_servers*, because a Connection tool called through the loader is
-    refused today. *added_servers* are the Crew servers a custom agent was given:
-    their whole-server grant is not expanded, as in :func:`kas_never_defer_ids`.
-    The agent's job tools (:func:`job_tool_ids`) are the caller's to add.
+    its author picked it, and the still-starting wait (:data:`_MCP_LOADING`) it
+    mounts. The agent's job tools (:func:`job_tool_ids`) are the caller's to add.
     """
-    ids = set(_declared_ids(_MCP_LOADING, spec))
-    ids.update(one_by_one_ids(spec))
-    if connection_servers:
-        for tool_id in kas_never_defer_ids(spec, server_tools, added_servers=added_servers):
-            if tool_id.partition(_KAS_TOOL_ID_SEPARATOR)[0] in connection_servers:
-                ids.add(tool_id)
-    return sorted(ids)
+    return sorted({*_declared_ids(_MCP_LOADING, spec), *one_by_one_ids(spec)})
 
 
 def one_by_one_ids(spec: dict[str, Any] | None) -> list[str]:
@@ -524,8 +508,7 @@ def kas_client_meta_settings(
     Empty when no toggle value was threaded in (``settings is None``): the
     channel stays open and says nothing. Otherwise the ``toolSearch`` entry is
     ALWAYS present with an explicit ``enabled`` -- true only when the operator
-    turned it on AND the session can load a deferred tool (*loader_granted*: the
-    spec grants the loader, or keeps KAS's own, ``acp.kas_engine_loader``).
+    turned it on AND the agent's spec grants the loader.
     An unset key would leave the decision to whatever the host defaults to.
 
     ``neverDefer`` carries *never_defer*, the caller's list of what stays direct,
