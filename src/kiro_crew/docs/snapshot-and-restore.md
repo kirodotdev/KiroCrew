@@ -113,6 +113,17 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Restoring `config` prints a warning that chats from the source machine will not
 appear.
 
+A chat an app's schedule opens belongs to that app and schedule, by name, so the
+same schedule reaches it on another machine where the app's install gave it a new id,
+after `kirocrew restore` and after the dashboard import alike. Chats opened before this
+release record the schedule's id instead, and stay tied to the machine they came from:
+the app's schedule on another machine is refused on them.
+
+An app's schedule is known by its app's name and its own name. Renaming one an app owns
+is refused; a new name for the job in the app's own `app.json` makes a new schedule,
+which does not reach the chats the old one opened. Like the app's `apps/<name>/data/`
+folder, its chats go to whichever app is installed under that name later.
+
 `kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
 (`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
 its "Include agent templates" box is on. Keys and passwords in their tool settings

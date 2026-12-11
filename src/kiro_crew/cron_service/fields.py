@@ -42,7 +42,12 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.cron_service.store import _is_representable_number
 from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
-from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
+from kiro_crew.validation import (
+    CHANNEL_MAX_LEN,
+    MAX_CRON_MESSAGE,
+    MAX_SHORT_STRING,
+    sanitize_string,
+)
 
 _MIN_INTERVAL_SECS = 60
 
@@ -148,6 +153,11 @@ _NOTIFY_ONLY_NOT_SILENT = (
 _NEW_CHAT_PER_RUN_AGENT_ONLY = (
     "A new chat per run applies to a single-agent (message) job: a script, "
     "command or multi-agent job never opens a chat tab."
+)
+
+_APP_JOB_RENAME_REFUSED = (
+    "This schedule belongs to an app, which names it: renaming it would cut it off "
+    "from the chats it opened. Change the name in the app instead."
 )
 
 # Table-driven string-field caps for the persistence chokepoint. Every
@@ -579,6 +589,15 @@ def apply_job_update(
     as the caller ran it before taking the store lock, so the filesystem probe
     stays outside that lock; ``None`` resolves it here.
     """
+    # An app's job is named by its app (``app.json``), and the chats it opens record
+    # that name (``identity.app_cron_creator``), so a rename would cut it off from them.
+    # Compared as the dashboard form cleans a name (`sanitize_string`), so a save that
+    # resends the job's own name in that spelling is not read as a rename, and the stored
+    # name, which is what its chats record, is kept exactly as it was.
+    new_name = kwargs.get("name")
+    keep_app_name = bool(new_name) and str(job.created_by or "").startswith("app:")
+    if keep_app_name and sanitize_string(str(new_name)) != sanitize_string(str(job.name or "")):
+        raise ValueError(_APP_JOB_RENAME_REFUSED)
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
         valid_approval_modes = ("", "auto")
@@ -781,7 +800,7 @@ def apply_job_update(
         from kiro_crew.cron_service.identity import recapture_cron_template
 
         recaptured = recapture_cron_template(job, kwargs["agent_id"] or "")
-    if "name" in kwargs and kwargs["name"]:
+    if "name" in kwargs and kwargs["name"] and not keep_app_name:
         job.name = kwargs["name"]
     if "message" in kwargs and kwargs["message"]:
         job.message = kwargs["message"]
