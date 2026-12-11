@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { api } from '../../../api/client'
+import { GRAPH_LABEL_CHARS } from '../../../api/client/memory'
 import { IconButton } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import Modal from '../../../components/Modal'
@@ -116,12 +117,18 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
   // The title is the one the graph already draws for the dot; the record's text replaces it.
   if (!row && !read.error && !gone) {
     const kindTitle = t(MEMORY_RECORD_LABELS[record.kind])
-    const text = label ? <p className="whitespace-pre-wrap break-words text-[15px] leading-6 text-text [overflow-wrap:anywhere]">{label}</p> : null
+    // A label as long as the server's cut was cut there: it ends with an ellipsis, not mid-word.
+    const shown = label && label.length >= GRAPH_LABEL_CHARS ? `${label}…` : label
+    // The same words the full card shows while its history loads: more is coming.
+    const body = <div className="space-y-4">
+      {shown && <p className="whitespace-pre-wrap break-words text-[15px] leading-6 text-text [overflow-wrap:anywhere]">{shown}</p>}
+      <p role="status" className="text-[13px] text-muted">{t('pages.overview.memoryTab.loading')}</p>
+    </div>
     content = phone
-      ? <Modal open title={kindTitle} onClose={onClose}><div data-testid="memory-graph-detail-pending" aria-busy="true">{text}</div></Modal>
+      ? <Modal open title={kindTitle} onClose={onClose}><div data-testid="memory-graph-detail-pending" aria-busy="true">{body}</div></Modal>
       : <aside aria-label={kindTitle} aria-busy="true" className="w-full space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="memory-graph-detail-pending">
         <div className="flex items-center justify-between gap-2"><h3 className="m-0 text-[15px] font-semibold text-text">{kindTitle}</h3>{closeButton}</div>
-        {text}
+        {body}
       </aside>
   } else if (row) {
     content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} related={related} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
