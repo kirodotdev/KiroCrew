@@ -3983,6 +3983,7 @@
       "action_warnings_disabled": "{{name}} is disabled, but not every step finished. Details: {{warnings}}",
       "action_warnings_enabled": "{{name}} is enabled, but not every step finished. Details: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} is uninstalled, but not every step finished. Details: {{warnings}}",
+      "action_warnings_updated": "{{name}} is updated, but not every step finished. Details: {{warnings}}",
       "bot_chat_stop_incomplete": "{{slugs}} are still running {{name}}'s tools. Restart {{productName}} to stop these bot chats.",
       "uninstall_bot_chat_stop_failed": "{{name}} is uninstalled, but the bots \"{{slugs}}\" still have its tools. Remove them with the button below, or restart {{productName}}.",
       "uninstall_bot_chat_stop_failed_one": "{{name}} is uninstalled, but the bot \"{{slugs}}\" still has its tools. Remove them with the button below, or restart {{productName}}.",
@@ -7824,6 +7825,9 @@
       "collapse_sessions": "Collapse sessions under {{name}}",
       "collapse_tasks": "Collapse tasks for {{name}}",
       "columns": "Columns",
+      "config_mcp": "Also starts MCP servers from its own config: {{names}}",
+      "config_mcp_more_one": "{{count}} more",
+      "config_mcp_more_other": "{{count}} more",
       "could_not_read_sessions": "Can’t read session usage",
       "could_not_read_sessions_hint": "This request failed, so we can’t tell what is running. That is not the same as nothing running.",
       "could_not_refresh": "Can’t refresh — showing the last values we read.",
@@ -8228,7 +8232,9 @@
         "max_tree_nodes": "Max tree nodes",
         "retry": "Retry",
         "screenshot_width": "Screenshot width",
-        "show_cursor_motion": "Show cursor motion"
+        "show_cursor_motion": "Show cursor motion",
+        "keep_the_screen_awake_while_computer_use_runs": "Keep the screen awake while Computer Use runs",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Set up Computer Use",

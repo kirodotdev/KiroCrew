@@ -209,7 +209,7 @@ describe('mochi WidgetFrame document', () => {
   })
 
   it('pops out the same built document', async () => {
-    const open = vi.spyOn(mochiApi, 'openWidgetExternal').mockImplementation(() => {})
+    const open = vi.spyOn(mochiApi, 'openWidgetExternal').mockResolvedValue(true)
     const { doc } = await mountWidget('<p>pop</p>', 'Chart')
     fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
     expect(open).toHaveBeenCalledWith(doc, 'Chart')

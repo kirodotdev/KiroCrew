@@ -85,6 +85,7 @@ if TYPE_CHECKING:
         read_effective_agent,
         rearm_reinjection,
         record_interaction_event,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         settle_turn,
@@ -293,6 +294,9 @@ async def _cron_run_sequence(
                 # post-token resume's continuation is the turn that ended).
                 _seq_reinjection = False
                 _seq_landed = False
+                # Whether its context is in the conversation, which a capped
+                # turn also counts as (``reinjection_landed``); the re-arm reads it.
+                _seq_copy_landed = False
                 # None until a completion is observed: a stream that ends
                 # without one is not landed.
                 _seq_stop: dict[str, str | None] = {"reason": None}
@@ -537,6 +541,7 @@ async def _cron_run_sequence(
                     # the finally must NOT restore the re-injection flag --
                     # only for a succeeded stop reason.
                     _seq_landed = stop_reason_landed(_seq_stop["reason"])
+                    _seq_copy_landed = reinjection_landed(_seq_stop["reason"])
                     if _seq_landed:
                         # This step's release confirms what it received inline.
                         note_turn_landed(self.sessions, agent_session_key)
@@ -681,7 +686,7 @@ async def _cron_run_sequence(
                         self.sessions,
                         agent_session_key,
                         consumed=_seq_reinjection,
-                        landed=_seq_landed,
+                        landed=_seq_copy_landed,
                         compacted=_seq_compaction["completed"],
                     )
                     rollback_skill_bodies(self.ctx_builder, agent_session_key, landed=_seq_landed)

@@ -2657,7 +2657,7 @@
         "slack_heading": "Esta app también publica en Slack",
         "slack_desc": "Puede publicar y editar sus propios mensajes en los canales de Slack que configuraste para {{productName}}, y responder en los hilos que inició. Nunca edita otro mensaje ni publica en otro canal, y cada publicación queda registrada.",
         "pods_heading": "Esta app también accede a tus pods",
-        "pods_desc": "Puede llamar a la API de un pod en ejecución y darte un enlace de inicio de sesión al abrir un pod, solo para un pod que ejecute el checkout que indica. Sus llamadas a la API nunca ven la credencial del pod, y cada llamada queda registrada.",
+        "pods_desc": "Puede leer la API de un pod en ejecución y darte un enlace de inicio de sesión al abrir un pod, solo para un pod que ejecute el checkout que indica. Sus llamadas a la API nunca ven la credencial del pod, y cada llamada queda registrada.",
         "host_data_heading": "Esta app también puede usar tus perfiles de AWS y tus artefactos",
         "host_data_desc": "{{productName}} hace cada una de estas cosas por la app, así que la app nunca abre sus archivos.",
         "host_data_aws_profiles_read": "Ver tus perfiles de AWS guardados: sus nombres, regiones e ID de cuenta de AWS, nunca sus claves. También ve los nombres de los perfiles de tus archivos de configuración de AWS.",
@@ -4769,8 +4769,8 @@
       "expand_app": "Expandir la aplicación",
       "full_screen": "Pantalla completa",
       "open_app_full_screen": "Abrir la aplicación en pantalla completa",
-      "relay_load_failed": "Esta app no se pudo cargar aquí porque este crew está abierto desde otra dirección.",
-      "relay_load_retry": "Reintentar"
+      "load_failed": "No se pudo cargar esta app. Comprueba la conexión con el gateway y vuelve a intentarlo.",
+      "load_retry": "Reintentar"
     },
     "mcpBrowserModal": {
       "retry": "Reintentar",
@@ -6613,6 +6613,7 @@
       "save_failed": "error al guardar",
       "star_as_artifact": "Destacar como artefacto",
       "popout_blocked": "No se pudo abrir este widget en una pestaña nueva. La ventana fue bloqueada.",
+      "popout_failed": "No se pudo abrir este widget en una pestaña nueva. Inténtalo de nuevo.",
       "open_artifact_named": "Abrir el artefacto “{{slug}}”"
     },
     "widgetPlaceholder": {
@@ -8531,6 +8532,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "No se pudo cargar la memoria fijada de este chat."
+    },
+    "workerGuidance": {
+      "missing": "Ya no hay ningún archivo con este nombre.",
+      "chip": "Guía para workers: {{n}}",
+      "chip_hint": "Elige qué guías para workers puede usar este conductor",
+      "title": "Guía para workers de este chat",
+      "intro": "El conductor puede dar a un worker las notas de un archivo marcado. Los archivos solo añaden notas; no pueden dar a un worker nuevas herramientas ni accesos.",
+      "load_failed": "No se pudieron cargar los archivos de guía.",
+      "save_failed": "No se pudo guardar tu elección. Inténtalo de nuevo.",
+      "no_files": "Aún no hay archivos de guía. Añade uno en {{global}} o {{project}} del espacio de trabajo.",
+      "layer_project": "proyecto",
+      "layer_global": "global",
+      "ignored": "Ajustes ignorados: {{keys}}",
+      "error_unreadable": "Comprueba que el archivo existe, que es un archivo real y no un enlace, que pesa menos de 32 KB y que está guardado en UTF-8.",
+      "error_no_name": "Añade al front matter del archivo una línea `name:` con el nombre del archivo ({{stem}}).",
+      "error_name_mismatch": "Pon en `name:` el nombre del archivo ({{stem}}).",
+      "error_bad_name": "Cambia el nombre del archivo y su `name:` a palabras en minúsculas unidas por guiones.",
+      "error_no_description": "Añade al front matter del archivo una línea `description:`.",
+      "default_label": "Predeterminada",
+      "default_none": "Ninguna",
+      "rules_label": "Reglas del conductor",
+      "rules_none": "Aún no hay ninguno. Añade conductor.md en {{global}} o {{project}} del espacio de trabajo.",
+      "edit_by_hand": "Edita los archivos a mano. Los cambios se aplican a la próxima tarea que asigne el conductor.",
+      "item_chip_hint": "Guía para workers de {{path}}",
+      "omitted": "Hay {{n}} archivos más sin listar. El conductor aún puede usarlos por su nombre."
     }
   },
   "hooks": {
@@ -9023,6 +9049,13 @@
       "grants_reconsent_link_full_url": "Direcciones de enlace completas: las tarjetas de la app también ven la parte de un enlace tras ? o #, que puede contener un código de inicio de sesión.",
       "grants_reconsent_message_actions": "Acciones de mensaje: lo que pueden leer las opciones de menú de la app en los mensajes del chat.",
       "grants_approved": "Aprobados: {{entries}}. La app ya puede usarlos.",
+      "grant_label_link_full_url": "Direcciones de enlace completas",
+      "grant_label_link_open_full_url": "Direcciones completas de los enlaces abiertos",
+      "grant_label_worker_auto_approve": "Aprobaciones en segundo plano",
+      "grant_label_members": "Bots propios",
+      "grant_label_unattended": "Tareas sin supervisión",
+      "grant_label_slack": "Publicaciones en Slack",
+      "grant_label_pods": "Lecturas de pods",
       "grants_reconsent_browser_sites": "Sitios de navegación: el agente propio de la aplicación puede abrir, leer, escribir y hacer clic en estas páginas en tu navegador, con tu sesión iniciada, sin preguntar cada vez.",
       "grants_reconsent_kiro_operations": "Operaciones de Kiro: la app puede llamarlas en tu nombre, con tu inicio de sesión de Kiro. Recibe las respuestas, nunca el inicio de sesión.",
       "grants_reconsent_github_cli": "Comandos de gh: la app puede hacer que se ejecuten con tu inicio de sesión de gh. Recibe la salida, nunca tu token.",
@@ -9056,7 +9089,7 @@
       "grants_reconsent_members": "Añadir Bots propios a tu equipo, darles trabajo y volver a eliminarlos.",
       "grants_reconsent_unattended": "Ejecutar tareas de sus propios agentes mientras nadie mira, solo con las herramientas de cada tarea y dentro de la carpeta propia de la app.",
       "grants_reconsent_slack": "Publicar y editar sus propios mensajes en los canales de Slack que configuraste, y responder en los hilos que inició.",
-      "grants_reconsent_pods": "Llamar a la API de un pod en ejecución y darte un enlace de inicio de sesión al abrir un pod, solo para un pod que ejecute el checkout que indica.",
+      "grants_reconsent_pods": "Leer la API de un pod en ejecución y darte un enlace de inicio de sesión al abrir un pod, solo para un pod que ejecute el checkout que indica.",
       "grants_reconsent_worker_auto_approve": "Aprobar llamadas a herramientas en sus propias sesiones en segundo plano, para que sigan trabajando mientras nadie las vigila.",
       "worker_auto_approve_desc": "Puede aprobar llamadas a herramientas en las sesiones en segundo plano que inicia ella misma, nunca en tus chats. Cada permiso caduca, queda auditado y termina cuando se desactiva la app.",
       "chat_slots_desc": "Ejecuta sesiones de chat propias, que aparecen bajo la app, y puede mantenerlas en marcha con un temporizador. Nunca tus chats.",
@@ -9161,6 +9194,7 @@
       "action_warnings_disabled": "{{name}} está desactivada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "action_warnings_enabled": "{{name}} está activada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} está desinstalada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
+      "action_warnings_updated": "{{name}} está actualizada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "built_in_kirocrew": "Integrada · kirocrew",
       "cancel": "Cancelar",
       "category": "Categoría",
@@ -9832,6 +9866,8 @@
         "err_write": "Crew no pudo guardar tu elección para esta carpeta. Revisa el registro de la pasarela y vuelve a intentarlo.",
         "err_folder": "Crew no encontró esta carpeta, así que tu elección no se guardó. Recarga la página y vuelve a intentarlo.",
         "err_changed": "Los hooks de esta carpeta cambiaron después de mostrarse esta lista, así que no se activaron. Envía un mensaje para ver la lista nueva.",
+        "err_config_changed": "La configuración de esta carpeta cambió desde que se mostró esta tarjeta, así que no se activó. Inicia un chat nuevo en esta carpeta para ver la configuración actual y activarla.",
+        "err_blocked": "Crew no puede aprobar la configuración de esta carpeta. Abre Detalles para ver el motivo, corrígelo y luego inicia un chat nuevo en esta carpeta.",
         "err_other": "Crew no guardó tu elección. Recarga la página y vuelve a intentarlo.",
         "read_failed": "Crew no pudo comprobar si los hooks del proyecto están activados. Recarga la página para ver su estado actual.",
         "details": "Detalles",
@@ -13512,7 +13548,9 @@
         "crew_reply_status": "Estado de los trabajadores bajo la respuesta",
         "crew_reply_status_desc": "Una línea bajo la última respuesta de un conductor dice qué hacen sus trabajadores. Haz clic para abrir Trabajadores.",
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
-        "chat_runtime_sharing_harness_desc": "Activado: los chats nuevos en este harness comparten un programa en segundo plano. Desactivado: cada chat ejecuta el suyo."
+        "chat_runtime_sharing_harness_desc": "Activado: los chats nuevos en este harness comparten un programa en segundo plano. Desactivado: cada chat ejecuta el suyo.",
+        "conductor_worker_guidance": "Guía para workers en chats de conductor",
+        "conductor_worker_guidance_desc": "Permite que un chat de conductor dé a un tipo de worker notas de un archivo en {{global}} o {{project}} del espacio de trabajo y añade reglas de conductor.md para el conductor. Eliges los archivos en cada chat. Los archivos solo añaden notas; no pueden dar a un worker nuevas herramientas ni accesos."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -16497,6 +16535,10 @@
       "collapse_sessions": "Ocultar sesiones de {{name}}",
       "collapse_tasks": "Ocultar tareas de {{name}}",
       "columns": "Columnas",
+      "config_mcp": "También inicia servidores MCP de su propia configuración: {{names}}",
+      "config_mcp_more_one": "{{count}} más",
+      "config_mcp_more_many": "{{count}} más",
+      "config_mcp_more_other": "{{count}} más",
       "could_not_read_sessions": "No se puede leer el uso de las sesiones",
       "could_not_read_sessions_hint": "Esta solicitud falló, así que no podemos saber qué se está ejecutando. Eso no es lo mismo que no haber nada en ejecución.",
       "could_not_refresh": "No se puede actualizar: se muestran los últimos valores leídos.",
@@ -17400,10 +17442,13 @@
         "screenshot_width": "Ancho de la captura",
         "show_cursor_motion": "Mostrar el movimiento del cursor",
         "takes_focus_and_cursor": "Foco + cursor",
-        "on_windows_keystrokes_take_your_keyboard_focus": "En Windows, las pulsaciones de teclas toman el foco de tu teclado y los clics por coordenadas mueven tu cursor real.",
+        "on_windows_keystrokes_take_your_keyboard_focus": "En Windows, las pulsaciones de teclas del controlador integrado toman el foco de tu teclado. Un clic por coordenadas pulsa el control que está bajo ese punto o se rechaza. Tu cursor real solo se mueve cuando el agente pide expresamente un clic o un arrastre con el cursor real.",
         "the_app_lists_in_computer_use_json_could_not_be": "No se pudieron leer las listas de apps de computer_use.json, así que aquí aparecen vacías. El agente rechaza toda acción que las necesite hasta que el archivo sea JSON válido.",
         "your_chat_sessions_were_restarted_so_this_takes": "Tus sesiones de chat se reiniciaron para que esto se aplique ya. Tus mensajes siguen ahí.",
-        "your_chat_sessions_were_restarted": "Tus sesiones de chat se reiniciaron. Tus mensajes siguen ahí."
+        "your_chat_sessions_were_restarted": "Tus sesiones de chat se reiniciaron. Tus mensajes siguen ahí.",
+        "keep_the_screen_awake_while_computer_use_runs": "Mantener la pantalla activa mientras se ejecuta Computer Use",
+        "keeps_the_display_on_while_the_agent_drives_your": "Mantiene la pantalla encendida mientras el agente maneja tu escritorio y hasta cinco minutos después de su última acción.",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "También impide que se inicien el protector de pantalla y el bloqueo de pantalla, incluido uno que configure tu organización en un Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Configurar Computer Use",
@@ -21878,6 +21923,7 @@
     "graph_changed": "El gráfico cambió después de dibujar este recuadro. Vuelve a dibujarlo.",
     "graph_selected": "{{formatted}} seleccionados",
     "graph_found": "{{formatted}} encontrados",
+    "graph_details": "Detalles",
     "show_in_memories": "Ver en Memorias",
     "filters_width": "Ancho de los filtros",
     "select": "Seleccionar",

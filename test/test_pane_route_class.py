@@ -59,7 +59,12 @@ def _without_implied_head(routes: set[Route]) -> set[Route]:
 async def _live_routes(tmp_path: Path, monkeypatch: Any) -> set[Route]:
     from test_dashboard_server_startup_coverage import _dashboard
 
+    from kiro_crew.dashboard import server
+
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+    # A local frontend build adds one route per app window file it holds. Those routes
+    # come from the files on disk, not from the code this classification pins.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
         registered = {
             (route.method, route.resource.canonical)

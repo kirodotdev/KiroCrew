@@ -175,6 +175,8 @@ Each run of a script cron starts a new Python process that boots Kiro Crew befor
 
 On Linux and macOS the script body runs in a sandbox that hides credential directories such as `~/.aws` and `~/.kube`, and every process it starts runs inside that same sandbox, including a local MCP server it calls with `ctx.call_tool`. A remote (URL) server is called from the script's own process, inside the same sandbox; `kirocrew cron preview` calls it the same way, outside the sandbox like the rest of a preview. A vault secret granted to the job (`secret_env`) reaches the script as an environment variable, never as a file. So a program that reads its credential from a file the sandbox hides cannot read it from a script cron. `kirocrew cron preview` runs the script outside this sandbox, so a preview can read a file the scheduled run cannot. Run that job as an agent cron instead, whose commands run at the `agent.sandbox` [tier](configuration.md#sandbox), or [outside Kiro Crew](#a-long-job-that-must-outlive-the-chat).
 
+A script can manage other cron jobs, with `ctx.call_tool("kirocrew-cron", "cron_add", {...})` or by running `kirocrew cron add|update|remove|pause|resume` itself. The job store is read-only inside the sandbox, so from a script those commands are sent to the gateway as the script's own cron tool calls. They act as the script's job: a job it adds is owned by `cron:<job id>`, and it can update, pause, resume or remove only the jobs it owns, on this run or a later one. `kirocrew cron adopt`, and `--project-path`, `--managed-by` and `--header`, are refused there; run them from your own terminal. A `--command` job carries no job identity, so `kirocrew cron` writes from one are refused.
+
 A script can also drive dashboard sessions. Each method raises `RuntimeError` carrying the gateway's reason when the gateway refuses or cannot be reached:
 
 - `ctx.list_session_folders()` returns the dashboard's session folders. Each folder carries its `id` and `parent_id` (empty for a top-level folder), so a script can find an existing child folder before creating one.
@@ -384,6 +386,10 @@ The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at it
 `kirocrew cron history <id>` prints the job's latest runs, newest first: start time, status, duration, run id and the first line of the error or result. `-n 50` sets how many (default 20), `--status error` keeps the runs that did not succeed, `--all` reads every job's runs, `--run <run-id>` prints one full record with its trace, and `--json` prints `{"runs": [...], "total": N}`. It is read-only and hides the same credentials the Schedule page hides. Inside an agent's sandbox the run store is not readable, so the command exits 1 there instead of reporting no runs.
 
 `kirocrew cron add --managed-by <key>` registers a job for an external installer. The key is unique across the store: a second add with the same key is refused, so a re-install runs `kirocrew cron remove --managed-by <key>` first and then adds again. `kirocrew cron list` prints the key as `managed by: <key>`.
+
+### Where jobs are stored
+
+Kiro Crew keeps scheduled jobs in `~/.kiro/crew/cron-store/crons.json`. Before 0.15 they were in `~/.kiro/crew/crons.json`. The first time 0.15 or later starts, or changes a job, it moves the file to the new place, and nothing is left at the old one. A script that read the old path now finds no jobs, so point it at the new path. To go back to an older build, copy `~/.kiro/crew/cron-store/crons.json` to `~/.kiro/crew/crons.json`. When you upgrade again, Kiro Crew keeps `cron-store/crons.json` and sets the old-path file aside in `~/.kiro/crew/cron-history/migrated/`. To keep job changes made on the older build, copy `crons.json` over `cron-store/crons.json` before you start the new version.
 
 ### Which chat session owns a job
 

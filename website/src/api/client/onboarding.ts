@@ -46,10 +46,20 @@ export interface KiroPrerequisiteStatus {
    * that serves Crew's own sign-in and nothing else until a sign-in lands.
    */
   lts_sign_in_only?: boolean
+  /**
+   * Set with `lts_sign_in_only` when the stored sign-in has lapsed: it is still
+   * stored, so the sign-in status reads as signed in and the form must open over it.
+   */
+  lts_sign_in_lapsed?: boolean
   /** Set with `lts_sign_in_only` once a sign-in landed: start Kiro Crew again. */
   lts_signed_in_restart?: boolean
   /** Set with `lts_signed_in_restart`: the command that starts Kiro Crew again. */
   lts_start_command?: string
+  /**
+   * Set with `lts_signed_in_restart` instead of `lts_start_command` in the
+   * desktop app, which starts Kiro Crew again itself.
+   */
+  lts_restarting?: boolean
   /**
    * True when the CLI binary is present and executable but could not be
    * VERIFIED because this host cannot build a sandbox (verification runs the

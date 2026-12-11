@@ -22,8 +22,8 @@ AWS CLI and artifact library seams raise, a thread pool of its own whose ``submi
 never waits on a thread start, the mode that runs a sandboxed child at the
 install's own tier, where the running package is with the argv of a locked
 frontend build, a resource-limited start of a prepared sandboxed child with a
-stop of its whole tree, and git in a repository it does not trust, at the strict tier
-only) otherwise looks
+stop of its whole tree, git in a repository it does not trust, at the strict tier
+only, and whether a nested repository names a driver its git call would run) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -53,7 +53,8 @@ what a context seam already raises, a thread pool runs only the caller's own cal
 in the caller's own process, an install argv only builds a list the caller's own sandboxed
 spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
 never above the caller's own, and stops only a child it started, the strict git runner
-runs only at the strict tier and refuses where it cannot, and an audit row is
+runs only at the strict tier and refuses where it cannot, the nested-repo probe only
+reads config with sandboxed git and only refuses, and an audit row is
 attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
@@ -136,6 +137,7 @@ if TYPE_CHECKING:
         git_hook_disable_args_async,
     )
     from kiro_crew.apps.backend_sdk.git_isolated import run_git_isolated  # noqa: F401
+    from kiro_crew.apps.backend_sdk.git_nested import nested_repo_driver_reason  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
@@ -298,6 +300,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "git_hook_disable_args": "git_hooks",
     "git_hook_disable_args_async": "git_hooks",
     "run_git_isolated": "git_isolated",
+    "nested_repo_driver_reason": "git_nested",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
     "ArtifactNotFoundError": "host_data_errors",
@@ -487,13 +490,14 @@ _EXPORT_LEVELS: dict[str, int] = {
     "running_package_dir": 72,
     "spawn_limited": 75,
     "run_git_isolated": 77,
+    "nested_repo_driver_reason": 81,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
-#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``,
-#: ``extra_hidden_dirs``, ``hide_data_home_secrets`` and ``hide_data_home`` on the four
-#: spawn names (``hide_data_home`` on ``start_sandboxed_child`` too), and
-#: ``parent_dir_fd`` on ``atomic_write``. A
+#: after the name itself: ``max_output_bytes`` and ``reap_group`` on
+#: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets`` and
+#: ``hide_data_home`` on the four spawn names (``hide_data_home`` on
+#: ``start_sandboxed_child`` too), and ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
 #: on ``git_hook_disable_args`` and its async form (level 70) is not listed: the tool
@@ -513,6 +517,7 @@ _KEYWORD_LEVELS: dict[str, int] = {
     "hide_data_home_secrets": 21,
     "parent_dir_fd": 27,
     "hide_data_home": 71,
+    "reap_group": 82,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

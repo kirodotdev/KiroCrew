@@ -665,6 +665,16 @@ Static rejections:
   (`save_definition`, `update_definition`, `promote_run_definition` and the
   workflow save/update change card) checks only `save_errors`, so it saves such a
   script, and the reply carries them as `warnings` with a log line.
+- **Module-level `class` statements** (`_class_statement_errors`): a `class`
+  statement compiles, but building a class at run time needs the
+  `__build_class__` builtin, which the sandbox namespace does not have. At module
+  level the statement always runs, so such a script would pass every other check
+  and die at `exec` with `NameError`. `validate` reports each one with its name
+  and line and keeps it in `ValidationResult.compile_errors` with the
+  compile-stage errors: a run refuses it and authoring regenerates the script; a
+  save path keeps saving it and returns it as a warning. A `class` statement
+  inside a function or a branch fails only when that path runs, and is not
+  reported.
 - **DSL-contract misuse** (`_DslContractVisitor`). These are structurally legal
   Python, so the security pass and the name pass both wave them through; only a
   contract-aware pass catches them. A type checker would too, but mypy is not

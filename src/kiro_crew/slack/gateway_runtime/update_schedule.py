@@ -425,45 +425,70 @@ async def _settle_update_work(
 
 
 def _unresumable_work(self: GatewayOrchestrator) -> int:
-    """Work a restart would lose with nothing to bring it back, for the overnight restart.
+    """Work a restart would cut that the next start is not proven to resume.
 
-    ``restart_resume`` records the chat page's slots only, so a channel thread's
-    turn with no slot (a Slack thread nobody opened here) and a channel handler
-    still running would be cut for good. A sub-agent parked on its spawn approval
-    has not started, so ``subagent_restart_resume`` has no conversation to
-    continue, and its approval card does not survive the restart. A running
-    workflow run is failed by the next start, never resumed, a script cron run is
-    cancelled with no rerun before its next schedule, and a TaskRunner run's step
-    in flight is failed and its run left paused.
+    An allowlist, not a list of the kinds that are lost: every holder the
+    in-flight census counts (chat turns of every kind, channel turns and
+    handlers, sub-agent work, workflow runs, script crons, the TaskRunner, update
+    builds, callbacks, and anything the census cannot read) counts here, less
+    only the turns of the dashboard chats ``restart_resume.cut_slots`` records
+    for the next start to resume. Those are proven only while the next start's
+    restore budget (``RESTORE_SLOT_BUDGET``) can rebuild every open tab: past it
+    no chat is subtracted. Every cron fire (``_cron_fires_in_flight``, a
+    reminder's send included), message run (``_cron_runs_holding``) and claimed
+    run (``CronService.claimed_run_count``, a jitter wait included) is counted too, and so is every cut chat the record does not resume, whether a
+    census holder names it or not. So work of a kind nothing here names waits;
+    it is never cut. One item can be counted twice: only zero lets it restart.
     """
-    slots = getattr(self.dashboard_state, "_slots", None)
-    slot_keys = set(slots) if isinstance(slots, dict) else set()
-    count = sum(
-        1
-        for key, task in list(self._session_tasks.items())
-        if not task.done() and str(key) not in slot_keys
-    )
-    count += sum(
-        1
+    from kiro_crew.dashboard import restart_resume
+    from kiro_crew.dashboard.slot_retention import RESTORE_SLOT_BUDGET
+
+    state = self.dashboard_state
+    resumed: set[str] = set()
+    lost = 0
+    if state is not None:
+        kept, cut = restart_resume.cut_slots(state)
+        # A cut chat the record does not resume waits even with no census holder
+        # (a resume-all continuation still held behind its bound runs no turn).
+        lost = len(cut)
+        live = getattr(state, "live_slot_count", None)
+        # A one-request API session (the card-exempt mark, a
+        # ``/v1/chat/completions`` one included) may be recorded and resumed,
+        # but the HTTP response its caller waits for is not: it waits.
+        exempt = [n for n, slot in kept if getattr(slot, "_dashboard_card_exempt", False) is True]
+        lost += len(exempt)
+        if callable(live) and int(live()) < RESTORE_SLOT_BUDGET:
+            # Census holders carry the cleaned display name (cut to its cap,
+            # redacted), so match on that form, and only where every cut slot
+            # that cleans to it is resumed: a shared name never lets a lost
+            # chat's turn be subtracted.
+            back = {str(name) for name, _slot in kept} - set(exempt)
+            by_name: dict[str, set[str]] = {}
+            for name, _slot in [*kept, *cut]:
+                by_name.setdefault(work_holders.clean_name(name), set()).add(str(name))
+            resumed = {shown for shown, raw in by_name.items() if shown and raw <= back}
+        else:
+            lost += len(kept) - len(exempt)
+    count = lost + sum(
+        holder.count
         for holder in self._in_flight_work_census()
-        if holder.kind
-        in (
-            work_holders.CHANNEL_HANDLER,
-            work_holders.WORKFLOW,
-            work_holders.SCRIPT,
-            work_holders.TASK_RUNNER,
-        )
+        if not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
     )
-    agents = getattr(self.subagent_mgr, "_agents", None)
-    if isinstance(agents, dict):
-        count += sum(
-            1
-            for info in list(agents.values())
-            if not getattr(info, "done", True) and getattr(info, "_awaiting_approval", False)
-            # Not started yet: a started run waiting on a tool approval is
-            # continued by ``subagent_restart_resume`` and asks again.
-            and getattr(info, "_exec_started", None) is None
+    # Every cron fire for its whole span (a reminder's send included), and a
+    # message run's task: a restart cancels them and nothing reruns them.
+    fires = {
+        id(task): task
+        for task in (
+            *getattr(self, "_cron_fires_in_flight", ()),
+            *getattr(self, "_cron_runs_holding", ()),
         )
+    }
+    count += sum(1 for task in list(fires.values()) if not task.done())
+    # Every claimed cron run, from its claim on: one still waiting out its jitter
+    # has not reached the callback, and a restart's cron stop cancels it.
+    claimed = getattr(self.cron_svc, "claimed_run_count", None)
+    if callable(claimed):
+        count += max(0, int(claimed()))
     return count
 
 

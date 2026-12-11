@@ -2509,7 +2509,7 @@
         "slack_heading": "このアプリは Slack にも投稿します",
         "slack_desc": "{{productName}} 用に設定した Slack チャンネルで、自分のメッセージを投稿・編集できます。また、自分が始めたスレッドに返信できます。ほかのメッセージを編集したり、ほかのチャンネルに投稿したりすることはなく、すべての投稿は監査ログに記録されます。",
         "pods_heading": "このアプリはポッドにもアクセスします",
-        "pods_desc": "実行中のポッドの API を呼び出し、ポッドを開くときにサインインリンクを渡せます。対象は、このアプリが指定したチェックアウトを実行しているポッドだけです。API 呼び出しがポッドの認証情報を目にすることはなく、すべての呼び出しは監査ログに記録されます。",
+        "pods_desc": "実行中のポッドの API を読み取り、ポッドを開くときにサインインリンクを渡せます。対象は、このアプリが指定したチェックアウトを実行しているポッドだけです。API 呼び出しがポッドの認証情報を目にすることはなく、すべての呼び出しは監査ログに記録されます。",
         "host_data_heading": "このアプリは AWS プロファイルとアーティファクトも使えます",
         "host_data_desc": "{{productName}} がアプリの代わりにそれぞれを行うため、アプリがそれらのファイルを開くことはありません。",
         "host_data_aws_profiles_read": "保存済みの AWS プロファイルの閲覧。名前、リージョン、AWS アカウント ID まで見え、キーは見えません。AWS の設定ファイルにあるプロファイル名も見えます。",
@@ -4599,8 +4599,8 @@
       "expand_app": "アプリを展開",
       "full_screen": "フルスクリーン",
       "open_app_full_screen": "アプリを全画面で開く",
-      "relay_load_failed": "このクルーを別のアドレスから開いているため、このアプリをここで読み込めませんでした。",
-      "relay_load_retry": "再試行"
+      "load_failed": "このアプリを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
+      "load_retry": "再試行"
     },
     "mcpBrowserModal": {
       "retry": "再試行",
@@ -6385,6 +6385,7 @@
       "save_failed": "保存に失敗しました",
       "star_as_artifact": "アーティファクトとしてスター付け",
       "popout_blocked": "このウィジェットを新しいタブで開けませんでした。ウィンドウがブロックされました。",
+      "popout_failed": "このウィジェットを新しいタブで開けませんでした。もう一度お試しください。",
       "open_artifact_named": "アーティファクト「{{slug}}」を開く"
     },
     "widgetPlaceholder": {
@@ -8209,6 +8210,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
+    },
+    "workerGuidance": {
+      "missing": "この名前のファイルは現在ありません。",
+      "chip": "ワーカーガイダンス: {{n}}",
+      "chip_hint": "この conductor が使えるワーカーガイダンスを選ぶ",
+      "title": "このチャットのワーカーガイダンス",
+      "intro": "チェックしたファイルのメモを conductor がワーカーに渡せます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。",
+      "load_failed": "ガイダンスファイルを読み込めませんでした。",
+      "save_failed": "選択を保存できませんでした。もう一度お試しください。",
+      "no_files": "ガイダンスファイルはまだありません。{{global}} またはワークスペースの {{project}} に追加してください。",
+      "layer_project": "プロジェクト",
+      "layer_global": "グローバル",
+      "ignored": "無視された設定: {{keys}}",
+      "error_unreadable": "ファイルが存在し、リンクではない実際のファイルで、32 KB 未満、UTF-8 で保存されていることを確認してください。",
+      "error_no_name": "ファイルのフロントマターに、ファイル名（{{stem}}）を値とする `name:` 行を追加してください。",
+      "error_name_mismatch": "`name:` をファイル名（{{stem}}）に設定してください。",
+      "error_bad_name": "ファイル名と `name:` を、ハイフンでつないだ小文字の単語に変更してください。",
+      "error_no_description": "ファイルのフロントマターに `description:` 行を追加してください。",
+      "default_label": "既定",
+      "default_none": "なし",
+      "rules_label": "conductor のルール",
+      "rules_none": "まだありません。{{global}} またはワークスペースの {{project}} に conductor.md を追加してください。",
+      "edit_by_hand": "ファイルは手で編集します。変更は conductor が次に渡すタスクから使われます。",
+      "item_chip_hint": "{{path}} のワーカーガイダンス",
+      "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
     }
   },
   "hooks": {
@@ -8683,6 +8709,13 @@
       "grants_reconsent_link_full_url": "リンクの完全なアドレス: アプリのホバーカードは、リンクの ? や # 以降の部分も見られます。ここにはサインイン用のコードが含まれることがあります。",
       "grants_reconsent_message_actions": "メッセージアクション：チャットメッセージ上のアプリのメニュー項目が読み取れる内容。",
       "grants_approved": "承認しました: {{entries}}。アプリは今から使用できます。",
+      "grant_label_link_full_url": "リンクの完全なアドレス",
+      "grant_label_link_open_full_url": "開くリンクの完全なアドレス",
+      "grant_label_worker_auto_approve": "バックグラウンドでの承認",
+      "grant_label_members": "独自の Bot",
+      "grant_label_unattended": "無人で実行するタスク",
+      "grant_label_slack": "Slack への投稿",
+      "grant_label_pods": "ポッドの読み取り",
       "grants_reconsent_browser_sites": "閲覧サイト：アプリ自身のエージェントが、毎回確認せずに、あなたのブラウザーであなたのログインのまま、これらのページを開き、読み、入力し、クリックできます。",
       "grants_reconsent_kiro_operations": "Kiro の操作: アプリはあなたの Kiro サインインで、あなたとしてこれらを呼び出せます。受け取るのは結果だけで、サインイン情報は受け取りません。",
       "grants_reconsent_github_cli": "gh コマンド: アプリはあなたの gh サインインでこれらを実行させられます。受け取るのは出力だけで、トークンは受け取りません。",
@@ -8716,7 +8749,7 @@
       "grants_reconsent_members": "あなたのクルーに独自の Bot を追加し、作業を任せ、再び削除します。",
       "grants_reconsent_unattended": "誰も見ていない間に独自のエージェントのタスクを実行します。各タスクのツールだけを使い、アプリ自身のフォルダー内に限ります。",
       "grants_reconsent_slack": "設定済みの Slack チャンネルで自分のメッセージを投稿・編集し、自分が始めたスレッドに返信します。",
-      "grants_reconsent_pods": "実行中のポッドの API を呼び出し、ポッドを開くときにサインインリンクを渡します。対象は、指定したチェックアウトを実行しているポッドだけです。",
+      "grants_reconsent_pods": "実行中のポッドの API を読み取り、ポッドを開くときにサインインリンクを渡します。対象は、指定したチェックアウトを実行しているポッドだけです。",
       "grants_reconsent_worker_auto_approve": "自身のバックグラウンドセッションでツール呼び出しを承認し、誰も見ていない間も作業を続けられるようにします。",
       "worker_auto_approve_desc": "自分で開始したバックグラウンドセッションでツール呼び出しを承認できます。あなたのチャットでは承認しません。各許可は期限切れになり、監査され、アプリをオフにすると終了します。",
       "chat_slots_desc": "アプリの下に表示される独自のチャットセッションを実行し、タイマーで継続させることができます。あなたのチャットは対象外です。",
@@ -8817,6 +8850,7 @@
       "action_warnings_disabled": "{{name}} は無効になりましたが、完了しなかった手順があります。詳細: {{warnings}}",
       "action_warnings_enabled": "{{name}} は有効になりましたが、完了しなかった手順があります。詳細: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} はアンインストールされましたが、完了しなかった手順があります。詳細: {{warnings}}",
+      "action_warnings_updated": "{{name}} は更新されましたが、完了しなかった手順があります。詳細: {{warnings}}",
       "built_in_kirocrew": "ビルトイン · kirocrew",
       "cancel": "キャンセル",
       "category": "カテゴリー",
@@ -9450,6 +9484,8 @@
         "err_write": "Crew はこのフォルダーの選択を保存できませんでした。ゲートウェイのログを確認してから、もう一度試してください。",
         "err_folder": "Crew はこのフォルダーを見つけられなかったため、選択は保存されませんでした。ページを再読み込みしてから、もう一度試してください。",
         "err_changed": "この一覧を表示した後にこのフォルダーのフックが変わったため、オンにしませんでした。新しい一覧を見るには、メッセージを送信してください。",
+        "err_config_changed": "このカードを表示した後にこのフォルダーの設定が変わったため、オンにしませんでした。このフォルダーで新しいチャットを開始すると、現在の設定を確認してオンにできます。",
+        "err_blocked": "Crew はこのフォルダーの設定を承認できません。「詳細」を開いて理由を確認し、修正してから、このフォルダーで新しいチャットを開始してください。",
         "err_other": "Crew は選択を保存しませんでした。ページを再読み込みしてから、もう一度試してください。",
         "read_failed": "Crew はプロジェクトフックがオンかどうかを確認できませんでした。今の状態を見るには、ページを再読み込みしてください。",
         "details": "詳細",
@@ -12840,7 +12876,9 @@
         "crew_reply_status": "返信の下にワーカーの状態",
         "crew_reply_status_desc": "conductor の最新の返信の下に、ワーカーの状況を 1 行で表示します。クリックするとワーカーが開きます。",
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
-        "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。"
+        "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
+        "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
+        "conductor_worker_guidance_desc": "conductor チャットが {{global}} またはワークスペースの {{project}} のファイルにあるメモを、ある種類のワーカーに渡せるようにし、conductor.md のルールを conductor に追加します。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -15637,6 +15675,8 @@
       "collapse_sessions": "{{name}} のセッションを折りたたむ",
       "collapse_tasks": "{{name}} のタスクを折りたたむ",
       "columns": "列",
+      "config_mcp": "独自の設定からも MCP サーバーを起動: {{names}}",
+      "config_mcp_more_other": "ほか {{count}} 件",
       "could_not_read_sessions": "セッション使用状況を読み取れません",
       "could_not_read_sessions_hint": "このリクエストが失敗したため、何が実行中か判断できません。これは「何も実行されていない」という意味ではありません。",
       "could_not_refresh": "更新できません — 最後に読み取った値を表示しています。",
@@ -16510,10 +16550,13 @@
         "screenshot_width": "スクリーンショット幅",
         "show_cursor_motion": "カーソル移動を表示",
         "takes_focus_and_cursor": "フォーカス + カーソル",
-        "on_windows_keystrokes_take_your_keyboard_focus": "Windows では、キー入力がキーボードのフォーカスを取り、座標でのクリックが実際のカーソルを動かします。",
+        "on_windows_keystrokes_take_your_keyboard_focus": "Windows では、内蔵ドライバーのキー入力がキーボードのフォーカスを取ります。座標でのクリックはその位置にあるコントロールを押すか、拒否されます。実際のカーソルが動くのは、エージェントが実際のカーソルでのクリックやドラッグを明示的に指定したときだけです。",
         "the_app_lists_in_computer_use_json_could_not_be": "computer_use.json のアプリ一覧を読み取れなかったため、ここでは空で表示されています。ファイルが有効な JSON になるまで、エージェントはそれに依存する操作をすべて拒否します。",
         "your_chat_sessions_were_restarted_so_this_takes": "すぐに反映されるよう、チャットセッションを再起動しました。メッセージはそのまま残っています。",
-        "your_chat_sessions_were_restarted": "チャットセッションを再起動しました。メッセージはそのまま残っています。"
+        "your_chat_sessions_were_restarted": "チャットセッションを再起動しました。メッセージはそのまま残っています。",
+        "keep_the_screen_awake_while_computer_use_runs": "コンピューター使用の実行中は画面をスリープさせない",
+        "keeps_the_display_on_while_the_agent_drives_your": "エージェントがデスクトップを操作している間と、最後の操作から最大 5 分間、ディスプレイをオンのままにします。",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "スクリーンセーバーと画面ロックの開始も防ぎます。Mac で組織が設定したロックも含みます。"
       },
       "computerUseSetup": {
         "dialog_title": "コンピューター使用を設定",
@@ -20870,6 +20913,7 @@
     "graph_changed": "この枠を描いた後にグラフが変わりました。枠を描き直してください。",
     "graph_selected": "{{formatted}} 件を選択",
     "graph_found": "{{formatted}} 件が見つかりました",
+    "graph_details": "詳細",
     "show_in_memories": "メモリーで表示",
     "filters_width": "フィルター欄の幅",
     "select": "選択",

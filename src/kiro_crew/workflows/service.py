@@ -475,7 +475,8 @@ class WorkflowService:
         if handle is None or handle.driver == "workflow":
             return None
         next_seq = max((event.seq for event in handle.events), default=-1) + 1
-        stream = EventStream(run_id, starting_seq=next_seq)
+        phases = sum(1 for event in handle.events if event.type == "phase_started")
+        stream = EventStream(run_id, starting_seq=next_seq, starting_phase_index=phases)
         self._host_streams[run_id] = stream
         return stream
 
@@ -1025,6 +1026,7 @@ class WorkflowService:
 
         try:
             errors: list[str] = []
+            kept: list[str] = []  # ``errors`` in the bounded form a run may keep
             cut_off = False
             # Every attempt's errors, labelled, so a failed run shows what each
             # attempt hit rather than only the last one.
@@ -1040,7 +1042,7 @@ class WorkflowService:
             for i in range(attempts):
                 if errors:
                     _say(
-                        f"Script was invalid ({'; '.join(errors)}) — revising (attempt {i + 1}/{attempts})…"
+                        f"Script was invalid ({'; '.join(kept)}) — revising (attempt {i + 1}/{attempts})…"
                     )
                 else:
                     _say(f"Drafting the workflow script (attempt {i + 1}/{attempts})…")
@@ -1108,13 +1110,12 @@ class WorkflowService:
                     errors = ["script was cut off at the output length limit", *errors]
                 cut_off = cut_off or _ends_mid_construct(source, errors)
                 label = f"attempt {i + 1}/{attempts}: "
-                all_errors.extend(
-                    label + error[:_AUTHOR_ERROR_CHARS]
-                    for error in errors[:_AUTHOR_ERRORS_PER_ATTEMPT]
-                )
+                kept = [
+                    error[:_AUTHOR_ERROR_CHARS] for error in errors[:_AUTHOR_ERRORS_PER_ATTEMPT]
+                ]
                 if len(errors) > _AUTHOR_ERRORS_PER_ATTEMPT:
-                    omitted = len(errors) - _AUTHOR_ERRORS_PER_ATTEMPT
-                    all_errors.append(f"{label}+{omitted} more errors")
+                    kept.append(f"+{len(errors) - _AUTHOR_ERRORS_PER_ATTEMPT} more errors")
+                all_errors.extend(label + error for error in kept)
             return {"ok": False, "errors": all_errors, "source": source}
         finally:
             # Destroy, rather than merely release, the acquired lease: release()

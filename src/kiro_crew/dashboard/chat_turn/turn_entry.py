@@ -80,6 +80,20 @@ def _directive_producer_is_channel(turn) -> bool:
     return _directive_channel_origin or getattr(slot, "_turn_channel_narrowed", False) is True
 
 
+def _directive_reply_optional(turn) -> bool:
+    """Nobody is owed this turn's reply, so ``nothing_to_do`` may end it.
+
+    A turn that mirrors only its reply was opened by a Heartbeat wake or by a Slack
+    thread reply that names the bot nowhere (``route_linked_thread``). A message a
+    person steered into it since is one they may be waiting on, so it owes a reply:
+    a channel message from its admission, a dashboard one once the session took it in.
+    """
+    steered = (
+        getattr(turn.slot, "_turn_channel_narrowed", False) is True or turn._person_steered_turn
+    )
+    return bool(turn._mirror_reply_only) and not steered
+
+
 def _stop_pressed(turn) -> bool:
     """The user's Stop signal for this turn, read LIVE at the call site.
 
@@ -133,6 +147,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     state = turn.state
     turn_exit = turn.turn_exit
     turn_exit.depth = _prompt_depth
+    turn_exit.monitor_wake = turn.monitor_completion is not None
     # Who caused this turn, for the session ledger. Bound COMPLETELY here, before
     # anything that can fail: ``_queue_recovery`` stamps this value, and the
     # handlers that call it also serve failures raised during pre-turn setup --
@@ -1029,7 +1044,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _needs_reinjection = False
     turn._needs_reinjection = _needs_reinjection
     # Set ONLY where the turn is recorded as successful. _turn_settle_debts restores
-    # the re-injection flag when this is still False, which covers every
+    # the re-injection flag when this is still False (and when the copy did not
+    # land on a landed turn, _copy_landed), which covers every
     # non-landing exit — the early `return`s (stale-recover, tool-stall, error
     # re-queue), every `except` arm, and a hard CancelledError — not just the
     # graceful-cancel and empty-re-queue paths that reach the success check.

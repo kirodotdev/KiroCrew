@@ -287,6 +287,15 @@ _BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile
         ("the agent's reasoning effort", "en"),
         ("bot chat", "en"),
         ("Robot workspace在哪里？", "zh-CN"),
+        # One word of a term swapped or added: a channel's name for
+        # "crewmate", "model" for "workspace". The channel's own settings
+        # answer these once the guide retries with shorter words.
+        ("telegram bot context window", "en"),
+        ("telegram bot reasoning effort", "en"),
+        ("discord bot approval mode", "en"),
+        ("which teams workspace does my bot chat in", "en"),
+        ("bot crewmate chat history", "en"),
+        ("model in a bot crewmate chat", "en"),
     ],
 )
 def test_a_session_control_asked_for_with_no_bot_named_never_leads_to_the_bots_profile_card(

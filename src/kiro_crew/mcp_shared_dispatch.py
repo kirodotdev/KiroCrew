@@ -334,6 +334,13 @@ def _run_stdio_dispatch_loop(
         flagged = error_prefix_is_error and text.startswith("Error:")
         return build_tool_response(text, is_error=flagged)
 
+    def _frame_text(frame: dict[str, Any]) -> str:
+        """The text block a framed tool result carries, as the client receives it."""
+        content = frame.get("content")
+        block = content[0] if isinstance(content, list) and content else None
+        text = block.get("text") if isinstance(block, dict) else None
+        return text if isinstance(text, str) else ""
+
     def _run_tool(
         req_id: Any,
         tool_name: str,
@@ -1102,7 +1109,8 @@ def _run_stdio_dispatch_loop(
 
     def _commit_settled(entry: _DeferredEntry, text: str) -> None:
         """Commit with the call's identity installed, answer with ``text``, then
-        tell the call whether that answer reached the client (``on_answered``).
+        tell the call how far that answer got (``on_answered``, or ``on_relayed``
+        for a pooled backend's whole write).
         """
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
@@ -1119,20 +1127,31 @@ def _run_stdio_dispatch_loop(
             set_current_tenant_nonce("")
         # A write that raises propagates before the hook below: unanswered, the
         # call is told nothing, which claims nothing delivered.
-        written = respond(entry.req_id, _tool_response(text)) is True
+        frame = _tool_response(text)
+        written = respond(entry.req_id, frame) is True
         # A pooled backend writes into the MCP gateway's broker, whose relay to
-        # the client confirms nothing back, so none of its answers counts.
-        _tell_answered(entry, written and not is_pooled_backend())
+        # the client confirms nothing back, so none of its answers counts as
+        # written: a whole write there is only relayed, with the text it carried.
+        relayed = _frame_text(frame) if written and is_pooled_backend() else None
+        _tell_answered(entry, written and relayed is None, relayed=relayed)
 
-    def _tell_answered(entry: _DeferredEntry, written: bool) -> None:
-        """Run the call's ``on_answered`` with its identity installed."""
+    def _tell_answered(entry: _DeferredEntry, written: bool, *, relayed: str | None = None) -> None:
+        """Run the call's ``on_answered``, or ``on_relayed`` with the relayed text,
+        with its identity installed."""
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
         try:
-            entry.deferred.on_answered(written)
+            if relayed is not None:
+                entry.deferred.on_relayed(relayed)
+            else:
+                entry.deferred.on_answered(written)
         except Exception:  # noqa: BLE001 - one call's hook must not end the server
             logger.warning(
-                "%s: on_answered failed for request %s", server_name, entry.req_id, exc_info=True
+                "%s: %s failed for request %s",
+                server_name,
+                "on_answered" if relayed is None else "on_relayed",
+                entry.req_id,
+                exc_info=True,
             )
         finally:
             set_current_caller(None)
@@ -1252,6 +1271,27 @@ def _run_stdio_dispatch_loop(
         _cancel_quietly(entry.deferred, entry.req_id, entry.caller_ctx, entry.tenant_nonce)
         _sel_audit("cancelled", entry.tool_name, entry.req_id, entry.session_key)
         logger.info("cancel received for parked request %s", rid)
+
+    def _settle_cancelled_pending() -> None:
+        """Take the queued ``tools/call`` requests the client cancelled out of the
+        queue, settled as ``_dispatch`` settles one it reaches: no response, one
+        ``cancelled`` audit row. The live ones keep their order."""
+        live: collections.deque[dict[str, Any]] = collections.deque()
+        while _pending_calls:
+            queued = _pending_calls.popleft()
+            queued_id = queued.get("id")
+            if queued_id is None or str(queued_id) not in _cancelled_ids:
+                live.append(queued)
+                continue
+            queued_params = queued.get("params")
+            queued_params = queued_params if isinstance(queued_params, dict) else {}
+            _sel_audit(
+                "cancelled",
+                _tool_call_name(queued_params) or "",
+                queued_id,
+                _req_caller_key(queued_params),
+            )
+        _pending_calls.extend(live)
 
     def _queued_request_ids() -> list[Any]:
         """Ids of the tools/call requests still WAITING for the worker (not
@@ -1512,8 +1552,11 @@ def _run_stdio_dispatch_loop(
                     # Buffer tools/call requests that arrive while busy so they get a
                     # response when the worker frees (dropping them left the
                     # client waiting forever). Cancels against queued ids are honored
-                    # at dispatch time via _cancelled_ids.
+                    # at dispatch time via _cancelled_ids, or at the cap: a cancelled
+                    # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
+                        if len(_pending_calls) >= PENDING_CALLS_MAX:
+                            _settle_cancelled_pending()
                         if len(_pending_calls) >= PENDING_CALLS_MAX:
                             # Rejection is a tool-invocation decision -- audit it
                             # (security-controls: all invocation decisions emit SEL).

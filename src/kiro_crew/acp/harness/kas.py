@@ -489,7 +489,7 @@ class KasHarness(MembershipHarness):
                 )
 
         if not preview_failed:
-            # Rule 1b: a packaged build prefers Crew's engine (``kas_build_default``).
+            # Rule 1b: the build prefers Crew's engine (``kas_build_default``).
             plan = await kas_build_default.build_default_plan(self, ctx)
             if plan is not None:
                 return plan
@@ -1197,8 +1197,8 @@ class KasHarness(MembershipHarness):
             elif agent == Path(LITE_AGENT_FILENAME).stem:
                 # The background helper mounts nothing, so every stub its spec does
                 # not mount unmuted is withdrawn: its stubs are looked up by name
-                # from the file on disk, which may carry an injection the spec sent
-                # leaves out (``resolve_projected_spec``). Judged against the names
+                # from the file on disk, which may carry an entry the spec sent, Crew's
+                # own template, leaves out (``resolve_projected_spec``). Judged against the names
                 # ``session/new`` carries when the caller captured them.
                 if worker_stub_names is not None:
                     stubbed = worker_stub_names

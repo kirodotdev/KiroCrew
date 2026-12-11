@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import _process_group_supervisor, platform_compat, sandbox
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import _platform, spawn
-from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, spawned_app_name
 
 if TYPE_CHECKING:
     from kiro_crew.apps.context import AppContext
@@ -985,14 +985,14 @@ async def start_sandboxed_child(
     *max_output_bytes* bound the output;
     *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* (seam level 71,
     a bool here: the app is the one the variable names) are checked as for
-    ``run_sandboxed_async``. Raises ``LookupError`` when the variable is unset or not
-    an app name (an in-process backend uses ``ctx.start_sandboxed_child``),
+    ``run_sandboxed_async``. Raises ``LookupError`` when :func:`spawned_app_name` is
+    empty or not an app name (an in-process backend uses ``ctx.start_sandboxed_child``),
     ``ValueError`` or ``TypeError`` for a refused argument, and
     ``SandboxUnavailableError`` when the host will not sandbox the child.
     """
     from kiro_crew.apps.execution import APP_NAME_RE
 
-    name = os.environ.get(APP_NAME_ENV, "").strip()
+    name = spawned_app_name()
     if not APP_NAME_RE.fullmatch(name):
         raise LookupError(
             f"no app name: call this from a backend the gateway spawned (it sets "

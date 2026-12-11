@@ -6,8 +6,7 @@ into an indexed accessibility tree, then act on an element by index (press,
 type, set a value, scroll, perform a named action) or — for UI that exposes no
 addressable element — on a screen point (click, drag). macOS and Windows both drive the
 full tool set, differing in how input is delivered rather than in what is
-supported (see [The Windows driver](#the-windows-driver)); Linux reports a typed
-refusal.
+supported (see [The Windows driver](#the-windows-driver)); Linux runs the open-source driver by default and Kiro Crew's own X11 driver when the owner chooses it (see [The native Linux driver](#the-native-linux-driver)).
 
 Two things this module is NOT, stated up front because both are load-bearing
 product decisions rather than implementation gaps:
@@ -64,10 +63,13 @@ kiro-cli
        └─ computer_use/tools.py  ── the ONE dispatch chokepoint
             1. MCP_COMPUTER_SCHEMAS validation
             2. enable_state.is_enabled()                  keystone primary enable
+               then backend.session_refusal()             no desktop in this session
             3. OS identity + cached element/pointer-shape resolution
             4. gate.require_computer_use / require_pointer_move  SEL audit (no decision)
             5. policy.check_app                           target policy
-            6. index freshness/fingerprint + policy.check_input_target
+            6. index freshness
+               then point_click.resolve()                 coordinate auto click
+               then fingerprint + policy.check_input_target
             7. service.py → ComputerUseBackend → driver; re-snapshot + redact
 ```
 
@@ -139,8 +141,8 @@ reading the endorsed copy until the dashboard owner applies or discards the chan
 Settings > Security (owner-gated, CSRF-guarded, never an agent or MCP tool), so writing
 `enabled: true` from a sandbox never enables computer use on its own. Apply runs the PUT's
 own field validation (`keystone_patch`: `enabled` a boolean and not locked by policy,
-`allowed_apps` / `extra_denied_apps` pattern lists within the PUT's caps, lowercased as the PUT
-stores them) on the keys the edit changed; a refused value answers `409 write_refused` with the
+`keep_screen_awake` a boolean, `allowed_apps` / `extra_denied_apps` pattern lists within the
+PUT's caps, lowercased as the PUT stores them) on the keys the edit changed; a refused value answers `409 write_refused` with the
 PUT's message and the keystone stays pending. This applies only where the Linux namespace sandbox
 actually seals the keystone (`loosening_provenance.enforcement_active`: a Linux host that
 can build the namespace sandbox, probed once per process); off Linux, and on a Linux host
@@ -235,9 +237,9 @@ call, because there is no per-surface ceiling left for it to select.
 
 That is enforced in the SHIM as well as the gateway, and it has to be: neither
 accepted source exists for a GUI-launched kiro-cli on **macOS** or **Windows**, the
-two platforms with a native driver (`select_default_backend` builds `MacOSBackend` and
-`WindowsBackend`; Linux runs the upstream backend unless `driver: native` picks the
-`linux_driver.py` refusal). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
+two platforms with a default native driver (`select_default_backend` builds `MacOSBackend`
+and `WindowsBackend`), nor on **Linux** under `driver: native`, which builds the X11
+`LinuxBackend` in `linux_driver.py` (Linux otherwise runs the upstream backend). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
 already knows which session it is spawning for — the ACP spawn path
 (`acp/client.py`) and the script-cron launcher (`cron_script.py`, which spawns one
 process per job under `cron:<job id>`) — and `KIROCREW_HOST_PID` only from the Linux
@@ -356,12 +358,24 @@ also takes the keyword `budget`, the `SnapshotRequest` the cached snapshot was
 walked at (`None` when the caller has none, and the driver picks its own; see
 [Index lifecycle](#index-lifecycle-and-its-honest-limit)). `UnsupportedBackend` is a concrete shared base whose every method
 returns the same typed refusal, so a new unsupported platform is ~10 lines and
-cannot accidentally implement half a driver (`linux_driver.py`'s `LinuxBackend`, the
-`driver: native` refusal on Linux).
+cannot accidentally implement half a driver (the fallback `select_default_backend` returns for an unknown OS or a driver that failed to import).
+`session_refusal()` is the chokepoint's desktop-session check: a concrete
+method whose default answers `None`, which the chokepoint asks of every backend for
+every tool but `computer_end_turn`, after the keystone enable and before the app is
+resolved; it never raises, and any other answer is the whole refusal, returned as
+final model prose, so a session with no desktop is refused by the backend that
+knows it rather than by a platform test elsewhere. Only the native Windows driver
+answers it (see [The Windows driver](#the-windows-driver)). The native Linux driver
+and the upstream driver keep the default and refuse a session they cannot drive
+inside each of their own calls, before they list a window (see
+[The native Linux driver](#the-native-linux-driver)).
 
 **The seam carries data only.** Every argument and every result of a
-`ComputerUseBackend` member is a scalar, a tuple, or a frozen dataclass from
-`types.py` whose fields are data too. A driver never hands the gateway anything
+`ComputerUseBackend` member is a scalar, a tuple, a frozenset, or a frozen
+dataclass whose fields are data too, from `types.py` or from the package module
+`backend.py` imports it from: `point_target` returns `point_click.PointHit`,
+imported under `TYPE_CHECKING` so that loading the seam does not load
+`point_click`. A driver never hands the gateway anything
 that runs, the gateway hands a driver nothing it calls, and moving the drivers into
 a child process later can carry each call as data. The one exception is
 `launch_app`'s `permit` and `refuse_launched`: the caller's policy, which the driver
@@ -589,7 +603,7 @@ Mechanics:
 - `is_enabled()` is strict identity against `True`: a hand-edited
   `"enabled": "false"` (a truthy string) or `"enabled": 1` does not enable
   desktop control.
-- The opt-in is ANDed with the one on/off governance key `capabilities.computer_use`
+- The opt-in is ANDed with the on/off governance key `capabilities.computer_use`
   ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md)
   appendix row "Desktop control"; `enable_state.locked_by_policy`, policy layer
   only, fail-closed). When the policy keeps it off, `is_enabled()` answers `False`,
@@ -663,8 +677,8 @@ inject arbitrary frames into every owner window's live view. See
 
 **`GET /api/computer-use/config`** returns `{enabled, supported, platform, reason,
 max_tree_nodes, max_tree_depth, text_limit, attach_screenshot, screenshot_max_px,
-screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, allowed_apps,
-extra_denied_apps, policy_error, permissions{accessibility,
+screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, keep_screen_awake,
+keep_screen_awake_locked_by_policy, allowed_apps, extra_denied_apps, policy_error, permissions{accessibility,
 screen_recording, responsible_hint}, limits{field: [min, max]}}`.
 
 - `permissions` comes from a short-lived child,
@@ -686,8 +700,8 @@ screen_recording, responsible_hint}, limits{field: [min, max]}}`.
 - `limits` publishes the server's own ceilings so the panel's number inputs bound
   themselves rather than re-spelling them in TypeScript.
 
-**`PUT /api/computer-use/config`** accepts any subset of `{enabled, allowed_apps,
-extra_denied_apps}` (→ keystone) and the seven display/budget fields (the five
+**`PUT /api/computer-use/config`** accepts any subset of `{enabled, keep_screen_awake,
+allowed_apps, extra_denied_apps}` (→ keystone) and the seven display/budget fields (the five
 `_INT_LIMITS` knobs plus `attach_screenshot` and `cursor_motion` → `config.json`), and
 returns the refreshed GET payload. Everything is validated before anything is
 written.
@@ -745,7 +759,12 @@ order still matters:
 
 1. **Schema validation** — `validation.MCP_COMPUTER_SCHEMAS`.
 2. **The keystone primary enable** — `enable_state.is_enabled()`; the same read also
-   supplies the operator's target lists.
+   supplies the operator's target lists. Then the backend's `session_refusal()`,
+   for every tool but `computer_end_turn`, so a session the native Windows driver
+   finds no desktop in refuses before a window is listed. The native Linux driver
+   and the upstream driver keep the default and refuse a session they cannot drive
+   inside their own calls (see
+   [the backend seam](#the-backend-seam-and-the-shipped-fake)).
 3. **OS identity, cached-element lookup, and pointer-request shaping** — window-list
    resolution first, then an in-memory element lookup and concrete click method.
 4. **Audit-only gates** — `gate.require_computer_use` for every call and
@@ -753,8 +772,12 @@ order still matters:
 5. **The target policy** — `policy.check_app`, including the built-in self-window
    refusal and the operator's allow/deny lists.
 6. **Freshness and input checks** — deferred missing/expired-state errors,
-   fingerprint verification against a fresh walk, then `policy.check_input_target`
-   for secure fields and sensitive text.
+   then, for a coordinate `auto` click on a backend that names `point_click_roles`,
+   the control its live hit test finds on top at the point, matched against the
+   cached snapshot or refused (`point_click.resolve`, see
+   [the Windows driver](#the-windows-driver)), then fingerprint verification
+   against a fresh walk, then `policy.check_input_target` for secure fields and
+   sensitive text.
 7. **Driver and egress** — perform the operation, re-snapshot after mutations, apply
    the observation shim, and redact model-facing text.
 
@@ -770,12 +793,105 @@ and gives a downstream edition one place to reintroduce a decision.
 | Feature off | `enable_state` + `tools` step 2 | The keystone is on `security._SENSITIVE_HOME_DIRS`, so the agent can neither read nor write it. This is the whole security model now. |
 | Kiro Crew's own window | `policy.check_app` | Driving our own Settings UI would let the agent click the enable above — a self-escalation loop that would make the keystone pointless. Matched on bundle id, process name **and window title** — see below. |
 | Password fields | `policy.check_input_target` + `render` + `capture_macos` | A privacy floor, not a policy knob: the value is never read, never rendered, and a window holding one is never photographed. |
-| Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. |
+| Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. A deny entry matches the bundle id, name or window title, and on Windows also the program file's name. An allow entry matches the bundle id or name, never the title, and is honoured only when the driver vouches for the program behind it: on Windows, a program file installed for all users that this account cannot change. See [What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches). |
 | Stale / drifted element index | `index` + `service.verify_fingerprint` | Correctness, not authorization — acting on a stale index clicks the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
+
+### What an allowed-apps entry matches
+
+An `allowed_apps` entry is a name: a substring of the window's bundle id or display
+name, never its title. A name says nothing about which program file produced a window,
+since any program saved under that file name in any folder carries it. So a driver that
+can read where a window's program came from anchors the `AppRef` it lists
+(`AppRef.anchor`, one of the `ANCHOR_*` kinds in `app_identity.py`, and
+`AppRef.image_path`),
+and `policy.check_app` honours an entry that matched by name only when the driver's
+`ComputerUseBackend.verify_anchor` answers `None` for that ref.
+
+- **One check per call, asked only after a match.** `tools._dispatch` builds the check
+  once (`service.anchor_verifier`) and hands it to every `check_app` the call makes: the
+  resolved target, the launch probe, the resolved launch identity, the launched window
+  and the `computer_list_apps` filter. `app_identity.dispatch_verifier` asks the driver
+  once per program file for that call alone and turns an exception or a malformed answer
+  into a refusal. An empty list, or a name outside it, asks nothing.
+- **Windows, built-in driver.** The program file is the one the kernel recorded when the
+  process was created (`QueryFullProcessImageNameW`), not the module name the process
+  reports about itself, and the entry must also match that file's name or stem. The
+  path must still name itself: its long form (8.3 names expanded) must equal its strict
+  resolution, so a junction, symlink or `subst` drive on it is refused, and only a
+  plain drive-letter path on a local drive is accepted (no UNC path, network drive,
+  device path or stream name; the drive type is read before the path is). The listing
+  resolves only a path named like a window host; every other program file is read by
+  this check, after an entry matched. The file must then pass the launch path's own question,
+  `launch_windows.installed_program_verdict`: under Program Files, System32 or the
+  Store package folder (`Program Files\WindowsApps`), or, for this check only, directly
+  in the Windows folder (`GetSystemWindowsDirectoryW`), where File Explorer lives; every
+  folder from the file's own up to and including the root one this account cannot
+  change; and the file not owned by this account, with no right to write, append,
+  delete, change the DACL or take ownership granted to this token by `AccessCheck`
+  against the file's security descriptor (which counts a group that owns the file and
+  ignores the read-only attribute). Each folder gets the file's two reads as well as the
+  create probe: it is not owned by this account, and `AccessCheck` grants this token no
+  right to add a file or a folder to it, remove or rename an entry in it, rename it, or
+  change its DACL or owner (`_DIRECTORY_CHANGE_RIGHTS`). A folder that refuses creates
+  can still be renamed aside or given a new ACL, and either changes the program at the
+  end of the path, so the refusal names that folder. A folder or file whose security
+  descriptor this account may not read is asked of the kernel instead
+  (`windows_rights_by_open`): the Store package folder `Program Files\WindowsApps` does
+  not let a standard user's desktop process read its security descriptor (measured), so
+  its owner and rights reads answer access denied. The path is then opened once per right
+  in its mask, plus write-attributes, each right alone; a denial for every right means it
+  cannot be changed, and a successful open or a sharing violation means it can. Any other
+  answer, or a token with the backup or restore privilege enabled, refuses, and so does
+  any owner or rights read that fails any other way, for a folder as for the file. The
+  folder above the root is not read: the walk stops at the root. Every path comparison folds
+  ASCII letters only (`launch_windows.fold_path`), never `str.casefold`, which folds
+  characters the file system keeps apart. `windows_program_identity` owns the reading
+  and the reasons.
+- **The gateway must be able to judge.** An elevated gateway can change every install
+  folder and a 32-bit gateway on 64-bit Windows sees other system folders, so both are
+  refused before any file is examined. Both facts are read once per process; an
+  unreadable one refuses.
+- **The Store package folder** is accepted as installed. A standard user can add a
+  package there through the package installer, so a package's identity, not its folder,
+  is what a later change will match.
+- **Hosted windows** are still matched by their title, because a window fronted by the
+  system window host has no other name, until package identity is read. A file named
+  like a host counts as one only at the system folder path (see the Windows driver's
+  host bullet). When an entry matches a hosted window, the host's own program file gets
+  the same installed-program verdict, so a host whose system folder this account could
+  change covers nothing. Its refusals name the host (`REASON_HOST_CHANGEABLE`,
+  `REASON_HOST_UNCHECKED`) and never suggest reinstalling the app, which cannot change
+  the host's file.
+- **Launch.** The pre-spawn probe and the resolved identity are anchored as launch
+  targets: on Windows they need only the gateway facts, because the launch resolver
+  already refuses a target outside the protected roots. The launched window is then
+  checked on its own program file.
+- **macOS and Linux** keep the plain name match for now: the macOS driver will anchor a
+  ref on its code signature, and Linux will anchor with the native Linux driver. The
+  `verify_anchor` default names those two platforms and refuses every other platform
+  and every anchor kind it does not know. A backend with no driver
+  (`UnsupportedBackend`, which is also what a built-in driver that fails to load leaves)
+  keeps that answer but refuses with its own unsupported text, the one every verb of it
+  returns, so a launch under a non-empty list never names another driver as the remedy.
+- **The downloaded driver** reports names only. On Windows a non-empty list refuses
+  every window it lists, with the built-in driver named as the remedy, and a launch
+  starts nothing because the launch probe is refused first. On Linux it is unchanged.
+- **The deny sides read more, never less.** Every subject a deny read before is still
+  read; on Windows refs the bundle prefixes and name substrings also read the title,
+  where a hosted window used to carry its identity, and an image-path ref adds its
+  program file's name.
+
+Every refusal is `REFUSAL_DENIED_APP` through `tools._refusal`, so it is redacted, and
+each names what the operator can do: install the app for all users, fix a folder an
+installer left writable, restore the default permissions of a system program that shows a
+hosted window, start the app from its install folder rather than through a link, restart
+an app whose file moved, run the gateway as a standard user on a 64-bit Python, use the
+built-in driver, or empty `allowed_apps` and block apps with `extra_denied_apps`, which
+every one of them names.
 
 ### What no longer refuses
 
@@ -861,8 +977,8 @@ a packaged app, so a protected-catalog-only resolver reaches nothing worth reach
 `launch_windows` therefore reads **every** catalog including the writable ones, and
 then verifies what came back:
 
-1. **the resolved executable must sit under a root this user cannot write, AND its own
-   containing directory must not be writable either**, tested after
+1. **the resolved executable must sit under a root this user cannot write, AND no folder
+   from its own up to that root may be one this user can change**, tested after
    `os.path.realpath` so a junction cannot borrow a protected prefix.
 
    The second half is not redundant, and the reason is measured: **an unwritable root
@@ -875,7 +991,11 @@ then verifies what came back:
    `platform_compat._windows_system_dirs()`, which names it specifically), and the
    file's directory is probed with a real create-and-delete rather than an ACL
    computation — an effective-permissions model has to account for group membership,
-   inherited denies and elevation, and a subtly wrong one fails OPEN. The
+   inherited denies and elevation, and a subtly wrong one fails OPEN. Each folder's owner
+   and the rights `AccessCheck` grants on it are read on top of the probe, never instead
+   of it: that is the kernel's own evaluation, and it can only add a refusal. Where this
+   account may not read a folder's descriptor, the same rights are asked by opening the
+   folder with each one alone, which is the kernel's evaluation too. The
    reverse move — a junction *under* a protected root aimed at agent-writable
    content — was attempted and refused by the OS (`mklink /J` under
    `C:\Program Files` → "Access is denied"), which is what makes the prefix test
@@ -977,7 +1097,22 @@ runs: an agent owning an intermediate `C:\Program Files\Vendor` renames its `App
 and recreates it with its own binary inside, and a parent-only probe then reports the leaf it
 just created as unwritable. `_first_writable_directory` walks from the executable's directory
 up to and including the root and stops there — everything above is off the caller's path by
-construction, since the prefix test already placed the target inside it. `launch_macos`'
+construction, since the prefix test already placed the target inside it. On Windows each level
+gets three questions, in order: can a file be created in it (the probe), does this account own
+it, and does `AccessCheck` grant this token any of `_DIRECTORY_CHANGE_RIGHTS` on it (add a file
+or a folder, remove or rename an entry, rename the folder, change its DACL or owner). The
+second and third are `_directory_is_changeable`, the folder's half of `_file_is_replaceable`;
+an answer either cannot read refuses. A level whose descriptor this account may not read
+(`ERROR_ACCESS_DENIED`, which `WindowsApps` answers a standard user's desktop process) gets the
+third question as opens instead: `windows_rights_by_open.rights_granted_by_open` opens it once
+per right, plus `FILE_WRITE_ATTRIBUTES`, with `NtOpenFile` and that right alone, sharing
+everything, with backup intent and without following a reparse point, and closes each handle at
+once. `STATUS_ACCESS_DENIED` for every right is "cannot be changed"; a successful open or
+`STATUS_SHARING_VIOLATION` (the access check runs before the share check) is a held right; any
+other status is unknown and refuses. It reads the token's privileges first and refuses when
+`SeBackupPrivilege` or `SeRestorePrivilege` is enabled, because backup intent would then answer
+for the privilege rather than the ACL. The cost per level is one create attempt, one owner read
+and one `AccessCheck`, or one open per right where the descriptor is refused. `launch_macos`'
 `_writable_component` does the same for a bundle's four levels (three under a stock
 `/Applications`).
 
@@ -1004,16 +1139,53 @@ unobtainable answer as owned, so an unverifiable target refuses:
   of a Windows object holds `WRITE_DAC` implicitly, so an agent that plants a binary and then
   denies itself write can revoke that deny ACE again — measured, `icacls /deny` then
   `icacls /remove:d`, both unprivileged. `_owned_by_current_user` compares the file's owner SID
-  against the process token's with two read-only Win32 calls, and its `ctypes` import is
-  deferred into the function exactly as `winreg`'s is, so the module still imports on a Linux
-  runner. This still admits the real catalog — `System32` binaries are owned by
-  `NT SERVICE\TrustedInstaller`, and 44 of the 47 resolvable entries on the measured host
+  against the process token's with two read-only Win32 calls. An owner this account is
+  refused (`ERROR_ACCESS_DENIED`) is the one unobtainable answer that is not counted as owned
+  (`_OwnerRead.DENIED`): an owner holds `READ_CONTROL` unless the DACL replaces the owner's
+  rights, so what this account could do as owner is in the DACL, and the rights question,
+  asked by opening, answers it. It loads its libraries
+  inside the function, as `winreg` is imported late, so the module still imports on a Linux
+  runner. The one structure `AccessCheck` takes (`_GenericMapping`) is defined once at module
+  level: ctypes keeps every pointer type it makes for the life of the process, so a structure
+  defined per call would leave one more type alive for every check
+  (`test_computer_use_windows_ctypes_types.py` pins that no changed Windows module defines a
+  ctypes type inside a function, judging each base by what it names in the module, so an
+  alias or a type from another module counts, and a base it cannot resolve counts too).
+  The owner, rights, single-right open and Windows-folder reads, and the identity module's drive, long-name
+  and gateway reads, are tested against a scripted Windows (`computer_use_scripted_win32`)
+  on every host: each call that fails makes the read answer unknown, which refuses, after
+  it releases what it opened. This still admits the real catalog: `System32` binaries
+  are owned by `NT SERVICE\TrustedInstaller`, and 44 of the 47 resolvable entries on the measured host
   still resolve (the three refusals being the shells and the `IEDIAG` alias).
-  For a file owned by someone else it then uses **`os.open(.., O_RDWR)`**, never
-  `os.access(.., W_OK)`: on Windows `os.access` reports the read-only *attribute* and never
-  consults the ACL, so it answers True for every `System32` binary and would refuse the whole
-  catalog — measured from an unelevated shell, `os.access` says writable for
-  `System32\notepad.exe` while opening it for write is denied.
+  For a file owned by someone else it then asks **`AccessCheck`** (`_change_rights_granted`)
+  which rights the file's security descriptor grants this token: write or append data,
+  delete, change the DACL or take ownership each count as replaceable, and a check that
+  cannot run counts the same. `AccessCheck` asked for `MAXIMUM_ALLOWED` counts no privilege,
+  so its answer comes from the descriptor and the token's groups alone: an enabled
+  take-ownership, backup or restore privilege was measured to add no right to it, and
+  Microsoft's `SeAccessCheck` reference checks no privilege unless `WRITE_OWNER` or
+  `ACCESS_SYSTEM_SECURITY` is asked for by name. A standard user's token holds none of those
+  privileges, and the allowed-apps check refuses an elevated gateway before it reads any
+  file. The launch path has no such refusal: there a right that an enabled privilege adds
+  goes uncounted, as it did with the write open this check replaced. It never uses
+  `os.access(.., W_OK)`, which on Windows reports
+  the read-only *attribute* and never consults the ACL, so it answers True for every
+  `System32` binary and would refuse the whole catalog (measured from an unelevated shell:
+  `os.access` says writable for `System32\notepad.exe` while its ACL grants no write). A
+  write open is not used either: it is denied for a read-only file the ACL lets this account
+  write, and fails with a sharing violation on a running program's file. Opens answer only
+  where this account may not read the descriptor at all, and then one right at a time with
+  `NtOpenFile`: `CreateFileW` adds `SYNCHRONIZE` and `FILE_READ_ATTRIBUTES` to every access
+  it asks for (with no access asked for it is still denied on `WindowsApps`), so its denial
+  cannot name the missing right: measured as a standard user, on a folder whose DACL grants
+  that account `WRITE_DAC` and nothing else, `CreateFileW` asking `WRITE_DAC` is denied and
+  `NtOpenFile` is not. It also reports other answers, such as a pending delete, as the same
+  `ERROR_ACCESS_DENIED`. `FILE_WRITE_ATTRIBUTES` is asked as well there, because a read-only
+  flag denies a write-data open the ACL allows (measured) and that right clears the flag.
+  Backup intent was measured to change no answer for a token without `SeBackupPrivilege` or
+  `SeRestorePrivilege` enabled, including one that holds both disabled; with
+  `SeRestorePrivilege` enabled it grants write rights the DACL denies, which is why such a
+  token refuses before any open.
 
 On macOS the **`Info.plist` is checked the same way**, because it is a launch *input* rather
 than description: it supplies the `CFBundleIdentifier` that `target_identity` hands the policy,
@@ -1022,7 +1194,7 @@ name the operator never blocked — and the post-launch check re-reads the same 
 An unwritable `Contents` does not protect it, by the same create-versus-replace argument one
 file over.
 
-Neither probe modifies anything (no `O_TRUNC`, no write, metadata reads only), because both
+Neither probe modifies anything (no write, metadata and security-descriptor reads only), because both
 run on a target the launch is about to ALLOW and must not damage a real installed application.
 Both fail closed: a file that cannot be examined counts as writable.
 
@@ -1123,6 +1295,13 @@ display-name-only check, so a driver that omits it silently restores the vulnera
 nothing going red — measured: deleting it from both drivers left the whole launch suite
 green, because every dispatch-level test runs through the fake, which supplies its own.
 `test_EVERY_driver_forwards_its_platform_identity_supplier` pins both.
+
+Every one of these checks, and `refuse_launched` below, also receives the call's
+allowed-apps identity check (see
+[What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches)). The probe and
+the resolved identity are anchored as launch targets, so a non-empty `allowed_apps` asks
+the driver before anything starts, and the launched window is checked on its own program
+file once it exists.
 
 ### A hosted app cannot be denied before it starts, only before it is driven
 
@@ -1442,9 +1621,10 @@ front, or keyboard focus. The rule is the same for every driver.
   model-named `global` click or drag, the window that gesture brought to the front
   with its keyboard focus, and keyboard focus after an element-addressed
   `type_text` or `press_key` that took it. On Windows those always take it, since
-  `SendInput` has no per-process route. On macOS they take it only when the target
-  app is frontmost: `AXFocused` in a background app moves that app's own focus and
-  not the operator's.
+  `SendInput` has no per-process route, and so does the native Linux driver's
+  XTEST route, since X11 sends keys only to the focused window. On macOS they take
+  it only when the target app is frontmost: `AXFocused` in a background app moves
+  that app's own focus and not the operator's.
 
 Nothing gives disclosed state back. Putting the pointer back would close the hover UI
 that `global` exists to reach before the refresh walk can show it. Giving focus back
@@ -1469,16 +1649,23 @@ cannot synthesize (one holding `fn`), or macOS text holding a character that can
 be typed. The Windows refusal for an element that accepted `SetFocus` but does not
 hold the focus afterwards reports `None`: the provider may have handed the focus to a
 child or a dialog of the app, and Windows keyboard focus is the operator's. A refusal
-before the request, or one whose `SetFocus` failed, reports `False`.
+before the request, or one whose `SetFocus` failed, reports `False`. The native Linux
+driver reports `None` for every refusal after it asked the X server for focus and
+before it saw the focus hold, and `True` after; its click on a text field, which asks
+AT-SPI for the focus, reports the same.
 
 A pointer gesture refused before it is sent moved nothing and gets no
 pointer note. One the system accepted only part of gets it when the driver can count
 that the accepted part moved the pointer: the Windows driver raises
 `PartialPointerGesture` from `windows_ffi`, whose `pointer_moved` the shared `_guarded`
 (`backend.run_guarded`) maps onto `moved_pointer`. A click counts it from the
-accepted prefix, since the move is record 0. A drag always has it, because the aimed release `[move(end), up]` that
-returned put the pointer at `end`. A refusal raised part way through, a rejected
-release or a travel point that cannot be normalized, is a `PartialPointerGesture` too.
+accepted prefix, since the move is record 0. A drag gets it once its press batch's
+move went out. A drag Windows accepted none of moved nothing, so it raises
+`ComputerUseUnsupported` and gets no note. A drag whose press went out releases at the
+last point the pointer reached, which is `end` only when the whole path went out (the
+short-count rule in [The Windows driver](#the-windows-driver)). A refusal raised part
+way through, a rejected release or a travel point that cannot be normalized, is a
+`PartialPointerGesture` too.
 It keeps its own message, and `pointer_moved` is set once a move landed: any record
 of the click's batch, whose move is record 0, or any record of the drag, whose press,
 travel calls and aimed release attempts each start with a move. The macOS
@@ -1488,6 +1675,12 @@ the system-wide tap. `macos_ffi._post_moving` raises it as a `PartialPointerGest
 with `pointer_moved` set and the release's own message. Every other macOS refusal
 comes before the warp (an event it could not build) and moved nothing. Pinned by
 `test_computer_use_macos_release.py::test_a_global_gesture_whose_release_cannot_be_posted_says_the_pointer_moved`.
+The native Linux `global` click and drag set `moved_pointer` on a refusal that comes
+after their first XTEST motion was sent, such as a release the server never showed
+or a lost connection: `x11_input.xtest_click` and `xtest_drag` call their `moved`
+hook right after that motion, and `linux_driver._Moves` reports it on the result. A
+refusal before it, such as a grab another client holds, moved nothing. Pinned by
+`test_computer_use_x11_release_settle.py::test_a_refused_global_gesture_after_its_motion_says_the_pointer_moved`.
 The downloaded driver delivers in the background only and refuses `global`, so it
 never earns either note.
 
@@ -2395,8 +2588,8 @@ values.**
 | Platform | State |
 |---|---|
 | macOS | Supported. ApplicationServices AX + CoreGraphics + ImageIO via ctypes. The upstream driver is not offered on macOS yet: `driver: upstream` there selects an `UnsupportedBackend` (`backend.MACOS_UPSTREAM_REASON`) and setup reports `unsupported`; `auto` and `native` are the native driver. |
-| Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns and move neither the pointer nor focus; the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
-| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `LinuxBackend(UnsupportedBackend)` remains only for `driver: native`. |
+| Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns: the pointer does not move, no keystroke is sent and the driver writes no focus, but the app can still take keyboard focus and the foreground in response (an `Invoke` on a background Edge window did), and the result reports such a take only where the driver makes one (a keyboard verb's focus step), because it does not read the foreground after a pattern call; the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. A right or middle click by element refuses and names `global`. A left single or double `auto` click at a point presses the control UI Automation's hit test finds on top there, once the cached snapshot confirms it by role, title and frame, or refuses, and never moves the pointer. A scroll on an element that does not scroll moves its nearest scrolling container and names it. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
+| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `driver: native` selects Kiro Crew's own X11 driver (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)); Wayland and Xwayland refuse it with `unsupported_session`. |
 
 Every unimplemented path **refuses rather than raises**, mirroring how
 `dashboard/handlers/terminal.py` handles the Windows PTY, and names what is
@@ -2479,7 +2672,7 @@ behind the same seam. No upstream code ships in the wheel.
   sandboxed process cannot replace the driver, rewrite its record or edit setup
   progress.
 - **Selection** (`backend.select_default_backend`): the keystone's `driver` key
-  (`auto` / `native` / `upstream`). Linux `auto` is upstream; Windows `auto` and
+  (`auto` / `native` / `upstream`). Linux `auto` is upstream; Linux `native` is the built-in X11 driver; Windows `auto` and
   `native` are the native driver, and only `upstream` (set in the owner-only
   `computer_use.json`) selects the open-source driver there; macOS `auto` and
   `native` are the native driver, and macOS `upstream` is refused with a plain
@@ -2498,15 +2691,130 @@ element, and name-only launch queries (`floors.check_launch_query`, in
 `service.launch_app` before any backend is called). The self-window title
 preference (`floors.representative_window`) is the one rule the drivers apply,
 because only a driver knows whether its input goes to a process or to one window:
-the macOS driver and this one call it for each process they list, and the Windows
-driver lists every window and keeps a denied title per window handle.
+the macOS driver, the native Linux driver and this one call it for each process they
+list (the two built-in ones read the dashboard's name once per listing and pass it as
+`bot_name`), and the Windows driver lists every window and keeps a denied title per
+window handle.
 
 ### The Windows driver
 
 Reading and input both work through real UI Automation, and the whole layer above
 the driver (the keystone, schema validation, the snapshot index, fingerprint
 drift, redaction, the SEL audit) runs unchanged. Files: `windows_ffi.py` and its owners (the Windows-native surface),
-`apps_windows.py`, `snapshot_windows.py`, `capture_windows.py`, `windows_driver.py`.
+`apps_windows.py`, `snapshot_windows.py`, `capture_windows.py`, `windows_driver.py`,
+`windows_desktop.py`, `point_click_windows.py`, `point_hit_windows.py`, `scroll_windows.py`,
+`disabled_windows.py`.
+
+**No call runs outside a signed-in desktop session.** A service, or a process
+started over SSH, runs in Session 0, which has no desktop: its window list is empty
+and nothing sent there reaches a screen anyone sees. `windows_desktop.py` is the
+one owner of that fact. `session_id()` reads
+`ProcessIdToSessionId(GetCurrentProcessId())` through a `kernel32` loaded on each
+call with `argtypes` and `restype` set, and answers `None` off Windows, on a FALSE
+return or on any exception. It is not memoized: the session never changes for the
+life of the process, and a memo would be one more process cache for every test to
+reset. `refusal_reason()` answers `None` for session 1 and above, the Session 0
+sentence for 0 and an unreadable-id sentence for `None`, so an id that cannot be
+read fails closed instead of reading as a desktop.
+
+- `WindowsBackend.session_refusal()` turns a reason into `REFUSAL_UNSUPPORTED`
+  (`computer use is not supported on this platform (windows): <reason>`), guarded so a
+  fault in the read refuses with the unreadable-id reason. Through the
+  [backend seam](#the-backend-seam-and-the-shipped-fake), every tool but
+  `computer_end_turn` refuses at the chokepoint before any UIA, capture or `SendInput`
+  call, and `kirocrew computer call` run over SSH or from a service refuses the same
+  way, because it dispatches through the same chokepoint.
+- `status()` stays `supported=True` and carries the same reason, as the upstream
+  backend's does: a session with no desktop is a setup state, and `kirocrew computer
+  doctor` names it (`Supported: yes, but no call runs until this is fixed: <reason>`,
+  for any backend that reports supported with a reason) instead of a bare yes.
+- `driver_runtime/session.detect_windows` reads the same fact and sentence: Session 0
+  is `KIND_SESSION0` and an unreadable id is `KIND_NONE`, both unsupported, so setup
+  reads `temporarily_unavailable` / `no_desktop_session` for both drivers and the
+  upstream backend's `_call` refuses with the same reason.
+- **A signed-in session can still take no input.** While the screen is locked, the
+  session is disconnected, or a sign-in or elevation prompt holds the secure desktop,
+  `OpenInputDesktop` was measured failing with error 5 and `SendInput` inserting none
+  of its records with error 5, while UI Automation and capture kept working, so this
+  never refuses at the chokepoint and never changes `status()`.
+  `input_desktop_reachable()` clears the last error, opens the input desktop with
+  `OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS)` and compares its `UOI_NAME` with
+  that of `GetThreadDesktop(GetCurrentThreadId())`, closing only the handle it opened
+  (the thread's desktop handle belongs to the thread). It reads False on error 5 or on
+  differing names, True when they match, and `None` off Windows, on any other error,
+  on a name it cannot read and on any exception; `user32` is loaded on each call, as
+  `kernel32` is for the session id. It is asked only where a focus write or an effect
+  the agent could not undo comes first, or where the answer picks what a refusal names.
+  A call that sends no input is not asked: pressing and selecting by element, setting a
+  value, reading the tree and capturing were measured working while locked; a scroll
+  moved Explorer's file list one page (0% to 1.9%) locked, disconnected and behind the
+  prompt; and an `auto` point click at a point the window still owned works there too,
+  because that route presses by pattern (`SelectionItem.Select` on a list item) and
+  sends no pointer input. Locked, disconnected and behind the prompt it moved the
+  selection from another item to the item it named (`pressed element N (ListItem ...)
+  via SelectionItem.Select`). Toggling and expanding were not measured there:
+  - The focus write of `type_text` and `press_key` by element (`WindowsBackend._focus`)
+    asks before it writes. Measured locked, disconnected and behind the elevation
+    prompt without the check, both waited about 2 s and were then refused as the
+    element not taking keyboard focus (`_ERR_FOCUS_NOT_HELD`, or `_ERR_FOCUS_FAILED`
+    with 0x80004005 under the prompt), which names the wrong cause and a recovery that
+    cannot work; no keystroke was sent. A False answer refuses at once with focus
+    untouched (`took_focus` False): "no keystrokes were sent and keyboard focus was not
+    moved: " and `INPUT_DESKTOP_REASON`, and for `type_text` then that
+    `computer_set_value` can still write the field, measured writing a field while
+    locked. True or `None` writes focus as before. A focus refusal past the check asks
+    again (`_unless_input_lost`), so a session that stopped taking input meanwhile is
+    named ("no keystrokes were sent: " and the reason) instead of the element, with the
+    refusal's own `took_focus`. The focused-element route and every pointer gesture
+    send first and name the cause after.
+  - A point `hwnd_owns_point` refused (`_point_refusal`: a `global` click or drag, and
+    an `auto` point click as it is resolved and as it is pressed). In those states a
+    point inside the window can read as not the window's, where "bring the window to
+    the front" cannot help: measured disconnected for a `global` click and drag on
+    Notepad, and locked, disconnected and behind the prompt for one point click on
+    Explorer, while another Explorer point read as the window's, and its press moved
+    the selection to the item it named, locked, disconnected and behind the prompt. A
+    False answer names the session instead (`_REFUSE_POINT_NO_INPUT`) and says an
+    element click still works,
+    measured pressing a control in all three states, but only for a point the window
+    could own (`_could_own`): inside its frame and on the virtual screen, both read
+    live (the frame through `apps_windows.window_bounds`, the screen through
+    `windows_ffi.virtual_screen` in a DPI scope, because `_press_point` asks after
+    leaving its own, and both because a maximized window's frame starts at (-9, -9) and
+    runs past the screen). A point off either keeps `_ERR_POINT_NOT_OWNED`, as does any
+    failed read. The points measured were off both: on an 800x600 screen, with the
+    window's frame ending at the screen's right edge, (881, 175) and (881, 263) were
+    refused by the check unlocked, after an unlock, disconnected and after
+    reconnecting, and (881, 207) got `_ERR_POINT_NOT_OWNED` unlocked, locked, after an
+    unlock, disconnected and after reconnecting for an `auto` point click, and
+    unlocked, locked and disconnected for a `global` click. A point inside the frame
+    but off the screen, such as a maximized window's border, was not measured, so what
+    the check answers there is not known. Two residuals, each at most one extra turn
+    that cannot loop: a point inside the frame but under another window gets the
+    session text while locked and the ownership text after unlocking; and the virtual
+    screen is read as one bounding rectangle (`GetSystemMetrics` `SM_XVIRTUALSCREEN` to
+    `SM_CYVIRTUALSCREEN`), so with monitors of unequal size or offset, a point inside
+    the window's frame and that rectangle but on no monitor gets the session text while
+    locked too, then whatever the ownership check answers once input is back. Asked
+    only once the point was refused, so a point the window owns goes on to send.
+  - `refused_input_reason()` runs after Windows accepted none of a `SendInput`
+    gesture (see the short-count rule below) and picks `INPUT_DESKTOP_REASON` on False
+    and the UIPI clause otherwise: UIPI leaves the input desktop as it was.
+
+**Native setup claims what the native driver does.** The session fact
+`detect_windows` reads holds for both drivers, but its capabilities describe the
+upstream driver, which delivers input in the background, so on Windows the native
+branch of `setup.build_status` sets `capabilities.background_input` to false: a key
+press goes to the operator's keyboard focus, taken first for an addressed element
+(`WindowsBackend._focus`). The other four capabilities keep the session's values. The
+session's one limitation, `session.LIMIT_WINDOWS_BACKGROUND_SURFACES` (background
+clicks some surfaces refuse), describes the upstream driver only, so it is dropped,
+and no native line replaces it: `limitations` is backend English the Settings card
+and the setup dialog render as-is, so the localized capability row in the card's
+Diagnostics list (`cap_background_input`, No) carries the fact. The keystone-off and
+policy-locked documents make the same claim; the Session 0 and unreadable-id
+documents are unchanged (no capabilities, the reason in `problem`), and so are the
+upstream driver's Windows document and the native macOS and Linux documents.
 
 Five things differ from macOS in ways that are load-bearing rather than
 incidental. Each was measured on Windows 11:
@@ -2521,6 +2829,16 @@ incidental. Each was measured on Windows 11:
   identity such a window has that an operator would write down. Its instability
   across documents is the accepted cost; the alternative is an action in an app they
   excluded.
+
+  A file named like a host is a host only at `<system folder>\<name>` (the
+  `GetSystemDirectoryW` answer) whose program path names itself, and only when this
+  account cannot change the file (`windows_program_identity.is_system_window_host`). That
+  test reads the file alone, so a listing writes nothing and walks no folder; it decides
+  how a window is named. A program saved under a host's name anywhere else is an ordinary
+  app, named and matched by its own file. On a 32-bit gateway on 64-bit Windows no window
+  is treated as hosted. A hosted window still matches an `allowed_apps` entry by its title
+  until the package identity behind it is read, and only once the host's file passes
+  `installed_program_verdict`, which also judges the system folder that holds it.
 - **Re-addressing an element compares role AND name.** A toolbar that swapped Save
   for Delete leaves both as `Button` at the same index, so a role-only check accepts
   Delete and the action presses it — the model's "click Save" deletes the user's
@@ -2710,7 +3028,10 @@ incidental. Each was measured on Windows 11:
   and a spec's modifiers must be normalized too, or a table testing
   `"ctrl" in spec.modifiers` silently drops the modifier from `control+c` and sends
   a bare `c`. An implied shift (`$`, `A`) is folded into `modifiers`, so
-  `parse_spec("A") == parse_spec("shift+a")`. What `win` MEANS stays a per-platform
+  `parse_spec("A") == parse_spec("shift+a")`. The folded key of a glyph is its US
+  base key, the keystroke only on a US layout, so a driver that reads the live
+  layout takes the glyph from `keymap.shifted_glyph` (the native Linux driver
+  does). What `win` MEANS stays a per-platform
   decision — it is canonical rather than folded onto `cmd`, since macOS's shared
   `FLAG_COMMAND` is that platform's answer and not a cross-platform fact.
 - **Frames are window-local or absent, never unlabelled.** `_local_frame` returns
@@ -2792,14 +3113,62 @@ without moving the operator's cursor, or a keystroke without taking their focus.
 Every asymmetry below follows from that:
 
 - **Element-addressed actions are the safe form, and the only one `auto` resolves
-  to.** A UIA pattern method needs neither the pointer nor focus — the provider
-  performs it inside the target — so a press, toggle, select, expand or `SetValue`
-  has no effect outside the control it names. The ladder is by SPECIFICITY:
+  to.** A UIA pattern method needs neither the pointer nor focus (the provider
+  performs it inside the target), so a press, toggle, select, expand or `SetValue`
+  moves no pointer, sends no keystroke and writes no focus. The app can still act on
+  its own: on a Windows host an `Invoke` on a background Edge window brought it to the
+  front with keyboard focus, the pointer unmoved. The driver reads no foreground after
+  the call, so the result does not report that take; the next `computer_get_state`
+  shows it. The ladder is by SPECIFICITY:
   `Invoke`, then `Toggle` / `Select`, then `LegacyIAccessiblePattern.DoDefaultAction`
   last, because that one performs whatever the provider nominated. **A rung is
   tried only when the previous pattern is ABSENT, never when it was present and
   FAILED** — falling onward from a failure performs a different gesture than the
   one requested, and on a checkbox that is a state flip nobody asked for.
+
+  **A control that reads disabled right now is refused before the call**
+  (`disabled_windows.py`), as on macOS, and the provider's own "disabled" answer after a
+  call is named as an answer, never as nothing sent. UI Automation answers
+  `UIA_E_ELEMENTNOTENABLED` (0x80040200) to an action on a control that is disabled,
+  and a Windows host measured it as the answer of `Invoke` on a WinForms `Button` and on
+  a Win32 button disabled with `EnableWindow(FALSE)`, `Toggle` on a disabled Settings
+  switch, and `ExpandCollapse.Expand` and `Collapse` on disabled WPF expanders and a
+  combo box. That answer does not say nothing happened: a disabled WinForms
+  `RadioButton` answered `SelectionItem.Select` with it after it had checked itself, and
+  the refused WinForms calls left the disabled control with keyboard focus. So
+  `_element_action` reads the live `IsEnabled` (`disabled_windows.before`, with
+  `prop_value_ex`, never the walk's cached value) on the element right before every call
+  that changes the control's state: the press ladder (named `a press`, since no rung is
+  chosen yet; a point press of a list or tree item names `SelectionItem.Select`), the
+  `perform_action` methods (`Toggle`, `SelectionItem.Select`, `ExpandCollapse.Expand`,
+  `ExpandCollapse.Collapse`) and `Value.SetValue`, after the lookup and after any
+  `confirm`. A scroll reads it on the scroller the first page goes to
+  (`scroll_windows`), naming `Scroll` and the scroller as the scroll's own result does
+  (`element 2 (List, the nearest container of element 4 that scrolls vertically)`), so
+  a container that reads disabled is the control named. An explicit False
+  refuses with `disabled_target.ERR_TARGET_DISABLED`, the macOS words, which say nothing
+  was sent, and no pattern is called. The read fails open as macOS's does: only a live,
+  supported `VT_BOOL` False refuses, and a read that fails or raises, the not-supported
+  sentinel or another type sends the call. The read is live, so a control that turned
+  enabled after the walk is sent the call. It costs one cross-process property read per
+  call.
+
+  0x80040200 from the call itself (the read failed, or answered enabled for a control
+  the provider then calls disabled) has one reader, `disabled_windows.refusal`, reached
+  by every pattern call the driver sends before its own failure text: each press-ladder
+  rung (the text names the rung, and the ladder stops there as at any failed rung), the
+  `perform_action` methods, `Value.SetValue` and the first `ScrollPattern.Scroll` page.
+  Its text is `disabled_windows.ERR_ANSWERED_DISABLED`: the
+  call was sent, the control answered that it is disabled, some apps act on such a call
+  anyway or move keyboard focus to the control, so read `computer_get_state` again
+  before trying again. An `auto`
+  + x/y click also reads the enabled state of the control on top from the hit test and
+  refuses a disabled one ("a click") before any call (see the point bullet below).
+  `SetFocus`, the keyboard verbs' focus step, is neither read nor mapped: it is no
+  pattern call, and no host has measured its answer on a disabled control. Without the
+  read, a scroll on a disabled WPF `ListBox` was sent and answered 0x80040200 with the
+  list unmoved (0% before and after); with it, the same scroll is refused before the
+  call.
 
   **The winning rung is NAMED in the result** (`pressed element 3 via Toggle`), as
   macOS names the AX action that succeeded. "pressed element 3" alone hides what the
@@ -2816,17 +3185,167 @@ Every asymmetry below follows from that:
   key does not undo it. The refusal names `shift+<key>` as the alternative.
 
   Every rung is a LEFT-button activation, so **a non-left button on the element path
-  refuses.** UIA has no pattern that opens a context menu — no `AXShowMenu`
-  equivalent and no ShowMenu pattern at all — so the ladder could only activate the
-  control, which is a different action than "open the context menu". This is the same
-  rule as macOS's right-button ladder (`AXShowMenu` only, never falling back to a
-  press), reached from the opposite direction: macOS has an action to prefer, Windows
-  has none to offer, and both refuse rather than substitute. The button IS honoured
-  on the coordinate path, where a real right-click is what `global` already means.
-- **The pointer path is opt-in by name.** `auto` + coordinates **refuses**, because
-  the only coordinate route here moves the real cursor and `auto` must never resolve
-  onto a pointer-moving method. `app_post` and `sky_click` refuse BY NAME rather
-  than downgrading onto that same route.
+  refuses** (`_REFUSE_ELEMENT_BUTTON`, at any `click_count`), naming `global`. A single
+  right click, the one click whose purpose is to open a context menu, also names the
+  command the menu would carry if `computer_get_state` already lists it
+  (`_ELEMENT_BUTTON_MENU`); a middle click or a repeated right click is not a request
+  for a menu, so its text names only `global`. The ladder could only activate the control, which is a different action
+  than "open the context menu". This is the same rule as macOS's right-button ladder
+  (`AXShowMenu` only, never falling back to a press).
+
+  Windows does offer an element route to the menu,
+  `IUIAutomationElement3::ShowContextMenu` (Windows 8.1 and later), and it leaves the
+  pointer alone. It is not used, because of what a Windows host measured on it: on each
+  framework where it opened a menu (`Win32` in regedit's list, `DirectUI` in File
+  Explorer's file list, `Chrome` on an Edge page link), a key-up with the unassigned
+  virtual key 0xB9 and no key-down before it reached a key-receipt window in front, on
+  the raw call (5 of 5 raw calls on `Chrome`) as well as through the driver (1 of 22 on
+  `Chrome`). Its origin was not isolated, and nothing in this package sends it. A key
+  that reaches the user's focused window is input the agent did not ask for. `DirectUI`
+  also took 1.365 s and 1.46 s to return, and `WinForm` and `WPF` opened no menu whose
+  entries the next `computer_get_state` listed. Narrowing the route to a target that
+  already holds the foreground was not taken: no row measured it, the user can move the
+  foreground during the call, an element action is meant to work on a background
+  window, and the call may open the menu of the element's UI Automation parent
+  instead, which no row bounded. A route measured to send no key is a new decision.
+
+  The button IS honoured on the coordinate path, where a real click with it is what
+  `global` already means.
+- **The pointer path is opt-in by name, and `auto` at a point presses a control
+  instead.** The only coordinate route here moves the real cursor, and `auto` must
+  never resolve onto a pointer-moving method. So the chokepoint resolves a coordinate
+  `auto` click with the left button and a click count of 1 or 2 to the indexed control
+  on top at the point, in `tools._run` before the drift check (`point_click.py`,
+  platform-free; the Windows roles, rung and wording are `point_click_windows.py`, the
+  hit test `point_hit_windows.py`). The seams are `ComputerUseBackend.point_click_roles`,
+  which only this driver sets, and `ComputerUseBackend.point_target`, whose default
+  refuses every point, so a backend that names roles without answering fails closed.
+  The role set is empty on macOS, the upstream driver, Linux and the fake, so each
+  keeps its own `auto` handling and their results are unchanged.
+
+  * **Only the cached, unexpired snapshot** (`service.cached`) is matched, so the point
+    names a control the model was shown. No state, or an expired one, refuses with the
+    ordinary "call computer_get_state" text; a fresh walk here would let the model press
+    a control it never saw.
+  * **The window must not have moved.** Element frames are window-local, so the point is
+    offset by the window origin. `WindowsBackend.window_bounds` reads `GetWindowRect`
+    live in the DPI scope the walk read `Snapshot.window_bounds` in; when the two differ
+    (`point_click.ERR_POINT_WINDOW_MOVED`) or either is missing
+    (`ERR_POINT_BOUNDS_UNKNOWN`), the click refuses.
+  * **The control is the one UI Automation's hit test finds ON TOP at the point**, never
+    one chosen from the snapshot's rectangles: a walk carries no z-order, so an area rule
+    would press a control hidden under a navigation flyout, which on a Settings window is
+    a link that raises an elevation prompt. `WindowsBackend.point_target` runs
+    `hwnd_owns_point` in the DPI scope first (another window on top refuses with
+    `_ERR_POINT_NOT_OWNED`, or the session's cause, see `_point_refusal` above), then `point_hit_windows.hit`: `ElementFromPointBuildCache`
+    at the floor pixel with one
+    element-scope cache request (`HIT_PROPERTIES`), then a climb up the control view
+    (`get_ControlViewWalker`, `GetParentElementBuildCache`), the view the walk numbers,
+    to the NEAREST control whose role is in `POINT_CLICK_ROLES` (Button, CheckBox,
+    RadioButton, MenuItem, ListItem, TreeItem, TabItem, Hyperlink, SplitButton: the
+    coordinate-independent control types, where any point in the rect means the same
+    action). The element at the point is often not one (Explorer's name cell is an
+    `Edit` inside the row's `ListItem`, a label sits inside its button), so the climb
+    passes over it, and an element whose cached `IsControlElement` is False is passed
+    over too, because the control-view walk cannot have indexed it. Only an explicit
+    False passes, since the property's default is True.
+  * **The stop set refuses.** At a `Slider`, `ScrollBar`, `Thumb`, `Spinner` or
+    `Document` (`point_hit_windows.STOP_ROLES`) the point itself is the input (a value, a
+    scroll position, a place in a page), so the climb refuses there
+    (`ERR_POINT_POSITIONAL`) rather than pressing the row or the pane around it. `Edit`
+    is not in the set, for the name cell above. Reaching the root refuses as no control
+    there (`ERR_NO_CONTROL_AT_POINT`). The climb is bounded by `MAX_TREE_DEPTH_LIMIT`
+    levels and the walk's `MAX_WALK_SECS` deadline on the monotonic clock. Each UIA call
+    in it is as unbounded as every other UIA call this driver makes, so the deadline
+    bounds the climb, not one wedged call. A native failure (the walker, the hit test, a
+    parent read) refuses with `ERR_POINT_HIT_FAILED`, naming the HRESULT.
+    On a WinForms window every hit test also raises a first-chance exception, 0x8001010D
+    (`RPC_E_CANTCALLOUT_ININPUTSYNCCALL`), that Windows handles inside the call, which
+    still answers; it is why the gateway's faulthandler dumps the current thread only on
+    Windows ([slack-gateway: Fatal-error dump](slack-gateway.md#event-loop-stall-watchdog--blocking-work-executors)).
+  * **The snapshot confirms the hit by role, title and live frame.** `hit` converts the
+    name and the rectangle exactly as `snapshot_windows.build_snapshot` does (`_text` at
+    the walk's `text_limit`, `_local_frame` against `Snapshot.window_bounds`), so
+    `point_click.matches` compares them field by field. The live frame must hold the
+    window-local point first: a climb can end at a control whose rect does not hold it
+    (a tab item around the content panel the point is on), and that refuses as no
+    control there (`ERR_NO_CONTROL_AT_POINT`), as does a hit with no usable frame.
+    Exactly one record must then match. None refuses as not indexed
+    (`ERR_POINT_NOT_INDEXED`: the control appeared, moved or changed since the walk), or,
+    when the walk was cut off by `max_tree_nodes` or `max_tree_depth`, as truncated
+    (`ERR_POINT_TRUNCATED`, naming the control and both budgets, then `global`). Several
+    refuse as ambiguous (`ERR_POINT_AMBIGUOUS`, naming their indices), because a
+    look-alike in the same place cannot be told apart from the record. The live frame is
+    what the drift check lacks, so a control that moved since the walk refuses instead
+    of matching. A disabled hit refuses with the disabled text (`disabled_target`, "a
+    click"), and the control around it is never pressed in its place, because a disabled
+    button in a list row would otherwise select or open the row. A secure record is
+    never pressed from a point: it has no frame here, so it never matches, and a match
+    refuses as no control there. Every refusal names `element_index` and `global` as the
+    routes.
+  * **The request becomes an element click**: `method` `accessibility`, `point` None and
+    `ClickRequest.resolved_from` the point, so `moves_pointer` stays False and no pointer
+    audit or overlay runs. The verified element path then runs as for an
+    `element_index`: the drift check on the matched element against a fresh walk, then
+    the driver.
+  * **The driver re-checks the point before it acts.** Another window may have come on
+    top since the walk, so `_press_point` runs `hwnd_owns_point` on `resolved_from` in
+    the DPI scope first, and a point the window does not own refuses with
+    `_point_refusal`'s text and no pattern call. Then, on the live element
+    `snapshot_windows.addressed` resolved for the record, `point_hit_windows.confirm`
+    runs the hit test again and asks `CompareElements` whether the control on top is
+    that element: UIA itself decides identity, at the moment it matters. A different
+    control refuses with its own text (`point_hit_windows.ERR_POINT_NOW_ANOTHER`), which
+    names the control now on top (its role and name as the climb cached them) and the
+    record the point matched, gives both causes (the window changed, or the app's hit
+    test first answered another control) and names clicking the same point again as the
+    first recovery; no retry here turns a mismatch into a press, because a hit test that
+    answered link, then button, then link would otherwise press the hidden link. A
+    failed comparison refuses
+    (`ERR_POINT_HIT_FAILED`), and no pattern runs on either (`_element_action`'s
+    `confirm`). Then a single click on a ListItem or TreeItem runs
+    `SelectionItem.Select` only, never `Invoke`: an item's Invoke is commonly its open
+    action, so the ladder would turn a single click into an open, and an item without
+    the pattern refuses (`point_click_windows.ERR_NO_SELECT`). A double click, and any
+    click on another role, runs the ladder above. The result names the index, the
+    control, the rung and the point (`pressed element 12 (Button 'Save') via Invoke, the
+    control under (310, 204)`).
+  * **What a point click costs.** Each click runs two hit tests and climbs (one to
+    resolve the point, one at the press) and a `CompareElements`, and the live enabled
+    read before the pattern call adds one property read. Measured on a Windows host as
+    the wall time of one coordinate `auto` click, median of 5: the hit test in place of
+    an area rule (the smallest snapshot rectangle holding the point, no live read) took
+    Calculator's `1` button from 0.517 s to 0.543 s and a Settings navigation button
+    from 0.366 s to 0.383 s; adding the enabled read then measured
+    0.574 s against 0.612 s on Calculator and 0.388 s against 0.369 s on Settings. Each
+    difference is smaller than the spread of the five clicks in either run of its pair
+    (one Calculator run spanned 0.493 s to 0.666 s).
+
+  A non-left button or a click count of 3 under `auto` keeps the coordinate refusal
+  (`_REFUSE_AUTO_POINT`): no pattern call at a point reproduces either, and
+  `post_mouse_click` is reachable only from `global`.
+  `app_post` and `sky_click` refuse BY NAME rather than downgrading onto the cursor
+  route. Limits: the hit test answers what the provider
+  reports at the point, which is not always what is drawn there, so a provider whose
+  hit test is wrong (a custom-drawn surface that answers its own pane for every point)
+  refuses as no control there rather than being second-guessed from the walk. In a
+  Chromium page the first hit test at a point covered by an overlay button answers the
+  link beneath it: a raw `ElementFromPoint` on a fresh Edge window did. The first
+  point click there is refused at the press: on 10 of 10 fresh Edge windows with no
+  raw hit test before it, it got `ERR_POINT_NOW_ANOTHER`, which only `confirm`
+  produces, naming the overlay button and the link's record (the first hit's rect is
+  the link's record frame at the window's origin, so it matched the link, and the
+  second hit answered the button). None of those 10, nor 13 earlier first clicks
+  there, pressed the hidden link, and the same click again pressed the button in 3 of
+  3. So a point click in a browser page is as right as the provider's answer, the
+  check at the press refuses when two answers differ, and the result names the
+  control it pressed; a control under the point that the
+  walk did not reach refuses as truncated rather than being guessed; and the match
+  needs the control's live frame to equal the walk's, so a control that animates or
+  reflows between the walk and the click refuses until the next `computer_get_state`.
+  The check at the press and the pattern call are two calls, so a window that changes
+  between them is not caught. `hwnd_owns_point` covers another top-level window, and
+  the hit test what the provider reports inside this one.
 - **A drag must name `global` explicitly.** `DragRequest.method` defaults to
   `app_post`, the macOS app-scoped route — and `moves_pointer` is `False` for it, so
   the SEL audit and the cursor-motion overlay both skip a call carrying that default.
@@ -2834,43 +3353,83 @@ Every asymmetry below follows from that:
   operator's pointer on a gesture nothing recorded as pointer-moving. Refusing keeps
   `moves_pointer` a true statement about what actually happens, which is what every
   gate upstream reads.
-- **A truncated `SendInput` batch is not a failed action, it is stuck hardware.**
-  `SendInput` returns how many records it accepted and can stop early — a lower-level
-  hook, or UIPI blocking the injection mid-batch — and it returns **normally**, so
-  nothing raises and a discarded count is invisible. Two halves, and both were needed:
+- **A short `SendInput` count is input Windows refused, and each text says only what
+  went out.** `SendInput` inserts a prefix of its batch, returns how many records it
+  inserted, and returns **normally**, so nothing raises and a discarded count is
+  invisible. A low-level hook that swallows an injected event still lets `SendInput`
+  count it, so a short count means Windows itself refused the rest (UIPI, or a session
+  taking no input, measured as `(0, 5)` while locked or disconnected), and no text names
+  a hook. `_send` returns `(accepted, error)`: it clears the thread's last error before
+  the call and keeps the error only when the count is short. Three cases, and the rule
+  across them: "may still be held" is said only of a control whose press went out and
+  whose release did not, and "may have landed" only when the gesture's action record
+  (a button-down, the chord's key-down) went out.
 
-  * **The PRESS batch** is compared against its length. A batch cut between a
-    button-down and its button-up leaves the operator's own mouse button physically
-    held, and nothing later un-holds it: every subsequent motion of their hand becomes
-    a drag, which on a file manager moves their files. `post_mouse_click` and
-    `post_mouse_drag` release regardless and then raise, because a silent partial
-    delivery otherwise reads as a successful click — and for a drag, as a drop that
-    landed somewhere it never did. What they raise is `PartialPointerGesture`, whose
-    `pointer_moved` (a click whose move record landed, and every drag, whose aimed
-    release returned) lets the refusal still say the real pointer moved.
-  * **The RELEASE batch is itself verified**, via `_send_release`. Submitting a release
-    in a `finally` covers an *exception* and not a *truncation*, so a rejected
-    modifier key-up left Ctrl held while the call reported success — which alters every
-    keystroke the operator types next. It resubmits the unaccepted tail
-    (`SendInput` accepts a prefix, so the tail is exactly `records[accepted:]`), and
-    raises after a bounded `_RELEASE_ATTEMPTS` rather than looping forever against a
-    permanently-blocking hook. All four release sites — the chord, the click's two
-    paths, and the drag — route through it.
+  * **Nothing went out.** The first batch inserted none, so the pointer did not move
+    and nothing is held. No release follows: an up for a press that never went out
+    would release the operator's own physical hold of that button. The click, the drag
+    and the chord raise `ComputerUseUnsupported` (never `PartialPointerGesture`) with
+    `windows_ffi._ERR_NOTHING_SENT` ("nothing was sent: Windows accepted none of the
+    click's input (SendInput inserted 0 of 3 records, error 5), so the pointer did not
+    move and no key or button is held."), followed by the cause, read once Windows has
+    refused: `windows_desktop.refused_input_reason()` gives `INPUT_DESKTOP_REASON` when
+    `input_desktop_reachable()` reads False and the UIPI clause otherwise. Typing whose
+    batch inserted none of its records raises `ComputerUseUnsupported` from
+    `windows_ffi.send_text`, decided on the record count as for the others, with
+    `_ERR_TEXT_NONE`: nothing was typed and no key is held, with the same cause.
+  * **Part went out.** Only what went down is released. The chord releases the inserted
+    prefix of its key-downs, in reverse, and says the key itself was not pressed. The
+    click releases only when the last record in is a press (an even count, the move
+    being record 0); its text says the button was pressed and released "so the click
+    may have landed", or, with only the move in, that nothing was clicked. The drag
+    stops at the first short batch: a press batch cut after its move pressed nothing,
+    and a move refused mid-travel releases at the last point the pointer reached ("so
+    the left mouse button was released at (x, y), the last point the pointer reached,
+    and the drop may have landed there"). Every path point already passed
+    `hwnd_owns_point`, so that release adds no motion the travel did not make. These
+    raise `PartialPointerGesture`, whose `pointer_moved` (the move record went out) lets
+    the refusal still say the real pointer moved. `type_text`'s partial count keeps
+    "may hold a partial value", even when the records that went out hold no whole
+    character: a key-down that went out alone may still type its character, and so may
+    the first half of a surrogate pair.
+  * **A press went out and its release did not.** The release batch is verified, via
+    `_send_release`. Submitting a release in a `finally` covers an *exception* and not
+    a *truncation*, so a rejected modifier key-up left Ctrl held while the call
+    reported success, which alters every keystroke the operator types next. It
+    resubmits the unaccepted tail (`SendInput` accepts a prefix, so the tail is exactly
+    `records[accepted:]`), and raises after a bounded `_RELEASE_ATTEMPTS` rather than
+    looping forever against input Windows keeps refusing. Every release site (the
+    chord, the click, the drag) routes through it.
+
+    Each site passes the control every record releases and the gesture it ends, and the
+    refusal (`windows_ffi._ERR_RELEASE_REJECTED`) names only the controls still
+    unreleased, with the last attempt's error. It says the gesture may have landed only
+    when the action record went out, and otherwise that the gesture itself was not
+    sent (a chord whose key never went down). `SendInput` reaches the whole desktop,
+    as a macOS `global` gesture's tap does, so it reads as macOS's
+    `_ERR_GLOBAL_RELEASE_NOT_POSTED` ("the left mouse button may still be held: its
+    release could not be posted (Windows rejected it 3 times, error 5). The click may
+    have landed. Press and release it to clear it."), so one refusal row and one step
+    for the user cover both platforms. A chord names the key and each modifier still
+    held ("the key 'a' and the ctrl key ... their release"); a drag names the button
+    and never its aiming move.
 
     The drag passes **`atomic=True`**, and must. Its release batch is
-    `[move(end), button_up]`, whose records are not independent: the move is what AIMS the
-    up. A tail-only retry after a partial acceptance resends the bare `button_up`, which
-    carries no coordinate and so releases wherever the cursor has got to — the drop lands
-    outside the window `hwnd_owns_point` authorized, which is the exact defect the aimed
-    release exists to prevent. `atomic` resends the whole batch instead; re-sending the move
-    is idempotent, because a cursor position is state rather than an edge.
+    `[move(point), button_up]`, aimed at the last point the pointer reached, whose
+    records are not independent: the move is what AIMS the up. A tail-only retry after
+    a partial acceptance resends the bare `button_up`, which carries no coordinate and
+    so releases wherever the cursor has got to; the drop lands outside the window
+    `hwnd_owns_point` authorized, which is the exact defect the aimed release exists to
+    prevent. `atomic` resends the whole batch instead; re-sending the move is
+    idempotent, because a cursor position is state rather than an edge.
 
-  In the drag the release runs in `finally`, so a failed release raises from there and
-  supersedes whatever the press raised. That precedence is deliberate: a held button is
+  A raise from `_send` itself leaves the count unknown, so the click, the chord and the
+  drag's press release as if everything went down, then re-raise. In the drag, once the
+  press went out, the release runs in `finally`, so a failed release raises from there
+  and supersedes a travel refusal. That precedence is deliberate: a held button is
   worse than a failed drag and is the condition the operator has to act on. The
   held-button message reaches the model as a `PartialPointerGesture` in both gestures,
-  so it still says the pointer moved when the click's move record or any drag record
-  landed: a hook that cut the batch is the likeliest thing to reject the release too.
+  so it still says the pointer moved.
 - **Every pointer gesture is confined before it is sent**, and a drag confines BOTH
   endpoints — the release is where a drop lands. A partly-confined drag sends
   nothing at all: a press that already happened is a stuck button, and any later
@@ -2887,7 +3446,71 @@ Every asymmetry below follows from that:
   that interface also exposes `SetValue` and sits on nearly every node of a real
   Win32 tree. **Its `SetValue` slot is deliberately not bound anywhere in the
   package**, which is the durable half of the control — the vocabulary can be
-  widened by a later edit, an unbound vtable slot cannot be reached at all.
+  widened by a later edit, an unbound vtable slot cannot be reached at all. Only
+  `press` runs the ladder, so only its missing pattern names every rung
+  (`_ERR_NO_PATTERN`); the other four call one pattern each and, when the element
+  lacks it, refuse naming the action and that pattern (`Toggle`, `SelectionItem`,
+  `ExpandCollapse`) with nothing sent (`_ERR_NO_ACTION_PATTERN`). `_element_action`
+  takes *absent* with no default, so a new caller has to say which it is.
+- **A scroll goes through the nearest scroller** (`scroll_windows.py`). The element a
+  model addresses is often not the one that scrolls: a file is a `ListItem` inside the
+  `List` that scrolls, and a line of Settings text sits inside a scroll viewer. So the
+  scroller is the addressed element when its cached `IsScrollPatternAvailable` (30034)
+  is True and its `ScrollPercent` on the requested axis is not
+  `UIA_ScrollPatternNoScroll`, otherwise the nearest container on its path that
+  scrolls on that axis. The choice is per axis: a scroll down passes a nearer
+  container that scrolls only sideways.
+
+  * **The path comes from the lookup's own walk.** `walk_bounded` records each
+    element's parent position (`WalkResult.parents`) as it reads children, and
+    `snapshot_windows.addressed_chain` follows it from the addressed element up to the
+    window. The numbering and the role and name check are `addressed`'s, so a container
+    carries the index the model was shown, or none for a wrapper the snapshot elides
+    (which has no name either, so its role names it), and reading the path costs no
+    call.
+  * **Only a cached True makes a candidate**, so a container that cannot scroll costs
+    no live call. A candidate's position read (`windows_ffi.scroll_percent`) is both
+    the axis check and the reading before the scroll. A read that fails refuses, a
+    failed pattern fetch included, and no container further out is scrolled in its
+    place, as the press ladder never falls onward from a failed rung. A secure scroller
+    refuses rather than being passed over, for the chokepoint's reason for refusing a
+    scroll on a secure field (scrolling it can show what it masks), judged on the
+    verdict the lookup read live. A candidate that caches True but answers live that it
+    has no pattern is passed over, since nothing was attempted on it.
+  * **What moved is read back.** One `LargeIncrement` or `LargeDecrement`
+    (`ScrollAmount` 3 or 0) per whole unit of `pages` (at least one) goes through
+    `scroll_element` until the first that does not answer `S_OK`, and the position is
+    read again. That is a page in the provider's own terms, what Page Down or a click
+    in the scroll bar's track moves, so how far a page goes is the provider's choice,
+    and the result reports the `ScrollPercent` before and after for the model to read
+    the distance from. It names what scrolled (`element N`, or
+    `an unnamed Pane with no index`, with the container's relation to the addressed
+    element), the pages sent and the position before and after:
+    `scrolled element 4 down 2 page(s): vertical position 0% -> 50%`. A `pages` that
+    is not a whole number also names what was asked for
+    (`3 page(s) for pages=3.7`). It says when nothing moved (`... is already at the
+    bottom, so nothing moved`, or `... accepted the scroll up of 2 page(s) but nothing
+    moved (vertical position stayed at 40%)`). A scroller whose live `IsEnabled` is
+    False is sent no page and refuses in the shared disabled words, naming the
+    scroller as the result does, so a disabled container is named and not the enabled
+    element inside it. A failed first page refuses, with `ERR_ANSWERED_DISABLED` (the
+    page was sent, the scroller named the same way) when the scroller answers
+    `UIA_E_ELEMENTNOTENABLED`; a later one keeps the pages that landed
+    and says the rest were not sent. When
+    nothing on the path scrolls on that axis, `_ERR_NO_SCROLL` says so and names the
+    element and keyboard routes. No pointer moves, no keystroke is sent and no focus
+    is written, and the scroll-item pattern's bring-into-view call is not bound: it
+    moves the view to an element rather than by pages, a different gesture than the
+    one asked for.
+  * **The extra cached property is paid by every cached walk.** It sits in
+    `CACHED_WALK_PROPERTIES`, so `computer_get_state`, the drift refresh before each
+    action and each lookup fetch it per node. Measured on a Windows host with
+    `computer_get_state`, median of 5 after a warm-up, base against head: a long Edge
+    page (1,186 element lines, the result truncated there) went from 0.507 s to
+    0.512 s, and Explorer at `System32` (about 145 element lines) from 0.198 s to
+    0.196 s. Both differences are inside the spread between runs (the five base runs
+    on Edge spanned 0.498 s to 0.510 s). An earlier, coarser bound: five ids that
+    nothing read measured 399ms against 298ms on a real WPF window, about 20ms each.
 - **The secure-field floor is re-read LIVE at the driver**, not inherited from the
   snapshot the model was shown: a field can flip plain to password on the
   application's own timer in between, and the driver is reachable without the
@@ -2923,6 +3546,20 @@ return-code check catches. Two interfaces here did exactly that:
 
 `test_computer_use_windows_input.py` pins both as numbers, and checks every bound
 `LegacyIAccessible` slot against the declared member order.
+
+**Enum values and ids come from the type library, not from memory.** A wrong value
+answers `S_OK` just as a wrong slot can. `ScrollAmount_LargeIncrement` is 3, and 4 is
+`SmallIncrement`, the arrow-key step, so a page down or right sent as 4 moved about a
+line while a page up or left moved a page. Measured with `pages` 1: sent as 4, one page
+down moved an Explorer list from 9.199% to 9.212% and Notepad from 7.792% to 8.052%,
+where one page up moved them 3.955 and 3.896 points; sent as 3, the same page down
+moved them from 9.199% to 13.799% and from 7.792% to 11.688%.
+`test_computer_use_windows_sdk_values.py` pins every `ScrollAmount`,
+`ExpandCollapseState`, `TreeScope` and `AutomationElementMode` value, pattern id and
+control type the driver defines to the values `UIAutomationCore.dll`'s own type
+library declares on a Windows host (`test_computer_use_snapshot_windows.py` pins the
+property ids the same way), and the Win32, GDI and GDI+ constants to Microsoft's
+documented values.
 
 A minimized window is refused up front with its own reason. It is still `IsWindow`
 and still `IsWindowVisible` (that flag means "not explicitly hidden"), and its rect
@@ -2963,13 +3600,266 @@ the title tier the already-running check never fires (the model opens a second c
 the post-launch poll burns its whole timeout reporting "no window appeared" for a window
 that is on screen.
 
+### The native Linux driver
+
+`linux_driver.LinuxBackend` is Kiro Crew's own Linux driver: X11 for windows, input
+and capture, AT-SPI for controls, in plain Python over `struct` and sockets (no
+ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
+
+- **Selection.** Only `driver: native` in the keystone selects it; `auto` keeps
+  the open-source driver on Linux and `policy.resolve_click_method` is unchanged.
+  A `linux_driver` that will not import degrades to an `UnsupportedBackend` with
+  `DRIVER_IMPORT_REASON`, as on macOS and Windows.
+- **Sessions** (`linux_session`). The checks run cheapest first and the
+  environment checks never connect: `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`,
+  then `DISPLAY` (missing or malformed, a TCP form, a socket path form), then a
+  running `Xwayland` of this user that names the display, then the connection,
+  the `XWAYLAND` extension, the `Xwayland` scan again, and the owner proof. Wayland,
+  Xwayland, a network display, a path display, an unprovable owner and a missing
+  AT-SPI bus are `unsupported_session`; a missing, malformed or unreachable display,
+  a refused cookie and a timeout are `no_desktop_session`. The `Xwayland` scan
+  reads each process's kernel name first and its command line only when that
+  name is `Xwayland` or unreadable, since a command-line read waits on the
+  process's memory lock. It stops at the connect deadline or after
+  `MAX_PROC_SCAN` entries, and a scan that stopped proves nothing, so the display
+  is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
+  `setup.PROBLEM_UNSUPPORTED_SESSION` and `setup.PROBLEM_NO_DESKTOP_SESSION`, and a
+  pin test holds them equal.
+- **Connections.** One X connection per dispatch, opened by the call and closed
+  before it returns; no X state outlives it. The socket is the abstract
+  `\0/tmp/.X11-unix/X<n>` name, then the path, as libxcb tries them; the cookie is
+  the one libxcb would pick from the session's authority file, and it is never
+  logged or put in an error. Any local user can bind an abstract name the X server
+  has not, so the abstract socket is kept only when `SO_PEERCRED`
+  (`platform_compat.unix_socket_peer_uid`) says its listener runs as this uid or
+  root; any other listener, or one whose uid cannot be read, is closed before a
+  byte is sent, so the cookie never reaches it, and the path is tried; when nothing
+  listens there either, the refusal says the abstract socket belongs to another user
+  (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`). The path is
+  not checked: the root-owned sticky `/tmp/.X11-unix` keeps a running display's
+  socket from being replaced, and a server another account runs stays reachable
+  there. `dbus_client.connect` reads the same uid and refuses a bus socket of
+  another user before its SASL line, failing that address rather than trying its
+  next entry. Each request is bounded by 2 s inside a 30 s dispatch deadline, and a
+  timed-out or dropped connection is closed with nothing re-sent. The AT-SPI
+  connection is one shared client behind one lock (a call waits at most 25 s for
+  it, then refuses, and a driver close that cannot wait leaves the call holding it
+  to close it as it ends); `org.a11y.Status.IsEnabled` is only read, and a dropped
+  bus fails the call and is reopened by the next one. Under it, no auto-start, no
+  `Properties.GetAll`, no re-send and a reply bounded before it is built are
+  [The D-Bus client](#the-d-bus-client)'s guarantees.
+- **Owner proof** (`x11_windows`). X-Resource 1.2 must report this process's own
+  pid for its own connection before any other pid is trusted. A window is listed
+  only when X-Resource names exactly one pid for its client, never for resource
+  base 0, the pid exists in `/proc`, `WM_CLIENT_MACHINE` (when set) is this host,
+  and `_NET_WM_PID` (when set) equals that pid or its innermost `NSpid`. A window
+  that fails any of these is left out, never guessed.
+- **Tree and index.** `snapshot` finds the AT-SPI frame of the X window: the
+  frames of the window's pid, then a unique title, then the frame whose rectangle
+  and the window's overlap by at least half of their union
+  (`atspi_tree.MIN_FRAME_MATCH`), measured against both the X window and its drawn
+  bounds. A GTK 4 frame carries no screen position, so it is matched on size.
+  Two frames that match equally refuse with `ERR_FRAME_AMBIGUOUS`; neither the
+  active one nor the first is guessed, so a dialog never gets its main window's
+  tree. It then walks the frame (`atspi_tree.AtspiClient.walk`) and shapes it with
+  `snapshot_linux.build_snapshot`: wrappers with nothing of their own are dropped,
+  indices are dense, frames are window-local. The walk's refs are kept per thread
+  (`WalkRefs`, at most 32 windows, 30 s); every action re-reads its element live
+  and refuses when the role number or the name changed, or the element is gone.
+  Each node keeps only what the app cannot inflate: a `GetState` reply longer than
+  the two words of an `AtspiStateSet` (`atspi_tree.STATE_WORDS`) is unreadable, as
+  a failed read is, and of the interface names only those the driver tests for
+  (`atspi_tree.KNOWN_INTERFACES`) are kept.
+- **GTK 4 geometry.** GTK 4 answers a screen-relative `GetExtents` with (0, 0)
+  from 4.10 and with its window coordinates before, so a GTK 4 walk
+  (`atspi_tree.extents_are_window_relative`) reads `COORD_WINDOW`. Those measure
+  from the window widget's origin, and the frame's own extents `(fx, fy)` are the
+  X window's corner there, negated: the frame sits at the shadow's `(left, top)`
+  from `_GTK_FRAME_EXTENTS` (`x11_windows.gtk_frame_extents`, zero when absent)
+  and a descendant at `x - 2*fx + left`. The frame's size must be the X window's
+  less the shadow, within 2 px (`snapshot_linux.FRAME_SIZE_SLACK_PX`), or every
+  frame of that snapshot is withheld rather than guessed.
+- **Launching.** `launch_app` resolves only through the root-owned `.desktop`
+  catalog and passes the launched app the desktop allowlist of
+  `driver_runtime.env.desktop_env` (display, session bus, locale, accessibility
+  switches and `GSK_RENDERER`, without which a GTK 4 app on a server with no
+  OpenGL aborts before it maps), with `PATH` set to the system path. The launched
+  window is matched on its executable name AND a program file only root can have
+  written (`linux_driver.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
+  the one the entry calls the program by or, for an entry that starts its program
+  directly, the vetted file's own name (`linux_apps.executed_name`): an
+  alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A copy of
+  another program saved under the launch name is neither taken for the launched
+  app nor reported as "already running". After the window appears, the launch
+  waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because
+  a GTK 4 app maps its window before it publishes its tree; the result is the
+  same either way.
+- **The secure rule** (`atspi_tree.secure_verdict`). Role `PASSWORD_TEXT` is
+  `password text`. `unproven text` is an unreadable role, or a text-bearing node
+  (a text-input role, an editable combo box or spin button, or an editable role
+  the table does not know) that nothing proves is not a password field. GTK 3 or
+  older, Chromium and Gecko prove it, because their password widgets report
+  `PASSWORD_TEXT`, and so does a copy or cut action on the node. A secure node
+  shows only its kind, is never written, and withholds the window's screenshot.
+  A click on a secure node, with either button, is refused before anything is
+  sent, so it is never focused and its context menu (which offers Paste) never
+  opens.
+- **The addressed window.** A call acts on the X window its `AppRef` names, with
+  the same xid and the same pid. When that window is gone the call refuses; it
+  never moves to another window of the app.
+- **Input.** An element click presses through the AT-SPI action ladder (a right
+  click opens the context menu or refuses, a middle click refuses). A text field
+  takes keyboard focus instead, which can also raise its window, and the result
+  says so. A point click or drag is a posted `SendEvent` to the app's own window,
+  or to a menu or popup its client put over it (an override-redirect window),
+  inside its bounds, and the result says the pointer did not move and the click is
+  unconfirmed. A point outside the X coordinate range (signed 16 bits), or not a
+  finite number, refuses (`_ERR_POINT_RANGE`). A drag has no accessibility action,
+  so `click_method: "accessibility"` refuses it by name. Only `global`
+  (`moves_pointer`) moves the real pointer through XTEST, and only onto a point
+  the X server's own hit test (`TranslateCoordinates`, which honours input shapes
+  and InputOnly windows) gives to the window, its own child or such a popup,
+  inside its drawn bounds and on the root window: the server clamps a motion past
+  the screen's edge, so a point there would be pressed on whatever sits at the
+  edge, and `x11_windows.owns_point` refuses it. After the aiming motion the
+  pointer must read back at that exact point on the same X screen (`QueryPointer`,
+  which also catches a point in a gap between monitors the server keeps the
+  pointer out of), else no button goes down (`x11_input.ERR_POINTER_NOT_THERE`).
+  Then the motion is sent again with the first press right behind it, with no read
+  between them, so a move during that read back is undone before the press. Another
+  program that moves the pointer between the motion and the press can still move
+  where the press lands, and the result cannot see it. Another normal window of the same client is listed and
+  judged by the policy on its own, so `global` refuses a point on it and a posted
+  event goes to the named window instead (`x11_windows._own_popup`); with no
+  reparenting window manager it is a child of the root just as a popup is. In the
+  drawn bounds, `_GTK_FRAME_EXTENTS` takes the shadow band GTK draws round a
+  window off its X window (`x11_windows.drawn_bounds`). Typing inserts through `EditableText`
+  with a read-back (a partial insert is reported, never retyped, and never falls
+  back to XTEST). As a key press would, it replaces a selection: `DeleteText` removes
+  the first selection and the text goes in at its start, else at the caret
+  (`atspi_actions.insert_text`); a selection that cannot be read types nothing. Once
+  the selection is removed the field has changed, so every outcome short of the
+  whole text (refused, unanswered, a dropped bus, uncounted, none, short or
+  miscounted) says how many selected characters were removed and tells the model
+  to read the field with `computer_get_state` before retrying
+  (`ERR_SELECTION_REMOVED`, `short_insert_refusal`). It is a plain refusal, with no
+  refreshed tree, and the removed text is not put back. With nothing selected, only
+  an insert that shows no change says the field did not change (`ERR_NOT_TYPED`);
+  a short or miscounted one is `ERR_PARTIAL` or `ERR_COUNT_MISMATCH`. A control without it, and every key press, takes X and AT-SPI
+  focus first and refuses Caps Lock (typing only), a held modifier, a hidden or
+  unmapped window, or a window holding a viewable window another client embedded
+  in it (`x11_windows.has_foreign_child`; the server sends a key to the window
+  under the pointer when it is inside the focus window), all before focus is
+  asked. Once the focus holds, right before the keys, the held-modifier check,
+  the grab probe below, the X focus read-back (`x11_input.require_focus`) and the
+  embedded-window check run again, because the app answers `GrabFocus` as late as
+  the call's deadline and the element's AT-SPI focus can take up to
+  `atspi_actions.FOCUS_SETTLE_SECS` more to show. Every AT-SPI focus grab, a click
+  on a text field's included, keeps the element's selection
+  (`atspi_actions.grab_focus`): a GTK entry selects all its text on each `GrabFocus`
+  while `gtk-entry-select-on-focus` is on, its default, even when its window does not
+  take focus, so where the element has Text its caret and selection are read before
+  the grab and again when the wait for FOCUSED ends, whether or not it showed. A
+  selection the grab made or changed, or whose caret end it moved, is put back with
+  one `SetSelection` (caret end last) or `SetCaretOffset` and read again, and marks
+  that still differ or cannot be read refuse before any key or text
+  (`ERR_FOCUS_SELECTED_TEXT`, `ERR_FOCUS_MARKS_UNREAD`), with the focus note. A
+  caret that moved with nothing selected is left where it is: it replaces no text,
+  and it is what a terminal's cursor does as output arrives, which VTE will not let
+  `SetCaretOffset` move. An element that vanished or turned secure is not written.
+  XTEST input goes to whichever client holds a grab, whatever the focus says, so the
+  keys, a `global` click and a `global` drag first take and at once release a grab
+  on the root (`x11_input.require_keyboard_free`, `require_pointer_free`). A grab
+  another client holds, which is a password prompt, a screen locker or an open menu,
+  refuses with nothing sent. After the last release the core state must show
+  every button and modifier the call pressed as up again, or the call reports
+  which may still be held (`x11_input.ERR_NOT_RELEASED`). A window manager that
+  focuses on click grabs the button synchronously and freezes the pointer until
+  it replays the press, so the release behind it lands a moment later (on
+  Openbox the next read, about 20 ms): the state is read again on the driver's
+  clock for up to `x11_input.RELEASE_SETTLE_SECS` before anything is reported.
+  The driver reports the focus take and never words it (`DriverResult.took_focus`,
+  see [Pointer and focus after an action](#pointer-and-focus-after-an-action-every-driver)):
+  once focus has been asked for, every later refusal or error of that call reports
+  `None`, including the refusal for a focus the window did not keep
+  (`x11_input.ERR_WINDOW_FOCUS`), and once the focus is seen to hold it reports
+  `True`, on a success too (`linux_driver._Moves`). A click on a text field
+  reports it the same way, and its result says only that the field's window may
+  have come to the front. A `global` click or drag reports `moved_pointer` on a
+  refusal once its first XTEST motion is out, and no result words a pointer move
+  itself. Each verb runs in the shared `backend.run_guarded`;
+  `linux_driver._named` first raises an X11 or D-Bus failure as the refusal
+  `failure_text` words, which never repeats the exception's message and is not
+  logged, since a D-Bus error can carry an app's reply. Any other exception reaches
+  the shared guard as it was, which logs it with its traceback and tells the model
+  only the verb and the exception's type. `set_value`, `scroll` and
+  `perform_action` run over AT-SPI. A `scroll` whose `pages` is outside 0.1 to 20,
+  or not a finite number, refuses before anything is read (`_ERR_SCROLL_PAGES`):
+  a NaN passes the schema's range check, and on a scroll bar it works out to the
+  bar's start whichever way the scroll goes. A refused background route never
+  falls back to one that moves the pointer or focus.
+- **Keys** (`x11_input.send_chord`, `type_chars`). Every key and typed character
+  is looked up in the server's own keyboard map, levels 1 and 2 of the active
+  group, and the map is never changed. A named key is the keysym of its name
+  (`x11_input.KEYSYMS`), so `slash` on a German layout is Shift+7. A shifted glyph
+  (one of `keymap.SHIFTED_CHARS`, or an uppercase letter) is pressed as the live
+  layout types it: `parse_spec` folds `@` into Shift and the US `2`, which types
+  `"` on a UK layout, and `I` into Shift and `i`, which types a dotted capital on
+  a Turkish one, so `press_key` passes the glyph its key token names
+  (`keymap.shifted_glyph`), the lookup reads the glyph's own keysym, and Shift is
+  held only when the map puts the glyph on level 2 (`@` is Shift and the
+  apostrophe key on a UK layout, `#` its own key). A glyph neither level holds,
+  such as the AltGr `@` of a German layout, refuses with nothing sent
+  (`x11_input.ERR_UNMAPPED_GLYPH`), never as Shift and the US key. A written
+  `shift+2` names the `2` key and stays Shift+2 on every layout, as `shift+i`
+  stays Shift and the `i` key.
+- **Capture** (`x11_capture`). In order: a hidden or unmapped window is
+  `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
+  return that window's pixels). That includes the app's own dialogs and menus: a
+  dialog can show what the main window must not, so the screenshot waits until
+  it closes. A window holding a viewable window another client embedded in it
+  is `obscured` too, because GetImage returns that client's pixels; the walk
+  stops at 512 windows (`x11_windows.MAX_SUBTREE_WINDOWS`) and then counts as
+  holding one. The listing is as old as the walk that ran after it, so every
+  check reads the window's geometry at capture time (`x11_windows.client_bounds`):
+  a window gone since, or of another size than the tree was read at, is
+  `capture_failed`. Both checks run again once the pixels are back, so a window
+  that mapped in between drops them, and a window that moved while GetImage ran
+  is `capture_failed`; one that mapped and went away again while GetImage ran is
+  a residual. An oversized or off-screen one is `capture_failed`, a single-colour
+  frame is `blank_frame`; otherwise the pixels are encoded with Pillow.
+- **Residuals.** GTK 4 and Qt text fields fail closed as `unproven text`. Posted
+  clicks are unconfirmed, and GTK 3, GTK 4 and Qt 5 and 6, which read XI2 events,
+  may ignore them. Keypad keys depend on Num Lock. GTK 4 floors each ancestor's
+  bounds, so a nested control's frame can sit a few pixels off, and the shadow
+  term of the GTK 4 geometry is derived from GTK's source, not measured: no proof
+  host ran a compositor, and `test_computer_use_gtk4_extents.py` checks that
+  arithmetic against the same derivation, so it proves consistency, not GTK. A
+  scaled desktop (`GDK_SCALE`, `QT_SCALE_FACTOR` above 1) is not handled:
+  AT-SPI reports logical pixels where X reports device pixels, so frames are off
+  by the scale and a GTK 4 snapshot withholds them; no proof host ran one. Two
+  GTK 4 frames of one size are told apart by title only, and otherwise refuse as
+  ambiguous. A Flatpak app reaches the accessibility bus through
+  `xdg-dbus-proxy`, so its bus pid is the proxy's and its tree is never paired
+  with its window (`_ERR_FLATPAK_NO_FRAME`); its coordinate clicks still work.
+  The launch catalog reads only system Flatpak installs, and `flatpak run`
+  prefers a user install of the same id, whose program is the user's own file,
+  so that launch is not confirmed. With `fs.protected_hardlinks=0`, which is not
+  the kernel default, a user can hard-link a root-owned program under a launch
+  name and `exe_is_trusted` accepts it. The grab probe sends the focused window a `FocusOut` and `FocusIn` of mode
+  `NotifyGrab`, and a grab taken between the second probe and the input still
+  gets the input. An app's own open menu holds the grab, so keys refuse while it is open
+  (pick the item by `element_index`), and its screenshot is withheld.
+  WebKitGTK publishes its tree only to a client that registered for events.
+  Chromium and Electron publish nothing until desktop accessibility is on. An
+  app's tree is not read while another call holds the AT-SPI lock.
+
 ### The D-Bus client
 
 `dbus_wire` is a D-Bus codec and `dbus_client` a blocking client over a unix-domain
 socket, both plain Python over `struct` and sockets (no ctypes, no libdbus). They
-are the bus layer the native Linux driver's AT-SPI reads are built on, and nothing
-calls them until that driver lands: `driver: native` on Linux is still
-`LinuxBackend`'s typed refusal. What they guarantee to that caller:
+are the bus layer the [native Linux driver](#the-native-linux-driver)'s AT-SPI
+reads are built on. What they guarantee to that caller:
 
 - **Nothing starts or is reached that the operator did not set up.** An address
   yields only its `unix:path=` and `unix:abstract=` entries; `autolaunch`, `tcp`
@@ -3065,7 +3955,12 @@ never "The driver is not answering") and, on Windows, a **Use the built-in
 driver** button; macOS `driver: upstream`
 (`unsupported_platform`) shows the same button. The `use_builtin_driver` action
 sets the keystone's `driver` back to `auto` (the built-in driver there) and
-uninstalls nothing; on Linux, where no built-in driver exists, it does nothing.
+uninstalls nothing; on Linux, where `auto` is the open-source driver, it does nothing.
+Native Linux walks `ready` alone, like the other built-in drivers (its `verify`
+step is `not_applicable`, see below), and its session comes from
+`linux_session.setup_session_info`: Wayland and Xwayland read `unsupported`
+(`unsupported_session`), a missing `DISPLAY` reads `temporarily_unavailable`
+(`no_desktop_session`).
 
 The setup document carries no grant readings at all: the native macOS driver's
 walk is `ready` alone (see below), and nothing in the setup read calls
@@ -3572,12 +4467,70 @@ computer use.
 
 ---
 
+## Keeping the display on during a run
+
+Most of the agent's actions (accessibility presses, value sets, background posts)
+are not user input, so they do not reset the idle timer, and a display that sleeps
+mid-run takes the apps it drives out of reach. When the owner turns on **Keep the
+screen awake while Computer Use runs** (the keystone's `keep_screen_awake`, default
+off), `tools._run` takes a lease on `display_awake.DisplayAwakeHold` for the
+calling session on every authorized call except `computer_end_turn`, and
+`computer_end_turn` releases that session's lease. With it off, no call takes a
+lease. Turning it off mid-run lets a live lease run out on its own. A call refused
+before `_run` (Computer Use off, an unknown tool, bad arguments, a denied running app, a stale index) holds nothing. A call refused
+inside `_run` (a launch the target policy denies, a password-field or
+sensitive-text refusal, a drift refusal) still takes its session's lease, like any
+other call of a live run. While any lease is live, one
+thread holds `power.SleepInhibitor(keep_display_on=True)`: `caffeinate -d -i -w
+<gateway pid>` on macOS, `ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED`
+on Windows (from that thread, because the request is thread-scoped), and the
+`systemd-inhibit --what=idle:sleep` pid watch on Linux, where whether the screen
+blanker honours the idle lock is up to the desktop environment. All three also
+block idle system sleep. For as long as the hold lasts it also keeps the screen
+saver from starting, and with it the lock that follows it. On macOS that includes
+a device-management idle time. On Windows `ES_DISPLAY_REQUIRED` holds off a
+password-protected screen saver too, although the `SetThreadExecutionState`
+reference says the call does not stop the screen saver; whether the "Interactive
+logon: Machine inactivity limit" policy's own lock still fires is not established.
+On Linux it is up to the desktop environment.
+
+The hold cannot outlive its run:
+
+- a run that ends without `computer_end_turn` (it failed, its turn was cancelled)
+  lets its lease expire `display_awake.LEASE_SECS` (300 s) after its last call;
+- a gateway that dies takes the helper with it (`-w`, the pid watch, the process
+  exit on Windows);
+- `driver_runtime/lifecycle.py`'s stop, run on cleanup and before an in-place
+  restart's exec, calls `display_awake.stop_shared()`, which releases and refuses
+  every later lease, because the exec keeps the pid the helper follows. It runs
+  before the driver stop, which can wait out a desktop call in flight past the
+  pre-exec budget.
+
+`kirocrew computer call` and `kirocrew computer apps` run `_run` in the CLI's own
+process, so there the helper follows the CLI's pid and ends with it.
+
+The switch lives in the keystone `computer_use.json`, not in `config.json`,
+because holding off the screen lock is the owner's call and every config writer
+(the config PATCH, `kirocrew config set`) reaches `config.json` without an owner
+gate. `keystone_patch` validates it as a boolean, and only a
+JSON `true` turns it on (`enable_state.keep_screen_awake`). A policy that pins
+`capabilities.keep_screen_awake` off keeps it off whatever the keystone says: the GET
+reports `keep_screen_awake_locked_by_policy: true` and `keep_screen_awake: false`, the
+Settings toggle is shown locked, and the PUT refuses `keep_screen_awake: true` with `409
+locked_by_policy` (turning it off stays allowed). The LTS baseline keeps the key off. The hold lasts only
+while Computer Use acts and at most `LEASE_SECS` after its last call. The suite
+gives every test a hold over
+`testing.fake_computer_use.FakeSleepInhibitor`, so a fake call never holds a
+runner's display.
+
+---
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `computer_use/types.py` | Every constant + frozen dataclass; dependency-free and platform-free |
-| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
+| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, drift message |
@@ -3588,16 +4541,32 @@ computer use.
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, and the one place that says the real pointer moved or keyboard focus was taken; no policy decisions |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
+| `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, and the `accessibility` request with `resolved_from` set |
+| `computer_use/point_click_windows.py` | The Windows half of that: `POINT_CLICK_ROLES`, the rung (a single click on a list or tree item selects it), and the result naming the control and the point |
+| `computer_use/point_hit_windows.py` | The Windows hit test behind it: `ElementFromPointBuildCache`, the bounded climb up the control view with `STOP_ROLES`, the `PointHit` in the snapshot's terms, and the `CompareElements` check at the press |
+| `computer_use/scroll_windows.py` | A Windows scroll through the nearest scroller on the addressed element's path: the per-axis pick, one `LargeIncrement` or `LargeDecrement` per whole page asked for, and the result naming what scrolled, the pages sent, and its position before and after |
+| `computer_use/windows_desktop.py` | The Windows desktop-session facts: this process's session id (`ProcessIdToSessionId`, read fresh each call) and the Session 0 and unreadable-id refusal sentences both drivers use, and whether this session's desktop is the one taking input (`input_desktop_reachable`, through `OpenInputDesktop`) with the locked-session and UIPI causes a refused `SendInput` names; its readers are listed under the session bullet in [The Windows driver](#the-windows-driver) |
 | `computer_use/windows_ffi.py` | The Windows-native surface's import path and patch surface (a `_facade_mirror` facade over the three owners below), and the `SendInput` keyboard and mouse synthesis |
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UIA client |
 | `computer_use/windows_ffi_uia.py` | VARIANT/BSTR marshalling, the fail-closed secure read, the control-pattern ladder and focus, the bounded cached walk |
 | `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, `quantize_point` and the hit test |
-| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate |
-| `computer_use/snapshot_windows.py` | Iterative bounded UIA walk, UIA role vocabulary, window-local frames, truncation flags |
+| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate |
+| `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
+| `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
+| `computer_use/snapshot_windows.py` | Iterative bounded UIA walk, UIA role vocabulary, window-local frames, truncation flags, and the index lookup (`addressed`, and `addressed_chain` with the path to the window) |
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen |
-| `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn |
+| `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
+| `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
-| `computer_use/linux_driver.py` | Typed refusal for `driver: native` on Linux |
+| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native` |
+| `computer_use/linux_session.py` | Which Linux sessions the native driver works on, the typed refusal for each other one, and the setup session info |
+| `computer_use/x11_wire.py` | The X11 protocol client: DISPLAY parsing, the cookie, the local socket, the handshake and the bounded requests the driver sends |
+| `computer_use/x11_windows.py` | The X11 window list with the X-Resource owner proof, stacking, point ownership and the obscured check |
+| `computer_use/x11_capture.py` | Window screenshots over GetImage, the omitted reasons, and the Pillow JPEG encode |
+| `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
+| `computer_use/atspi_tree.py` | The AT-SPI client: finding the bus and the frame, the bounded walk, live node reads and the secure rule |
+| `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
+| `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and one X window into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
 | `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend, and the self-window rule the drivers apply per process |
@@ -3610,6 +4579,7 @@ computer use.
 | `computer_use/driver_runtime/session.py` | Desktop session detection (X11, Wayland compositors, Windows Session 0, macOS console) and honest capabilities |
 | `computer_use/driver_runtime/linux_apps.py` | The Linux launch catalog: root-owned system desktop entries only |
 | `computer_use/driver_runtime/lifecycle.py` | Stops the driver child on gateway cleanup and before an in-place restart |
+| `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), and key/scroll/mouse event synthesis |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` and `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`), the cached framework handles, type ids and private event source |
@@ -3627,6 +4597,7 @@ computer use.
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue |
 | `computer_use/disabled_target.py` | The refusal when an action would operate a control that reports disabled right now, platform-free, so every driver that makes the live check refuses in the same words |
+| `computer_use/disabled_windows.py` | A disabled Windows control: the live `IsEnabled` read before a state-changing pattern call, refused in that shared text, and the one reading of the provider's "disabled" answer (`UIA_E_ELEMENTNOTENABLED`, 0x80040200) after any call, in a text that says the call was sent |
 | `computer_use/cli.py` | `kirocrew computer doctor [--json] \| apps \| call` |
 | `mcp_computer.py` | The thin stdio shim (`kirocrew mcp-computer`) |
 | `testing/fake_computer_use.py` | `FakeComputerUseBackend`, shipped in the wheel |

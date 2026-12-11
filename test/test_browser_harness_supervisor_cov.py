@@ -26,6 +26,7 @@ from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew.browser_harness import HARNESS_VERSION, chromium, credentials, discover, supervisor
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="pipe fds and AF_UNIX are POSIX")
@@ -1139,7 +1140,7 @@ async def test_a_stray_daemon_is_shut_down_and_its_runtime_files_removed(
 
 @pytest.mark.asyncio
 async def test_a_stray_daemon_is_waited_for_until_its_process_exits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # It stops answering before it exits: its shutdown cleanup still runs from the venv.
     sup = HarnessSupervisor(tmp_path)
@@ -1157,8 +1158,33 @@ async def test_a_stray_daemon_is_waited_for_until_its_process_exits(
 
     sup._ipc_request = _request  # type: ignore[method-assign]
     monkeypatch.setattr(supervisor.platform_compat, "pid_exists", _pid_exists)
-    await sup._shutdown_stray_daemon()
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await sup._shutdown_stray_daemon()
     assert sent[1] == {"meta": "shutdown"} and alive == []
+    stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1 and stops[0].levelno == logging.DEBUG
+    assert "what=browser_daemon pid=4242 outcome=exited waited=" in stops[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_stray_daemon_alive_past_the_grace_is_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sup = HarnessSupervisor(tmp_path)
+    _point_runtime_at(sup, tmp_path)
+
+    async def _request(body: dict[str, Any]) -> Any:
+        return {"pong": True, "pid": UNALLOCATABLE_PID}
+
+    sup._ipc_request = _request  # type: ignore[method-assign]
+    monkeypatch.setattr(supervisor, "_STOP_GRACE_SECS", 0.0)
+    monkeypatch.setattr(supervisor.platform_compat, "pid_exists", lambda pid: True)
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await sup._shutdown_stray_daemon()
+    stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1 and stops[0].levelno == logging.WARNING
+    expected = f"what=browser_daemon pid={UNALLOCATABLE_PID} outcome=still_running"
+    assert expected in stops[0].getMessage()
 
 
 @pytest.mark.asyncio
@@ -1258,7 +1284,7 @@ def test_fd_at_or_above_keeps_an_fd_already_above_the_floor_and_makes_it_inherit
 
 @pytest.mark.asyncio
 async def test_stop_process_tolerates_a_dead_pipe_and_a_child_that_will_not_die(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     reaped: list[Any] = []
 
@@ -1273,11 +1299,44 @@ async def test_stop_process_tolerates_a_dead_pipe_and_a_child_that_will_not_die(
     monkeypatch.setattr(supervisor.platform_compat, "terminate_and_reap", _reap)
     child = _Proc()
     child.stdin = _BadPipe()
-    await supervisor._stop_process(child)
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await supervisor._stop_process(child)
     assert reaped == [child]
     await supervisor._stop_process(_Proc(returncode=0))
     await supervisor._stop_process(None)
     assert reaped == [child], "a finished child and no child are not signalled"
+    stops = [r.getMessage() for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1
+    assert "what=browser_child pid=None outcome=error:ProcessLookupError" in stops[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exits", "outcome", "level"),
+    [(True, "exited", logging.DEBUG), (False, "still_running", logging.WARNING)],
+)
+async def test_stop_process_records_the_pid_and_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    exits: bool,
+    outcome: str,
+    level: int,
+) -> None:
+    async def _reap(proc: Any, *, grace: float) -> None:
+        if exits:
+            proc.returncode = -15
+
+    monkeypatch.setattr(supervisor.platform_compat, "terminate_and_reap", _reap)
+    child = _Proc()
+    child.pid = UNALLOCATABLE_PID  # type: ignore[attr-defined]
+    with caplog.at_level(logging.DEBUG, logger=supervisor.__name__):
+        await supervisor._stop_process(child)
+    stops = [r for r in caplog.records if r.getMessage().startswith("child stop:")]
+    assert len(stops) == 1 and stops[0].levelno == level
+    assert (
+        f"what=browser_child pid={UNALLOCATABLE_PID} outcome={outcome} waited="
+        in stops[0].getMessage()
+    )
 
 
 class _Stdin:

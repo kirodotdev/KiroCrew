@@ -233,6 +233,24 @@ class RoutingDecision:
     adopt_title: str = ""
 
 
+def decision_says_anything(decision: RoutingDecision) -> bool:
+    """Whether the binder produced anything beyond "run natively, nothing owed".
+
+    Enumerated rather than compared against a pristine ``RoutingDecision``, so a
+    field added later is a visible edit here instead of silently reading as empty.
+    ``observed`` is excluded on purpose: it is the live map state this side already
+    holds, not something the binder disclosed.
+    """
+    return bool(
+        decision.resumed_key is not None
+        or decision.refusal is not None
+        or decision.settle != SETTLE_NOTHING
+        or decision.described is not None
+        or decision.adopt_key
+        or decision.adopt_title
+    )
+
+
 async def refused_resume_is_restricted(
     native_session_key: str,
     *,
@@ -1096,6 +1114,12 @@ class SessionResumeController:
             return None
 
         if still_owner is not None and not still_owner():
+            sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                source=self.channel_type,
+            )
             await surface.say(surface.owner_refusal)
             return None
         self.pickers.purge()
@@ -1271,6 +1295,7 @@ class SessionResumeController:
             selected_original: ChannelLink | None = None
             selected_was_inbound = False
             late_conflict: str | None = None
+            late_owner_refused = False
             # Each displaced occupant's OWN row, captured before it is cleared, so a
             # rollback puts back what stood there -- recorded peer and admission
             # verbatim, as ``restorable_link`` allows -- rather than this pick's link.
@@ -1290,10 +1315,11 @@ class SessionResumeController:
             # both, so a second PICKER cannot interleave with this transaction.
             def commit_binding() -> None:
                 nonlocal claimed, stored_row, selected_original, selected_was_inbound
-                nonlocal late_conflict
+                nonlocal late_conflict, late_owner_refused
                 with self.sessions.batched_save():
                     if still_owner is not None and not still_owner():
                         late_conflict = surface.choice_owner_refusal
+                        late_owner_refused = True
                         return
                     # Re-derived INSIDE the lock, not reused from the loop. Anything
                     # read before this thread acquired ``_MAP_LOCK`` may already be
@@ -1409,6 +1435,13 @@ class SessionResumeController:
                 return None
             if late_conflict is not None:
                 # The re-check under the lock refused, so nothing was written.
+                if late_owner_refused:
+                    sel().log_api_access(
+                        caller=caller,
+                        operation=f"{self.channel_type}.session_resume_choice",
+                        outcome="denied",
+                        source=self.channel_type,
+                    )
                 await retire_failed_expectation()
                 await surface.settle_picker(message_id, late_conflict)
                 return None

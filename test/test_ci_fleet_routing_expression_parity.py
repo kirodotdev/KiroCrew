@@ -307,8 +307,8 @@ _EXPECTED_ROUTED_JOBS = {
     ("main-ratchet-audit.yml", "report"),
     ("pages.yml", "build"),
     ("pages.yml", "deploy"),
-    # PR Size, PR Scope, Cross-Platform Portability and Screenshot Evidence:
-    # four read-only policies, one job, one fleet route. The licence gate keeps
+    # PR Size, PR Scope, Cross-Platform Portability, Spec Touch and Screenshot
+    # Evidence: read-only policies, one job, one fleet route. The licence gate keeps
     # its own job because it needs a write token.
     ("pr-policy.yml", "pr-policy"),
     ("dependency-review.yml", "license-gate"),

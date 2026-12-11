@@ -260,6 +260,7 @@ async def _restart_gateway(
         # flight is filed cancelled, its marker cleared and its owner told.
         await stop_cron_before_restart(getattr(state, "crons", None))
         committed = True
+        update_ownership.restart_closing_sessions()
         # A planned restart: record the chats with a running turn that close_all()
         # is about to cut, so the next start tries to resume them, and wait for
         # Owner approval records still being written.

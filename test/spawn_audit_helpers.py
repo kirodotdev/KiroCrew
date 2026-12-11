@@ -541,6 +541,14 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # ~/.ssh and credential helpers, which the sandbox hides.
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
+        # Reads the owner's own TLS and credential-helper keys from their global
+        # and system git config, for an owner-designated registry transfer only.
+        # Fixed list argv (`git config --get <constant key>` and one constant
+        # `--get-regexp`), the validated absolute git, a neutral temp cwd, and no
+        # repository in scope, so nothing an agent or a repository supplies
+        # reaches the spawn. NOT sandbox-routed because it reads the owner's
+        # config, which the sandbox hides.
+        "apps/registry_pipeline/checkout.py::_config",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
         # the app registry's private fetch (`gh_credential`), an app's
         # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
@@ -695,10 +703,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # reaches either argv. `_run_tool` runs `lipo -create`/`lipo -archs` for
         # `make_universal_node`, called only by packaging/build-desktop.sh at build
         # time: the paths are the installed Node and the other arch's sha256-pinned
-        # Node, both under the build's own staging root.
+        # Node, both under the build's own staging root. `_store_source_one_byte` runs
+        # the same probed Node with `--check` on a temp file it wrote in the staging
+        # tree, from a pinned-sha256 source.
         "acp/kas_bundle.py::_open_tar",
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
+        "acp/kas_bundle.py::_store_source_one_byte",
         # The registry loopback site (Crew's own MCP servers on a KAS session under
         # an MCP registry). `_Bridge.start` runs one session's recorded launch of
         # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
@@ -1233,11 +1244,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `--`. Must NOT be sandboxed: it reads the real checkout's git metadata.
         # It does carry `git_neutralizer_env()`, so repo config cannot make these
         # reads exec a program (`core.fsmonitor` and friends are pinned).
+        # Its `check-attr -z --stdin filter diff`, fed the tracked path list on
+        # stdin, reads attributes and runs no driver. With the nested probe's
+        # `run=` set, every git goes through that runner instead (the backend
+        # SDK's sandboxed one).
         "platform/update_governance.py::_git_probe",
-        # Same trusted (or caller's) git, fixed argv `check-attr -z --stdin filter
-        # diff` fed the tracked path list on stdin: reads attributes, runs no
-        # driver, the probe's env. Same classification as `_git_probe`.
-        "platform/update_governance.py::_bound_driver_names",
         # `git config --system|--global --includes -z --get-all safe.directory`,
         # run so `git_command_env` can forward those values after it stops git
         # reading the home's config files. Fixed list-argv (no shell=True), no

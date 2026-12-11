@@ -2553,7 +2553,7 @@
         "slack_heading": "此应用还会在 Slack 中发帖",
         "slack_desc": "它可以在你为 {{productName}} 设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。它绝不会编辑其他消息或在其他频道发帖，每次发帖都会记入审计日志。",
         "pods_heading": "此应用还会访问你的 Pod",
-        "pods_desc": "它可以调用运行中 Pod 的 API，并在你打开 Pod 时提供登录链接，仅限运行其所指定检出的 Pod。其 API 调用永远看不到 Pod 凭证，每次调用都会记入审计日志。",
+        "pods_desc": "它可以读取运行中 Pod 的 API，并在你打开 Pod 时提供登录链接，仅限运行其所指定检出的 Pod。其 API 调用永远看不到 Pod 凭证，每次调用都会记入审计日志。",
         "host_data_heading": "此应用还能使用你的 AWS 配置文件和产物",
         "host_data_desc": "{{productName}} 会代应用完成下列每一项，因此应用从不打开它们的文件。",
         "host_data_aws_profiles_read": "查看你保存的 AWS 配置文件：名称、区域和 AWS 账户 ID，绝不包括密钥。还能看到你的 AWS 设置文件中各配置文件的名称。",
@@ -4599,8 +4599,8 @@
       "expand_app": "展开应用",
       "full_screen": "全屏",
       "open_app_full_screen": "全屏打开应用",
-      "relay_load_failed": "由于这个 Crew 是从其他地址打开的，此应用无法在这里加载。",
-      "relay_load_retry": "重试"
+      "load_failed": "此应用无法加载。请检查与网关的连接，然后重试。",
+      "load_retry": "重试"
     },
     "mcpBrowserModal": {
       "retry": "重试",
@@ -6385,6 +6385,7 @@
       "save_failed": "保存失败",
       "star_as_artifact": "加星标为产物",
       "popout_blocked": "无法在新标签页中打开此小组件：窗口被拦截。",
+      "popout_failed": "无法在新标签页中打开此小组件。请重试。",
       "open_artifact_named": "打开产物“{{slug}}”"
     },
     "widgetPlaceholder": {
@@ -8209,6 +8210,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "无法加载此聊天的固定记忆。"
+    },
+    "workerGuidance": {
+      "missing": "现在没有这个名称的文件。",
+      "chip": "worker 指引：{{n}}",
+      "chip_hint": "选择这个 conductor 可以使用的 worker 指引",
+      "title": "这个聊天的 worker 指引",
+      "intro": "conductor 可以把勾选文件里的说明交给 worker。文件只添加说明，无法给 worker 新的工具或访问权限。",
+      "load_failed": "无法加载指引文件。",
+      "save_failed": "无法保存你的选择。请重试。",
+      "no_files": "还没有指引文件。在 {{global}} 或工作区的 {{project}} 下添加一个。",
+      "layer_project": "项目",
+      "layer_global": "全局",
+      "ignored": "已忽略的设置：{{keys}}",
+      "error_unreadable": "请确认文件存在、是真实文件而不是链接、小于 32 KB，并以 UTF-8 保存。",
+      "error_no_name": "在文件的 front matter 中添加 `name:` 行，值为文件名（{{stem}}）。",
+      "error_name_mismatch": "将 `name:` 设为文件名（{{stem}}）。",
+      "error_bad_name": "将文件名和 `name:` 改为用连字符连接的小写单词。",
+      "error_no_description": "在文件的 front matter 中添加 `description:` 行。",
+      "default_label": "默认",
+      "default_none": "无",
+      "rules_label": "conductor 规则",
+      "rules_none": "还没有。在 {{global}} 或工作区的 {{project}} 下添加 conductor.md。",
+      "edit_by_hand": "请手动编辑文件。修改从 conductor 下一次分派的任务开始生效。",
+      "item_chip_hint": "来自 {{path}} 的 worker 指引",
+      "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
     }
   },
   "hooks": {
@@ -8683,6 +8709,13 @@
       "grants_reconsent_link_full_url": "完整链接地址：应用的悬停卡片还会看到链接中 ? 或 # 之后的部分，其中可能包含登录代码。",
       "grants_reconsent_message_actions": "消息操作：应用在聊天消息上的菜单项能读取哪些内容。",
       "grants_approved": "已批准：{{entries}}。应用现在可以使用它们。",
+      "grant_label_link_full_url": "完整链接地址",
+      "grant_label_link_open_full_url": "所打开链接的完整地址",
+      "grant_label_worker_auto_approve": "后台批准",
+      "grant_label_members": "它自己的 Bot",
+      "grant_label_unattended": "无人值守任务",
+      "grant_label_slack": "Slack 发帖",
+      "grant_label_pods": "读取 Pod",
       "grants_reconsent_browser_sites": "浏览网站：应用自带的智能体可以在你浏览器里用你登录的账号打开、阅读这些页面，并在上面输入和点击，不再每次询问。",
       "grants_reconsent_kiro_operations": "Kiro 操作：应用可以用你的 Kiro 登录、以你的身份调用这些操作。它只拿到结果，拿不到登录凭据。",
       "grants_reconsent_github_cli": "gh 命令：应用可以让这些命令用你的 gh 登录运行。它只拿到输出，拿不到令牌。",
@@ -8716,7 +8749,7 @@
       "grants_reconsent_members": "向你的团队添加它自己的 Bot，为它们分配工作，并再次移除它们。",
       "grants_reconsent_unattended": "在无人值守时运行它自己智能体的任务，仅用各任务的工具，并且只在此应用自身文件夹中。",
       "grants_reconsent_slack": "在你设置的 Slack 频道里发布、编辑自己发出的消息，并在它所发起话题串下回复。",
-      "grants_reconsent_pods": "调用运行中 Pod 的 API，并在你打开 Pod 时提供登录链接，仅限运行其所指定检出的 Pod。",
+      "grants_reconsent_pods": "读取运行中 Pod 的 API，并在你打开 Pod 时提供登录链接，仅限运行其所指定检出的 Pod。",
       "grants_reconsent_worker_auto_approve": "在它自己的后台会话中批准工具调用，让它们在无人值守时继续工作。",
       "worker_auto_approve_desc": "可以在它自己启动的后台会话中批准工具调用，绝不会在你的对话中。每次授权都会过期、会被审计，并在应用关闭时结束。",
       "chat_slots_desc": "运行显示在该应用下的自有对话会话，并可通过定时器让它们持续运行。绝不包括你的对话。",
@@ -8817,6 +8850,7 @@
       "action_warnings_disabled": "{{name}} 已停用，但并非所有步骤都已完成。详情：{{warnings}}",
       "action_warnings_enabled": "{{name}} 已启用，但并非所有步骤都已完成。详情：{{warnings}}",
       "action_warnings_uninstalled": "{{name}} 已卸载，但并非所有步骤都已完成。详情：{{warnings}}",
+      "action_warnings_updated": "{{name}} 已更新，但并非所有步骤都已完成。详情：{{warnings}}",
       "built_in_kirocrew": "内置 · kirocrew",
       "cancel": "取消",
       "category": "分类",
@@ -9450,6 +9484,8 @@
         "err_write": "Crew 无法保存你对这个文件夹的选择。请查看网关日志后重试。",
         "err_folder": "Crew 找不到这个文件夹，你的选择没有保存。请刷新页面后重试。",
         "err_changed": "显示这份列表后，这个文件夹的钩子已更改，因此没有开启。发送一条消息即可查看新列表。",
+        "err_config_changed": "显示这张卡片后，这个文件夹的配置已更改，因此没有开启。在这个文件夹中开始一个新对话，即可查看当前配置并开启它。",
+        "err_blocked": "Crew 无法批准这个文件夹的配置。打开“详细信息”查看原因，修复后在这个文件夹中开始一个新对话。",
         "err_other": "Crew 没有保存你的选择。请刷新页面后重试。",
         "read_failed": "Crew 没能确认项目钩子是否已开启。请重新加载页面，查看当前状态。",
         "details": "详情",
@@ -12840,7 +12876,9 @@
         "crew_reply_status": "回复下方的执行者状态",
         "crew_reply_status_desc": "conductor 最新回复下方用一行说明其执行者在做什么。点一下即可打开执行者。",
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
-        "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。"
+        "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
+        "conductor_worker_guidance": "conductor 聊天的 worker 指引",
+        "conductor_worker_guidance_desc": "让 conductor 聊天把 {{global}} 或工作区的 {{project}} 中某个文件里的说明交给某一类 worker，并为 conductor 加上 conductor.md 规则。文件在每个聊天里单独挑选。文件只添加说明，无法给 worker 新的工具或访问权限。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -15637,6 +15675,8 @@
       "collapse_sessions": "折叠 {{name}} 下的会话",
       "collapse_tasks": "折叠 {{name}} 的任务",
       "columns": "列",
+      "config_mcp": "还会从自身配置启动 MCP 服务器：{{names}}",
+      "config_mcp_more_other": "另外 {{count}} 个",
       "could_not_read_sessions": "无法读取会话占用",
       "could_not_read_sessions_hint": "这个请求失败了，所以无法判断有哪些会话在运行。这与“没有会话在运行”不是一回事。",
       "could_not_refresh": "无法刷新 —— 显示的是上一次读到的数据。",
@@ -16510,10 +16550,13 @@
         "screenshot_width": "截图宽度",
         "show_cursor_motion": "显示光标移动",
         "takes_focus_and_cursor": "焦点 + 光标",
-        "on_windows_keystrokes_take_your_keyboard_focus": "在 Windows 上，按键会占用你的键盘焦点，按坐标点击会移动你的真实光标。",
+        "on_windows_keystrokes_take_your_keyboard_focus": "在 Windows 上，内置驱动程序的按键会占用你的键盘焦点。按坐标点击会按下该点下方的控件，否则会被拒绝。只有当代理明确要求用真实光标点击或拖动时，你的真实光标才会移动。",
         "the_app_lists_in_computer_use_json_could_not_be": "无法读取 computer_use.json 中的应用列表，因此这里显示为空。在文件成为有效 JSON 之前，智能体会拒绝所有依赖这些列表的操作。",
         "your_chat_sessions_were_restarted_so_this_takes": "已重启你的聊天会话，让此设置立即生效。你的消息都还在。",
-        "your_chat_sessions_were_restarted": "你的聊天会话已重启。你的消息仍然保留。"
+        "your_chat_sessions_were_restarted": "你的聊天会话已重启。你的消息仍然保留。",
+        "keep_the_screen_awake_while_computer_use_runs": "Computer Use 运行时保持屏幕唤醒",
+        "keeps_the_display_on_while_the_agent_drives_your": "在智能体操作桌面时保持显示器开启，并在其最后一次操作后最多保持五分钟。",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "也会阻止屏幕保护程序和锁屏启动，包括组织在 Mac 上设置的锁屏。"
       },
       "computerUseSetup": {
         "dialog_title": "设置 Computer Use",
@@ -20870,6 +20913,7 @@
     "graph_changed": "画框后图谱已发生变化，请重新画框。",
     "graph_selected": "已选 {{formatted}} 条",
     "graph_found": "找到 {{formatted}} 条",
+    "graph_details": "详情",
     "show_in_memories": "在记忆中查看",
     "filters_width": "筛选栏宽度",
     "select": "选择",

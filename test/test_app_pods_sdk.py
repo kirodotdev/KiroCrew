@@ -14,14 +14,17 @@ lock, the mint or the send; a hold of the pod's lock ends by one budget however 
 paces its answer, the mint's included, with the socket closed and the lock free;
 ``mint_token`` hands the token only to the machine owner's own request, never to an app
 token, a teammate or a call with no request; every call writes one Security Event Log
-row under ``app:<name>``; and nothing of the seam is in the backend SDK, the sandboxed
-backend's surface.
+row under ``app:<name>``; a call's exchange runs on the seam's own bounded pool, built
+off the event loop, with its caller's context; and nothing of the seam is in the
+backend SDK, the sandboxed backend's surface.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import functools
 import inspect
 import json
 import logging
@@ -29,9 +32,10 @@ import re
 import socket
 import socketserver
 import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator, cast
+from typing import Any, Callable, Iterator, cast
 
 import pytest
 from aiohttp import web
@@ -60,6 +64,7 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
 )
 from kiro_crew.dashboard.instance_pane_route_class import _DENY_LISTED, OWNER_ONLY_READS
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
@@ -897,6 +902,210 @@ def test_a_teammate_who_passes_the_owner_gate_is_refused(
     assert [(r["operation"], r["outcome"], r["error"]) for r in rows] == [
         ("pod.token", "denied", pods.NOT_OWNER)
     ]
+
+
+# ── the seam's own pool ─────────────────────────────────────────────────────
+
+#: Set by a test's caller, read inside the pod exchange it starts.
+_CALLER_MARK: contextvars.ContextVar[str] = contextvars.ContextVar("pods_caller_mark", default="")
+
+
+#: The pod exchanges, as the bound methods ``asyncio.to_thread`` would hand a pool.
+_EXCHANGES = {pods.AppPodsSDK._api: "_api", pods.AppPodsSDK._mint: "_mint"}
+
+
+def _pod_exchange_in(*callables: Any) -> str:
+    """The pod exchange among *callables*, or ``""``.
+
+    ``asyncio.to_thread`` submits ``functools.partial(Context.run, func, *args)``, so a
+    partial's callee and arguments are searched too.
+    """
+    pending = list(callables)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, functools.partial):
+            pending += [item.func, *item.args]
+        name = _EXCHANGES.get(getattr(item, "__func__", None))
+        if name:
+            return name
+    return ""
+
+
+class _SharedPoolTripwire(ThreadPoolExecutor):
+    """A loop's default executor for one test: it runs what it is given, except a pod
+    exchange, which it records and refuses. The seam hands its exchange to its own pool,
+    so on the seam's pool nothing is refused, while ``asyncio.to_thread`` lands here."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1, thread_name_prefix="shared-pool-tripwire")
+        self.refused: list[str] = []
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        exchange = _pod_exchange_in(fn, *args)
+        if exchange:
+            self.refused.append(exchange)
+            raise AssertionError(f"the pod exchange {exchange} reached the loop's shared pool")
+        return super().submit(fn, *args, **kwargs)
+
+
+def test_a_pod_read_never_runs_its_exchange_on_the_shared_pool(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    """A read's exchange runs on a thread of the seam's own pool and never reaches the
+    loop's shared one, with the same steps, answer and row."""
+    ran_on: list[str] = []
+    stub_api = rt.pod_api
+
+    def _api_on(*args: Any, **kw: Any) -> tuple[int, str]:
+        ran_on.append(threading.current_thread().name)
+        return stub_api(*args, **kw)
+
+    monkeypatch.setattr(rt, "pod_api", _api_on)
+    shared = _SharedPoolTripwire()
+
+    async def _scenario() -> Any:
+        asyncio.get_running_loop().set_default_executor(shared)
+        return await _api(checkout)
+
+    assert _run(_scenario()) == pods.PodApiAnswer(200, '{"ok": true}')
+    assert shared.refused == []
+    assert len(ran_on) == 1 and ran_on[0].startswith("mc-pods_"), ran_on
+    assert events == ["lock", "pin", "pod_api GET /api/status write=False data=", "unlock"]
+    assert [(r["operation"], r["outcome"]) for r in rows] == [("pod.api", "allowed")]
+
+
+@pytest.mark.parametrize("call", ["api", "sign-in"])
+def test_a_call_takes_the_pod_lock_on_the_seams_own_pool(
+    granted, rows, checkout, monkeypatch, call: str
+) -> None:
+    """The pod's lock is taken, and so waited for, on a thread of the seam's own pool,
+    never on the loop's shared one; the call ends with the same answer and the same one
+    row."""
+    real_mutex = rt.pod_name_mutex
+    locked_on: list[str] = []
+
+    @contextlib.contextmanager
+    def _mutex(config: PodConfig, name: str) -> Iterator[None]:
+        locked_on.append(threading.current_thread().name)
+        with real_mutex(config, name):
+            yield
+
+    monkeypatch.setattr(rt, "pod_name_mutex", _mutex)
+    monkeypatch.setattr(rt, "pod_api", lambda *a, **k: (200, '{"ok": true}'))
+    monkeypatch.setattr(rt, "mint_token", lambda *a, **k: MINTED)
+    monkeypatch.setattr(rt, "derive_port", lambda cfg, name: 18423)
+    shared = _SharedPoolTripwire()
+
+    async def _scenario() -> Any:
+        asyncio.get_running_loop().set_default_executor(shared)
+        if call == "api":
+            return await _api(checkout)
+        return await _mint(checkout, _request("owner"))
+
+    answer = _run(_scenario())
+    assert shared.refused == []
+    assert locked_on and all(name.startswith("mc-pods_") for name in locked_on), locked_on
+    if call == "api":
+        assert answer == pods.PodApiAnswer(200, '{"ok": true}')
+    else:
+        assert answer == pods.PodSignIn(MINTED, "http://127.0.0.1:18423")
+    operation = "pod.api" if call == "api" else "pod.token"
+    assert [(r["operation"], r["outcome"]) for r in rows] == [(operation, "allowed")]
+
+
+@pytest.mark.parametrize("call", ["api", "sign-in"])
+def test_the_callers_context_reaches_the_pod_exchange(
+    granted, rows, events, checkout, monkeypatch, call: str
+) -> None:
+    """The exchange sees the context variables its caller set, as a call through
+    ``asyncio.to_thread`` does."""
+    seen: list[str] = []
+    stub_api, stub_mint = rt.pod_api, rt.mint_token
+
+    def _api_seen(*args: Any, **kw: Any) -> tuple[int, str]:
+        seen.append(_CALLER_MARK.get())
+        return stub_api(*args, **kw)
+
+    def _mint_seen(*args: Any, **kw: Any) -> str:
+        seen.append(_CALLER_MARK.get())
+        return stub_mint(*args, **kw)
+
+    monkeypatch.setattr(rt, "pod_api", _api_seen)
+    monkeypatch.setattr(rt, "mint_token", _mint_seen)
+
+    async def _scenario() -> Any:
+        _CALLER_MARK.set("set by the caller")
+        if call == "api":
+            return await _api(checkout)
+        return await _mint(checkout, _request("owner"))
+
+    _run(_scenario())
+    assert seen == ["set by the caller"]
+
+
+@pytest.fixture()
+def cold_pod_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[threading.Thread]]:
+    """No pod pool yet, as after a gateway start; yields the thread of each build.
+
+    Building the pool starts its threads on the building thread, so the thread a build
+    runs on is the thread that waits for those starts. The pool the test builds is shut
+    down after it, and the process's own pool is put back.
+    """
+    built_on: list[threading.Thread] = []
+
+    class _RecordingPool(EnqueueOnlyThreadPoolExecutor):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            built_on.append(threading.current_thread())
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(pods, "_pool", None)
+    monkeypatch.setattr(pods, "EnqueueOnlyThreadPoolExecutor", _RecordingPool)
+    yield built_on
+    built = pods._pool
+    if built is not None:
+        built.shutdown(wait=True)
+
+
+def test_the_first_pod_call_builds_the_pod_pool_off_the_event_loop(
+    cold_pod_pool: list[threading.Thread], granted, rows, events, checkout
+) -> None:
+    """The first call after a gateway start builds the pool, and the event loop every
+    chat shares does not wait for the build's thread starts."""
+    loop_threads: list[threading.Thread] = []
+
+    async def _scenario() -> Any:
+        loop_threads.append(threading.current_thread())
+        return await _api(checkout)
+
+    assert _run(_scenario()) == pods.PodApiAnswer(200, '{"ok": true}')
+    assert len(cold_pod_pool) == 1 and len(loop_threads) == 1
+    assert cold_pod_pool[0] is not loop_threads[0]
+    assert pods._pool is not None
+
+
+def test_the_pod_pool_is_created_once_bounded_and_named() -> None:
+    pool = pods._pod_executor()
+    assert pool is pods._pod_executor()
+    assert pool._thread_name_prefix == "mc-pods"
+    assert pool._max_workers == pods.MAX_POD_WORKERS
+
+
+def test_a_host_that_refuses_the_pod_pool_a_thread_runs_the_read_as_before(
+    granted, rows, events, checkout, monkeypatch, caplog
+) -> None:
+    """A pool the host cannot start a thread for leaves the read on the shared pool with
+    the same answer and row, and keeps nothing, so the next call tries the build again."""
+
+    def _refused(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(pods, "_pool", None)
+    monkeypatch.setattr(pods, "EnqueueOnlyThreadPoolExecutor", _refused)
+    caplog.set_level(logging.WARNING, logger=pods.__name__)
+    assert _run(_api(checkout)) == pods.PodApiAnswer(200, '{"ok": true}')
+    assert pods._pool is None
+    assert [(r["operation"], r["outcome"]) for r in rows] == [("pod.api", "allowed")]
+    assert "pod pool unavailable (RuntimeError)" in caplog.text
 
 
 # ── a hold of the pod's lock is bounded ─────────────────────────────────────

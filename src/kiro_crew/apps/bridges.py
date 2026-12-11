@@ -104,6 +104,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _deregister_crons,
         _field_digest,
         _join_stamp,
+        _left_out_line,
         _manifest_job_fields,
         _overwritten_fields,
         _register_crons,
@@ -154,6 +155,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         reregister_app_mcp_servers,
         resolve_stdio_command,
         scrub_backend_mcp_url,
+        with_app_mcp_env,
     )
     from kiro_crew.apps.bridges_mcp_config import (  # noqa: F401
         _health_reconcile_guard,

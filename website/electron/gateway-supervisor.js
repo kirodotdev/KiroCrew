@@ -93,6 +93,10 @@ const { createShutdown } = require("./runtime/gateway/shutdown");
 const { createReconnect } = require("./runtime/gateway/reconnect");
 const { createRemoteSwitch } = require("./runtime/gateway/remote-switch");
 const { createRespawnOwner, RESPAWN_SUPERSEDED } = require("./runtime/gateway/respawn-owner");
+
+// An LTS gateway's exit after a sign-in on its sign-in screen: start it again.
+// Mirrors SIGNED_IN_RESTART_EXIT_CODE in src/kiro_crew/lts_signin_gateway.py.
+const SIGNED_IN_RESTART_EXIT_CODE = 79;
 const { createUserRestart } = require("./runtime/gateway/user-restart");
 const { createFallbackPageRestart } = require("./runtime/gateway/fallback-restart");
 const { fadeLoadingScreen: fadeBootReveal } = require("./boot-reveal");
@@ -966,9 +970,10 @@ function createGatewaySupervisor({
         KIROCREW_PROJECT_DIR: IS_WIN
           ? resolveProjectDir()
           : path.resolve(dirname, ".."),
-        // Tells a signed-out LTS gateway to exit with its refusal instead
-        // of serving the browser sign-in screen, which this window cannot open
-        // yet (lts_signin_gateway.DESKTOP_GATEWAY_ENV).
+        // Tells a signed-out LTS gateway to serve its sign-in screen to this
+        // window (no browser, no link in the log) and to exit with
+        // SIGNED_IN_RESTART_EXIT_CODE once signed in, so this app starts it
+        // again (lts_signin_gateway.DESKTOP_GATEWAY_ENV).
         KIROCREW_DESKTOP_GATEWAY: "1",
         // Windows only: where the gateway sends its stdout/stderr (see above).
         ...childLogEnv,
@@ -1090,6 +1095,15 @@ function createGatewaySupervisor({
       const currentChild = gatewayProcess === child;
       const expectedExit = !currentChild || quitting() || installingUpdate || switchingToRemote
         || restartingGateway;
+      if (currentChild && !expectedExit && code === SIGNED_IN_RESTART_EXIT_CODE) {
+        // An LTS sign-in screen that got its sign-in: start the gateway again.
+        glog(`${exitMessage} — signed in on the sign-in screen; starting the gateway again`);
+        spawnedExecutablePaths = [];
+        setOwnedChild(null);
+        void continueAfterSignIn()
+          .catch((error) => glog(`signed in: restart failed: ${error && error.message}`));
+        return;
+      }
       if (expectedExit) glog(exitMessage);
       else userError(exitMessage);
       // Node's Windows kill maps both signal names to TerminateProcess. The
@@ -1200,6 +1214,26 @@ function createGatewaySupervisor({
     livenessMonitor.start();
     // A dashboard load that got the gateway's fallback page instead (#46885).
     fallbackRestart.watch(window);
+  }
+
+  /**
+   * The LTS sign-in screen's gateway exited after a sign-in: start the gateway
+   * again and reconnect the main window, as Settings' restart does. The exit was
+   * meant, so the liveness monitor is stopped first and no start failure is filed.
+   */
+  async function continueAfterSignIn() {
+    if (livenessMonitor) {
+      livenessMonitor.stop();
+      livenessMonitor = null;
+    }
+    gatewayStartFailure = null;
+    if (quitting()) return;
+    if ((await respawnGateway()) === RESPAWN_SUPERSEDED) return;
+    const window = mainWindow();
+    if (!window || window.isDestroyed() || quitting()) return;
+    // The person is looking at this window, having just signed in, so the
+    // reconnect raises it as a cold start does.
+    await showLoadingThenConnect(window, BACKEND_URL, { reconnect: false });
   }
 
   /**

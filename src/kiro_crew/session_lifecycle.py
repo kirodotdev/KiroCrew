@@ -265,7 +265,13 @@ class SessionLifecycleOwner(Protocol):
 
     def _is_continuable_key(self, key: str) -> bool: ...
 
-    def clear_queue(self, key: str, owned_by: Callable[[dict], bool] | None = None) -> None: ...
+    def clear_queue(
+        self,
+        key: str,
+        owned_by: Callable[[dict], bool] | None = None,
+        *,
+        only: tuple[Any, ...] | None = None,
+    ) -> None: ...
 
     def release(self, key: str) -> None: ...
 

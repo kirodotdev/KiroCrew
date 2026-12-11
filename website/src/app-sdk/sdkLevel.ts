@@ -267,5 +267,13 @@
  * API and the owner's sign-in token for it; a page gains nothing at that level.
  * Level 80 adds `useGuideTarget`: the page marks a control its manifest declares in
  * `contributes.guideTargets`, so an `app.show` guide can point at it.
+ * Level 81 adds the backend SDK's `nested_repo_driver_reason`, which names a driver a
+ * nested repository's config declares, with every probe git sandboxed at the caller's
+ * tier; a page gains nothing at that level.
+ * Level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which kills
+ * the child's process group once the child exits; a page gains nothing at that level.
+ * Level 83 sets `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`, the app's name and its
+ * own data folder, on every stdio MCP server an app's manifest declares; a page gains
+ * nothing at that level.
  */
-export const APP_SDK_LEVEL = 80
+export const APP_SDK_LEVEL = 83

@@ -22,7 +22,6 @@ subclass, never on the shared type. That is the line every kind draws for itself
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import re
@@ -44,6 +43,7 @@ from kiro_crew.monitoring.github_provider_errors import (
     PROVIDER_REASON_BY_KIND,
     REASON_SHARED_COOLDOWN,
     classify_cli_error,
+    provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
 )
@@ -376,36 +376,8 @@ def _shared_cooldown_result(retry_at: float) -> GitHubWorkflowRunProbeResult:
     )
 
 
-def _transient_os_error(error: BaseException | None) -> bool:
-    """Classify bounded host-pressure and connection failures as retryable."""
-    return isinstance(error, OSError) and error.errno in {
-        errno.EAGAIN,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ECONNRESET,
-        errno.ETIMEDOUT,
-    }
-
-
-def _provider_exception_kind(error: BaseException) -> ProviderErrorKind:
-    if isinstance(error, subprocess.TimeoutExpired):
-        return ProviderErrorKind.TRANSIENT
-    if isinstance(error, FileNotFoundError):
-        return ProviderErrorKind.SETUP
-    if isinstance(error, SetupError):
-        return (
-            ProviderErrorKind.TRANSIENT
-            if _transient_os_error(error.__cause__)
-            else ProviderErrorKind.SETUP
-        )
-    if _transient_os_error(error):
-        return ProviderErrorKind.TRANSIENT
-    return ProviderErrorKind.SETUP
-
-
 def _provider_exception_error(error: BaseException) -> GitHubWorkflowRunProbeResult:
-    kind = _provider_exception_kind(error)
+    kind = provider_exception_kind(error)
     reason = "provider_transient" if kind is ProviderErrorKind.TRANSIENT else "provider_setup"
     return _provider_error(kind, reason)
 

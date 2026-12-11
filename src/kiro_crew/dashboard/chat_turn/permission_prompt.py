@@ -156,6 +156,13 @@ async def _on_permission_prompt(
                 else {"reason": "batch_rejection"}
             ),
         )
+        # A host-caused cascade's reject also carries Crew's own reason where the
+        # request takes one (KAS), so each member's tool result says "not the user".
+        _cascade_reject = (
+            host_reject_kwargs(event, _cascade_cause, cause=DENY_CAUSE_BATCH_CASCADE)
+            if _cascade_cause
+            else {}
+        )
         if _cascade_cause and not _batch_cascade_steered:
             # Host-caused cascade: the batch's originating decline
             # was an auto-decline (approval timeout, no budget,
@@ -183,6 +190,7 @@ async def _on_permission_prompt(
                 _cascade_cause,
                 [],
                 cause=DENY_CAUSE_BATCH_CASCADE,
+                reason_sent=bool(_cascade_reject),
             )
             turn._batch_cascade_steered = _batch_cascade_steered
         # User-originated cascade. When the
@@ -194,7 +202,10 @@ async def _on_permission_prompt(
         # Host-caused cascades are corrected by the
         # provenance-gated steer above.
         await _reject_attributed(
-            client, event.request_id, attribution="exempt: user-originated cascade"
+            client,
+            event.request_id,
+            attribution="exempt: user-originated cascade",
+            reason=_cascade_reject.get("reason", ""),
         )
         slot.append(
             "tool",

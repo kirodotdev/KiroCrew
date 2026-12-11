@@ -29,7 +29,7 @@ import logging
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
@@ -862,18 +862,27 @@ def push_lineage_patch(self: DashboardState) -> None:
     for row in rows:
         crew = stamps.get(row["key"], _NO_CREW)
         mate = mate_stamps.get(row["key"], _NO_MATE)
-        value = (row.get("parent"), bool(row.get("lineage_pending")), crew, mate)
+        value = _LineageSent(
+            parent=row.get("parent"),
+            lineage_pending=bool(row.get("lineage_pending")),
+            crew_stamps=crew,
+            mate_stamps=mate,
+        )
         before = sent.get(row["key"])
         if before == value:
             continue
         sent[row["key"]] = value
-        patch = {"key": row["key"], "parent": value[0], "lineage_pending": value[1]}
+        patch = {
+            "key": row["key"],
+            "parent": value.parent,
+            "lineage_pending": value.lineage_pending,
+        }
         # An adoption or a release can move a row into or out of a Crew Mode tree;
         # its two stamps ride along only when they moved.
-        if crew != (before[2] if before is not None and len(before) > 2 else _NO_CREW):
+        if crew != (before.crew_stamps if before is not None else _NO_CREW):
             patch["crew_root"], patch["crew_mode_root"] = crew
         # The same for a mate tree's two stamps (inert: no client reads them yet).
-        if mate != (before[3] if before is not None and len(before) > 3 else _NO_MATE):
+        if mate != (before.mate_stamps if before is not None else _NO_MATE):
             patch["mate_root"], patch["mate_dispatched_by"] = mate
         changed.append(patch)
     if not changed:
@@ -992,6 +1001,15 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
 _NO_CREW: tuple[str, bool] = ("", False)
 #: A row outside every mate tree: no ``mate_root``, no ``mate_dispatched_by``.
 _NO_MATE: tuple[str, str] = ("", "")
+
+
+class _LineageSent(NamedTuple):
+    """What :func:`push_lineage_patch` last sent for one row."""
+
+    parent: Any
+    lineage_pending: bool
+    crew_stamps: tuple[str, bool]
+    mate_stamps: tuple[str, str]
 
 
 def _crew_stamps(

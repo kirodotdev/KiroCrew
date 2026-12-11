@@ -207,6 +207,11 @@ def consume_needs_reinjection(self: SessionManager, key: str) -> bool:
     return self._compaction.consume_needs_reinjection(key)
 
 
+def note_reinjection_landed(self: SessionManager, key: str) -> None:
+    """Clear the persisted reinjection mark once the turn that took it landed."""
+    self._compaction.note_reinjection_landed(key)
+
+
 def remember_agent_spawn_context(self: SessionManager, key: str, texts: list[str]) -> None:
     """Keep the ``agentSpawn`` hook output a live session's first turn sent."""
     session = self._sessions.get(self._fold_key(key))

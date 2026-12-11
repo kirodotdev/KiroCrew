@@ -2180,9 +2180,10 @@ permission requests and **Plane A never runs at all** for that tool. This affect
 every governed capability, not just computer use. So a capability whose only
 enforcement is Plane A can still be skipped by a shell-capable agent, though not
 by its file tools. Computer use does not
-rely on either plane — its one governance key, `capabilities.computer_use`, is read at the
+rely on either plane — its governance key, `capabilities.computer_use`, is read at the
 keystone enable (`enable_state.is_enabled`), not at either plane, and the enable
-rests on being agent-unwritable. See [computer-use.md](computer-use.md) → "Known limitations".
+rests on being agent-unwritable. The separate `capabilities.keep_screen_awake` key
+governs only the screen hold (see below). See [computer-use.md](computer-use.md) → "Known limitations".
 
 ## Profile resolution + binding
 
@@ -2235,7 +2236,7 @@ action.
 
 There is no feature-local unattended refusal in `computer_use.gate` and no shipped
 `cu-off` profile bound to the unattended surfaces. Computer use has
-only the one on/off `capabilities.computer_use` row (see below) — no per-surface row, no
+only the on/off `capabilities.computer_use` row (see below) — no per-surface row, no
 unattended-surface rule, and no shipped profile of that name — so cron, subagent,
 taskrunner, webhook, workflow and channel sessions all drive the desktop once the
 operator has flipped the keystone. That is the product decision recorded in
@@ -4709,7 +4710,13 @@ boundaries"), and it can never permit a mode `approval_modes` denies.
 ### Computer use has one on/off row (deliberately)
 
 Computer use (see [computer-use.md](computer-use.md)) has **one on/off row,
-`capabilities.computer_use`**, and its dispatch path asks nothing else of governance. The row
+`capabilities.computer_use`**, for what it may do, and its dispatch path asks nothing else of
+governance about the desktop. The one other row it reads, `capabilities.keep_screen_awake`,
+governs no action: it is ANDed with the keystone's `keep_screen_awake`
+(`enable_state.keep_screen_awake`), so a policy-layer `enabled: false` stops a run from
+holding off the screen saver and its lock (a device-management idle lock included) while
+Computer Use stays allowed, and the PUT refuses turning the setting on with `409
+locked_by_policy`. Default on when named without `enabled`; the LTS baseline keeps it off. The row
 (RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md),
 appendix row "Desktop control") is ANDed with the keystone opt-in in
 `enable_state.is_enabled`, policy layer only and fail-closed; the LTS
@@ -4841,6 +4848,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
+  It also owns the nested-repo driver probe, `nested_repo_exec_driver_reason`, whose
+  `run=` the backend SDK's `nested_repo_driver_reason` sets so every probe git runs
+  sandboxed ([app-kit-platform](app-kit-platform.md)).
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through

@@ -100,6 +100,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     drained_to_thread,
     effective_session_key,
     run_config_write,
+    slot_history_key,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
@@ -353,6 +354,10 @@ from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: 
     _is_path_too_long_error,
 )
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
+from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
+    _read_rows as _read_session_file_rows,
+)
+from kiro_crew.dashboard.session_files import rows_omit_files  # noqa: F401 - owner: git_panel
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
     validate_session_folder_root,
