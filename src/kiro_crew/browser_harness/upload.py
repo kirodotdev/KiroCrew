@@ -149,10 +149,32 @@ def _folded(path: str) -> str:
 #: the gateway's environment. Never sent without a card.
 _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev")
 
+#: Credential folders an environment variable names instead of the home, as
+#: ``(variable, leaf)``: gh's (the rows of ``kas_prompt_paths._GH_CONFIG_ENV``, so
+#: ``%APPDATA%\\GitHub CLI`` on Windows) and gcloud's (``CLOUDSDK_CONFIG``, and
+#: ``%APPDATA%\\gcloud`` on Windows). ``strict_dirs()`` holds home-relative names only,
+#: so without these a Windows ``hosts.yml`` went with no card where
+#: ``~/.config/gh/hosts.yml`` did not. They feed this screen alone and hide nothing
+#: from the sandbox.
+_ENV_STRICT_DIRS = (
+    ("GH_CONFIG_DIR", ""),
+    ("XDG_CONFIG_HOME", "gh"),
+    ("APPDATA", "GitHub CLI"),
+    ("CLOUDSDK_CONFIG", ""),
+    ("APPDATA", "gcloud"),
+)
+
+
+def _env_strict_dirs() -> list[str]:
+    """The :data:`_ENV_STRICT_DIRS` folders whose variable holds an absolute path."""
+    named = ((os.environ.get(var, ""), leaf) for var, leaf in _ENV_STRICT_DIRS)
+    return [os.path.join(value, leaf) for value, leaf in named if os.path.isabs(value)]
+
 
 def _strict_hidden(path: str) -> bool:
-    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), or in
-    a kernel pseudo file system (:data:`_PSEUDO_FS`).
+    """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in a
+    credential folder the environment names (:data:`_ENV_STRICT_DIRS`), or in a kernel
+    pseudo file system (:data:`_PSEUDO_FS`).
 
     The floor's own sensitive list fences only some files of those folders (a
     ``~/.config/gh`` token, a ``~/.docker`` or ``~/.kube`` file beside the config),
@@ -166,7 +188,7 @@ def _strict_hidden(path: str) -> bool:
     home = os.path.expanduser("~")
     seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
-    for root in [*roots, *_PSEUDO_FS]:
+    for root in [*roots, *_env_strict_dirs(), *_PSEUDO_FS]:
         for base in {_folded(os.path.abspath(root)), _folded(os.path.realpath(root))}:
             if any(c == base or c.startswith(base + os.sep) for c in seen):
                 return True

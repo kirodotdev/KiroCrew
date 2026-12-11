@@ -628,6 +628,48 @@ def test_the_strict_check_ignores_case() -> None:
     assert not upload._strict_hidden(os.path.join(home, "Pictures", "a.png"))
 
 
+def test_with_no_card_the_folders_the_environment_names_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    roaming = home / "AppData" / "Roaming"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "ghcfg"))
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path / "gcloudcfg"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    hidden = [
+        roaming / "GitHub CLI" / "hosts.yml",
+        roaming / "gcloud" / "credentials.db",
+        roaming / "GCLOUD" / "access_tokens.db",
+        tmp_path / "ghcfg" / "hosts.yml",
+        tmp_path / "gcloudcfg" / "credentials.db",
+    ]
+    note = home / "Documents" / "note.txt"
+    for path in [*hidden, note]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    for path in hidden:
+        with pytest.raises(upload._PathRefused) as refused:
+            upload._check_path(str(path), strict=True)
+        assert refused.value.code == upload.NEEDS_CARD, path
+        # On the person's card the same file goes, as before.
+        assert upload._check_path(str(path)) == str(path)
+    assert upload._check_path(str(note), strict=True) == str(note)
+    # A variable that holds no absolute path names no folder.
+    monkeypatch.setenv("APPDATA", "AppData")
+    monkeypatch.setenv("GH_CONFIG_DIR", "")
+    monkeypatch.delenv("CLOUDSDK_CONFIG")
+    assert upload._env_strict_dirs() == []
+
+
+def test_the_gh_rows_match_the_prompt_fence() -> None:
+    from kiro_crew.acp import kas_prompt_paths
+
+    assert set(kas_prompt_paths._GH_CONFIG_ENV) <= set(upload._ENV_STRICT_DIRS)
+
+
 def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
