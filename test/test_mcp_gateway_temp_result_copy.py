@@ -186,6 +186,45 @@ class TestCopied:
         assert copied.read_bytes() == b"first"
 
 
+class TestResourceUris:
+    @pytest.mark.parametrize("kind", ["resource_link", "resource"])
+    def test_encoded_space_is_copied(self, home, temp_dir, kind):
+        source = temp_dir / "Quarterly report.pdf"
+        source.write_bytes(b"quarterly report")
+        uri = source.as_uri()
+        assert "Quarterly%20report.pdf" in uri
+        item = {"type": kind, "uri": uri}
+        if kind == "resource":
+            item = {"type": kind, "resource": {"uri": uri}}
+
+        out = _run(_line(item), temp_dir)
+
+        (copied,) = _copies(home)
+        assert copied.read_bytes() == b"quarterly report"
+        expected = {"type": kind, "uri": copied.as_uri()}
+        if kind == "resource":
+            expected = {"type": kind, "resource": {"uri": copied.as_uri()}}
+        assert _content(out) == [expected]
+
+    @pytest.mark.parametrize("kind", ["resource_link", "resource"])
+    @pytest.mark.parametrize("escape", ["encoded_parent", "sibling_prefix"])
+    def test_outside_uri_is_unchanged(self, home, temp_dir, kind, escape):
+        sibling = temp_dir.with_name(temp_dir.name + "x")
+        sibling.mkdir()
+        (sibling / "a.txt").write_text("outside", encoding="utf-8")
+        if escape == "encoded_parent":
+            uri = f"{temp_dir.as_uri()}/%2e%2e/{sibling.name}/a.txt"
+        else:
+            uri = (sibling / "a.txt").as_uri()
+        item = {"type": kind, "uri": uri}
+        if kind == "resource":
+            item = {"type": kind, "resource": {"uri": uri}}
+        line = _line(item)
+
+        assert _run(line, temp_dir) == line
+        assert _copies(home) == []
+
+
 @posix_only
 class TestRefused:
     """Each case would copy a file the server could not name as its own if its guard went."""

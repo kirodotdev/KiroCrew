@@ -407,14 +407,23 @@ def _rewrite_uri(uri: str, pattern: re.Pattern[str], copier: _Copier) -> str:
     path = unquote(urlsplit(uri).path)
     if _WINDOWS and re.match(r"^/[A-Za-z]:", path):
         path = path[1:]
-    match = pattern.fullmatch(path)
-    if match is None:
-        return uri
-    try:
-        copied = copier.copy(_parts(match.group("rest")))
-    except _Refused:
-        return uri
-    return uri if copied is None else Path(copied).as_uri()
+    spellings = {str(copier.temp_dir), os.path.realpath(copier.temp_dir)}
+    if _WINDOWS:
+        spellings |= {s.replace("\\", "/") for s in spellings}
+    for root in sorted(spellings, key=len, reverse=True):
+        prefix = path[: len(root)]
+        matches = prefix.lower() == root.lower() if _WINDOWS else prefix == root
+        if not matches:
+            continue
+        rest = path[len(root) :]
+        if not rest.startswith(("/", "\\") if _WINDOWS else ("/",)):
+            continue
+        try:
+            copied = copier.copy(_parts(rest))
+        except _Refused:
+            return uri
+        return uri if copied is None else Path(copied).as_uri()
+    return uri
 
 
 def _rewrite_item(item: Any, pattern: re.Pattern[str], copier: _Copier) -> Any:
