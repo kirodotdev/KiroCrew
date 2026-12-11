@@ -419,6 +419,21 @@ names only the root paths.
 
 The index file and its `-wal`/`-shm` sidecars are restricted to the owner once per store open: on POSIX each is opened `O_NOFOLLOW` (a planted link is refused, not followed) and `fchmod`-ed to `0600`, on Windows `restrict_to_owner` applies; the pass runs before SQLite opens them and again for what SQLite just created, and a failure is retried on the next open.
 
+**No WAL on a network filesystem.** Every store that switches into WAL through
+`sqlite_wal.enable_wal` (`memory.db` and a member's store, the session search index,
+the session vectors, the skill search index, the chat search cache, the knowledge
+library) keeps the rollback journal when the task store's `detect_network_filesystem`
+says its file is on a network mount (NFS, SMB, Amazon EFS), and moves a file already
+in WAL back to `journal_mode=DELETE` with a warning. WAL maps the `-shm` index into
+every opener's memory, and a network mount that loses a POSIX lock lets another opener
+reset that index under the mapping: the next read kills the process with SIGBUS. A
+WAL file another connection still holds is never served through WAL: the move is
+retried until the store's busy window ends, then the open fails with the lock error
+and a warning, as a held lock on the switch into WAL does, and the next open tries
+again. An undecidable mount keeps WAL, as before: unlike `tasks.db` these stores
+have no override key, so treating "unknown" as remote would leave a local disk with
+an unreadable mount table no way back. Pinned by `test_sqlite_wal.py::TestNetworkFilesystem`.
+
 ### Named stores and backup paths
 
 Named V1 keeps its existing Markdown, JSONL and separate derived FTS layout.
