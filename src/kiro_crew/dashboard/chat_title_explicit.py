@@ -265,6 +265,12 @@ async def api_chat_slot_rename(request: web.Request) -> web.Response:
     # Best-effort save, as on main: the live slot stays authoritative and its
     # next full save writes the title (see ``apply_manual_title``).
     caller = request.get("app", "") or "dashboard"
+    # Saving the name the session already has renames nothing: keep its origin, so
+    # an unchanged save from the rename box does not lock an auto title as the
+    # person's own, and write no manual-rename row.
+    if title == slot.title:
+        record_rename_route_access(caller, slot.key)
+        return web.json_response({"ok": True, "title": title})
     await apply_manual_title(
         state, slot, title, route="rename_route", caller=caller, source="dashboard"
     )
