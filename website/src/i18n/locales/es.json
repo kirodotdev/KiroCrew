@@ -9187,6 +9187,7 @@
       "action_warnings_disabled": "{{name}} está desactivada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "action_warnings_enabled": "{{name}} está activada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} está desinstalada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
+      "action_warnings_updated": "{{name}} está actualizada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "built_in_kirocrew": "Integrada · kirocrew",
       "cancel": "Cancelar",
       "category": "Categoría",

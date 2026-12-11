@@ -598,7 +598,11 @@ export default function AppDetailPage() {
       setInstallDone(true)
       if (result.ok) {
         recordEvent('app_install', { app: app.name, source: 'registry', version: app.version })
-        setBackendRefusedMsg(backendRefusedNotice(appDisplayName(app), result))
+        // Over an installed app this is its registry Update, which answers the
+        // update's warnings (a cron entry it could not schedule) as Sync does.
+        setBackendRefusedMsg(app.installed
+          ? appActionNotice(appDisplayName(app), result, 'update')
+          : backendRefusedNotice(appDisplayName(app), result))
         // Refresh in place: the loader would unmount the install log being read.
         await load({ keepView: true })
         window.dispatchEvent(new Event('mc:apps-changed'))
@@ -805,8 +809,9 @@ export default function AppDetailPage() {
       // Reload in place: Sync keeps its focus, and the page never drops to the loader.
       await load({ keepView: true })
       // Say where the update came from: a registry app re-clones, a local one re-copies.
-      // An update whose backend the host refused gets the warning, not the toast.
-      const refused = action === 'update' ? backendRefusedNotice(appDisplayName(app), updateResult) : ''
+      // An update whose backend the host refused, or that carries gateway warnings,
+      // gets the warning, not the toast.
+      const refused = action === 'update' ? appActionNotice(appDisplayName(app), updateResult, 'update') : ''
       if (refused) setBackendRefusedMsg(refused)
       else if (action === 'update') {
         // A widened session-approval grant leaves the app DISABLED pending
