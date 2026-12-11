@@ -707,7 +707,7 @@ describe('chat sidebar — closing the interrupted-sessions banner', () => {
   })
 })
 
-type CountRow = Pick<ChatSlot, 'mode' | 'surface' | 'running' | 'interrupted' | 'interrupted_stale' | 'subagents_running' | 'executor' | 'crew_root'>
+type CountRow = Pick<ChatSlot, 'mode' | 'surface' | 'running' | 'interrupted' | 'interrupted_stale' | 'subagents_running' | 'subagents_running_routed' | 'executor' | 'crew_root'>
 type CountCase = { name: string; crew_mode?: boolean; slots: { key: string; row: CountRow | null }[]; expected: string[] }
 
 describe('the shared count fixture (test/fixtures/resume_all_candidates.json)', () => {

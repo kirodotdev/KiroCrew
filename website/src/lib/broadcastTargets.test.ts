@@ -135,6 +135,13 @@ describe('deliveryFor', () => {
     expect(deliveryFor({ key: 's', running: false, subagents_running: true })).toBe('after-work')
     expect(deliveryFor({ key: 'q', running: false, queue_depth: 2 })).toBe('after-work')
   })
+  it('starts a new turn on a cron tab whose run\'s sub-agents only the panel shows', () => {
+    // The server holds a send only behind children of the tab's own key
+    // (`subagents_hold_user_messages`), so the routed field promises no hold.
+    const cronTab = { key: 'cron-job7', running: false, subagents_running: false, subagents_running_routed: true }
+    expect(deliveryFor(cronTab)).toBe('new')
+    expect(sendSteers(cronTab)).toBe(false)
+  })
   it('steers only into a session\'s own running turn', () => {
     expect(sendSteers(busy)).toBe(true)
     expect(sendSteers({ key: 's', running: false, subagents_running: true })).toBe(false)
