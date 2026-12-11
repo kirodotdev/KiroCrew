@@ -351,8 +351,8 @@ class TestPathFallback:
     """The path-joined branch Windows takes (no ``dir_fd`` there), run here on POSIX."""
 
     @pytest.fixture(autouse=True)
-    def _path_branch(self, monkeypatch):
-        monkeypatch.setattr(copy, "_WINDOWS", True)
+    def _path_branch(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(copy, "_WINDOWS", True)
 
     def test_a_file_and_a_folder_are_copied(self, home, temp_dir):
         (temp_dir / "a.txt").write_text("a", encoding="utf-8")
