@@ -15,6 +15,7 @@ under ``tmp_path`` (never the real agents dir):
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -312,6 +313,138 @@ class TestPathListIgnored:
         assert len(foreign) == 1
         assert foreign[0].dead[0].where == "env[KIROCREW_HOME]"
         assert foreign[0].dead[0].path == dead_home
+
+
+# ── env files the live data home has not written yet ─────────────────────────
+
+
+class TestNotYetWrittenEnvFile:
+    """A server's env can name a file it writes only after its first sign-in.
+
+    Under the live data home that missing file is the install's own state, and
+    the rebuild writes the same value back, so flagging it keeps doctor red on a
+    healthy install. Its folder may be missing too.
+    """
+
+    def _home(self) -> Path:
+        from kiro_crew.config.paths import peek_data_home
+
+        home = peek_data_home()
+        home.mkdir(parents=True, exist_ok=True)
+        return home
+
+    def _flagged(self, agents_dir: Path, env: dict) -> list[str]:
+        _write_spec(agents_dir, "foreign.json", {"srv": {"command": str(agents_dir), "env": env}})
+        report = dp.check_dead_paths(repair=lambda: None)
+        return [d.where for r in report.foreign_dead for d in r.dead]
+
+    def test_env_file_under_live_data_home_is_not_flagged(self, agents_dir: Path) -> None:
+        creds = self._home() / "deadpath-not-yet-signed-in" / "credentials.json"
+        assert not creds.parent.exists()
+        _write_spec(
+            agents_dir,
+            AGENT_FILENAME,
+            {
+                "kiro-files": {
+                    "command": str(agents_dir),
+                    "env": {"KIRO_FILES_CREDENTIALS_FILE": str(creds)},
+                }
+            },
+        )
+
+        report = dp.check_dead_paths(repair=lambda: None)
+
+        result = next(r for r in report.results if r.spec == AGENT_FILENAME)
+        assert result.dead == []
+        assert report.managed_dead == []
+
+    def test_env_value_under_another_data_home_is_still_flagged(
+        self, agents_dir: Path, tmp_path: Path
+    ) -> None:
+        self._home()
+        gone = tmp_path / "old-home" / "kiro-files" / "credentials.json"
+        _write_spec(
+            agents_dir,
+            "foreign.json",
+            {"srv": {"command": str(agents_dir), "env": {"CREDS": str(gone)}}},
+        )
+
+        report = dp.check_dead_paths(repair=lambda: None)
+
+        assert [d.where for r in report.foreign_dead for d in r.dead] == ["env[CREDS]"]
+
+    def test_env_value_when_data_home_is_missing_is_still_flagged(
+        self, agents_dir: Path, monkeypatch
+    ) -> None:
+        home = self._home()
+        missing = home / "gone-home"
+        monkeypatch.setattr(dp, "peek_data_home", lambda: missing)
+        _write_spec(
+            agents_dir,
+            "foreign.json",
+            {"srv": {"command": str(agents_dir), "env": {"CREDS": str(missing / "c.json")}}},
+        )
+
+        report = dp.check_dead_paths(repair=lambda: None)
+
+        assert [d.where for r in report.foreign_dead for d in r.dead] == ["env[CREDS]"]
+
+    def test_command_and_args_under_live_data_home_are_still_flagged(
+        self, agents_dir: Path
+    ) -> None:
+        # A gone app script or launcher under the data home is a real dead path.
+        home = self._home()
+        script = home / "apps" / "gone" / "server.py"
+        launcher = home / "venvs" / "gone" / "bin" / "python"
+        _write_spec(
+            agents_dir,
+            "foreign.json",
+            {"srv": {"command": str(launcher), "args": [str(script)]}},
+        )
+
+        report = dp.check_dead_paths(repair=lambda: None)
+
+        assert sorted(d.where for r in report.foreign_dead for d in r.dead) == [
+            "args[0]",
+            "command",
+        ]
+
+    def test_gone_folder_under_live_data_home_is_still_flagged(self, agents_dir: Path) -> None:
+        # A removed venv or app folder has no file suffix: still a dead path.
+        home = self._home()
+        (home / "deadpath-venvs").mkdir(exist_ok=True)
+        env = {"VIRTUAL_ENV": str(home / "deadpath-venvs" / "removed")}
+        assert self._flagged(agents_dir, env) == ["env[VIRTUAL_ENV]"]
+
+    def test_file_in_a_reaped_tree_under_live_data_home_is_still_flagged(
+        self, agents_dir: Path
+    ) -> None:
+        # More than the file and its folder are gone: a reaped checkout.
+        home = self._home()
+        (home / "deadpath-scratch").mkdir(exist_ok=True)
+        gone = home / "deadpath-scratch" / "session" / "repo" / "config.json"
+        assert self._flagged(agents_dir, {"CFG": str(gone)}) == ["env[CFG]"]
+
+    def test_value_leaving_the_data_home_through_dotdot_is_still_flagged(
+        self, agents_dir: Path
+    ) -> None:
+        home = self._home()
+        escaped = str(home) + os.sep + ".." + os.sep + "deadpath-elsewhere" + os.sep + "c.json"
+        assert self._flagged(agents_dir, {"CREDS": escaped}) == ["env[CREDS]"]
+
+    def test_env_file_under_a_symlinked_data_home_is_not_flagged(
+        self, agents_dir: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        real = tmp_path / "real-home"
+        real.mkdir()
+        link = tmp_path / "link-home"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        monkeypatch.setattr(dp, "peek_data_home", lambda: link)
+        creds = real / "kiro-files" / "credentials.json"
+        assert self._flagged(agents_dir, {"CREDS": str(creds)}) == []
 
 
 # ── identifier operands of non-path flags ────────────────────────────────────
