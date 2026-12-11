@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -183,7 +184,7 @@ def _apply_all(
     (:func:`kiro_crew.surfaces.canvas_compose.clear_collision`), with the shapes agents
     may not change held still.
     """
-    from kiro_crew.surfaces import canvas_compose, canvas_ops, canvas_ops_diagram, canvas_settle
+    from kiro_crew.surfaces import canvas_compose, canvas_ops_diagram, canvas_settle
 
     out, notes, done = _grow(
         doc, [f for f in fixes if "h" in f], access_default, access_rules, keep_still
@@ -192,7 +193,7 @@ def _apply_all(
     if clears:
         if out is doc:
             out = copy.deepcopy(doc)
-        may = canvas_ops.writable_on(out, access_default, access_rules)
+        may = writable_on(out, access_default, access_rules)
 
         def writable(n: dict[str, Any]) -> bool:
             return may(n) and n.get("id") not in keep_still
@@ -260,10 +261,27 @@ def _grow(
         return doc, [], []
     notes = [f"grew {f['id']!r} to {f['h']} tall so its text fits" for f in done]
     notes += canvas_ops_diagram.take_notes(out)
-    may = canvas_ops.writable_on(out, access_default, access_rules)
+    may = writable_on(out, access_default, access_rules)
     with canvas_ops_diagram.held(out, lambda n: may(n) and n.get("id") not in keep_still):
         notes += canvas_settle.settle(out, {f["id"] for f in done})
     return out, notes, [{"id": f["id"], "h": f["h"]} for f in done]
+
+
+def writable_on(
+    doc: dict[str, Any],
+    access_default: str = "allow",
+    access_rules: list[dict[str, Any]] | None = None,
+) -> Callable[[dict[str, Any]], bool]:
+    """Whether agents may change a shape of *doc*, as the step engine judges it."""
+    from kiro_crew.surfaces import canvas_ops, canvas_patterns
+
+    nodes = [n for n in doc.get("nodes", []) if isinstance(n, dict)]
+    access = canvas_ops._Access(
+        access_default,
+        access_rules or [],
+        frozenset(str(s.get("id")) for s in canvas_patterns.sections(nodes)),
+    )
+    return lambda n: access.writable(canvas_ops._box(n), n.get("id"), nodes)
 
 
 @dataclass

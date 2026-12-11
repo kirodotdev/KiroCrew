@@ -12,7 +12,7 @@
  */
 
 import type { Connector, Pt, Shape } from './canvasModel'
-import { FRAME_HEAD } from './canvasModel'
+import { titleBand } from './workLook'
 import { labelSize } from './ConnectorLabel'
 
 /** A label's centre, and the leader from its pill to its line when it sits away from it. */
@@ -61,11 +61,8 @@ function sceneOf(shapes: Shape[]): Scene {
   for (const s of shapes) {
     if (s.kind !== 'section') { scene.shapes.push(rectOf(s)); continue }
     scene.frames.push(rectOf(s))
-    if (s.titleInside && (s.text || s.subtitle)) {
-      const band = s.subtitle ? FRAME_HEAD.bandWithSubtitle : FRAME_HEAD.band
-      const w = s.subtitle ? s.w : Math.min(s.w, FRAME_HEAD.x * 2 + s.text.length * FRAME_HEAD.titleSize * 0.62)
-      scene.titles.push({ x0: s.x, y0: s.y, x1: s.x + w, y1: s.y + band })
-    }
+    const band = titleBand(s, shapes)
+    if (band) scene.titles.push(band)
   }
   return scene
 }

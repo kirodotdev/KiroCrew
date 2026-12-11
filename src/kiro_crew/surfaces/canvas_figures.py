@@ -249,7 +249,7 @@ def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
                 "h": gh,
                 "text": g.label,
                 "color": "smoke",
-                "_heading": {"titleInside": True},
+                "_heading": {"titleInside": True, "smallTitle": True},
             }
         )
     for n in flow.nodes.values():

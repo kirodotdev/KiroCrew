@@ -343,7 +343,7 @@ def draw(source: str, sid: Callable[[str], str]) -> Drawing:
                     "h": y - top + 8,
                     "text": label,
                     "color": "white",
-                    "_heading": {"titleInside": True},
+                    "_heading": {"titleInside": True, "smallTitle": True},
                 }
             )
             for sy, stext in [sp for sp in splits if top < sp[0] < y]:

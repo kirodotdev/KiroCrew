@@ -24,7 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, FRAME_HEAD, labelScale, nestedSections, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, nestedSections, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -56,6 +56,7 @@ import {
 } from './connectorGeometry'
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
 import { planLines, plansLines, type PlannedRoute } from './diagramRoutes'
+import { BoardLookContext, badgeBox, boardLookFor, dashOf, frameHeadFor, strokeOf, useBoardLook, workText } from './workLook'
 
 type Tool = 'select' | 'hand' | 'connector' | ShapeKind | `host:${string}`
 
@@ -156,8 +157,6 @@ function dropOn(shapes: Shape[], p: Pt, zoom: number, not?: string): { shape: Sh
 const releasedOn = (shapes: Shape[], p: Pt, zoom: number, id: string) => shapeAt(shapes, p, { zoom, locked: true })?.id === id
 
 const connColor = (c: Pick<Connector, 'color'>) => (c.color ? SWATCH_STYLE[c.color].stroke : CONN_INK)
-/** Corner radii of a sticky and a rectangle: round enough to read as cut stickers. */
-const STICKY_RADIUS = 4
 /** A sticky's folded corner and its tape, in canvas units. */
 const NOTE_FOLD = 22
 const NOTE_TAPE = { w: 56, h: 18 }
@@ -172,9 +171,6 @@ export function noteTilt(id: string): number {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0
   return Math.round(((((h % 61) + 61) % 61) / 10 - 3) * 10) / 10
 }
-const RECT_RADIUS = 8
-/** A section's corner radius, in canvas units. */
-const SECTION_RADIUS = 14
 
 /**
  * What Copy last took, and the canvas it came from. Kept for the tab rather than
@@ -586,6 +582,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   /** A connector's route; the end being dragged follows the pointer and snaps to sides. */
   const lines = lineLookOf(canvas.mode)
+  const boardLook = useMemo(() => boardLookFor(canvas.mode), [canvas.mode])
+  const corners = boardLook.corners
   // A diagram board's lines are routed together, round what lies between their shapes.
   const planned = useMemo(() => (plansLines(canvas.mode) ? planLines(canvas.shapes, canvas.connectors, lines) : null), [canvas.mode, canvas.shapes, canvas.connectors, lines])
   const labelAt = (c: Connector, route: { points: Pt[] }) => (route as Partial<PlannedRoute>).label?.at ?? routeMidpoint(route.points, c.line === 'curve')
@@ -1371,12 +1369,12 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       {/* The world: shapes, then connectors over them (a line across a shape shows),
           both moved and scaled by the view. */}
       <div style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, transformOrigin: '0 0' }}>
-        {zOrdered(canvas.shapes).map(s => (s.kind === 'embed'
+        <BoardLookContext.Provider value={boardLook}>{zOrdered(canvas.shapes).map(s => (s.kind === 'embed'
           ? <CanvasEmbed key={s.id} shape={s} render={renderEmbed} entered={entered === s.id} zoom={view.zoom} />
           : s.kind === 'image'
           ? <CanvasImage key={s.id} shape={s} src={s.file ? imageSrc?.(s.file) : undefined} />
           : <ShapeView key={s.id} shape={s} editing={editing === s.id} zoom={view.zoom} nested={nested.has(s.id)} onText={text => setText(s.id, text)} onEndEdit={endEdit} onEmphasis={style => toggleEmphasis(new Set([s.id]), style)} />
-        ))}
+        ))}</BoardLookContext.Provider>
         <svg style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, overflow: 'visible' }} aria-hidden>
           <defs>
             <marker id="canvas-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse" overflow="visible">
@@ -1393,8 +1391,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               <g key={c.id} data-conn-id={c.id} data-testid="canvas-connector" data-line={c.line ?? 'elbow'}>
                 <path d={route.d} fill="none" stroke="transparent" strokeWidth={14 / view.zoom} style={{ pointerEvents: readOnly ? 'none' : 'stroke', cursor: 'pointer' }} />
                 {on && <path d={route.d} fill="none" stroke="var(--accent)" strokeOpacity={0.25} strokeWidth={lines.stroke + 6} strokeLinecap="round" strokeLinejoin="round" style={{ pointerEvents: 'none' }} />}
-                <path d={route.d} fill="none" stroke={connColor(c)} strokeOpacity={c.faint ? 0.35 : undefined} strokeWidth={lines.stroke} strokeLinecap="round" strokeLinejoin="round"
-                  strokeDasharray={c.dashed ? `${lines.stroke * 3} ${lines.stroke * 2.5}` : undefined}
+                <path d={route.d} fill="none" stroke={connColor(c)} strokeOpacity={c.faint ? 0.35 : undefined} strokeWidth={strokeOf(c, lines)} strokeLinecap="round" strokeLinejoin="round"
+                  strokeDasharray={dashOf(c, lines)}
                   markerEnd={arrows !== 'none' ? 'url(#canvas-arrow)' : undefined} markerStart={arrows === 'both' ? 'url(#canvas-arrow)' : undefined}
                   style={{ pointerEvents: 'none' }} />
                 {c.label && labeling !== c.id && <ConnectorLabel text={c.label} points={route.points} curve={c.line === 'curve'} interactive={!readOnly} place={(route as Partial<PlannedRoute>).label} />}
@@ -1416,7 +1414,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         const r = screenBox(s)
         // Concentric with the shape's own corners at every zoom: its radius as drawn
         // on screen, plus the gap the ring sits out by.
-        const corner = s.kind === 'section' ? SECTION_RADIUS : s.kind === 'rect' ? RECT_RADIUS : s.kind === 'sticky' ? STICKY_RADIUS : 0
+        const corner = s.kind === 'section' ? corners.section : s.kind === 'rect' ? corners.rect : s.kind === 'sticky' ? corners.sticky : 0
         return (
           // A ring just outside the sticker's white edge, so the edge stays visible.
           <div key={`sel-${s.id}`} className="pointer-events-none absolute" style={{ left: r.x - SEL_GAP, top: r.y - SEL_GAP, width: r.w + SEL_GAP * 2, height: r.h + SEL_GAP * 2, border: '3px solid var(--accent)', borderRadius: s.kind === 'ellipse' ? '50%' : corner * view.zoom + SEL_GAP }} />
@@ -1770,6 +1768,8 @@ function DockTool({ tool, icon, label, shortcut, active, onPick }: {
 function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { shape: Shape; editing: boolean; zoom: number; nested: boolean; onText: (text: string) => void; onEndEdit: () => void }) {
   const { t } = useTranslation()
   const ime = useImeGuard()
+  const { corners, work } = useBoardLook()
+  const head = frameHeadFor(work, s, nested)
   const sw = swatchStyle(s.color, s.hex)
   const look = shapeLook(s)
   // The label is drawn larger as the canvas shrinks, from its bottom-left corner, so it stays the same size on screen.
@@ -1785,7 +1785,7 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
   // A diagram's frame names itself inside its top-left corner, at the board's scale,
   // so a zoomed-out board's titles never grow over the frame above.
   const inside: CSSProperties | null = s.titleInside ? {
-    position: 'absolute', left: FRAME_HEAD.x, top: FRAME_HEAD.title, maxWidth: s.w - FRAME_HEAD.x * 2, fontSize: FRAME_HEAD.titleSize, fontWeight: 700,
+    position: 'absolute', left: head.x, top: head.title, maxWidth: s.w - head.x * 2, fontSize: head.titleSize, fontWeight: 700,
     lineHeight: 1.25, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: SWATCH_STYLE.white.ink,
   } : null
   const shown = inside ?? title
@@ -1795,13 +1795,13 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
     <div
       data-shape-id={s.id} data-testid="canvas-shape" data-kind="section"
       style={{
-        position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, borderRadius: SECTION_RADIUS,
+        position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, borderRadius: corners.section,
         background: s.fill === 'none' ? 'transparent' : `color-mix(in srgb, ${sw.fill} 85%, transparent)`,
         border: custom ? solidBorder(look.width, look.dashed ? 'transparent' : look.border) : undefined,
         boxShadow: custom ? undefined : SECTION_RIM,
       }}
     >
-      {custom && look.dashed && <DashedOutline w={s.w} h={s.h} width={look.width} color={look.border} radius={14} />}
+      {custom && look.dashed && <DashedOutline w={s.w} h={s.h} width={look.width} color={look.border} radius={corners.section} />}
       {editing ? (
         <input
           autoFocus
@@ -1818,8 +1818,8 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
           }}
           onPointerDown={e => e.stopPropagation()}
           style={{
-            ...shown, width: inside ? s.w - FRAME_HEAD.x * 2 : labelW, border: 'none', outline: 'none', font: 'inherit',
-            fontSize: inside ? FRAME_HEAD.titleSize : 14, fontWeight: inside ? 700 : 600, ...(inside ? { background: 'transparent' } : {}),
+            ...shown, width: inside ? s.w - head.x * 2 : labelW, border: 'none', outline: 'none', font: 'inherit',
+            fontSize: inside ? head.titleSize : 14, fontWeight: inside ? 700 : 600, ...(inside ? { background: 'transparent' } : {}),
           }}
         />
       ) : (
@@ -1837,7 +1837,7 @@ function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { s
       )}
       {inside && s.subtitle && !editing && (
         <div data-testid="section-subtitle" style={{
-          position: 'absolute', left: FRAME_HEAD.x, top: FRAME_HEAD.subtitle, maxWidth: s.w - FRAME_HEAD.x * 2, fontSize: FRAME_HEAD.subtitleSize,
+          position: 'absolute', left: head.x, top: head.subtitle, maxWidth: s.w - head.x * 2, fontSize: head.subtitleSize,
           lineHeight: 1.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: SWATCH_STYLE.dark.fill,
         }}>
           {s.subtitle}
@@ -1857,6 +1857,7 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
   const page = s.format === 'md'
   const centred = !page && (s.kind === 'rect' || s.kind === 'ellipse' || s.kind === 'diamond')
   const field = useRef<HTMLTextAreaElement>(null)
+  const { corners } = useBoardLook()
   useLayoutEffect(() => {
     const el = field.current
     if (!el || !centred || !editing) return
@@ -1873,7 +1874,7 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
     : s.kind === 'text'
       ? { ...textBoxType(s), color: textInk(s), textAlign: s.align ?? defaultAlign(s.kind) }
       : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: s.kind === 'diamond' ? '18% 22%' : 14 }
-  Object.assign(text, emphasisStyle(s))
+  Object.assign(text, emphasisStyle(s), workText(s))
   // Each shape is its own stacking context, so its text (raised over its own
   // paint) never shows through a shape stacked above it.
   const box: CSSProperties = { position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, display: 'flex', isolation: 'isolate' }
@@ -1885,7 +1886,7 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
   // lift, which follows the folded outline, and the tilt, dropped while typing.
   const shell: CSSProperties =
     s.kind === 'sticky' ? { filter: NOTE_DROP, transform: editing ? undefined : `rotate(${noteTilt(s.id)}deg)` }
-      : s.kind === 'rect' ? paint(RECT_RADIUS)
+      : s.kind === 'rect' ? paint(corners.rect)
         : s.kind === 'ellipse' ? paint('50%')
           : {}
   if (page) Object.assign(text, { textAlign: 'left', padding: PAGE_TYPE.pad, fontSize: PAGE_TYPE.body, lineHeight: 1.4 })
@@ -1893,18 +1894,18 @@ function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmpha
     ? { alignItems: 'flex-start', justifyContent: 'flex-start' }
     : { alignItems: 'center', justifyContent: 'center' }
   return (
-    <div data-shape-id={s.id} data-testid="canvas-shape" data-kind={s.kind} style={{ ...box, ...shell, ...align }}>
+    <div data-shape-id={s.id} data-testid="canvas-shape" data-kind={s.kind} style={{ ...box, ...shell, ...align, ...badgeBox(s, corners) }}>
       {s.kind === 'sticky' && (
         <>
-          <span aria-hidden style={{ position: 'absolute', inset: 0, borderRadius: STICKY_RADIUS, background: look.solid ? sw.paper : look.fill, clipPath: noteClip(NOTE_FOLD) }} />
-          <span aria-hidden style={{ position: 'absolute', right: 0, top: 0, width: NOTE_FOLD, height: NOTE_FOLD, borderBottomLeftRadius: STICKY_RADIUS, background: noteFold(sw.stroke) }} />
+          <span aria-hidden style={{ position: 'absolute', inset: 0, borderRadius: corners.sticky, background: look.solid ? sw.paper : look.fill, clipPath: noteClip(NOTE_FOLD) }} />
+          <span aria-hidden style={{ position: 'absolute', right: 0, top: 0, width: NOTE_FOLD, height: NOTE_FOLD, borderBottomLeftRadius: corners.sticky, background: noteFold(sw.stroke) }} />
           <span aria-hidden data-testid="sticky-tape" style={{ position: 'absolute', top: -NOTE_TAPE.h / 2, left: '50%', width: NOTE_TAPE.w, height: NOTE_TAPE.h, transform: 'translateX(-50%) rotate(-3deg)', background: TAPE, boxShadow: TAPE_SHADOW, borderRadius: 2 }} />
         </>
       )}
       {look.dashed && s.kind !== 'text' && s.kind !== 'sticky' && (
         // A diamond has no CSS border, so its outline starts at the box edge.
         <DashedOutline w={s.w} h={s.h} width={look.width} color={look.border} ellipse={s.kind === 'ellipse'} diamond={s.kind === 'diamond'}
-          offset={s.kind === 'diamond' ? 0 : look.width} radius={RECT_RADIUS} />
+          offset={s.kind === 'diamond' ? 0 : look.width} radius={corners.rect} />
       )}
       {s.kind === 'diamond' && (
         // Drawn in the shape's own units so the stroke is as thick as the other

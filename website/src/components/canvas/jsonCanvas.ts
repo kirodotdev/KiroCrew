@@ -207,6 +207,8 @@ function readConnector(c: Obj, id: string): Connector {
   if (arrows) conn.arrows = arrows
   if (typeof c.label === 'string' && c.label.trim()) conn.label = c.label
   if (c.faint === true) conn.faint = true
+  if (c.weight === 'medium' || c.weight === 'thick') conn.weight = c.weight
+  if (c.dotted === true) conn.dotted = true
   const route = Array.isArray(c.route) ? (c.route as unknown[]) : []
   if (route.length && route.every(p => isObj(p) && Number.isFinite(p.x) && Number.isFinite(p.y))) {
     conn.route = (route as Obj[]).map(p => ({ x: p.x as number, y: p.y as number }))
@@ -325,6 +327,8 @@ function writeShape(s: Shape): Obj {
     ...(s.borderHex ? { borderHex: s.borderHex } : {}),
     ...(s.ink ? { ink: s.ink } : {}),
     ...(s.inkHex ? { inkHex: s.inkHex } : {}),
+    ...(s.badge ? { badge: s.badge } : {}),
+    ...(s.caps ? { caps: true } : {}),
     ...(s.fontSize !== undefined ? { fontSize: s.fontSize } : {}),
     ...(s.bold ? { bold: true } : {}),
     ...(s.italic ? { italic: true } : {}),
@@ -335,6 +339,7 @@ function writeShape(s: Shape): Obj {
     ...(s.format ? { format: s.format } : {}),
     ...(s.subtitle ? { subtitle: s.subtitle } : {}),
     ...(s.titleInside ? { titleInside: true } : {}),
+    ...(s.smallTitle ? { smallTitle: true } : {}),
     ...(s.pattern ? { pattern: { name: s.pattern.name, description: s.pattern.description, ...(s.pattern.mode === 'copy' ? { mode: 'copy' } : {}) } } : {}),
   }
 }
@@ -356,6 +361,8 @@ function writeConnector(c: Connector): Obj {
     ...(c.route ? { route: c.route } : {}),
     ...(c.label ? { label: c.label } : {}),
     ...(c.faint ? { faint: true } : {}),
+    ...(c.weight ? { weight: c.weight } : {}),
+    ...(c.dotted ? { dotted: true } : {}),
   }
 }
 

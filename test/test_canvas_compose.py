@@ -26,7 +26,8 @@ def frame(i: str, x: float, y: float, w: float, h: float, **extra: Any) -> dict[
         "id": i,
         "type": "group",
         "shape": "section",
-        "label": "Frame",
+        # A one-letter title, so the frame's width comes from what it holds.
+        "label": "F",
         "x": x,
         "y": y,
         "width": w,
@@ -77,16 +78,16 @@ def test_a_frame_with_nothing_in_it_has_no_members() -> None:
 def test_hug_pads_round_the_members_and_keeps_the_heading_band_above() -> None:
     doc = board(frame("f", 0, 0, 1000, 1000), node("a", 104, 200), node("b", 304, 200))
     notes = C.hug(doc, ["f"])
-    # left 104-24, top 200-40 (the heading band), right 384+24, bottom 240+24
+    # left 104-24, top 200-72 (a Work frame's heading band), right 384+24, bottom 240+24
     assert C.PAD == 24
-    assert at(doc, "f") == (80, 160, 328, 104)
+    assert at(doc, "f") == (80, 128, 328, 136)
     assert notes
 
 
 def test_hug_heading_band_grows_with_a_subtitle_and_vanishes_without_a_title() -> None:
     sub = board(frame("f", 0, 0, 1000, 1000, _heading={"subtitle": "s"}), node("a", 104, 200))
     C.hug(sub, ["f"])
-    assert at(sub, "f")[1] == 200 - 56
+    assert at(sub, "f")[1] == 200 - 96
     bare = board(frame("f", 0, 0, 1000, 1000, label=""), node("a", 104, 200))
     C.hug(bare, ["f"])
     assert at(bare, "f")[1] == 200 - C.PAD
@@ -105,8 +106,10 @@ def test_hug_goes_innermost_first() -> None:
         node("a", 104, 104, w=40, h=40),
     )
     C.hug(doc, ["outer", "inner"])
-    assert at(doc, "inner") == (80, 64, 96, 104)
-    assert at(doc, "outer") == (56, 24, 144, 168)
+    # The inner frame takes the smaller band of a frame inside another: 56.
+    assert at(doc, "inner") == (80, 48, 88, 120)
+    # And the outer one the full 72 above the inner one.
+    assert at(doc, "outer") == (56, -24, 136, 216)
 
 
 def test_hug_leaves_room_for_a_loop_on_the_named_side() -> None:
@@ -224,7 +227,7 @@ def test_a_title_inside_a_frame_does_not_join_it() -> None:
     assert at(doc, "f") == (0, 0, 400, 300)
     # Touching a title alone does not refit the frames around it either.
     C.hug(doc, ["f"])
-    assert at(doc, "f")[1] == 120 - 40
+    assert at(doc, "f")[1] == 120 - 72
 
 
 def test_compose_keeps_the_gap_below_a_frame_that_grew() -> None:
@@ -236,7 +239,7 @@ def test_compose_keeps_the_gap_below_a_frame_that_grew() -> None:
         node("aside", 600, 280),
     )
     C.compose(doc, {"b"}, set())
-    assert at(doc, "f") == (56, 80, 128, 208)
+    assert at(doc, "f") == (56, 48, 128, 240)
     # The frame's bottom moved from 240 to 288: the block under it keeps its gap of 40.
     assert at(doc, "below")[:2] == (40, 328)
     assert at(doc, "aside")[:2] == (600, 280)

@@ -244,7 +244,7 @@ def draw(source: str, sid: Callable[[str], str]) -> Drawing:
                 "h": y - top,
                 "text": name,
                 "color": "white",
-                "_heading": {"titleInside": True},
+                "_heading": {"titleInside": True, "smallTitle": True},
             }
         )
         y += LANE_GAP

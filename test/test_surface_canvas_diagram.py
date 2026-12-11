@@ -9,6 +9,7 @@ from kiro_crew.surfaces import canvas_diagram as D
 from kiro_crew.surfaces import canvas_layout as L
 from kiro_crew.surfaces import canvas_ops as ops
 from kiro_crew.surfaces import canvas_summary as cs
+from kiro_crew.surfaces import canvas_work as W
 from kiro_crew.surfaces import turn_context
 
 AUTH_FLOW = [
@@ -54,7 +55,7 @@ def test_a_diagram_draws_from_types_frames_and_one_grid() -> None:
     # Types give the shape, tint and a readable text size; no size was asked for.
     assert (nodes["web"]["shape"], nodes["web"]["swatch"]) == ("rect", "cream")
     assert (nodes["db"]["shape"], nodes["db"]["swatch"]) == ("rect", "mint")
-    assert nodes["api"]["fontSize"] == D.NODE_TEXT and nodes["api"]["nodeType"] == "api"
+    assert nodes["api"]["fontSize"] == W.NODE_TEXT and nodes["api"]["nodeType"] == "api"
     # The frame holds its nodes in their grid: api left of tok, db under api.
     core = nodes["core"]
     for i in ("api", "tok", "db", "cache"):
@@ -107,7 +108,7 @@ def test_arrange_refuses_a_frame_and_its_contents_together() -> None:
 
 
 def test_the_diagram_brief_goes_to_a_diagram_board_only() -> None:
-    assert "DIAGRAM MODE" in briefs.brief_for("canvas", "b", "diagram")
+    assert "WORK MODE" in briefs.brief_for("canvas", "b", "diagram")
     assert "DIAGRAM MODE" not in briefs.brief_for("canvas", "b")
     assert "DIAGRAM MODE" not in briefs.brief_for("md", "b", "diagram")
     assert turn_context._mode('{"mode": "diagram", "nodes": []}') == "diagram"
@@ -141,9 +142,10 @@ def test_a_diagram_sets_node_and_role_text_on_its_own_scale() -> None:
         ],
     )
     by = {n["id"]: n for n in doc["nodes"]}
-    assert by["a"]["fontSize"] == D.NODE_TEXT
-    assert by["t"]["fontSize"] == D.ROLE_PX["title"][0] and by["t"]["bold"] is True
-    assert by["b"]["fontSize"] != D.NODE_TEXT
+    # A Work board's own scale.
+    assert by["a"]["fontSize"] == W.NODE_TEXT
+    assert by["t"]["fontSize"] == W.TYPE_SCALE["title"][0] and by["t"]["bold"] is True
+    assert by["b"]["fontSize"] != W.NODE_TEXT
 
 
 def test_a_whiteboard_keeps_its_own_role_scale() -> None:
@@ -344,7 +346,13 @@ def _sections(n: int) -> list:
     steps: list = [{"op": "mode", "mode": "diagram"}]
     for k in range(n):
         steps += [
-            {"op": "add", "id": f"p{k}", "type": "page", "text": f"## Part {k}\n- a point"},
+            {
+                "op": "add",
+                "id": f"p{k}",
+                "type": "page",
+                "w": D.PAGE_W,
+                "text": f"## Part {k}\n- a point",
+            },
             {"op": "frame", "id": f"s{k}", "label": f"{k} · Part", "rows": [[f"p{k}"]]},
         ]
     return steps
@@ -540,7 +548,15 @@ def test_a_pages_height_matches_what_the_editor_needs_for_its_text() -> None:
 
 
 def _page_at(pid: str, x: int, y: int) -> dict:
-    return {"op": "add", "id": pid, "type": "page", "text": f"## {pid}\n- a point", "x": x, "y": y}
+    return {
+        "op": "add",
+        "id": pid,
+        "type": "page",
+        "w": D.PAGE_W,
+        "text": f"## {pid}\n- a point",
+        "x": x,
+        "y": y,
+    }
 
 
 def _clear(doc: dict) -> bool:

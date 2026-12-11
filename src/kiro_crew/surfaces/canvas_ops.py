@@ -42,7 +42,6 @@ import copy
 import json
 import re
 import secrets
-from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.surfaces import (
@@ -53,6 +52,7 @@ from kiro_crew.surfaces import (
     canvas_lines,
     canvas_ops_diagram,
     canvas_patterns,
+    canvas_work,
 )
 
 FORMAT_MARK = "kirocanvas"
@@ -381,21 +381,6 @@ class _Access:
         return listed if self.deny_all else not listed
 
 
-def writable_on(
-    doc: dict[str, Any],
-    access_default: str = "allow",
-    access_rules: list[dict[str, Any]] | None = None,
-) -> Callable[[dict[str, Any]], bool]:
-    """Whether agents may change a shape of *doc*, as :func:`apply` judges it."""
-    nodes = [n for n in doc.get("nodes", []) if isinstance(n, dict)]
-    access = _Access(
-        access_default,
-        access_rules or [],
-        frozenset(str(s.get("id")) for s in canvas_patterns.sections(nodes)),
-    )
-    return lambda n: access.writable(_box(n), n.get("id"), nodes)
-
-
 def _coord(index: int, step: dict[str, Any], key: str, *, size: bool = False) -> float | None:
     if key not in step:
         return None
@@ -491,6 +476,7 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
             "on",
             "like",
             "type",
+            "badge",
         }
     ),
     "embed": frozenset({"op", "id", "artifact", "dashboard", "x", "y", "w", "h", "place"}),
@@ -515,6 +501,8 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
             "label",
             "arrows",
             "color",
+            "weight",
+            "dotted",
             "faint",
         }
     ),
@@ -640,6 +628,10 @@ def apply(
 
     def do(index: int, step: dict[str, Any]) -> None:
         op = step.get("op")
+        try:
+            step = canvas_work.prepare(str(op), step, canvas_diagram.is_diagram_board(out), COLORS)
+        except canvas_work.WorkError as exc:
+            raise CanvasOpError(index, str(exc)) from exc
         if (
             op == "add"
             and canvas_diagram.drawn_as_diagram(out)
@@ -751,6 +743,7 @@ def apply(
                 **({"format": "md"} if step.get("_page") else {}),
                 **(step.get("_heading") or {}),
                 **({"layout": step["_layout"]} if "_layout" in step else {}),
+                **(step.get("_extra") or {}),
             }
             if section:
                 # Back to front: a section goes under the shapes already there.
@@ -910,6 +903,7 @@ def apply(
                     **({"label": label} if label else {}),
                     **_line_look(index, step),
                     **({"layout": step["_layout"]} if "_layout" in step else {}),
+                    **(step.get("_extra") or {}),
                 }
             )
             like = step.get("like", step.get("_like"))
@@ -1161,7 +1155,9 @@ def apply(
             }
         try:
             docs = set(held) | {i for i in ids if node(index, {"id": i}).get("format") == "md"}
-            rel, w, h = canvas_diagram.plan_frame(boxes, step, set(held), docs if held else None)
+            rel, w, h = canvas_diagram.plan_frame(
+                boxes, step, set(held), docs if held else None, canvas_diagram.is_diagram_board(out)
+            )
         except canvas_diagram.DiagramError as exc:
             raise CanvasOpError(index, str(exc)) from exc
         here = min(b[0] for b in boxes.values()), min(b[1] for b in boxes.values())
@@ -1291,8 +1287,8 @@ def apply(
         except canvas_figures.FigureError as exc:
             raise CanvasOpError(index, f"mermaid: {exc}") from exc
         pad = float(canvas_diagram.FRAME_PAD)
-        band = float(canvas_diagram.FRAME_BAND_SUBTITLE if subtitle else canvas_diagram.FRAME_BAND)
-        title_w = len(label) * 14 * 0.62 + 2 * pad
+        work = canvas_diagram.is_diagram_board(out)
+        band, title_w = canvas_work.frame_head(label, bool(subtitle), work)
         w = max(drawing.w + 2 * pad, title_w)
         h = drawing.h + band + pad
         fx, fy = clear_spot(index, {}, w, h, set(), old_spot)
@@ -1564,8 +1560,7 @@ def apply(
         canvas_ops_diagram.finish(
             by_hand, grown, out, made, lambda n: writable(n) and n.get("id") not in keep_still
         )
-    # A diagram board's page routes its lines from where their shapes are, so only a
-    # thinking board's new lines are pinned to the sides their shapes face.
+    # Only a thinking board's new lines are pinned; a Work board's page routes its own.
     if canvas_diagram.drawn_as_diagram(out) and not canvas_diagram.is_diagram_board(out):
         _face_new_lines(nodes, edges, set(made))
     _prune_layouts(out)

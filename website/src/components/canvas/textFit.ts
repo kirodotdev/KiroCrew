@@ -152,7 +152,8 @@ export function useFittedCanvas(stored: Canvas, host: RefObject<HTMLElement | nu
     storedById.current = new Map(stored.shapes.map(s => [s.id, s]))
     const shapes = stored.shapes.map(s => {
       known.current.add(s)
-      if (s.kind !== 'text') return s
+      // A badge is a plate sized to hug its text (a circle on a step number), not a text box.
+      if (s.kind !== 'text' || s.badge) return s
       const h = heightOf(s)
       if (h === null || h === s.h) return s
       let f = fitted.current.get(s)
@@ -173,7 +174,7 @@ export function useFittedCanvas(stored: Canvas, host: RefObject<HTMLElement | nu
       const was = storedOf.current.get(s)
       let out = s
       if (was) out = was
-      else if (s.kind === 'text' && !known.current.has(s)) {
+      else if (s.kind === 'text' && !s.badge && !known.current.has(s)) {
         // An edit can copy a box it does not change (unlocking every shape does):
         // only a box that differs from the file in more than its height is edited.
         const prev = storedById.current.get(s.id)

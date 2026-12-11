@@ -24,6 +24,7 @@ import re
 from typing import Any
 
 from kiro_crew.surfaces import canvas_metrics as M
+from kiro_crew.surfaces import canvas_work
 
 MODES = ("whiteboard", "thinking", "diagram")
 #: The modes drawn by these rules: typed nodes, frames, pages and lines. "thinking"
@@ -135,24 +136,9 @@ def is_diagram_board(doc: dict[str, Any]) -> bool:
     return doc.get("mode") == "diagram"
 
 
-#: A diagram-mode node's width bounds and the step its width grows in, so centred
-#: nodes keep their middles on the grid and the lines between them run straight.
-BOARD_NODE_MIN_W, BOARD_NODE_MAX_W, BOARD_NODE_W_STEP = 160, 256, 16
-#: A diagram-mode node's room round its label, and its least height.
-BOARD_NODE_PAD, BOARD_NODE_MIN_H = 20, 64
-
-
 def board_node_size(label: str) -> tuple[int, int]:
-    """A diagram-mode node's size for its label at :data:`NODE_TEXT`: wide enough for
-    its longest line plus 40, in steps of 16, wrapping past the widest; at least 64 tall."""
-    one_line = (
-        max(M.text_width(p, NODE_TEXT) for p in (label or " ").split("\n")) + 2 * BOARD_NODE_PAD
-    )
-    step = BOARD_NODE_W_STEP
-    w = min(BOARD_NODE_MAX_W, max(BOARD_NODE_MIN_W, math.ceil(one_line / step) * step))
-    lines = M.wrap_count(label, NODE_TEXT, w - 2 * BOARD_NODE_PAD)
-    h = lines * NODE_TEXT * 1.35 + 28
-    return int(w), max(BOARD_NODE_MIN_H, _up(h))
+    """A diagram-mode (Work) node's size for its label, as the Work board measures it."""
+    return canvas_work.node_size(label)
 
 
 def node_size(kind: str, label: str) -> tuple[int, int]:
@@ -273,7 +259,10 @@ def node(type_: str, label: str, *, board_sizes: bool = False) -> dict[str, Any]
     if type_ not in NODE_TYPES:
         raise DiagramError(f"type must be one of {', '.join(NODE_TYPES)}, page")
     kind, color = NODE_TYPES[type_]
-    w, h = board_node_size(label) if board_sizes and kind == "rect" else node_size(kind, label)
+    if board_sizes and kind == "rect":
+        w, h = board_node_size(label)
+        return {"kind": kind, "color": color, "w": w, "h": h, "_px": canvas_work.NODE_TEXT}
+    w, h = node_size(kind, label)
     return {"kind": kind, "color": color, "w": w, "h": h, "_px": NODE_TEXT}
 
 
@@ -397,8 +386,11 @@ def plan_frame(
     step: dict[str, Any],
     frames: set[str] | None = None,
     docs: set[str] | None = None,
+    work: bool = False,
 ) -> tuple[dict[str, tuple[float, float]], float, float]:
     """Where a frame's children go, from the frame's own top-left, and the frame's size.
+
+    On a Work board (*work*) its heading takes that board's bigger band.
 
     *boxes* holds the children's boxes by id, and *frames* names those that are frames:
     a row holding a frame lines its cells up at the top, as columns of a document do.
@@ -445,9 +437,9 @@ def plan_frame(
             {r for r, row in enumerate(rows) if any(i in frames for i in row if i)},
         )
     # The frame's title and subtitle are drawn in a band inside its top.
-    top = FRAME_BAND_SUBTITLE if step.get("subtitle") else FRAME_BAND
-    label = str(step.get("label") or "")
-    title_w = len(label) * 14 * 0.62 + 2 * FRAME_PAD
+    top, title_w = canvas_work.frame_head(
+        str(step.get("label") or ""), bool(step.get("subtitle")), work
+    )
     out = {}
     for r, row in enumerate(rows):
         for c, i in enumerate(row):

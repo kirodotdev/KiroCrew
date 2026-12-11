@@ -186,8 +186,9 @@ and cards.
 """
 
 _DIAGRAM_HEAD = """
-THIS BOARD IS IN DIAGRAM MODE: one large, living diagram of a system, kept up to
-date as the work goes on. The summary's first line says "(diagram mode)". Draw by
+THIS BOARD IS IN WORK MODE (its mode is "diagram"): one living board for a piece of
+work, kept up to date as the work goes on: a system diagram, or a process or a plan
+started from a template. The summary's first line says "(diagram mode)". Draw by
 these rules, not by containers and cards.
 """
 
@@ -314,6 +315,9 @@ own content and ids, then change it in place like any board.
   it, the decisions behind it, what is next and what is still open.
 - flowchart: a process step by step: a start, one step per row, each decision's
   other branch in the next column, every way it can end.
+- event-plan: an event from weeks out to the night: a countdown of to-do pages,
+  vendors as stickies coloured by where they stand, the budget, run of show and
+  guests as tables, and what is still to decide.
 
 HOW TO DRAW. You decide what is on the board and where it goes in the reading
 order; the board works out every position and size.
@@ -353,7 +357,19 @@ KEEP IT TIGHT.
 - Colour says something: the node types tint themselves, so add a colour only for a
   state (green done, orange at risk, red broken, lavender a question).
 
-WHAT THE BOARD HOLDS.
+TEXT, BADGES AND LINES.
+- Text takes a role from the board's scale, never a size: number 64, display 48,
+  title 32, heading 24, subheading 18, lead 16, body 14, caption 12, and eyebrow 11
+  in spaced capitals ({{"op":"add","role":"eyebrow","text":"Guests"}}). A stat is an
+  eyebrow, a number and a caption.
+- A step marker is a short number on a round plate:
+  {{"op":"add","role":"body","text":"1","badge":"dark"}}; "badge" also takes a colour
+  for a small tag ("badge":"green" on "Live").
+- Lines are thin; "weight":"medium" or "thick" marks the main path. "dash":true is
+  for what is optional or happens later, "dotted":true for weaker still (a hint, a
+  later phase).
+
+WHAT THE BOARD HOLDS, for a system when no template fits.
 1. A title and a subtitle saying what the system is and as of when.
 2. The diagram: one frame per boundary (an account, a service, a team, a stage),
    each holding its typed nodes in rows, and one "system" frame holding the

@@ -99,11 +99,11 @@ const CARDS: readonly ModeCard[] = [
   },
   {
     mode: 'diagram',
-    name: 'Diagram',
-    tag: 'living map',
-    desc: "One big picture of a system, kept up to date. Ask for changes and it's edited in place, with a log of what changed.",
-    grows: 'Each question changes the same diagram.',
-    starters: ['Map our system: web, API, auth, orders, queue', 'Draw the AWS accounts and what runs in each', "Start from this repo's architecture"],
+    name: 'Work',
+    tag: 'living board',
+    desc: "One board for a piece of work, kept up to date: a system map, a process, an event plan. Ask for changes and it's edited in place.",
+    grows: 'Each question changes the same board.',
+    starters: ['Map our system: web, API, auth, orders, queue', 'Draw the approval flow for expense claims', 'Plan our launch party, six weeks out'],
     picture: DIAGRAM_PICTURE,
   },
   {

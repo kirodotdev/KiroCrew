@@ -21,6 +21,7 @@ from typing import Any
 from kiro_crew.surfaces import canvas_diagram as D
 from kiro_crew.surfaces import canvas_layered as L
 from kiro_crew.surfaces import canvas_summary as cs
+from kiro_crew.surfaces import canvas_work
 
 Box = tuple[float, float, float, float]
 
@@ -120,10 +121,18 @@ def _ancestors(nid: str, parent: dict[str, str]) -> list[str]:
     return out
 
 
-def _band_of(frame: dict[str, Any]) -> float:
+def _small(frame: dict[str, Any]) -> bool:
+    """Whether a frame keeps the small title: a part a figure drew inside itself."""
+    return frame.get("smallTitle") is True
+
+
+def _band_of(frame: dict[str, Any], nested: bool = False) -> float:
+    """The band a Work frame's heading takes: smaller inside another frame."""
     sub = frame.get("subtitle")
-    has = isinstance(sub, str) and sub.strip()
-    return float(D.FRAME_BAND_SUBTITLE if has else D.FRAME_BAND)
+    has = bool(isinstance(sub, str) and sub.strip())
+    if _small(frame):
+        return float(D.FRAME_BAND_SUBTITLE if has else D.FRAME_BAND)
+    return float(canvas_work.frame_band(has, nested))
 
 
 def _label(n: dict[str, Any]) -> str:
@@ -161,8 +170,13 @@ def _blocks(
                 "frame",
                 kids.get(nid, []),
                 len(_label(n)),
-                PAD + _band_of(n),
+                PAD + _band_of(n, parent.get(nid) is not None),
                 PAD,
+                title_w=(
+                    0.0
+                    if _small(n)
+                    else canvas_work.frame_title_width(_label(n), parent.get(nid) is not None)
+                ),
             )
         elif _is_page(n):
             blocks[nid] = L.Block(nid, x, y, w, h, "page")

@@ -100,6 +100,12 @@ export interface Shape {
   subtitle?: string
   /** A section only: its title and subtitle drawn inside its top-left at the board's scale, as a diagram's frame. */
   titleInside?: boolean
+  /** A section a figure drew inside itself (a lane, a loop): it keeps the small frame title on a Work board. */
+  smallTitle?: boolean
+  /** A text on a Work board only: a coloured plate behind it, round on a short number (workLook.ts). */
+  badge?: Swatch
+  /** A text on a Work board only: set in spaced capitals, as an eyebrow. */
+  caps?: boolean
 }
 
 /** A section marked as a pattern: a name agents ask for it by, and what it is for. */
@@ -115,12 +121,13 @@ export const patternName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g,
 
 /** A stored pattern, kept only on a section and only when its name is well formed. */
 /** A shape's page and frame-heading fields: a page is a rect, the heading fields a section's. */
-export function headingOf(kind: ShapeKind, o: Record<string, unknown>): Pick<Shape, 'format' | 'subtitle' | 'titleInside'> {
+export function headingOf(kind: ShapeKind, o: Record<string, unknown>): Pick<Shape, 'format' | 'subtitle' | 'titleInside' | 'smallTitle'> {
   if (kind === 'rect' && o.format === 'md') return { format: 'md' }
   if (kind !== 'section') return {}
   return {
     ...(typeof o.subtitle === 'string' && o.subtitle ? { subtitle: o.subtitle } : {}),
     ...(o.titleInside === true ? { titleInside: true } : {}),
+    ...(kind === 'section' && o.smallTitle === true ? { smallTitle: true } : {}),
   }
 }
 
@@ -141,12 +148,15 @@ export function alignOf(kind: ShapeKind, v: unknown): { align?: TextAlign } {
 }
 
 /** A text box's colour fields to spread onto a shape: only those valid and not the default. */
-export function textStyleOf(o: Record<string, unknown>): Partial<Pick<Shape, 'ink' | 'inkHex'>> {
+export function textStyleOf(o: Record<string, unknown>): Partial<Pick<Shape, 'ink' | 'inkHex' | 'badge' | 'caps'>> {
   const ink = toSwatch(o.ink)
   const inkHex = toHex(o.inkHex)
+  const badge = toSwatch(o.badge)
   return {
     ...(ink ? { ink } : {}),
     ...(inkHex ? { inkHex } : {}),
+    ...(badge ? { badge } : {}),
+    ...(o.caps === true ? { caps: true } : {}),
   }
 }
 
@@ -214,6 +224,10 @@ export interface Connector {
   label?: string
   /** Drawn light, for lines that only guide the eye: a chart's gridlines, a lifeline. */
   faint?: boolean
+  /** A Work board's line only: drawn heavier for the main path; unset is thin. */
+  weight?: 'medium' | 'thick'
+  /** A Work board's line only: dotted, for what is weaker still than dashed. */
+  dotted?: boolean
 }
 
 export type Obj = Readonly<Record<string, unknown>>

@@ -25,6 +25,7 @@ from typing import Any
 
 from kiro_crew.surfaces import canvas_diagram as D
 from kiro_crew.surfaces import canvas_summary as cs
+from kiro_crew.surfaces import canvas_work
 
 Box = tuple[float, float, float, float]
 
@@ -205,15 +206,19 @@ def parent_of(doc: dict[str, Any]) -> dict[str, str | None]:
 # ---------------------------------------------------------------------------- hugging
 
 
-def _band(frame: dict[str, Any]) -> int:
-    """Height of the heading band a frame keeps inside its top."""
+def _band(frame: dict[str, Any], nested: bool = False) -> int:
+    """Height of the heading band a frame keeps inside its top: a Work board's, smaller
+    for a frame inside another, and a figure's own small one for its parts."""
     head = frame.get("_heading")
-    head = head if isinstance(head, dict) else {}
+    head = {**frame, **head} if isinstance(head, dict) else frame
     if head.get("titleInside") is False:
         return 0
-    if head.get("subtitle"):
-        return D.FRAME_BAND_SUBTITLE
-    return D.FRAME_BAND if cs._text(frame) else 0
+    subtitle = bool(head.get("subtitle"))
+    if not subtitle and not cs._text(frame):
+        return 0
+    if head.get("smallTitle") is True:
+        return D.FRAME_BAND_SUBTITLE if subtitle else D.FRAME_BAND
+    return canvas_work.frame_band(subtitle, nested)
 
 
 def _loop_room(b: _Board, kids: list[str]) -> tuple[int, int]:
@@ -248,12 +253,17 @@ def _hug_one(b: _Board, fid: str) -> None:
     left_room, right_room = _loop_room(b, kids)
     x0 = min(x for x, _, _, _ in boxes) - PAD - left_room
     x1 = max(x + w for x, _, w, _ in boxes) + PAD + right_room
-    y0 = min(y for _, y, _, _ in boxes) - (_band(frame) or PAD)
+    nested = b.parent.get(fid) is not None
+    y0 = min(y for _, y, _, _ in boxes) - (_band(frame, nested) or PAD)
     y1 = max(y + h for _, y, _, h in boxes) + PAD
     # Rounded outwards so that a member never ends up outside its frame.
     fx, fy = math.floor(x0 / GRID) * GRID, math.floor(y0 / GRID) * GRID
     right, bottom = math.ceil(x1 / GRID) * GRID, math.ceil(y1 / GRID) * GRID
-    label_w = len(cs._text(frame)) * 14 * 0.62 + 2 * D.FRAME_PAD
+    label_w = (
+        len(cs._text(frame)) * 14 * 0.62 + 2 * D.FRAME_PAD
+        if frame.get("smallTitle") is True
+        else canvas_work.frame_title_width(cs._text(frame), nested)
+    )
     width = max(right - fx, math.ceil(label_w / GRID) * GRID)
     b.set_box(fid, fx, fy, width, bottom - fy)
 

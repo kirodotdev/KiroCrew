@@ -203,6 +203,149 @@ _FLOWCHART: list[dict[str, Any]] = [
     },
 ]
 
+_EVENT_GUIDE = """## How to work this board
+### The parts
+- **The countdown**: one to-do page per stretch, six weeks out to the night itself. The owner goes in brackets at the end of each line.
+- **Vendors**: one sticky per vendor, its first line who and what, its second where it stands. Green is confirmed, orange in progress, red not started.
+- **The plan**: the budget (its total row last), the run of show, and the guest list.
+- **To decide**: one lavender sticky per open choice.
+### For agents
+- Rename the title and the subtitle first, and fit the countdown to the event's date.
+- Tick to-dos as they happen; never delete one that is done.
+- When a vendor moves on, change its sticky's text and colour together.
+- Anything overdue in the countdown becomes a To decide sticky."""
+
+
+def _todo(stretch: str, items: list[tuple[str, bool]]) -> str:
+    return f"## {stretch}\n" + "\n".join(f"- [{'x' if done else ' '}] {t}" for t, done in items)
+
+
+_EVENT: list[dict[str, Any]] = [
+    {"op": "add", "id": "title", "role": "title", "text": "Launch party: Orbit 2.0"},
+    {
+        "op": "add",
+        "id": "subtitle",
+        "role": "subtitle",
+        "text": "120 guests · The Foundry, Pier 9 · Friday 6 March, 7pm · Maya",
+    },
+    *[
+        {"op": "add", "id": pid, "type": "page", "w": 272, "text": _todo(stretch, items)}
+        for pid, stretch, items in (
+            (
+                "w6",
+                "6 weeks out",
+                [("Book the venue (Maya)", True), ("Set the budget (Sam)", True)],
+            ),
+            (
+                "w4",
+                "4 weeks out",
+                [
+                    ("Send invites (Ana)", True),
+                    ("Book catering (Sam)", False),
+                    ("Book a band (Leo)", False),
+                ],
+            ),
+            (
+                "w2",
+                "2 weeks out",
+                [("Final guest count (Ana)", False), ("Order the banners (Leo)", False)],
+            ),
+            (
+                "wk",
+                "Week of",
+                [("Confirm every vendor (Maya)", False), ("Print the run of show (Sam)", False)],
+            ),
+            (
+                "night",
+                "On the night",
+                [("Doors at 7 (Maya)", False), ("Demo at 8 (Leo)", False)],
+            ),
+        )
+    ],
+    {
+        "op": "frame",
+        "id": "countdown",
+        "label": "The countdown",
+        "rows": [["w6", "w4", "w2", "wk", "night"]],
+    },
+    {
+        "op": "add",
+        "id": "venue",
+        "kind": "sticky",
+        "color": "green",
+        "text": "Venue · The Foundry\nSigned, deposit paid",
+    },
+    {
+        "op": "add",
+        "id": "food",
+        "kind": "sticky",
+        "color": "orange",
+        "text": "Catering · Bluebird\nMenu agreed, final count due",
+    },
+    {
+        "op": "add",
+        "id": "band",
+        "kind": "sticky",
+        "color": "red",
+        "text": "Band · Night Owls\nNot booked yet",
+    },
+    {
+        "op": "frame",
+        "id": "vendors",
+        "label": "Vendors",
+        "subtitle": "green confirmed · orange in progress · red not started",
+        "rows": [["venue", "food", "band"]],
+    },
+    {
+        "op": "add",
+        "id": "ask",
+        "kind": "sticky",
+        "color": "lavender",
+        "text": "Open bar, or two drinks a head?",
+    },
+    {"op": "frame", "id": "decide", "label": "To decide", "rows": [["ask"]]},
+    {
+        "op": "add",
+        "id": "budget",
+        "type": "page",
+        "w": 320,
+        "text": (
+            "## Budget\n| Item | Planned | Spent |\n|---|---|---|\n"
+            "| Venue | $4,000 | $1,000 |\n| Catering | $6,000 | $0 |\n"
+            "| Band | $1,500 | $0 |\n| **Total** | **$11,500** | **$1,000** |"
+        ),
+    },
+    {
+        "op": "add",
+        "id": "show",
+        "type": "page",
+        "w": 320,
+        "text": (
+            "## Run of show\n| Time | What | Who |\n|---|---|---|\n"
+            "| 7:00 | Doors open | Maya |\n| 7:45 | Welcome | Sam |\n"
+            "| 8:00 | Demo | Leo |\n| 9:00 | Band | Night Owls |"
+        ),
+    },
+    {
+        "op": "add",
+        "id": "guests",
+        "type": "page",
+        "w": 320,
+        "text": (
+            "## Guests\n| Group | Invited | Yes |\n|---|---|---|\n"
+            "| Customers | 60 | 34 |\n| Press | 20 | 9 |\n| Team | 40 | 38 |"
+        ),
+    },
+    {"op": "frame", "id": "plan", "label": "The plan", "rows": [["budget", "show", "guests"]]},
+    {"op": "add", "id": "guide", "type": "page", "w": 320, "text": _EVENT_GUIDE},
+    {
+        "op": "arrange",
+        "rows": [["countdown"], ["vendors", "decide"], ["plan"]],
+        "above": ["title", "subtitle"],
+        "beside": ["guide"],
+    },
+]
+
 #: Each template: its name, when to use it, and its example board as steps.
 TEMPLATES: dict[str, dict[str, Any]] = {
     "how-it-works": {
@@ -214,6 +357,11 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "name": "Flowchart",
         "use_for": "a process step by step: a runbook, an approval, onboarding",
         "steps": _FLOWCHART,
+    },
+    "event-plan": {
+        "name": "Event plan",
+        "use_for": "planning an event from weeks out to the night: a launch, an offsite, a party",
+        "steps": _EVENT,
     },
 }
 

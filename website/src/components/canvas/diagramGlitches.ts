@@ -208,7 +208,7 @@ const segsOf = (pts: Pt[]): Seg[] => pts.slice(1).map((q, i) => [pts[i], q])
 export function lineGlitches(shapes: Shape[], connectors: Connector[], planned: ReadonlyMap<string, PlannedRoute>): Glitch[] {
   const out: Glitch[] = []
   const boxes = shapes.filter(s => s.kind !== 'section')
-  const bands = shapes.filter(s => s.kind === 'section').map(f => ({ f, band: titleBand(f) })).filter(b => b.band) as { f: Shape; band: Rect }[]
+  const bands = shapes.filter(s => s.kind === 'section').map(f => ({ f, band: titleBand(f, shapes) })).filter(b => b.band) as { f: Shape; band: Rect }[]
   const lines = connectors.filter(c => planned.has(c.id))
   // Lines through shapes they do not join; each shape once.
   const through = new Set<string>()

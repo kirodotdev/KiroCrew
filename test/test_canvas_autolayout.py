@@ -8,6 +8,7 @@ import pytest
 
 from kiro_crew.surfaces import canvas_autolayout as A
 from kiro_crew.surfaces import canvas_diagram as D
+from kiro_crew.surfaces import canvas_work as W
 
 
 def box(nid: str, x: float = 0, y: float = 0, w: float = 160, h: float = 64, **extra: Any) -> dict:
@@ -127,7 +128,8 @@ def test_frame_with_subtitle_has_taller_band() -> None:
     A.auto_layout(plain, direction="LR")
     A.auto_layout(sub, direction="LR")
     gap = by(sub)["a"]["y"] - by(sub)["f"]["y"]
-    assert gap == by(plain)["a"]["y"] - by(plain)["f"]["y"] + (D.FRAME_BAND_SUBTITLE - D.FRAME_BAND)
+    taller = W.frame_band(True) - W.frame_band(False)
+    assert gap == by(plain)["a"]["y"] - by(plain)["f"]["y"] + taller
 
 
 def _aspect(doc: dict) -> float:

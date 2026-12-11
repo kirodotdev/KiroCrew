@@ -202,7 +202,8 @@ def test_diagram_orphans_inside_a_frame_do_not_count() -> None:
 
 def test_diagram_text_size_names_nearest_role() -> None:
     hit = _hits(_diagram(_n("t", 0, 0, 100, 24, "Hi", shape="text", fontSize=17)), "type scale")
-    assert hit and "'heading'" in hit[0] and "(16)" in hit[0]
+    # A Work board's own scale: 17 is nearest the lead's 16.
+    assert hit and "'lead'" in hit[0] and "(16)" in hit[0]
     assert not _hits(
         _diagram(_n("t", 0, 0, 100, 24, "Hi", shape="text", fontSize=16.4)), "type scale"
     )

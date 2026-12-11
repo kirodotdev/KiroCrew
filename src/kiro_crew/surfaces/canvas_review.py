@@ -37,6 +37,7 @@ from typing import Any
 
 from kiro_crew.surfaces import canvas_diagram as D
 from kiro_crew.surfaces import canvas_summary as cs
+from kiro_crew.surfaces import canvas_work
 
 Box = tuple[float, float, float, float]
 
@@ -617,8 +618,9 @@ def _off_scale(nodes: list[dict[str, Any]], diagram: bool = False) -> list[Findi
     scale = sorted({px for px, _bold, _w in D.ROLE_PX.values()})
     roles = {px: role for role, (px, _b, _w) in D.ROLE_PX.items()}
     if diagram:
-        scale = sorted({*scale, D.NODE_TEXT})
-        roles.setdefault(D.NODE_TEXT, "node text")
+        # A Work board's own nine-step scale, with its node and sticky text sizes.
+        scale = sorted(canvas_work.scale_sizes())
+        roles = canvas_work.role_for_size()
     out = []
     for n in nodes:
         if n.get("format") == "md" or not cs._text(n).strip():

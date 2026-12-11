@@ -21,7 +21,7 @@
  */
 
 import type { Connector, Pt, Shape } from './canvasModel'
-import { FRAME_HEAD } from './canvasModel'
+import { titleBand } from './workLook'
 import {
   NORMAL, SIDES, STUB, elbowPoints, elbowThrough, sideAnchor, type Box, type LineLook, type Route, type Side,
 } from './connectorGeometry'
@@ -125,13 +125,7 @@ const holds = (frame: Shape, s: Shape) => {
   return p.x >= frame.x && p.x <= frame.x + frame.w && p.y >= frame.y && p.y <= frame.y + frame.h
 }
 
-/** A frame's title band: as wide as its title, the whole width with a subtitle. */
-export function titleBand(f: Shape): Rect | null {
-  if (!f.titleInside || (!f.text && !f.subtitle)) return null
-  const band = f.subtitle ? FRAME_HEAD.bandWithSubtitle : FRAME_HEAD.band
-  const w = f.subtitle ? f.w : Math.min(f.w, FRAME_HEAD.x * 2 + f.text.length * FRAME_HEAD.titleSize * 0.62)
-  return { x0: f.x, y0: f.y, x1: f.x + w, y1: f.y + band }
-}
+export { titleBand } from './workLook'
 
 /** What a line from *from* to *to* keeps clear of. */
 function obstaclesFor(shapes: Shape[], from: Shape, to: Shape): Rect[] {
@@ -139,7 +133,7 @@ function obstaclesFor(shapes: Shape[], from: Shape, to: Shape): Rect[] {
   for (const s of shapes) {
     if (s.id === from.id || s.id === to.id) continue
     if (s.kind !== 'section') { out.push(rectOf(s, PASS_GAP)); continue }
-    const band = titleBand(s)
+    const band = titleBand(s, shapes)
     if (band) out.push(band)
     if (!holds(s, from) && !holds(s, to)) out.push(rectOf(s, PASS_GAP))
   }

@@ -40,7 +40,7 @@ def test_each_mode_gets_its_own_brief() -> None:
     thinking = briefs.brief_for("canvas", "b", "thinking")
     diagram = briefs.brief_for("canvas", "b", "diagram")
     assert "THINKING MODE" in thinking and "ADDING TO A BOARD" in thinking
-    assert "DIAGRAM MODE" in diagram and "CHANGING THE BOARD" in diagram
+    assert "WORK MODE" in diagram and "CHANGING THE BOARD" in diagram
     assert "How to work this board" in diagram and "ADDING TO A BOARD" not in diagram
     for text in (thinking, diagram):
         assert '"op":"frame"' in text and "REVIEW." in text and "{{" not in text

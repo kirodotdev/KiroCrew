@@ -53,6 +53,8 @@ class Block:
     pad: float = 24.0
     #: A text's size, for ordering titles biggest first.
     font: float = 14.0
+    #: A frame's title width, when its board measures it itself; else from label_chars.
+    title_w: float = 0.0
 
 
 def _bounds(rects: list[Rect]) -> Rect:
@@ -79,6 +81,8 @@ def _cross(direction: str) -> str:
 
 
 def _min_width(b: Block) -> float:
+    if b.title_w:
+        return math.ceil(b.title_w / GRID) * GRID
     if not b.label_chars:
         return 0.0
     return math.ceil((b.label_chars * 14 * 0.62 + 2 * b.pad + 8) / GRID) * GRID

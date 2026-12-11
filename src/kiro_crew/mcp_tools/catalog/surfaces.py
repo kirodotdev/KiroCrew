@@ -161,7 +161,10 @@ def schemas() -> list[dict[str, Any]]:
                             '"spacing"); {"op":"tidy"} straightens hand-placed blocks into '
                             'rows with even gaps ("ids", "gap"); a diagram-mode board also '
                             "tidies what each write touched and fits every frame round its "
-                            "members by itself. "
+                            "members by itself. There, add also takes role number, display, "
+                            "title, heading, subheading, lead, body, caption or eyebrow, and "
+                            '"badge" (dark or a colour) for a plate behind a text; connect '
+                            'takes "weight" (thin, medium, thick) and "dotted". '
                             '{"op":"mode","mode":"thinking"}, "diagram" or "whiteboard"; '
                             '{"op":"embed","artifact":"<slug>"} or {"op":"embed","dashboard":"<bot>"} '
                             "shows an artifact or a Bot's Dashboard live on the board; "

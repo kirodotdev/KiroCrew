@@ -60,7 +60,7 @@ export function BoardModeIcon({ mode, size = 14 }: { mode: BoardMode; size?: num
 const MODES: ReadonlyArray<{ mode: BoardMode; name: string; line: string }> = [
   { mode: 'whiteboard', name: 'Whiteboard', line: 'Scratchpad of loose ideas' },
   { mode: 'thinking', name: 'Thinking', line: 'Walk-through, a section per question' },
-  { mode: 'diagram', name: 'Diagram', line: 'One living system diagram' },
+  { mode: 'diagram', name: 'Work', line: 'One living board for a piece of work' },
 ]
 
 interface Props {
