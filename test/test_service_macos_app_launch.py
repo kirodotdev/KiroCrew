@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import selectors
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from kiro_crew.service import macos as svc
 from kiro_crew.testing.wait import default_timeout
 
 POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="the launcher is a POSIX shell script")
+pytestmark = pytest.mark.xdist_group(name="node_child_service_macos_app_launch")
 
 
 def _exe(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
@@ -285,89 +288,167 @@ class TestRestoreMissingLauncher:
 
 NODE = shutil.which("node")
 
+_SHIM_SCENARIOS = r"""
+const fs = require("fs");
+const os = require("os");
+const vm = require("vm");
+const shim = process.execArgv[process.execArgv.indexOf("-e") + 1];
+const replay = (finish) => {
+  const seen = { exits: [], kills: [], timers: [] };
+  const childEvents = {};
+  const listeners = {};
+  const child = {
+    on: (event, fn) => { childEvents[event] = fn; },
+    kill: (sig) => seen.kills.push(["child", sig]),
+  };
+  const proc = {
+    argv: ["app", "target"],
+    env: { ELECTRON_RUN_AS_NODE: "1" },
+    pid: 4242,
+    on: (sig, fn) => { listeners[sig] = fn; },
+    removeAllListeners: (sig) => { delete listeners[sig]; },
+    exit: (code) => seen.exits.push(code),
+    kill: (pid, sig) => seen.kills.push([pid, sig, Object.keys(listeners).length]),
+    stderr: { write: () => true },
+  };
+  const fakeRequire = (name) => (name === "child_process" ? { spawn: () => child } : os);
+  vm.runInNewContext(shim, {
+    require: fakeRequire,
+    process: proc,
+    setTimeout: (fn, ms) => seen.timers.push([fn, ms]),
+  });
+  finish(childEvents);
+  seen.listening = Object.keys(listeners).sort();
+  seen.timers = seen.timers.map(([fn, ms]) => (fn(), ms));
+  return seen;
+};
+fs.writeFileSync(process.env.SHIM_VERDICTS, JSON.stringify({
+  exit_code: replay((child) => child.exit(3, null)),
+  child_signal: replay((child) => child.exit(null, "SIGTERM")),
+}));
+"""
+
+_SHIM_TARGET = (
+    f"#!{sys.executable}\n"
+    "import json, os, signal, sys\n"
+    "signal.signal(signal.SIGTERM, lambda *_: os._exit(7))\n"
+    "print(json.dumps({'argv': sys.argv[1:], 'node': os.environ.get('ELECTRON_RUN_AS_NODE'),"
+    " 'keep': os.environ.get('KEEP')}), flush=True)\n"
+    "print('up', flush=True)\n"
+    "signal.pause()\n"
+)
+
+
+def _reap(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait(timeout=default_timeout())
+    proc.stdout.close()
+
+
+def _shim_run_failed(what, out, stderr_path):
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+    pytest.fail(f"the shim run {what} after printing {out!r}; stderr: {stderr}")
+
+
+def _lines_before(proc, count, deadline, stderr_path):
+    out = b""
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while out.count(b"\n") < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                _shim_run_failed(f"went past {default_timeout()} s", out, stderr_path)
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                _shim_run_failed("closed its output", out, stderr_path)
+            out += chunk
+    return [line.decode("utf-8") for line in out.split(b"\n")[:count]]
+
+
+@pytest.fixture(scope="module")
+def shim_run(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("shim")
+    preload = tmp / "scenarios.js"
+    preload.write_text(_SHIM_SCENARIOS, encoding="utf-8")
+    verdicts = tmp / "verdicts.json"
+    fake_app = _exe(tmp / "app" / "main", f'#!/bin/sh\nexec "{NODE}" --require "{preload}" "$@"\n')
+    target = _exe(tmp / "target", _SHIM_TARGET)
+    launcher = tmp / "live-gateway"
+    svc.write_live_program(
+        svc.render_live_program(str(target), app_executable=str(fake_app)), launcher
+    )
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp),
+        "KEEP": "kept",
+        "SHIM_VERDICTS": str(verdicts),
+    }
+    stderr_path = tmp / "stderr"
+    with stderr_path.open("w", encoding="utf-8") as stderr:
+        # Own session, so _reap can end the whole tree (shim and child) by group.
+        proc = subprocess.Popen(
+            [str(launcher), "gateway", "--no-open", "a b", "it's"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=True,
+        )
+    deadline = time.monotonic() + default_timeout()
+    try:
+        # "up" is the barrier: the shim registers its signal handlers in the same
+        # synchronous tick as spawn(), before the child can start and print.
+        passed, barrier = _lines_before(proc, 2, deadline, stderr_path)
+        proc.send_signal(signal.SIGTERM)
+        try:
+            returncode = proc.wait(timeout=max(deadline - time.monotonic(), 0))
+        except subprocess.TimeoutExpired:
+            _shim_run_failed(f"went past {default_timeout()} s", passed + barrier, stderr_path)
+    finally:
+        _reap(proc)
+    return {
+        "passed": passed,
+        "barrier": barrier,
+        "returncode": returncode,
+        "stderr": stderr_path.read_text(encoding="utf-8"),
+        "verdicts": json.loads(verdicts.read_text(encoding="utf-8")) if verdicts.exists() else None,
+    }
+
 
 @POSIX_ONLY
 @pytest.mark.skipif(NODE is None, reason="needs node to stand in for the app run as node")
 class TestShim:
-    def _run(self, tmp_path, target_body: str, *args: str, env_extra=None, start=False):
-        fake_app = _exe(tmp_path / "app" / "main", f'#!/bin/sh\nexec "{NODE}" "$@"\n')
-        target = _exe(tmp_path / "target", target_body)
-        launcher = tmp_path / "live-gateway"
-        svc.write_live_program(
-            svc.render_live_program(str(target), app_executable=str(fake_app)), launcher
-        )
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "KEEP": "kept"}
-        env.update(env_extra or {})
-        cmd = [str(launcher), *args]
-        if start:
-            # Own session, so _reap can end the whole tree (shim and child) by group.
-            return subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                start_new_session=True,
-            )
-        return subprocess.run(
-            cmd,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=default_timeout(),
-        )
-
-    @staticmethod
-    def _reap(proc):
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait(timeout=default_timeout())
-        proc.stdout.close()
-
-    def test_passes_arguments_and_environment_through(self, tmp_path):
-        body = (
-            f"#!{sys.executable}\n"
-            "import json, os, sys\n"
-            "print(json.dumps({'argv': sys.argv[1:], 'node': os.environ.get('ELECTRON_RUN_AS_NODE'),"
-            " 'keep': os.environ.get('KEEP')}))\n"
-        )
-        res = self._run(tmp_path, body, "gateway", "--no-open", "a b", "it's")
-        assert res.returncode == 0, res.stderr
-        assert json.loads(res.stdout) == {
+    def test_passes_arguments_and_environment_through(self, shim_run):
+        assert shim_run["passed"], shim_run["stderr"]
+        assert json.loads(shim_run["passed"]) == {
             "argv": ["gateway", "--no-open", "a b", "it's"],
             "node": None,
             "keep": "kept",
         }
 
-    def test_passes_the_exit_code_through(self, tmp_path):
-        res = self._run(tmp_path, "#!/bin/sh\nexit 3\n")
-        assert res.returncode == 3
+    def test_a_child_that_handles_sigterm_decides_the_exit_code(self, shim_run):
+        assert shim_run["barrier"] == "up", shim_run["stderr"]
+        assert shim_run["returncode"] == 7
 
-    def test_forwards_sigterm_and_ends_with_the_child_signal(self, tmp_path):
-        proc = self._run(tmp_path, "#!/bin/sh\necho up\nexec sleep 30\n", start=True)
-        try:
-            # "up" is the barrier: the shim registers its signal handlers in the same
-            # synchronous tick as spawn(), before the child can start and print.
-            assert proc.stdout.readline().strip() == "up"
-            proc.send_signal(signal.SIGTERM)
-            assert proc.wait(timeout=15) == -signal.SIGTERM
-        finally:
-            self._reap(proc)
+    def test_passes_the_exit_code_through(self, shim_run):
+        assert shim_run["verdicts"], shim_run["stderr"]
+        assert shim_run["verdicts"]["exit_code"] == {
+            "exits": [3],
+            "kills": [],
+            "timers": [],
+            "listening": ["SIGHUP", "SIGINT", "SIGTERM"],
+        }
 
-    def test_a_child_that_handles_sigterm_decides_the_exit_code(self, tmp_path):
-        body = '#!/bin/sh\ntrap "exit 7" TERM\necho up\nwhile :; do sleep 0.1; done\n'
-        proc = self._run(tmp_path, body, start=True)
-        try:
-            # "up" is the barrier: the shim registers its signal handlers in the same
-            # synchronous tick as spawn(), before the child can start and print.
-            assert proc.stdout.readline().strip() == "up"
-            proc.send_signal(signal.SIGTERM)
-            assert proc.wait(timeout=15) == 7
-        finally:
-            self._reap(proc)
+    def test_ends_with_the_child_signal(self, shim_run):
+        assert shim_run["verdicts"], shim_run["stderr"]
+        assert shim_run["verdicts"]["child_signal"] == {
+            "exits": [128 + signal.SIGTERM],
+            "kills": [[4242, "SIGTERM", 0]],
+            "timers": [1000],
+            "listening": [],
+        }
 
     def test_falls_back_to_the_direct_launch_when_the_app_is_gone(self, tmp_path):
         target = _exe(tmp_path / "target", '#!/bin/sh\necho direct "$@"\n')
