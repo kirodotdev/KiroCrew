@@ -5368,8 +5368,7 @@ rules (`_reply_style_rules`) inside a `[RESPONSE PREFERENCES — MANDATORY]` …
 `[END RESPONSE PREFERENCES]` frame whose one sentence of preamble states that the
 rules bind every reply, on every surface, for every agent, and outrank any
 response-style guidance in the agent prompt. `default` and any unknown value
-render `""`, so an install that never touched the setting sees byte-identical
-context.
+add no style rules.
 
 `dashboard.preferred_language` rides the same frame. A set code appends a
 `## Reply language` section (`_reply_language_rule`) after the level's rules, so
@@ -5379,7 +5378,28 @@ identifiers verbatim, and leave text written for other readers (commits, PR
 text, code comments, public posts) in the project's own language. The section
 says it outranks the levels' "user's language" line, which is written for the
 auto case. The frame renders `""` only when the level is `default` AND no
-language is set.
+language rule applies.
+
+Under Auto (no code set) a chat judges its language once, from the first real
+request its person typed that holds enough words (`reply_language.detect`,
+script-based), and stores it on the slot (`_ChatSlot.reply_language`, persisted
+with it). Every turn then carries the Auto `## Reply language` line
+(`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
+language owns (Han as "Chinese" in the user's own script, kana as Japanese,
+Hangul as Korean), else "Reply in the language of the user's latest request,
+unless the user asked for another language."
+Cyrillic, Devanagari and Bengali script each belong to several languages, so
+they take the follow-user line and give hidden turns no tag. A fixed setting renders
+exactly as above and clears the stored value, so a switch back to Auto judges
+again. A hidden-turn preamble (`mate_welcome.hidden_turn_language`) uses the
+stored named language before the UI language. Detection counts only characters
+in the selected script's ranges against letters from all other scripts. It
+requires at least two selected-script characters and a weighted count at least
+as large as the other-letter count. Han, kana and Hangul count twice; Japanese
+includes kana and Han and needs at least as many kana as Han, or hiragana in
+two separate runs.
+If the selected script does not qualify, three words store the follow-user rule;
+shorter requests leave the chat unjudged.
 
 `build_message` mints the frame as its own trusted part on every session-start
 turn (full, `minimal_context` cron, and slim resume), placed AFTER the scrubbed
@@ -5393,9 +5413,9 @@ minted only after the scrub, exactly as the post-compaction skills index is.
 
 Every follow-up turn that is not a post-compaction re-injection also carries a
 short frame holding only `## Reply language`
-(`sections.py::reply_language_refresh`) when a language is set. Its body is
-`_reply_language_rule` itself, so it keeps the "only when the user asks"
-exception: a user who asks for another language mid-conversation is not
+(`sections.py::reply_language_refresh`): `_reply_language_rule` when a language
+is set, the Auto line above otherwise. Either body keeps the "only when the user
+asks" exception: a user who asks for another language mid-conversation is not
 overruled by the next turn's reminder. A long session's
 later turns -- auto-nudge and monitor cycles, work-ledger wakes, worker reports
 via `session_send`, crons -- carry English nudge templates and tool output and

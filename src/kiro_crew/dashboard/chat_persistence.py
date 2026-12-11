@@ -850,6 +850,7 @@ from kiro_crew.dashboard.slot_persistence.metadata_line import (  # noqa: E402,F
 from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: E402,F401
     _RETIRED_MODES,
     _rebase_rehydrated_refresh_mark,
+    _refuse_foreign_link,
     _rehydrate_slot_title,
     _rehydrate_title_low_signal,
     _rehydrate_title_origin,
