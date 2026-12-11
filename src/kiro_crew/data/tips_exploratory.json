@@ -3,7 +3,7 @@
   "tips": [
     {
       "id": "e01-split-view",
-      "body": "**Two chats side by side?** Turn on **Split View**.",
+      "body": "**Two chats side by side?** Split the open chat with **Split View**.",
       "requires": ["desktop"],
       "shortcut": "split-view",
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/data/tips_curated.json"
