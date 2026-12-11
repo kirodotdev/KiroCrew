@@ -224,12 +224,13 @@ async def wait_for_compaction(
     cached = self._compact_result
     if cached is not None:
         self._compact_result = None
-        if cached.get("type") == "completed":
+        if cached.get("type") == "completed" and not self._compacts_inline():
             # The dispatch loop reset the stats when it captured this
             # mid-turn; kiro's fresh post-compaction metadata arrives ~1s
             # after the completed status — wait briefly so callers can
             # broadcast the REAL compacted usage instead of the unknown
-            # fallback.
+            # fallback. An inline harness sends no such metadata: its turn
+            # already carried the post-compaction reading.
             await self._drain_post_compaction_metadata()
         return cached
     if self._compacts_inline() and self._inline_turn_finished_cleanly():
