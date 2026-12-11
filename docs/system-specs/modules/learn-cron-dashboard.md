@@ -6846,7 +6846,11 @@ notice (`could_not_start_fresh_session`). The button reads "Start a fresh sessio
 once it lands the card drops its danger colours and the error sentence and
 says to type the next message. The press state is kept per slot, so a request
 that settles after a tab switch only updates its own slot. kiro-cli's own
-overflow rows carry the same kind, so they get the same card. Pinned by `test_context_overflow_recovery.py`,
+overflow rows carry the same kind, so they get the same card. So does a request the
+model service could not parse (the `malformed_request` tag: kiro-cli's "Improperly
+formed request", the claude adapter's "The request body is not valid JSON"): Resume,
+a retry and `/compact` re-send the same refused history, so it gets the same
+card. Pinned by `test_context_overflow_recovery.py`, `test_malformed_request_fresh_session.py`,
 `ErrorCard.test.tsx`, `transcriptRenderers.test.tsx` and
 `useChatPageTurnRecovery.test.tsx`.
 

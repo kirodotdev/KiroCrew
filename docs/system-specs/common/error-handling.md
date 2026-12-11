@@ -262,6 +262,10 @@ Notable terminal (non-retryable) classes:
   (matched at the start of the JSON-RPC `message`) is the same class of
   rejection with the same remedy: `/compact` re-sends the unparsable history to
   be summarized, so the message names only a fresh session.
+  `_raise_acp_error` tags both `malformed_request=True`, and the dashboard's
+  `_terminal_error_meta` gives that row the `context_overflow` kind, so the chat
+  card offers the same "Start a fresh session" press (`reset-conversation` with
+  a text replay of the transcript) and the chat keeps its context.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
