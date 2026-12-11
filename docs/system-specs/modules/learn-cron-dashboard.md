@@ -7846,22 +7846,30 @@ GitLab's `requested_changes` detailed merge status maps to the actionable shared
 with no vote do not create a review requirement, while an explicit negative vote
 remains actionable. Azure status, policy, and review-thread reads retain at most
 100 items each; a response beyond that local bound is incomplete evidence and can
-never report review-ready. Azure target normalization accepts provider-legal
+never report review-ready. An Azure thread marked `isDeleted` (all its comments
+deleted) is not an unresolved review thread, whatever status it kept. Azure
+target normalization accepts provider-legal
 Unicode and punctuation in project and repository names, rejects Azure's
 forbidden name characters, and emits one percent-encoded canonical URL. An absent or explicit-null
 Azure source commit, GitLab head revision, or Bitbucket source commit remains a
 pending unknown revision while the provider settles; it is not a malformed provider
-response. Bitbucket review readiness considers
+response. Bitbucket review approval considers
 only participants whose
 role is `REVIEWER`; authors and other participants cannot create a phantom review
-requirement. A paginated Bitbucket status response retains `checks_complete=false`
+requirement, and a participant's approval does not stand in for a reviewer's. A
+`changes_requested` state from any participant, whatever its role, blocks review
+readiness like a reviewer's. A paginated Bitbucket status response retains
+`checks_complete=false`
 in its canonical evidence, independently of task pagination; partial status
 evidence cannot report review-ready. Async dashboard and MCP mutation paths await
 the shared, asynchronously
 refreshed GitLab-host snapshot before target normalization; they never read config
 files on the gateway event loop. Azure status/policy labels and Bitbucket build-status
 labels become stable opaque identities before canonicalization, so provider display
-text cannot enter a structured wake. A GitHub check label that normalizes to no display
+text cannot enter a structured wake. An Azure status is identified by its context
+(genre and name), the key its history folds on, not by the `id` of one post, so a
+re-posted status keeps one identity; a status with no context name keeps its `id`,
+else its position. A GitHub check label that normalizes to no display
 text retains its provider-derived state under one stable opaque identity instead of
 failing the entire probe. A legacy terminal observation that predates
 `checks_complete` projects as complete, while a present malformed value fails closed.
