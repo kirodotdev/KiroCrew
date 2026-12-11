@@ -6279,7 +6279,7 @@
     "updatePill": {
       "downloading": "डाउनलोड हो रहा है…",
       "downloading_percent": "डाउनलोड हो रहा है {{percent}}%",
-      "open_update_settings": "अपडेट सेटिंग्स खोलें",
+      "open_update_settings": "अपडेट सेटिंग्स खोलो",
       "update_available": "अपडेट उपलब्ध",
       "update_ready": "अपडेट तैयार है",
       "update_when_i_restart": "मेरे रीस्टार्ट करने पर अपडेट करो",
