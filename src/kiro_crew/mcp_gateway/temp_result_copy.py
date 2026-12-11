@@ -338,7 +338,8 @@ class _Copier:
             self.notes.append(
                 f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
                 f"cannot open: none of its {exc.args[0]} is a plain file, and only plain "
-                "files are copied.]"
+                "files are copied. To read it, set TMPDIR, TMP and TEMP in this server's env "
+                "to a folder outside the data home, then call the tool again.]"
             )
             return None
         except OSError as exc:

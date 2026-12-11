@@ -534,14 +534,42 @@ class TestPathFormsAndNotes:
         assert [p.name for p in copied.iterdir()] == ["1.md"]
         first, note = _content(out)
         assert first == _text(f"saved to {copied}")
-        assert note["text"].startswith("[Kiro Crew: 2.md stays") and "copy failed" in note["text"]
+        assert note["text"] == (
+            "[Kiro Crew: 2.md stays in the server's temp folder, which file tools cannot open: "
+            "the copy failed (Permission denied). Call the tool again.]"
+        )
+
+    def test_two_failed_files_are_named_with_stay(self, home, temp_dir, monkeypatch):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name in ("1.md", "2.md", "3.md"):
+            (folder / name).write_text(name, encoding="utf-8")
+        real = copy._copy_fd
+
+        def locked(fd, size, dest, name):
+            if name != "1.md":
+                os.close(fd)
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(fd, size, dest, name)
+
+        monkeypatch.setattr(copy, "_copy_fd", locked)
+        _first, note = _content(_run(_line(_text(f"saved to {folder}")), temp_dir))
+        assert note["text"] == (
+            "[Kiro Crew: 2.md, 3.md stay in the server's temp folder, which file tools cannot "
+            "open: the copy failed (Permission denied). Call the tool again.]"
+        )
 
     def test_a_folder_of_only_subfolders_keeps_its_path_and_says_why(self, home, temp_dir):
         (temp_dir / "doc" / "sub").mkdir(parents=True)
         text = f"saved to {temp_dir}/doc"
         first, note = _content(_run(_line(_text(text)), temp_dir))
         assert first == _text(text) and _copies(home) == []
-        assert "none of its 1 entry is a plain file" in note["text"]
+        assert note["text"] == (
+            "[Kiro Crew: doc stays in the server's temp folder, which file tools cannot open: "
+            "none of its 1 entry is a plain file, and only plain files are copied. To read it, "
+            "set TMPDIR, TMP and TEMP in this server's env to a folder outside the data home, "
+            "then call the tool again.]"
+        )
 
     def test_a_file_gone_since_the_listing_is_skipped_quietly(self, home, temp_dir, monkeypatch):
         folder = temp_dir / "doc"
