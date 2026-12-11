@@ -371,6 +371,14 @@ Chromium's own to judge. The gateway also
 reclaims a stray daemon from a previous life at startup, then runs the startup
 auto-install (see the driver section).
 
+Each child stop writes one record, so a process that outlived a stop can be matched
+to it: `child stop: what=browser_child pid=… outcome=… waited=…s` after
+`_stop_process`, and `what=browser_daemon` with the pid from the ping reply when
+`_shutdown_stray_daemon`'s grace loop ends. `outcome` is `exited`, `still_running`
+(still answering, or its pid still exists, for the daemon), or `error:<class>` when
+the reap raised. The record is DEBUG, and WARNING for `still_running`. It reports the
+child only, never its descendants, and carries no command line or path.
+
 ### The browser
 
 | Host | Browser | First run |
