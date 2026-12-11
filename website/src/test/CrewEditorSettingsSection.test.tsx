@@ -165,6 +165,13 @@ describe('the bot editor\'s Settings section', () => {
     expect(within(dialog).getByTestId('crew-profile-dashboard-card-send')).toBeInTheDocument()
     expect(within(dialog).getByTestId('crew-profile-dynamic-capabilities')).toBeInTheDocument()
     expect(within(dialog).getByTestId('crew-profile-starters')).toBeInTheDocument()
+    // On a phone the value drops under the label and its line: both sit in
+    // one stacking column, which turns into a row only from the sm width up
+    // (jsdom has no layout, so the classes are the measure).
+    const stack = within(dialog).getByTestId('crew-profile-setting-acp_backend-stack')
+    expect(stack).toHaveClass('flex-col', 'sm:flex-row')
+    expect(stack).toContainElement(within(dialog).getByTestId('crew-profile-setting-acp_backend-value'))
+    expect(within(stack).getByText(i18nT('pages.membersPage.profile_harness'))).toHaveClass('break-words', 'sm:truncate')
     // No door row: the group is the pane.
     expect(within(dialog).queryByTestId('crew-profile-settings-row')).toBeNull()
   })

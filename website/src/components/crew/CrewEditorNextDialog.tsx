@@ -1012,7 +1012,8 @@ export default function CrewEditorNextDialog({
                     <ErrorNotice
                       title={i18nT('components.agentSelector.roster_load_failed')}
                       message={rosterQuery.error instanceof Error ? rosterQuery.error.message : String(rosterQuery.error)}
-                      askAgent={false}
+                      askAgent
+                      gate={ctl.leaveGate}
                       testId="next-settings-load-error"
                     />
                   ) : (
