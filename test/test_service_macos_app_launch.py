@@ -7,12 +7,12 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 from kiro_crew.service import macos as svc
+from kiro_crew.testing.wait import default_timeout
 
 POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="the launcher is a POSIX shell script")
 
@@ -301,7 +301,9 @@ class TestShim:
         cmd = [str(launcher), *args]
         if start:
             return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True)
-        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run(
+            cmd, env=env, capture_output=True, text=True, timeout=default_timeout()
+        )
 
     def test_passes_arguments_and_environment_through(self, tmp_path):
         body = (
@@ -324,16 +326,18 @@ class TestShim:
 
     def test_forwards_sigterm_and_ends_with_the_child_signal(self, tmp_path):
         proc = self._run(tmp_path, "#!/bin/sh\necho up\nexec sleep 30\n", start=True)
+        # "up" is the barrier: the shim registers its signal handlers in the same
+        # synchronous tick as spawn(), before the child can start and print.
         assert proc.stdout.readline().strip() == "up"
-        time.sleep(0.5)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=15) == -signal.SIGTERM
 
     def test_a_child_that_handles_sigterm_decides_the_exit_code(self, tmp_path):
         body = '#!/bin/sh\ntrap "exit 7" TERM\necho up\nwhile :; do sleep 0.1; done\n'
         proc = self._run(tmp_path, body, start=True)
+        # "up" is the barrier: the shim registers its signal handlers in the same
+        # synchronous tick as spawn(), before the child can start and print.
         assert proc.stdout.readline().strip() == "up"
-        time.sleep(0.5)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=15) == 7
 
@@ -344,5 +348,7 @@ class TestShim:
             svc.render_live_program(str(target), app_executable=str(tmp_path / "gone" / "main")),
             launcher,
         )
-        res = subprocess.run([str(launcher), "gateway"], capture_output=True, text=True, timeout=30)
+        res = subprocess.run(
+            [str(launcher), "gateway"], capture_output=True, text=True, timeout=default_timeout()
+        )
         assert res.stdout.strip() == "direct gateway"
