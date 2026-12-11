@@ -391,10 +391,9 @@ async def _gateway(
         try:
             restore_allowed = _launchd_launcher_restore_allowed()
             svc_macos.ensure_live_program(restore_missing=restore_allowed)
-            if (
-                restore_allowed
-                and svc_macos.adopt_app_launch()
-                and svc_macos.restart_into_app_launch()
+            # Off the loop thread: the restart runs ``launchctl`` subprocesses.
+            if restore_allowed and await asyncio.to_thread(
+                lambda: svc_macos.adopt_app_launch() and svc_macos.restart_into_app_launch()
             ):
                 return
         except OSError as exc:
