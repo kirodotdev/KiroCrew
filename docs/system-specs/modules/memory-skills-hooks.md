@@ -2804,8 +2804,9 @@ stay drawn at both memory levels, 1 px wide like every link, at 0.6 of the
 faintest memory link's opacity so they sit under the memories' own
 (`withTopicLinks`, `hubLinkAlpha`): a link seen at the overview does not vanish
 on the way in. At either memory level a
-memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). Hovering or focusing a memory lights its own links and
-dims the rest. A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
+memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). With no memory clicked and no Select all
+standing, hovering or focusing a memory lights its own links and dims the rest; while one is clicked or a Select all
+stands, a hover or a focus on any memory changes no line (its ring and its hover name still show). A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
 its colour and that of every memory it links to; every other memory and link is painted toward the canvas's
 colour by `SELECTION_DIM_SHARE` (0.55), the share the box selection's veil uses (`SelectionDim`), so both
 dims look alike. Its own links are drawn at every level, also at the overview, opaque, 1 CSS px wide while
@@ -2819,7 +2820,11 @@ reads the share as `kcGrow` (`LINK_GROW_GLSL`) for its own lines only, from `own
 is the hub of keeps still. Lines read after the open grow then, and during a position morph the growth waits for its
 end. At the end no frame is asked for; another open starts again from its memory, a close ends the growth, and
 reduced motion draws them whole at once. One dim shows at a time: while a box
-selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). The
+selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). Under a lit
+search the clicked memory and those it links to are packed into the search's point buffers as kept
+(`KEPT_NO_HIT`, -2, in `packSearch`, sent by `ActivityRunner.setKept`), which `SEARCH_GLSL` does not dim, so its
+lit lines end on bright dots whether or not they are hits; the hits stay lit as they are, and the close puts the
+rest back to what the search gives them. The
 names of memories outside the kept set dim with their marks (`DIMMED_NAME_OPACITY`); topic names do not.
 A recall still lights a dimmed memory, from its dimmed colour, so on the light theme its light is paler.
 The kept set, the lit lines and the card's list are one list (the opened row's `links`, which the server
