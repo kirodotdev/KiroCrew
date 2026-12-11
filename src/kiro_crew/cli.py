@@ -228,10 +228,13 @@ def _ensure_node(proj_dir: str = "") -> bool:
     if not script:
         return _node_ok()
     try:
-        result = subprocess.run(
+        # Its own session, so a timeout also ends the script's ``node -v``
+        # children instead of orphaning a hung version-manager shim.
+        result = platform_compat.run_killing_tree_on_timeout(
             ["bash", str(script)],
             timeout=120,
             capture_output=False,
+            start_new_session=True,
         )
         return result.returncode == 0
     except (subprocess.TimeoutExpired, OSError):
@@ -250,7 +253,7 @@ def _node_ok() -> bool:
     if not node:
         return False
     try:
-        node_ver = subprocess.run(
+        node_ver = platform_compat.run_killing_tree_on_timeout(
             # The RESOLVED path, not the bare name: ``shutil.which`` can answer a
             # ``node.CMD`` shim on Windows (nvm-windows, volta, corepack), while
             # ``CreateProcess`` extends a bare name with ``.exe`` only and would
@@ -260,6 +263,8 @@ def _node_ok() -> bool:
             # node writes UTF-8 to a pipe on every OS, whatever the locale.
             **UTF8_TEXT,
             timeout=5,
+            # A timeout ends the shim's whole tree, not just the shim.
+            start_new_session=True,
         )
         version = parse_node_version(node_ver.stdout)
         if version is None:

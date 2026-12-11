@@ -2295,7 +2295,11 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    override, the `<data home>/node-bin-dir` marker the script writes, then the
    version-manager, shim and standalone-tree dirs), so the `npm` lookup and
    npm's own `node` find that toolchain when the shell's `PATH` does not carry
-   it. The install and build output goes to `<data home>/logs/frontend-build.log`
+   it. `cli._ensure_node`, the gateway-start `cli._node_ok` probe and
+   `env.ensure_node` start their child in its own session through
+   `platform_compat.run_killing_tree_on_timeout`, so a timeout ends the whole
+   tree (a hung `node -v` behind a version-manager shim), not only the direct
+   child. The install and build output goes to `<data home>/logs/frontend-build.log`
    (`0600`, overwritten per run; a file, not a pipe, so a timed-out build's
    survivors cannot block the reap). While the install or `npm run build` runs,
    the terminal shows `Still running <step>: <m>m<ss>s so far` every
