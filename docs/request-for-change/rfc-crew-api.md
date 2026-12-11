@@ -540,6 +540,38 @@ Event types: `conversation.created`, `conversation.updated`, `turn.started`, `me
 Events carry ids, not message bodies; bodies are read from `/v1/conversations/{id}/items` under the
 same permission check.
 
+**Chat turn events** (amendment, 2026-12-10; accepted by maintainer rayrayxu on 2026-12-11).
+
+1. `chat.turn.completed` is sent on the instance stream when a turn ends in one of the user's
+   dashboard chats. Its `conversation` and `response` are null, and `data` holds `chat`, the
+   `chat_…` id that `GET /v1/crew/chats` lists for that chat, `turn`, the turn's number in the
+   chat, and `result`, one of `completed`, `cancelled`, `failed` and `incomplete`, the words
+   `turn.completed` uses. It carries no title, message text, tool, model or person.
+2. A caller receives it only for a chat that `GET /v1/crew/chats` lists to that caller when the
+   turn ends: the machine owner, and an app credential whose grant holds `chats:list`. The event
+   never names a chat the list leaves out.
+3. It is sent once for every turn that started, however the turn ends: the agent finished, a
+   person or an app stopped it, it failed, or its reply was cut at a limit. A turn has started
+   once the gateway opened it in the chat's crew log, just before it sent the prompt to the
+   agent. A message the gateway refused, expired, cancelled or dropped before its turn started
+   sends no event: the sender learns that from its own send call. A tool approval the turn
+   waits on does not end it. Two turns that run one after the other, a queued message starting
+   the second, send two events, in the order the turns ran.
+4. It is sent after the turn's reply is stored, so a read of the chat through the gateway made on
+   the event returns that reply. For a turn that was stopped or failed, that is the part of the
+   reply written before it ended, and a turn stopped before it wrote any reply has none. The
+   promise is about a read through the gateway, not about the gateway's files on disk.
+5. A turn that a gateway shutdown or a crash cuts off sends no event, because its reply may not
+   be stored. After the restart the chat reads as interrupted, and a client reads
+   `GET /v1/crew/chats` again when its stream reconnects.
+6. A client treats a `result` word it does not know as a turn that ended for a reason it cannot
+   name.
+7. The App Kit WebSocket carries the same turn end as the frame `chat.turn.completed`, with
+   `slot`, `turn` and `result`, to an app whose `permissions.events` lets it see that chat. The
+   gateway makes both from one event. Each layer numbers the turn as that layer already does:
+   the frame's `turn` is the chat's turn generation, the number `chat_done` carries, and the
+   event's `data.turn` is the turn's number in the chat, which a restart does not change.
+
 Tool and plan events use four status words, the same ones ACP uses: `pending`, `in_progress`,
 `completed`, `failed`. `tool.called` and `tool.completed` share one `call_id`; `tool.completed`
 carries the status and never the tool's returned content. `plan.updated` carries the agent's whole

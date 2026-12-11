@@ -2090,6 +2090,7 @@ These are methods of the `WsClient` that `create_ws()` returns.
 | `connected` | `bool` | Current connection state |
 | `on_slot(slot_id, "chat_chunk", cb)` | an unsubscribe function | Stream response chunks for a slot |
 | `on_slot(slot_id, "chat_done", cb)` | an unsubscribe function | Response complete for a slot |
+| `on_slot(slot_id, "chat.turn.completed", cb)` | an unsubscribe function | One turn ended in a slot, and how |
 | `on("notification", cb)` | an unsubscribe function | Receive notifications |
 | `on("tool_call", cb)` | an unsubscribe function | Receive tool call events |
 | `on_connection_change(cb)` | an unsubscribe function | Connection state changes |
@@ -2103,11 +2104,35 @@ instead carry the slot identifier as `data.key`; slot-scoped listeners handle
 both wire shapes.
 
 WebSocket event types include `chat_chunk`, `chat_thinking`, `chat_status`,
-`chat_message`, `chat_done`, `tool_call`, `tool_result`, `notification`, `slots`,
+`chat_message`, `chat_done`, `chat.turn.completed`, `tool_call`, `tool_result`, `notification`, `slots`,
 `slot_title`, `dashboard`, `log`, `refresh`, `approval`, `approval_resolved` and
 `subagent_done`. `src/kiro_crew/dashboard/ws_event_scope.py` owns the full set of
 emitted types and how each is scoped to an app; read it rather than this list
 when you need every type.
+
+A `chat.turn.completed` frame says one turn ended in a chat you can see. Its
+`data` carries only `slot`, `turn` and `result`, never text. `turn` is the
+slot's turn generation, the same number `chat_done` and
+`GET /api/chat/slots/{slot}` call `turn`. `result` is `completed`, `cancelled`,
+`failed` or `incomplete` (the reply was cut at a limit); treat a word you do not
+know as a turn that ended for a reason you cannot name. It is sent once for every
+turn that started, after the turn's reply is in the chat, so a read you make
+through the Gateway on the frame returns it. For a stopped or failed turn that
+is the part of the reply written before it ended, and a turn stopped before it
+wrote anything has none. The promise is about a read through the Gateway, not
+about the Gateway's files on disk. A turn has started once the Gateway opened it in the chat's
+crew log, just before it sent the prompt to the agent. A message the Gateway
+refused, expired, cancelled or dropped before its turn started sends no frame:
+your send call already told you so, and `chat_done` still marks the end of the
+chat's cycle. Waiting on a tool approval does not end a turn. A turn that a Gateway shutdown or a crash cuts
+off sends nothing, because its reply may not be saved; after the restart the
+slot reads `interrupted`, so reread it when your socket reconnects. You receive it for
+exactly the slots whose `chat_done` you receive. It arrives from level 84: check
+`SDK_LEVEL >= 84` before you wait for it.
+
+`chat_done` and `chat.turn.completed` differ: `chat_done` says the chat went
+idle, once per queue cycle; `chat.turn.completed` says one turn ended, with how,
+including a turn a queued message follows straight away.
 
 An `approval_resolved` frame says a pending approval is no longer waiting. Its
 `data` carries:
@@ -4420,6 +4445,8 @@ nested repository's config declares, with every probe git sandboxed at your tier
 and level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which
 kills the child's process group once the child exits, so nothing it left running there
 outlives the call;
+and level 84 adds the `chat.turn.completed` [WebSocket](#websocket-events) frame, sent
+once for every turn that started in a chat your app sees;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
