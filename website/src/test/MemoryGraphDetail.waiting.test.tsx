@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -16,6 +16,9 @@ import { api } from '../api/client'
 import { GRAPH_LABEL_CHARS } from '../api/client/memory'
 import { i18nT } from '../i18n/t'
 import { MemoryGraphDetail } from '../pages/overview/memoryPage/MemoryGraphDetail'
+
+// Each test starts from a record read that never answers; a one-shot answer a test queues ends with it.
+beforeEach(() => { vi.mocked(api.memoryRecords).mockReset().mockImplementation((() => new Promise(() => {})) as never) })
 
 /** The card a tap opens before its record answers (no ref yet: nothing is asked). */
 function waiting(label: string, phone = false) {
