@@ -414,11 +414,20 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
 
     The run lives in the chat's Kiro Agent process, which closing the slot stops,
     and nothing reconnects a run a teardown the gateway chose ended. The chats
-    are the session manager's idle hold's (``idle_held_sessions``).
+    are the session manager's idle hold's (``idle_held_sessions``). Run rows
+    that cannot be read keep the slot.
     """
     from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
     from kiro_crew.dashboard.kas_workflow_triggers import idle_held_sessions
+    from kiro_crew.kas_workflows import router as router_mod
 
+    router = getattr(router_mod, "_ROUTER", None)
+    try:
+        if router is not None:
+            router.rows()
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the slot
+        logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
+        return True
     return effective_session_key(slot) in idle_held_sessions(state)
 
 
@@ -609,7 +618,8 @@ async def sweep_idle_slots(
     tab is not. Neither is a slot with any loop, active or paused, a slot a
     connected dashboard shows in the foreground, a slot waiting on an approval, a slot with sub-agent work attached (running, queued or still
     delivering; a probe that cannot answer keeps the slot), a slot whose Kiro
-    Workflows run is working or waiting on a person, or a crew worker tab
+    Workflows run is working or waiting on a person (or whose run rows cannot
+    be read), or a crew worker tab
     bound to an open work item. The same re-check runs right before
     ``close_slot`` (whose first step retires the slot's loop) and again right
     before the pop, so a slot that started a turn, got pinned, gained a loop, an

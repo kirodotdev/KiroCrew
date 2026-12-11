@@ -736,6 +736,22 @@ async def test_a_live_kas_workflows_run_keeps_its_chat_in_selection_and_recheck(
     never_done.cancel()
 
 
+class _BrokenKasRouter:
+    def rows(self) -> list[dict]:
+        raise RuntimeError("rows gone")
+
+
+@pytest.mark.asyncio
+async def test_unreadable_kas_run_rows_keep_the_chat(tmp_path, monkeypatch):
+    from kiro_crew.kas_workflows import router as kas_router
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    monkeypatch.setattr(kas_router, "_ROUTER", _BrokenKasRouter())
+    assert "idle" not in _select(state, skip_busy=True)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
 @pytest.mark.asyncio
 async def test_a_result_still_delivering_keeps_the_slot(tmp_path, monkeypatch):
     state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
