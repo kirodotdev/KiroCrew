@@ -80,7 +80,11 @@ runs:
           fi
         fi
         if ! jq --version 2>/dev/null | grep -q "jq-1\.7"; then
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jq" \
+          # A short GitHub Releases 504 streak exhausted three retries in seven
+          # seconds. Keep the retry count finite, but cover a longer outage and
+          # mid-transfer connection failures; the checksum still gates install.
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+            -o "$RUNNER_TEMP/jq" \
             "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-amd64"
           echo "${JQ_SHA256}  $RUNNER_TEMP/jq" | sha256sum -c -
           install -m 755 "$RUNNER_TEMP/jq" /usr/local/bin/jq
