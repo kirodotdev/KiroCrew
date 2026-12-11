@@ -818,12 +818,43 @@ def automation() -> Any:
     ``release`` does not alter the ``c_void_p``, so a client freed by
     :func:`release_all_clients` still reads as a live pointer and the next call
     would dispatch through a freed vtable.
+
+    The pointer is only safe until the next :func:`release_all_clients`, which can run
+    on another thread at any moment. A caller that makes a UI Automation call through
+    it takes :func:`held_automation` instead.
     """
+    return _thread_client(hold=False)
+
+
+@contextmanager
+def held_automation() -> Iterator[Any]:
+    """The per-thread ``IUIAutomation`` client, with a reference of the block's own.
+
+    The generation check in :func:`automation` covers the moment a worker asks for
+    its client, not the calls it makes afterwards: a backend swap that runs
+    :func:`release_all_clients` while a snapshot walk or a hit test is still using
+    the pointer would drop the last reference under it, and the next call would read
+    a freed object. The reference taken here is AddRef'd under ``_clients_lock``, the
+    lock the swap takes to claim the clients, so the swap only ever drops the cache's
+    reference and the object lives until this block releases its own.
+    """
+    ptr = _thread_client(hold=True)
+    try:
+        yield ptr
+    finally:
+        release(ptr)
+
+
+def _thread_client(*, hold: bool) -> Any:
+    """This thread's client, rebuilt when stale and AddRef'd for the caller when *hold*."""
     with _clients_lock:
-        generation = _clients_generation
-    existing = getattr(_thread_state, "automation", None)
-    if existing and getattr(_thread_state, "automation_generation", -1) == generation:
-        return existing
+        existing = getattr(_thread_state, "automation", None)
+        if existing and getattr(_thread_state, "automation_generation", -1) == (
+            _clients_generation
+        ):
+            if hold:
+                add_ref(existing)
+            return existing
     # Stale: the pointer was released underneath this thread. Drop the slot WITHOUT
     # releasing it again — the reference is already gone, and a second Release
     # would be on freed memory.
@@ -846,6 +877,8 @@ def automation() -> Any:
     with _clients_lock:
         _clients.append(out)
         _thread_state.automation_generation = _clients_generation
+        if hold:
+            add_ref(out)
     return out
 
 
@@ -885,6 +918,10 @@ def release_all_clients() -> None:
       worker's cached pointer. The freed ``c_void_p`` keeps its address and still
       reads as truthy, so nothing about the pointer itself can tell a worker its
       client is gone — see :func:`automation`.
+
+    A call still running on a worker holds its own reference
+    (:func:`held_automation`), so this drops only the cache's and the client is freed
+    when that call ends.
 
     Does not ``CoUninitialize`` the workers' apartments — that can only be done on
     the thread that initialized each one, which is not reachable here. The

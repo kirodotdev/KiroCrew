@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import ctypes
 import inspect
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import pytest
 from _clock_isolation import assert_clock_is_private
@@ -675,6 +675,74 @@ class TestClientLifetimeIsGenerationStamped:
         monkeypatch.setattr(ffi, "_libraries", boom)
         assert ffi.automation() is live
 
+    @staticmethod
+    def _counted(monkeypatch) -> "dict[int, int]":
+        """Script ``add_ref`` / ``release`` as a reference count per address."""
+        refs: dict[int, int] = {}
+
+        def add_ref(ptr):
+            refs[ptr.value] = refs.get(ptr.value, 0) + 1
+
+        def release(ptr):
+            assert refs.get(ptr.value, 0) > 0, f"Release on a freed client 0x{ptr.value:X}"
+            refs[ptr.value] -= 1
+
+        monkeypatch.setattr(ffi, "add_ref", add_ref)
+        monkeypatch.setattr(ffi, "release", release)
+        monkeypatch.setattr(ffi, "_ensure_apartment", lambda: None)
+        return refs
+
+    def test_a_swap_during_a_call_leaves_the_running_call_its_client(self, monkeypatch) -> None:
+        """**The reproduced use-after-free of a call already running.**
+
+        The generation is checked when a worker asks for its client, not while it
+        uses it: a backend swap that releases every client while a snapshot walk or
+        a hit test is inside a UI Automation call dropped the last reference under
+        it, and the call's next dispatch read a freed object.
+        """
+        import ctypes
+
+        refs = self._counted(monkeypatch)
+        client = ctypes.c_void_p(0x1234)
+        refs[client.value] = 1  # the cache's own reference
+        monkeypatch.setattr(ffi._thread_state, "automation", client, raising=False)
+        monkeypatch.setattr(
+            ffi._thread_state, "automation_generation", ffi._clients_generation, raising=False
+        )
+        monkeypatch.setattr(ffi, "_clients", [client])
+
+        with ffi.held_automation() as auto:
+            assert auto is client
+            ffi.release_all_clients()
+            assert refs[client.value] == 1, "the swap freed a client a call still uses"
+        assert refs[client.value] == 0, "the call's reference was not dropped"
+
+    def test_a_rebuilt_client_is_held_too(self, monkeypatch) -> None:
+        """A client built for the call carries the cache's reference and the call's."""
+        refs = self._counted(monkeypatch)
+        monkeypatch.setattr(ffi._thread_state, "automation", None, raising=False)
+        monkeypatch.setattr(ffi._thread_state, "automation_generation", -1, raising=False)
+        monkeypatch.setattr(ffi, "_clients", [])
+
+        class _Ole32:
+            @staticmethod
+            def CoCreateInstance(*args):
+                args[-1]._obj.value = 0x5678
+                refs[0x5678] = 1
+                return ffi.S_OK
+
+            @staticmethod
+            def CLSIDFromString(text, out):
+                return ffi.S_OK
+
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"ole32": _Ole32()})
+
+        with ffi.held_automation() as auto:
+            assert auto.value == 0x5678
+            assert refs[0x5678] == 2
+            ffi.release_all_clients()
+        assert refs[0x5678] == 0
+
     def test_release_without_an_apartment_leaks_rather_than_faulting(self, monkeypatch) -> None:
         """A cross-apartment Release is legal only while the MTA is alive.
 
@@ -797,7 +865,7 @@ class TestCacheRequestChecksItsHresults:
         window's screenshot is suppressed, with no reason surfaced anywhere.
         """
         released: list[object] = []
-        monkeypatch.setattr(ffi, "automation", lambda: _FakeElement("auto"))
+        monkeypatch.setattr(ffi, "held_automation", lambda: nullcontext(_FakeElement("auto")))
         monkeypatch.setattr(ffi, "release", lambda ptr: released.append(ptr))
 
         def vcall(ptr, iface, name):
@@ -815,7 +883,7 @@ class TestCacheRequestChecksItsHresults:
         assert released, "the partly-built request leaked instead of being released"
 
     def test_a_fully_successful_build_returns_the_request(self, monkeypatch) -> None:
-        monkeypatch.setattr(ffi, "automation", lambda: _FakeElement("auto"))
+        monkeypatch.setattr(ffi, "held_automation", lambda: nullcontext(_FakeElement("auto")))
         monkeypatch.setattr(ffi, "release", lambda ptr: None)
 
         def vcall(ptr, iface, name):
@@ -1732,7 +1800,7 @@ class TestElementResolutionAndText:
 
             return call
 
-        monkeypatch.setattr(ffi, "automation", lambda: object())
+        monkeypatch.setattr(ffi, "held_automation", lambda: nullcontext(object()))
         monkeypatch.setattr(ffi, "vcall", vcall)
         with pytest.raises(ffi.ComputerUseUnsupported):
             ffi.element_from_hwnd(0x1234)
@@ -1744,7 +1812,7 @@ class TestElementResolutionAndText:
 
             return call
 
-        monkeypatch.setattr(ffi, "automation", lambda: object())
+        monkeypatch.setattr(ffi, "held_automation", lambda: nullcontext(object()))
         monkeypatch.setattr(ffi, "vcall", vcall)
         with pytest.raises(ffi.ComputerUseUnsupported):
             ffi.element_from_hwnd(0x1234)

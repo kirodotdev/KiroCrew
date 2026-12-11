@@ -150,9 +150,8 @@ def confirm(
         if isinstance(found, str):
             return found
         top, role = found
-        with windows_ffi.owned(top):
+        with windows_ffi.owned(top), windows_ffi.held_automation() as auto:
             name = windows_ffi.cached_prop(top, windows_ffi.UIA_NamePropertyId)
-            auto = windows_ffi.automation()
             same = ctypes.c_int()
             hr = int(
                 windows_ffi.vcall(auto, "IUIAutomation", "CompareElements")(
@@ -186,9 +185,8 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
     def failed(why: str) -> str:
         return ERR_POINT_HIT_FAILED.format(app=label, x=int(x), y=int(y), why=why)
 
-    auto = windows_ffi.automation()
     cache = windows_ffi.create_cache_request(HIT_PROPERTIES, scope=windows_ffi.TreeScope_Element)
-    with windows_ffi.owned(cache):
+    with windows_ffi.owned(cache), windows_ffi.held_automation() as auto:
         walker = ctypes.c_void_p()
         hr = int(
             windows_ffi.vcall(auto, "IUIAutomation", "get_ControlViewWalker")(
