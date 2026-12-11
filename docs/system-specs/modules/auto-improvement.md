@@ -1463,8 +1463,12 @@ app's.
 `permissions.members` grant its `app.json` declares, so a host whose record is builtin-owned
 swaps it in place onto that tree at a restart, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`; the rail keeps `/auto-improvement` and the `Brain` glyph.
-The repository's `app.json` declares the same `permissions`, `agents` and `skills` as the
-wheel copy, and its one MCP server keeps its name and `autoApprove` list, launched by
+The pinned tree's `app.json` declares the same `agents` and `skills` as the wheel copy,
+and the same `permissions` except `permissions.unattended`, which the wheel copy declares
+and the pinned tree does not. A built-in's start stores that one grant held: it keeps
+only an entry the owner already approved on the app's page
+(`manager_builtins.builtin_approved_grants`), so declaring it grants nothing by itself.
+The tree's one MCP server keeps its name and `autoApprove` list, launched by
 `python3` from a launcher file in the adopted tree instead of `-m` on the wheel package
 (the stdio shape § 33 carries). A fix to the app lands in that repository first; a change
 to the wheel copy needs its `App repo:` line.
