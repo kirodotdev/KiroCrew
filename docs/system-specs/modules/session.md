@@ -392,7 +392,11 @@ state are composed behind that facade:
   policy, and process/filesystem sweeps
 - `session_idle_clock.py` — `last_activity`, the bounded clock the idle scan
   and its post-probe recheck read (see *Idle cleanup*); `session_cleanup.py`
-  imports it as `_last_activity`
+  imports it as `_last_activity`. Also `SweepTally`, the sweep's one summary
+  line: `session_parts/sweeps.py`'s `_expire_idle` creates it, the cleanup
+  sweep records into it, and the caller writes it in a `finally` after the
+  guards ran. It counts as expired only the resets that succeeded, names the candidates a guard kept, and names the key a raise or
+  cancel stopped it at rather than calling that one kept
 
 `SessionLifecycleService` is defined in `session_lifecycle.py`; its behaviour lives in
 the `session_lifecycle_parts/` owner modules, one responsibility each. A member's body is
