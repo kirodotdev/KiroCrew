@@ -7,15 +7,24 @@ it with this interpreter, streaming the child's output itself. The start goes th
 resource-limit profile, as :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
 does, and the ``Process`` it returns is one ``kill_and_reap(proc, tree=True)`` takes.
 
-**Only this interpreter, only the pinned bytes.** The argv is fixed but for the caller's
-three values: ``sys.executable``, ``-I``, ``-c`` and :data:`_BOOTSTRAP`, then the file
-made absolute in this process, its SHA-256 and the arguments. The bootstrap reads the
-file once, hashes and compiles that same buffer, and on a mismatch writes one line to
-stderr and exits with status 1 before any of it runs; otherwise it sets ``sys.argv`` to
-``[script, *args]`` and runs the bytes as ``__main__``. A file rewritten between the
-caller's hash and the start never runs, and ``-I`` keeps the working directory, the
-file's folder, the user site and every ``PYTHON*`` variable out of the child's imports.
-Everything after ``-c <code>`` is ``sys.argv``, so no argument is read as an option.
+**Only this interpreter, only the pinned bytes at the start.** The argv is fixed but for
+the caller's three values: ``sys.executable``, ``-I``, ``-c`` and :data:`_BOOTSTRAP`, then
+the file made absolute in this process, its SHA-256 and the arguments. The bootstrap reads
+the file once, hashes and compiles that same buffer, and on a mismatch writes one line to
+stderr and exits with status 1 before any of it runs. Otherwise it sets ``sys.argv`` to
+``[script, *args]``, registers a new module named ``__main__`` as
+``sys.modules['__main__']``, with ``__file__`` the absolute file and ``__spec__``
+``None``, and runs the bytes in that module, as ``python -I file.py`` runs a file: the
+``if __name__ == "__main__":`` guard holds, a traceback names the file, and a top-level
+function or class pickles, so ``multiprocessing`` works under every start method. A file
+rewritten between the caller's hash and the start does not start, and ``-I`` keeps the
+working directory, the file's folder, the user site and every ``PYTHON*`` variable out of
+the child's imports. Everything after ``-c <code>`` is ``sys.argv``, so no argument is read
+as an option.
+
+**What the hash covers.** The hash covers the bytes the child starts from. A file the
+program reads later is read from disk, as its imports are: its own file, or a
+``multiprocessing`` child under spawn or forkserver that re-runs it.
 
 **At the calling process's own confinement.** The child is not prepared through the
 sandbox chokepoint and no plan is issued for it: it is this process's own interpreter,
@@ -38,10 +47,14 @@ from collections.abc import Sequence
 from kiro_crew import platform_compat, sandbox
 from kiro_crew.apps.backend_sdk import limited_spawn, spawn
 
-#: The child's whole program: read the file once, check its SHA-256, run those bytes.
-#: A module literal; nothing is ever interpolated into it.
+#: The child's whole program: read the file once, check its SHA-256, run those bytes in
+#: the module registered as ``sys.modules['__main__']``. A module literal; nothing is ever
+#: interpolated into it. ``__spec__`` is ``None``, as under ``python file.py``, so a
+#: ``multiprocessing`` child under spawn or forkserver runs the file again by its path and
+#: finds the program's functions; a spec named ``__main__`` would leave that child its own
+#: empty ``__main__``, where they cannot be unpickled.
 _BOOTSTRAP = (
-    "import hashlib, sys\n"
+    "import hashlib, sys, types\n"
     "path, digest = sys.argv[1], sys.argv[2]\n"
     "with open(path, 'rb') as fh:\n"
     "    raw = fh.read()\n"
@@ -51,8 +64,12 @@ _BOOTSTRAP = (
     "    sys.stderr.flush()\n"
     "    raise SystemExit(1)\n"
     "code = compile(raw, path, 'exec')\n"
+    "main = types.ModuleType('__main__')\n"
+    "main.__file__ = path\n"
+    "main.__spec__ = None\n"
+    "sys.modules['__main__'] = main\n"
     "sys.argv = [path] + sys.argv[3:]\n"
-    "exec(code, {'__name__': '__main__', '__file__': path})\n"
+    "exec(code, main.__dict__)\n"
 )
 
 #: A SHA-256 as ``hashlib``'s ``hexdigest()`` writes it, the only spelling the bootstrap

@@ -7,12 +7,13 @@ arguments, through ``sandbox.create_subprocess_limited`` with the checks and key
 ``spawn_limited`` uses, and no sandbox plan issued or redeemed; every refused argument
 starts nothing; the environment defaults to ``minimal_env()``; and
 ``kill_and_reap(tree=True)`` takes the returned ``Process`` and still refuses one no
-start of the SDK recorded. Real children show that only the pinned bytes run, as
-``__main__`` with ``[script, *args]``, that ``-I`` keeps the file's folder out of the
-imports, that the tree stop ends a grandchild outside the child's group, and that the
-child runs at this process's own confinement: the same limits as
-``create_subprocess_limited`` under each profile and, on Linux, the same namespaces,
-cgroup and uid.
+start of the SDK recorded. Real children show that only the pinned bytes run, with
+``[script, *args]``, in the module registered as ``sys.modules['__main__']`` (a top-level
+function and class pickle, a spawn-context process pool runs a function of the file, and a
+traceback names the file), that ``-I`` keeps the file's folder out of the imports, that
+the tree stop ends a grandchild outside the child's group, and that the child runs at this
+process's own confinement: the same limits as ``create_subprocess_limited`` under each
+profile and, on Linux, the same namespaces, cgroup and uid.
 """
 
 from __future__ import annotations
@@ -368,6 +369,19 @@ def test_the_bootstrap_is_a_module_literal() -> None:
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "raw"
     ]
     assert stores == ["raw"]
+    # After the mismatch exit, the compiled buffer runs in a new module registered as
+    # ``__main__`` first, with no spec, as ``python file.py`` has it.
+    check, *tail = program.body[-8:]
+    assert isinstance(check, ast.If) and ast.unparse(check.body[-1]) == "raise SystemExit(1)"
+    assert [ast.unparse(statement) for statement in tail] == [
+        "code = compile(raw, path, 'exec')",
+        "main = types.ModuleType('__main__')",
+        "main.__file__ = path",
+        "main.__spec__ = None",
+        "sys.modules['__main__'] = main",
+        "sys.argv = [path] + sys.argv[3:]",
+        "exec(code, main.__dict__)",
+    ]
 
 
 def test_the_head_of_the_start_is_fixed() -> None:
@@ -459,6 +473,49 @@ _PARENT = (
     "sys.stdout.flush()\n"
     "kid.wait()\n"
 )
+
+#: Pickles a top-level function and a top-level class of its own, which works only in
+#: the module registered as ``__main__``, prints what it found, then raises so that its
+#: traceback shows the file name.
+_MAIN = (
+    "import json, pickle, sys\n"
+    "\n"
+    "\n"
+    "def doubled(value):\n"
+    "    return value * 2\n"
+    "\n"
+    "\n"
+    "class Box:\n"
+    "    pass\n"
+    "\n"
+    "\n"
+    "main = sys.modules['__main__']\n"
+    "function = pickle.loads(pickle.dumps(doubled))\n"
+    "box = pickle.loads(pickle.dumps(Box()))\n"
+    "row = {'name': __name__, 'file': main.__file__, 'argv0': sys.argv[0],\n"
+    "       'registered': main.__dict__ is globals(), 'spec': main.__spec__,\n"
+    "       'function': [function is doubled, function(21)], 'class': type(box) is Box}\n"
+    "print(json.dumps(row), flush=True)\n"
+    "raise LookupError('the end of the probe')\n"
+)
+
+#: Sends a top-level function of its own to a one-worker spawn-context process pool,
+#: whose worker runs the file again by its path; ``sys.argv[1]`` bounds the wait.
+_POOL = (
+    "import json, multiprocessing, sys\n"
+    "from concurrent.futures import ProcessPoolExecutor\n"
+    "\n"
+    "\n"
+    "def doubled(value):\n"
+    "    return [value * 2, __name__]\n"
+    "\n"
+    "\n"
+    'if __name__ == "__main__":\n'
+    "    spawn = multiprocessing.get_context('spawn')\n"
+    "    with ProcessPoolExecutor(max_workers=1, mp_context=spawn) as pool:\n"
+    "        print(json.dumps(pool.submit(doubled, 21).result(timeout=float(sys.argv[1]))))\n"
+)
+
 _NOFILE = [
     sys.executable,
     "-c",
@@ -545,6 +602,24 @@ async def _real_children(folder: Path, results: dict[str, Any], grandchildren: l
     results["step"] = "done"
 
 
+async def _main_module_children(folder: Path, results: dict[str, Any]) -> None:
+    probes = (("main", _MAIN, []), ("pool", _POOL, [str(default_timeout() / 2)]))
+    for name, source, args in probes:
+        results["step"] = f"run the pinned {name} probe"
+        script = folder / f"{name}.py"
+        script.write_text(source, encoding="utf-8")
+        proc = await sdk.spawn_python(
+            script, args, sha256=_sha256(script), stdout=_PIPE, stderr=_PIPE
+        )
+        out, err = await _communicate(proc)
+        results[name] = (
+            proc.returncode,
+            out.decode("utf-8", "replace"),
+            err.decode("utf-8", "replace"),
+        )
+    results["step"] = "done"
+
+
 @_REAL_CHILDREN
 def test_real_children_run_only_pinned_bytes_and_end_their_tree(tmp_path) -> None:
     """Every real child of this module, started by one test in order, under one ceiling."""
@@ -579,3 +654,29 @@ def test_real_children_run_only_pinned_bytes_and_end_their_tree(tmp_path) -> Non
     # A descendant in a session (a process group on Windows) of its own is ended too.
     assert results.get("grandchild_gone") is True, results
     assert results["child_returncode"] is not None, results
+
+
+@_REAL_CHILDREN
+def test_real_children_run_in_the_registered_main_module(tmp_path) -> None:
+    """A pinned file runs in ``sys.modules['__main__']``, as pickle and spawn need it."""
+    results: dict[str, Any] = {"step": "not started"}
+    try:
+        asyncio.run(asyncio.wait_for(_main_module_children(tmp_path, results), default_timeout()))
+    except asyncio.TimeoutError:
+        pytest.fail(f"the real children did not finish; stopped at: {results['step']}")
+    main = str(tmp_path / "main.py")
+    returncode, out, err = results["main"]
+    assert json.loads(out or "null") == {
+        "name": "__main__",
+        "file": main,
+        "argv0": main,
+        "registered": True,
+        "spec": None,
+        "function": [True, 42],
+        "class": True,
+    }, results["main"]
+    # The probe ends on an exception, and its traceback names the pinned file.
+    assert returncode == 1 and f'File "{main}"' in err and "LookupError" in err, results["main"]
+    returncode, out, err = results["pool"]
+    # The spawn worker ran the file again by its path, under multiprocessing's name for it.
+    assert (returncode, json.loads(out or "null")) == (0, [42, "__mp_main__"]), results["pool"]

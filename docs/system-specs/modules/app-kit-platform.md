@@ -14102,10 +14102,19 @@ three values: this process's `sys.executable`, `-I`, `-c` and the module literal
 `python_spawn._BOOTSTRAP`, then `script` made absolute in the calling process, `sha256` and
 `args`. Everything after `-c <code>` is `sys.argv`, so no value is read as an option. The
 bootstrap reads the file once, hashes and compiles that same buffer, and on a mismatch
-writes one line to stderr and exits with status 1 before any of it runs; otherwise it sets
-`sys.argv` to `[script, *args]` and runs the bytes as `__main__`. So a file rewritten
-between the caller's hash and the start never runs, and `-I` keeps the working directory,
-the file's folder, the user site and every `PYTHON*` variable out of the child's imports.
+writes one line to stderr and exits with status 1 before any of it runs. Otherwise it sets
+`sys.argv` to `[script, *args]`, registers a new module named `__main__` as
+`sys.modules['__main__']`, with `__file__` the absolute file and `__spec__` `None`, and
+runs the bytes in that module, as `python -I file.py` runs a file: the
+`if __name__ == "__main__":` guard holds, a traceback names the file, and a top-level
+function or class pickles, so `multiprocessing` works under every start method. A file
+rewritten between the caller's hash and the start does not start, and `-I` keeps the
+working directory, the file's folder, the user site and every `PYTHON*` variable out of the
+child's imports. The hash covers the bytes the child starts from. A file the program reads
+later is read from disk, as its imports are: its own file, or a `multiprocessing` child
+under spawn or forkserver that re-runs it. `__spec__` stays `None` on purpose: with a
+spec named `__main__`, that child would keep its own empty `__main__` and could not
+unpickle the program's functions.
 `sha256` is 64 lowercase hexadecimal digits, as `hexdigest()` writes them; `script` a `str`
 or a path; `args` a list or tuple of `str` with no NUL; `env` a dict of `str` to `str`,
 checked by `children._checked_env` as `start_sandboxed_child` checks it, or `None` for
