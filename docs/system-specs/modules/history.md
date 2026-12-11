@@ -1318,7 +1318,9 @@ search warm-up. A failed build is logged and leaves the index for the first list
 build.
 A backfill pass defers a session modified within `_INDEX_QUIET_WINDOW_SECS` (120 s),
 because it is still being written, and reports those in their own `deferred` count,
-kept out of `remaining`.
+kept out of `remaining`. A pass whose session folder could not be listed (an `OSError`
+other than a missing folder) drops nothing as departed in either store, and the failure
+is logged once until a listing succeeds; the next listing drops what really left.
 
 ### MCP chat-history tools (`mcp_tools/sessions.py`)
 
