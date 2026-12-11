@@ -19,4 +19,4 @@ When `js`, `cdp`, `http_get` or `upload` must ask a person, the step shows on th
 
 - The pull request that builds it: https://github.com/kirodotdev/KiroCrew/pull/51102
 - The Opus 5.5 review of `20e457ae6d13` on that pull request, which asks for this entry under `recorded-decisions-are-not-regressions`.
-- Decision comment: <added after it is posted>
+- The maintainer's decision comment on the pull request that adds this entry: https://github.com/kirodotdev/KiroCrew/pull/51300#issuecomment-7634530338
