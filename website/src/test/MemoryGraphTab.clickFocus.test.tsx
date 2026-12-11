@@ -146,6 +146,7 @@ import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { topicColors } from '../pages/overview/memoryGraph/graphColors'
 import { SELECTION_DIM_SHARE } from '../pages/overview/memoryGraph/SelectionDim'
 import { CLICKED_LINK } from '../pages/overview/memoryGraph/clickFocus'
+import { MANUAL_LIMIT } from '../pages/overview/useMemoryRecordEdit'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { installInitialResizeObserver } from './initialResizeObserver'
 
@@ -175,9 +176,10 @@ const recordOf = (ref: string) => {
 }
 const STORE_ROW = (name: string) => ({ name, is_default: false, lineage: 'crew', exists: true, semantic_count: 1, episodic_count: 0, lessons_count: 0, facets_supported: true, backup_count: 0, newest_backup: null, memory_version: 2, owner_member: name.replace('member-', '') })
 
-function renderTab() {
+function renderTab(jump = vi.fn()) {
   const client = graphClient()
-  render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
+  return jump
 }
 const graph = () => cosmos.instances.at(-1)!
 const LAZY_INIT = { timeout: 5000 }
@@ -284,7 +286,7 @@ describe('a clicked memory keeps its connected memories bright and dims the rest
     const card = await open(g, 'aa')
     const list = await within(card).findByTestId('memory-graph-connected')
     // A fact reads as its value; the closer memory comes first.
-    expect(within(list).getAllByRole('button').map(b => b.textContent)).toEqual(['dd value', 'bb text', 'ee value'])
+    expect(within(screen.getByTestId('memory-graph-connected-list')).getAllByRole('button').map(b => b.textContent)).toEqual(['dd value', 'bb text', 'ee value'])
     // Zoomed in, so the view has somewhere to go (the fit view already shows every memory).
     for (let i = 0; i < 3; i++) { const k = g.view.k; fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: '+' }); await waitFor(() => expect(g.view.k).toBeGreaterThan(k)) }
     const before = { ...g.view }
@@ -390,5 +392,86 @@ describe('a clicked memory keeps its connected memories bright and dims the rest
     act(() => { window.dispatchEvent(new CustomEvent('mc:memory-activity', { detail: { store: 'member-a', kind: 'recall', ids: ['cc'], ts: 1 } })) })
     // The light is uploaded for the dimmed mark; the shader lights it from its dimmed colour.
     await waitFor(() => expect(g.imageIndices[indexOf('cc')]).toBeGreaterThanOrEqual(0))
+  })
+})
+
+describe('Select all on a clicked memory\'s card', () => {
+  const pressSelectAll = async () => {
+    const list = await within(screen.getByTestId('memory-record-detail')).findByTestId('memory-graph-connected')
+    fireEvent.click(within(list).getByRole('button', { name: 'Select all' }))
+  }
+
+  it('selects the memory and every memory it links to, with the chip\'s count, and no count request', async () => {
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await pressSelectAll()
+    // aa and the three it links to: bb, dd, ee.
+    expect(await screen.findByText(/4 selected/)).toBeTruthy()
+    expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+    // Its memories keep their colour; the rest stays dim, through the canvas, with no veil.
+    expect(isRest(g, 'aa') && isRest(g, 'bb') && isRest(g, 'dd') && isRest(g, 'ee')).toBe(true)
+    expect(isDim(g, 'cc') && isDim(g, 'ff')).toBe(true)
+    expect(screen.queryByTestId('memory-graph-selection-dim')).toBeNull()
+  })
+
+  it('stays when the card closes or another memory opens, and clears as a box does', async () => {
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await pressSelectAll()
+    await screen.findByText(/4 selected/)
+    fireEvent.click(within(screen.getByTestId('memory-record-detail')).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
+    expect(screen.getByText(/4 selected/)).toBeTruthy()
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    // Another memory opened: the selection and its colours hold; the click does not dim on top.
+    await open(g, 'cc')
+    expect(screen.getByText(/4 selected/)).toBeTruthy()
+    await waitFor(() => expect(isRest(g, 'aa') && isDim(g, 'ff')).toBe(true))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByText(/4 selected/)).toBeNull())
+  })
+
+  it('sends its records: Show in Memories lists exactly them, Copy to sends them as picks', async () => {
+    const jump = renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await pressSelectAll()
+    const chip = (await screen.findByText(/4 selected/)).closest('[role="status"]') as HTMLElement
+    fireEvent.click(within(chip).getByRole('button', { name: 'Show in Memories' }))
+    const refOf = (id: string) => NODES.find(n => n.id === id)!.ref
+    expect([...(jump.mock.calls[0][0] as string[])].sort()).toEqual(['aa', 'bb', 'dd', 'ee'].map(refOf).sort())
+    expect(jump.mock.calls[0][2]).toBeUndefined()
+  })
+
+  it('is not offered while a connected memory has no record read yet', async () => {
+    const unread = { ...NODES[1], label: '', ref: '', record: { kind: 'directive' as const, id: '' } }
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [NODES[0], unread, ...NODES.slice(2)], cursor: null } as never)
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    const list = await within(screen.getByTestId('memory-record-detail')).findByTestId('memory-graph-connected')
+    expect(within(list).queryByRole('button', { name: 'Select all' })).toBeNull()
+  })
+
+  // The server takes MANUAL_LIMIT picks in one copy and refs in one list filter, the opened
+  // memory among them: a hub whose set would pass that gets no button at all.
+  it.each([[MANUAL_LIMIT, true], [MANUAL_LIMIT + 1, false]])('with %i memories in all, offers it: %s', async (size, offered) => {
+    const spokes = Array.from({ length: size - 1 }, (_, i) => node(`s${String(i).padStart(4, '0')}`, 'fact', -55 + (i % 100) * 1.1, -55 + Math.floor(i / 100) * 10))
+    const hub = node('hub', 'fact', 0, 58, spokes.map((s, i) => [s.id, 0.9 - i / 1e4] as [string, number]))
+    const many = [hub, ...spokes]
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: many, cursor: null } as never)
+    vi.mocked(api.memoryRecords).mockImplementation(((_store: string, q: { filters: { ref: string[] } }) => {
+      const n = many.find(x => x.ref === q.filters.ref[0])!
+      return Promise.resolve({ entries: [{ kind: 'fact', id: n.id, text: `${n.id} the whole memory`, revision: 'r1', source: 'manual' }], total: 1, has_more: false })
+    }) as never)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), clusters: [{ ...CLUSTERS[0], count: many.length }], totals: { fact: many.length, lesson: 0, episode: 0 } } as never)
+    renderTab()
+    await waitFor(() => expect(graph().positions.length).toBe(many.length * 2), LAZY_INIT)
+    act(() => graph().config.onPointClick!(0))
+    const list = await within(await screen.findByTestId('memory-record-detail')).findByTestId('memory-graph-connected')
+    expect(!!within(list).queryByRole('button', { name: 'Select all' })).toBe(offered)
   })
 })

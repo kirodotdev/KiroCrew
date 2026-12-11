@@ -14,9 +14,11 @@ import { connectedOf, keptIds, rowTitle, type ClickFocus } from './clickFocus'
 /** Titles read at once for a hub's unnamed neighbours: a 40-link hub sends no 40 reads together. */
 export const NAMING_LANES = 4
 
-export function useClickFocus({ openedId, dim, rowOf, nameDot, focus, repaint }: {
+export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repaint }: {
   openedId: string | null
   /** No search is lit and no box selection stands: those dim on their own, and one dim shows at a time. */
+  /** A standing Select all: its memories keep their colour and the rest stays dim, card open or not. */
+  pick: ReadonlySet<string> | null
   dim: boolean
   /** A memory's row as the picture holds it now (with its title and links once a view read them). */
   rowOf: (id: string) => GraphNodeRow | undefined
@@ -24,7 +26,7 @@ export function useClickFocus({ openedId, dim, rowOf, nameDot, focus, repaint }:
   focus: React.MutableRefObject<ClickFocus | null>
   /** Draw the canvas again from `focus`. */
   repaint: () => void
-}): { rows: ConnectedRow[]; kept: ReadonlySet<string> | null } {
+}): { rows: ConnectedRow[]; kept: ReadonlySet<string> | null; ids: readonly string[] } {
   // Bumped when a connected memory's title lands, so the list reads it.
   const [, setNamed] = useState(0)
   const links = openedId ? rowOf(openedId)?.links : undefined
@@ -35,12 +37,13 @@ export function useClickFocus({ openedId, dim, rowOf, nameDot, focus, repaint }:
   const kept = useMemo(() => (openedId ? keptIds(openedId, connected) : null), [openedId, connected])
   const painted = useRef(false)
   useEffect(() => {
-    focus.current = openedId && kept ? { id: openedId, connected, kept, dim } : null
+    focus.current = pick ? { id: openedId ?? '', connected, kept: pick, dim: true, pick: true }
+      : openedId && kept ? { id: openedId, connected, kept, dim } : null
     // Nothing opened before or now: the canvas has nothing to change.
     if (!focus.current && !painted.current) return
     painted.current = !!focus.current
     repaint()
-  }, [openedId, connected, kept, dim, focus, repaint])
+  }, [openedId, connected, kept, dim, pick, focus, repaint])
   // Leaving the tab leaves nothing dimmed.
   useEffect(() => () => { focus.current = null }, [focus])
   // The memories of this open whose title read ended, whatever it brought: a failed or empty
@@ -61,5 +64,5 @@ export function useClickFocus({ openedId, dim, rowOf, nameDot, focus, repaint }:
     // Asked once per set of unnamed memories; each read's end re-renders, and the next lane's set follows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unnamedKey, nameDot])
-  return { rows: rows.flatMap(({ id, row }) => { const title = rowTitle(row); return title ? [{ id, title }] : [] }), kept: dim ? kept : null }
+  return { rows: rows.flatMap(({ id, row }) => { const title = rowTitle(row); return title ? [{ id, title }] : [] }), kept: pick ?? (dim ? kept : null), ids: kept ? [...kept] : [] }
 }

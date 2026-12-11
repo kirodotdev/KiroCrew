@@ -14,8 +14,9 @@ import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
-import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
+import { isIdPick, useJumpToMemories, type GraphBoxPick, type GraphIdPick, type GraphPick } from './memoryPage/memoryJump'
 import { boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
+import { MANUAL_LIMIT } from './useMemoryRecordEdit'
 import { MemoryGraphDetail, PANEL_PX } from './memoryPage/MemoryGraphDetail'
 import { ConnectedMemories } from './memoryPage/ConnectedMemories'
 import { GraphControls } from './memoryGraph/GraphControls'
@@ -172,7 +173,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The lighting on the canvas: fading from one lit set (or none) to the next. */
   const fadeRef = useRef<Fade>({ from: null, to: null, t: 1 })
   const [box, setBox] = useState<Box | null>(null)
-  const [picked, setPicked] = useState<GraphBoxPick | null>(null)
+  const [picked, setPicked] = useState<GraphPick | null>(null)
   const copy = useMemoryCopy(store)
   const boxPickRef = useRef(picked)
   boxPickRef.current = picked
@@ -195,7 +196,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])
   /** The one writer of a count's answer: a stale answer does nothing and returns
    *  false; a current one ends the count and writes the selection. */
-  const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
+  const takeSelection = useCallback((gen: number, pick: GraphPick | null) => {
     if (!countIsCurrent(gen)) return false
     setSelectPending(false)
     setPicked(pick)
@@ -546,7 +547,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         alpha = e >= 1 ? next : lerp(litLinkAlpha(base, from, a, b), next, e)
       }
       // Written in place: a temporary array per link fed the garbage collector.
-      mixInto(rgba, i * 4, rgb, colors.backgroundRgb, at === null && click?.dim && clickAt >= 0 ? SELECTION_DIM_SHARE : 0); rgba[i * 4 + 3] = alpha
+      mixInto(rgba, i * 4, rgb, colors.backgroundRgb, at === null && click?.dim && (click.pick || clickAt >= 0) ? SELECTION_DIM_SHARE : 0); rgba[i * 4 + 3] = alpha
     })
     // shortcut: the dev pre-bundle has no patched setLinkColorsNow, so a zoom frame
     // there only stages the colours, and the links take their new ink when the zoom
@@ -630,7 +631,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const rgba = new Float32Array(n * 4), shapes = new Float32Array(n)
     // A clicked memory keeps its colour and that of the memories it links to; the rest
     // go toward the canvas's colour as a box selection's veil takes them (clickFocus).
-    const click = clickRef.current, kept = click?.dim && shown.items.some(x => x.id === click.id) ? click.kept : null
+    const click = clickRef.current, kept = click?.dim && (click.pick || shown.items.some(x => x.id === click.id)) ? click.kept : null
     shown.items.forEach((node, i) => {
       shapes[i] = KIND_SHAPE[node.kind]
       const rgb = topic.get(node.cluster) ?? colors.unclustered
@@ -1070,7 +1071,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // what it selects.
     const kept = boxPickRef.current, shown = dimBoxes.current
     if (shown && before && pic.picture && discsMoved(before, pic.picture, shown)) clearSelection()
-    else if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) recountBox(kept)
+    else if (was !== overview?.layout && kept && !isIdPick(kept) && sameBuild(was, overview?.layout)) recountBox(kept)
     // One step: the drawn marks hold until the view's tiles are read from the new
     // picture, then each moves from where it was (at once under reduced motion).
     fetchGen.current++; holdPicture(); cacheRef.current.clear()
@@ -1590,7 +1591,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const openedNow = (o: OpenedMemory) => openedIn(picRef.current.picture, picRef.current.liveDetails(), layoutRef.current, o)
   // What the screen worked out from the picture is worked out again on a forget, here only.
   useForgetDerived(pic.forgets, {
-    keptBox: () => { const kept = boxPickRef.current; if (kept) recountBox(kept) },
+    keptBox: () => {
+      const kept = boxPickRef.current
+      if (!kept) return
+      if (!isIdPick(kept)) { recountBox(kept); return }
+      // A forgotten memory leaves a Select all; the rest stays selected. None left clears it.
+      const held = new Set(picRef.current.picture?.ids ?? [])
+      const keep = kept.ids.map((id, i) => [id, i] as const).filter(([id]) => held.has(id)).map(([, i]) => i)
+      if (keep.length === kept.ids.length) return
+      if (!keep.length) { clearSelection(); return }
+      takeSelection(++selectGen.current, { ...kept, ids: keep.map(i => kept.ids[i]), refs: keep.map(i => kept.refs[i]), items: keep.map(i => kept.items[i]), count: keep.length })
+    },
     searchCount: () => { if (searchRef.current) setReloads(n => n + 1) },
     hoverAndFocus: () => { hoveredRef.current = null; hoverShownRef.current = false; setHover(null); setFocusId(null) },
     canvasNames: () => {
@@ -1646,12 +1657,38 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const rowOf = useCallback((id: string) => picRef.current.detail(id) ?? shownRef.current.items.find(n => n.id === id)
     ?? (placeOf(picRef.current.picture, id) ? { id, label: '' } as GraphNodeRow : undefined), [])
   const repaintFocus = useCallback(() => { if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
-  const connected = useClickFocus({ openedId: opened?.id ?? null, dim: !lit && !picked && !selectPending && !box, rowOf, nameDot, focus: clickRef, repaint: repaintFocus })
+  /** A standing Select all's memories, which the canvas keeps in colour until the selection clears. */
+  const pickIds = useMemo(() => (isIdPick(picked) ? new Set(picked.ids) : null), [picked])
+  const connected = useClickFocus({ openedId: opened?.id ?? null, dim: !lit && !picked && !selectPending && !box, pick: pickIds, rowOf, nameDot, focus: clickRef, repaint: repaintFocus })
   /** The memory last opened from the card's list: its card takes the keyboard focus the pressed row had. */
   const pickedFromList = useRef<string | null>(null)
   // Any other open (a click on a dot, a close) is not from the list: its card leaves the focus where it is.
   useEffect(() => { if (!opened || opened.id !== pickedFromList.current) pickedFromList.current = null }, [opened])
   /** A press on a connected memory in the card: it opens as a click on its dot does, and the view moves to it. */
+  /** The Select all of the opened memory and every memory it links to, or null until every one of
+   *  them has its record read (the list is complete only then; a partial set would not be "all").
+   *  Null too past MANUAL_LIMIT memories in all: the server takes no more picks in one copy, nor
+   *  refs in one list filter, so a larger set gets no button rather than one that does half. */
+  const selectAllPick = (openedId: string): GraphIdPick | null => {
+    const ids = connected.ids
+    if (ids.length < 2 || ids.length > MANUAL_LIMIT || connected.rows.length !== ids.length - 1 || !layoutRef.current) return null
+    const refs: string[] = [], items: GraphIdPick['items'] = []
+    for (const id of ids) {
+      const row = picRef.current.detail(id) ?? (id === openedId ? shownRef.current.items.find(n => n.id === id) : undefined)
+      if (!row?.ref || !row.record?.id) return null
+      refs.push(row.ref); items.push(row.record)
+    }
+    return { ids: [...ids], refs, items, layout: layoutRef.current, count: ids.length }
+  }
+  /** Select all: the opened memory and its connected memories become the graph's selection, with
+   *  the chip's count and actions. On a phone the sheet closes so the chip and the canvas show. */
+  const selectAll = () => {
+    const pick = opened && selectAllPick(opened.id)
+    if (!pick) return
+    cancelGesture.current?.(); setBox(null); dimBoxes.current = null
+    takeSelection(++selectGen.current, pick)
+    if (phone) dropOpened(() => true)
+  }
   const pickConnected = useCallback((id: string) => {
     const drawn = shownRef.current.items.find(n => n.id === id), row = picRef.current.detail(id) ?? drawn
     if (!row?.ref) return
@@ -1725,7 +1762,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
   const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
-    related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
+    related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} onSelectAll={selectAllPick(opened.id) ? selectAll : undefined} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
     // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
@@ -1771,8 +1808,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       <p className="sr-only" aria-live="polite">{focusedText}</p>
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-px overflow-hidden">
-        {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} focused={focusId} kept={opened && shownRef.current.items.some(x => x.id === opened.id) ? connected.kept : null} />}
-        <SelectionDim sink={dimSink} on={!box && (picked !== null || (selectPending && liftTook))} view={viewRef} size={sizeRef} />
+        {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} focused={focusId} kept={pickIds ?? (opened && shownRef.current.items.some(x => x.id === opened.id) ? connected.kept : null)} />}
+        <SelectionDim sink={dimSink} on={!box && ((picked !== null && !isIdPick(picked)) || (selectPending && liftTook))} view={viewRef} size={sizeRef} />
         {hover && <GraphLabel label={hover} reduced testId="memory-graph-hover" />}
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}
       </div>
@@ -1787,9 +1824,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         live={liveError && { error: liveError.error, onRetry: () => { const { retry } = liveError; setLiveError(null); retry() }, onClose: () => setLiveError(null) }}
         canvas={canvasError != null ? { error: canvasError } : null}>
         <GraphBoxStatus store={store || 'default'} litTotal={lit ? lit.total : null} picked={picked} pending={selectPending} touch={touch} onClear={clearSelection}
-          onShow={jump ? pick => jump([], undefined, pick) : undefined} copying={copy.running} onCopy={(target, pick) => {
+          // A Select all names its records: the list shows exactly those, and Copy sends them as picks.
+          onShow={jump ? pick => (isIdPick(pick) ? jump(pick.refs) : jump([], undefined, pick)) : undefined} copying={copy.running} onCopy={(target, pick) => {
             clearSelection()
-            void copy.start(target, { selection: boxSelection(pick), count: pick.count })
+            void copy.start(target, isIdPick(pick) ? { items: pick.items } : { selection: boxSelection(pick), count: pick.count })
           }} />
         {copy.status && <Over>{copy.status}</Over>}
         {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands or it is closed. */}
