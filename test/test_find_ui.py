@@ -740,6 +740,20 @@ def test_another_languages_question_words_are_dropped_in_that_language() -> None
     assert top["id"] == "chat.older-sessions"
 
 
+def test_turkish_question_words_are_dropped_in_turkish() -> None:
+    asked = ui_index.find_ui("Ayarlar nerede?", "tr")
+    assert asked["status"] != "no_match"
+    bare = ui_index.find_ui("Ayarlar", "tr")
+    assert [r["id"] for r in asked["results"]] == [r["id"] for r in bare["results"]]
+
+
+def test_a_turkish_label_with_a_capital_dotted_i_is_found_in_lowercase() -> None:
+    lower = ui_index.find_ui("izinler nerede", "tr")
+    assert lower["status"] != "no_match"
+    upper = ui_index.find_ui("İzinler nerede", "tr")
+    assert lower["results"][0]["id"] == upper["results"][0]["id"]
+
+
 def test_malformed_terms_make_the_index_unavailable(tmp_path: Path) -> None:
     real = json.loads(ui_index.INDEX_PATH.read_text(encoding="utf-8"))
     real["locations"][0]["terms"] = {"en": "old chats"}

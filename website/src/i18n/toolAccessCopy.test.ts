@@ -19,6 +19,7 @@ const APPROVAL: Record<string, RegExp> = {
   pt: /ainda precisa da sua aprovação/,
   ru: /требует твоего одобрения/,
   ja: /引き続きあなたの承認が必要/,
+  tr: /yine de onayınız gerekir/,
   ko: /여전히 승인이 필요/,
   'zh-CN': /仍需你批准/,
   hi: /तुम्हारी मंज़ूरी चाहिए/,

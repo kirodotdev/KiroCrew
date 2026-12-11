@@ -137,7 +137,7 @@ export const ALWAYS_LATIN = [
   // rather than an exemption to grant.
   // language endonyms from SUPPORTED_LANGUAGES
   'English', 'Espanol', 'Español', 'Francais', 'Français', 'Portugues', 'Português',
-  'Deutsch', 'Italiano', 'Pseudolocale',
+  'Deutsch', 'Italiano', 'Turkce', 'Türkçe', 'Pseudolocale',
 ]
 
 /**

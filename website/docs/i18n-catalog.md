@@ -109,7 +109,7 @@ Catalogs live in `src/i18n/locales/`:
 | `en-XA.json` | generated pseudolocale, dev-only. Not a language. |
 
 Shipped languages, ordered by global speaker count (which is also the picker
-order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `ja`, `ko`, `it`.
+order): `en`, `zh-CN`, `hi`, `es`, `fr`, `bn`, `pt`, `ru`, `de`, `ja`, `tr`, `ko`, `it`.
 
 **Right-to-left languages (Arabic, Urdu) are intentionally not shipped.** The
 layout is built from physical-direction utilities (`pl-*`, `left-*`, `text-left`)
@@ -117,9 +117,13 @@ and unmirrored directional icons, so an RTL catalog would render correct text in
 visibly wrong shell. Adding one needs `dir="rtl"` plus a logical-property
 conversion (`ps-*`/`pe-*`, `start-*`/`end-*`) first, not just a catalog.
 
-Adding a language is a **data change**: four edits, no component or test changes.
+Adding a language is a **data change**: no component changes. A left-to-right
+language takes these edits, all in one commit:
 
-1. `locales/<tag>.json`, with the same key set as `en.json` plus `en.manual.json`.
+1. `locales/<tag>.json`, with the same key set as `en.json` plus `en.manual.json`,
+   produced through `scripts/i18n-shard.mjs` and `scripts/i18n-translate.mjs`
+   (`emit`, fill the shards, `verify`, `merge`) after its style guide
+   `src/i18n/style/<tag>.md` exists, so every rendered prompt carries it.
 2. One entry in `SUPPORTED_LANGUAGES` (`src/i18n/languages.ts`).
 3. One line in `AUTHORED_CATALOGS` (`src/i18n/catalogs.ts`, the module that owns
    every static catalog import; `src/i18n/all.ts` is the eager entry that registers
@@ -128,13 +132,30 @@ Adding a language is a **data change**: four edits, no component or test changes
 4. One line in `AUTHORED_LOADERS` (`src/i18n/lazy.ts`, the browser entry `main.tsx`
    boots through, which loads a catalog on demand), and the code in
    `CATALOG_CHUNK_BUDGETS` (`scripts/check-bundle-size.mjs`) for its chunk.
+5. The backend mirrors: `_UI_LANGUAGE_CATALOGS`
+   (`src/kiro_crew/context_assembly/output_contract.py`), the per-language labels
+   in `src/kiro_crew/dashboard_frame.py` (`_MISSING_LABELS`, `_STALE_LABELS`), and,
+   when the language is also a reply-language choice, `PREFERRED_LANGUAGES`
+   (`src/kiro_crew/config/sections_dashboard.py`) with the change-card values in
+   `src/kiro_crew/change_card_catalog_plans.py`. Each has a drift test that names it.
+   A space-separated language also gets its question words in `_LOCALE_STOPWORDS`
+   (`src/kiro_crew/ui_index_match.py`), which `find_ui` drops before it measures
+   coverage.
+6. The authored-catalog cap in `src/i18n/catalogParity.test.ts`; then
+   `npm run gen:ui` regenerates `src/kiro_crew/docs/ui-index.generated.json`.
+7. The per-locale test arrays that hold every shipped catalog to a sentence or
+   label check (`src/test/*WholeMessage*.i18n.test.ts`,
+   `src/test/SubagentProgressBar*.i18n.test.tsx` and their siblings; find them
+   with `git grep -nE "'hi'.*'bn'|'bn'.*'hi'" -- src`), and the shipped-language
+   lists in this doc, `docs/system-specs/modules/config.md` and
+   `docs/ci/i18n-gates.md`.
 
 The parity tests generate their cases from `SUPPORTED_LANGUAGES` and read catalogs
 from the `CATALOGS` map in `src/i18n/catalogs.ts` (the map registration is fed
 from), so a new language automatically gets its
 key-parity, placeholder-preservation, and no-empty-value coverage, and
-`src/i18n/lazy.test.ts` pins `AUTHORED_LOADERS` against the same map. Miss one of the
-four edits and CI fails naming the gap; it cannot silently ship as English. There
+`src/i18n/lazy.test.ts` pins `AUTHORED_LOADERS` against the same map. Miss one of
+the edits and CI fails naming the gap; it cannot silently ship as English. There
 is **no allowlist**, so every language lands in the same commit. That is what makes
 each new language add marginal cost to every subsequent i18n change.
 
@@ -394,7 +415,7 @@ prose, byte for byte.
    `use_case_1..N`, `configuration_1..N`) with values **identical** to the manifest.
 3. Add the entry to `APP_MANIFEST_KEY`, with one key per `highlights`, `useCases`,
    and `configuration` item.
-4. Translate into the other eleven catalogs — `catalogParity.test.ts` is all-or-nothing.
+4. Translate into the other twelve catalogs — `catalogParity.test.ts` is all-or-nothing.
 5. Run `npm run i18n:check`.
 
 Two traps worth knowing before you debug them:
@@ -425,7 +446,7 @@ English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 keys under `components.notifications.systemNote`. Give a new producer an entry in
 both maps (when the body is the user's own text, as for `heartbeat_result`, the title
 map alone plus its branch in `noteText`, which shows the stored body), keys in
-`en.manual.json` whose English matches the note's, and the eleven translations. The spec is `docs/system-specs/modules/app-notifications.md`
+`en.manual.json` whose English matches the note's, and the twelve translations. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
 
 A Discover editorial card's curator copy follows it too: the published editorial
@@ -435,7 +456,7 @@ document keeps one English title and blurb per card, and
 every field it carries; otherwise it renders as published, so a reworded field never
 shows a stale translation. When the catalog publishes a new collection or rewords
 one, add its English to `EDITORIAL_COPY_KEY`, the keys to `en.manual.json` with the
-same English, and the eleven translations. The decision is
+same English, and the twelve translations. The decision is
 `docs/decisions/2026-11-23-a-discover-cards-curator-copy-reads-in-the-dashboard-language-when-known.md`.
 
 A curated feature tip follows it too. `src/kiro_crew/data/tips_curated.json` keeps its
@@ -447,7 +468,7 @@ field, the English that copy holds, so an edition's tip pool or a generated tip 
 reuses a curated id keeps its own text. To add or edit a curated tip: edit the JSON,
 give `en.manual.json` the same English (`{{productName}}` for the product name), add the
 id to the title and body maps (and to the action map when the tip has a button), and
-translate into the eleven catalogs. `src/test/TipCard.test.tsx` fails while a curated
+translate into the twelve catalogs. `src/test/TipCard.test.tsx` fails while a curated
 tip has no copy, its two English copies differ, or the catalog keeps copy for a tip the
 JSON no longer has.
 
