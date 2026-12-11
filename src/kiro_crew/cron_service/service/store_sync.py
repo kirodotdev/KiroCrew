@@ -15,7 +15,8 @@ Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``
 ``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
 ``_load_failed``, ``_path``, ``_path_writable``.
 
-Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_running``.
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_loop``,
+``_push_refresh``, ``_running``.
 """
 
 from __future__ import annotations
@@ -343,6 +344,23 @@ def _sync(self: CronService) -> None:
     if seams.store_digest(raw) != self._last_digest:
         logger.info("Cron file changed externally, reloading")
         self._load(_preread=raw)
+        # Another process wrote the store (`kirocrew cron add`, pause, update,
+        # remove, adopt): no writer in this process announced it, so an open
+        # Schedule page would keep the old list. Only a process with a refresh
+        # callback (the gateway) announces; this process's own saves record their
+        # digest and never reach this branch. The callback writes to asyncio
+        # queues, so from this worker thread it is handed to the bound loop, as
+        # ``_arm_timer`` hands its arm; a loop-less process calls it inline.
+        push = self._push_refresh
+        if push is not None:
+            bound = self._loop
+            if bound is None:
+                push("crons")
+            elif not bound.is_closed():
+                try:
+                    bound.call_soon_threadsafe(push, "crons")
+                except RuntimeError:
+                    pass  # the loop closed between the check and the hand-off
 
 
 def _keep_unzoned_jobs_on_utc(
