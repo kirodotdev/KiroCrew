@@ -35,7 +35,6 @@ import queue
 import sys
 import time
 import urllib.parse
-import urllib.request
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
@@ -65,9 +64,13 @@ RELAY_FETCH_TIMEOUT_SECS = 1.0
 #: costs the session the wait on top of the server's own start-up.
 _TIMED_OUT = "the gateway did not answer in time"
 
-#: Longest the relay waits for the client's next frame once it holds the answers; the
-#: same bound, for the same reason, as ``mcp_shared_listing.EARLY_FRAME_WAIT_SECS``.
-RELAY_FRAME_WAIT_SECS = 1.0
+#: Longest the relay waits for the client's next frame once it holds the answers. Past
+#: it a server that has answered ``initialize`` boots in full (about a second) before it
+#: answers ``tools/list``. The KAS engine sends ``tools/list`` only once its one thread is
+#: free: 0.66.157 waited up to 643 ms after the ``initialize`` answer on an idle 8-core
+#: host (p95 537 ms, 7-server chats), so 1 s was crossed on a busy one. A longer wait
+#: costs nothing: a relayed server waits for its first request with no bound anyway.
+RELAY_FRAME_WAIT_SECS = 5.0
 
 #: The environment variable carrying this session's signed token, as
 #: ``mcp_gateway.claim.STUB_SESSION_TOKEN_ENV`` names it. Repeated here because that
@@ -293,6 +296,8 @@ def fetch_listing(
     backend has no session of its own, and a server under an enforced harness holds a
     pickup in place of the credential.
     """
+    from urllib.request import Request  # here, not at the top: mcp_relay_first imports this module
+
     from kiro_crew.agent_ipc_wire import PICKUP_ENV
     from kiro_crew.config.loader_locations import read_local_secret
     from kiro_crew.loopback_http import loopback_urlopen
@@ -316,7 +321,7 @@ def fetch_listing(
     if not code or not place:
         return None, "this process cannot name its code or its data home"
     query = urllib.parse.urlencode({LISTING_PARAM: command, CODE_PARAM: code, PLACE_PARAM: place})
-    req = urllib.request.Request(
+    req = Request(
         f"http://127.0.0.1:{port}/api/session-tool-policy?{query}",
         headers={
             "X-Internal-Secret": secret,
@@ -685,7 +690,9 @@ def resume_after_light_wait(state: dict[str, Any], carried: list[Any]) -> None:
     mcp_shared_wire._framing = state["framing"]
     frames = RelayedFrames()
     frames.init_params = state["init"]
-    frames.listed = True
+    # A state from mcp_relay_first names whether it answered tools/list; one from
+    # wait_lightly always did.
+    frames.listed = state.get("listed", True) is True
     frames.pending.extend(carried)
     _OUTCOME.made = True
     _OUTCOME.frames = frames

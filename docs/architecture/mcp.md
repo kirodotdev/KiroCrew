@@ -4839,6 +4839,27 @@ There is one listing path, for every launch mode:
   in place. Because the command line is the declared launch, readers of
   `/proc/<pid>/cmdline` (the MCP page's footprint, the ACP liveness oracle) still
   find the server. `test/test_mcp_light_wait.py`.
+  On Linux the relay itself runs earlier still, from the package's `__init__`
+  right after the light-wait check (`mcp_relay_first.run`), for a `python -m
+  kiro_crew mcp-<name>` or `kirocrew mcp-<name>` launch that carries a session,
+  its token and a gateway port, is not root, holds no pickup and does not write
+  to the gateway log. It reads the credential `read_local_secret(port,
+  "127.0.0.1")` reads, asks with the same stamps over `http.client`, answers
+  `initialize` and `tools/list` with the bytes the entry's relay writes, in the
+  client's framing, then hands `mcp_light_wait` the same state, with `listed`
+  saying whether it answered `tools/list`, and `exec`s as above (or waits in
+  place when stdin's buffer holds a byte). So `asyncio`, the platform facade
+  and the CLI entry are not imported before the two answers: about 80 ms of a
+  server's 160 ms start. Anything it is not sure of returns before stdin is
+  read, and the entry starts as described above. `test/test_mcp_relay_first.py`.
+  The entry's relay waits `RELAY_FRAME_WAIT_SECS` (5 s) for `tools/list` after
+  `initialize`: the KAS engine asks only once its one thread is free, which took
+  up to 643 ms on an idle host.
+  On KAS, Crew's own servers start in array order four at a time, and the two
+  with the longest lists (`kirocrew-dashboard`, `kirocrew-core`) go last
+  (`kas_agents_session_hoist._STARTED_LAST`): the engine builds a wrapper per
+  tool on that thread as each server connects, and started first they held the
+  other servers' starts and `tools/list` behind it.
 - **A handler that cannot load ends the process, as before.** The import runs
   where it always ran, so a missing dependency still heals and retries
   (`_bootstrap._load_healing`; the retry answers nothing twice), and any other
