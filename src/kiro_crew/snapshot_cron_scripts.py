@@ -14,6 +14,10 @@ from kiro_crew import platform_compat
 from kiro_crew.snapshot_archive import _safe_name, _terminal_safe
 from kiro_crew.snapshot_components import _is_host_local
 
+#: Stands in the failed-pause list for "the cron store could not be read": a reason,
+#: never printed as a job name (:func:`_report_script_pauses`).
+_STORE_UNREADABLE = "\0store-unreadable"
+
 
 def _restore_changes_cron_scripts(snap: Path, mc: Path, mode: str) -> bool:
     """Whether this restore installs, changes, or removes a file under ``crons/``.
@@ -69,7 +73,7 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
         svc.raise_if_store_unreadable()
         jobs = svc.list_jobs(include_disabled=False)
     except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError, OSError):
-        held["script_pause_failed"] = ["(the cron store could not be read)"]
+        held["script_pause_failed"] = [_STORE_UNREADABLE]
         return
     for job in jobs:
         if not (job.command or job.script) or _runs_its_own_app_script(job, mc):
@@ -173,13 +177,26 @@ def _report_script_pauses(held: dict[str, list[str]], mc: Path) -> None:
             "   Check each script in crons/, then resume the job on the dashboard's "
             "Schedules page."
         )
-    if held.get("script_pause_failed"):
+    # A failed pause always refuses the install (``ScriptJobPauseFailed``), so these
+    # lines only ever follow a restore that wrote nothing.
+    failed = held.get("script_pause_failed") or []
+    if _STORE_UNREADABLE in failed:
         print(
-            "⚠  NOT paused: these cron jobs run a script or command, and this restore "
-            "changed crons/, but pausing them failed:"
+            "⚠  The restore stopped before writing anything: the cron store could not "
+            "be read, so the jobs that run these scripts could not be paused."
         )
-        for name in held["script_pause_failed"]:
+    names = [name for name in failed if name != _STORE_UNREADABLE]
+    if names:
+        print(
+            "⚠  The restore stopped before writing anything: these cron jobs run a "
+            "script or command, and pausing them failed:"
+        )
+        for name in names:
             print(f"     {_safe_name(_terminal_safe(name))}")
-        print("   Pause them with `kirocrew cron pause <id>` before restarting the gateway.")
+    if failed:
+        print(
+            "   Your crons/ and cron jobs are unchanged. Restore again once the cron store "
+            "can be read and written."
+        )
     # Printed once: a refusal and the final summary both call this.
     held["script_paused"], held["script_pause_failed"] = [], []

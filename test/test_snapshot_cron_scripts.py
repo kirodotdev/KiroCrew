@@ -223,7 +223,12 @@ def test_an_unreadable_cron_store_the_restore_keeps_refuses_it_before_any_script
     assert _restore(bundle, "replace") != 0  # cron-scripts only: the live store stays
 
     assert not (dst / "crons" / "digest.py").exists()
-    assert "No file was restored" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "No file was restored" in out, out
+    # A reason in a sentence, never a placeholder listed as if it were a job.
+    assert "the cron store could not be read, so the jobs" in out, out
+    assert "     (the cron store could not be read)" not in out, out
+    assert "changed crons/" not in out, out
 
 
 def test_a_replace_of_an_unreadable_cron_store_restores_the_bundles(tmp_path, monkeypatch):
@@ -659,7 +664,8 @@ def test_a_store_that_cannot_migrate_refuses_the_restore_cleanly(tmp_path, monke
 
     assert not (dst / "crons" / "digest.py").exists()
     out = capsys.readouterr().out
-    assert "No file was restored" in out and "NOT paused" in out and "digest" in out, out
+    assert "No file was restored" in out and "digest" in out, out
+    assert "stopped before writing anything" in out and "changed crons/" not in out, out
 
 
 def test_an_unreadable_file_with_no_name_is_named_by_its_component(tmp_path, monkeypatch, capsys):
