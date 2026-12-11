@@ -1,8 +1,8 @@
 """A macOS home folder whose letter case differs from the account record.
 
-On case-insensitive APFS ``HOME=/Users/ApplE`` can name the on-disk folder
-``/Users/apple``: ``resolve()`` keeps the caller's spelling while ``F_GETPATH``
-reports the on-disk one. The cron script vet, the crons-root containment check
+On case-insensitive APFS a ``HOME`` that differs from the on-disk home folder
+only in letter case names the same folder: ``resolve()`` keeps the caller's
+spelling while ``F_GETPATH`` reports the on-disk one. The cron script vet, the crons-root containment check
 and the V2 memory reader each compared the two spellings and refused the file.
 These tests simulate that kernel spelling on any host, keeping real descriptors
 and inodes, and pin both halves: the case alias is admitted on macOS only after
