@@ -6746,7 +6746,14 @@ host's engine tarball (`platforms[<os>-<arch>]`; Mac is `darwin-universal`) and
 Node archive (`node.builds[<os>-<arch>]`, one binary per architecture), transfers
 both through `asset_downloader.download_to` (https-only, same-host redirects,
 sha256 and exact size pinned by the manifest), extracts into a staging directory,
-probes the Node binary (`--version` must match the manifest), and publishes the
+probes the Node binary (`--version` must match the manifest), then, only for an
+`acp-server.js` whose sha256 is pinned in `_ONE_BYTE_SOURCES`, writes every character
+above U+00FF as `\uXXXX` (`_store_source_one_byte`: one such character makes V8 hold
+the whole 18 M-character source two bytes per character, about 18 MB more per engine).
+The rewrite is kept only when its sha256 is the pinned result and `node --check`
+accepts it; a pair is pinned only after a full parse shows every such character in a
+regex literal. Any other file, and any failure, leaves the file as shipped and the
+install goes on. Then it publishes the
 version with one rename under `<data home>/engines/kas/<version>/`. Before it
 stages, an install removes every `.staging-<version>-*` tree there with nothing in
 it newer than an hour (`sweep_stale_staging`), and `kirocrew kas install` (every

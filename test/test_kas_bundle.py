@@ -313,6 +313,32 @@ class TestInstall:
         # No staging residue beside the published version.
         assert [p.name for p in root.iterdir() if p.name.startswith(".staging-")] == []
 
+    def test_installs_a_pinned_engine_source_as_one_byte_text(
+        self, source_dir, tmp_path, monkeypatch
+    ):
+        # A character above U+00FF makes V8 hold the whole source two bytes per char.
+        shipped, escaped = "var r=/^[-*•]\\s+/;\n".encode(), b"var r=/^[-*\\u2022]\\s+/;\n"
+        monkeypatch.setattr(
+            kas_bundle,
+            "_ONE_BYTE_SOURCES",
+            {hashlib.sha256(shipped).hexdigest(): hashlib.sha256(escaped).hexdigest()},
+        )
+        pkg = "node_modules/@kiro/agent"
+        engine = _tar_bytes(
+            {
+                f"{pkg}/package.json": json.dumps({"name": "@kiro/agent"}).encode(),
+                f"{pkg}/dist/server/acp-server.js": shipped,
+            }
+        )
+        (source_dir / "kas-linux-x64.tar.xz").write_bytes(engine)
+        manifest = json.loads((source_dir / "manifest.json").read_text(encoding="utf-8"))
+        manifest["platforms"]["linux-x64"] = _ref("kas-linux-x64.tar.xz", engine)
+        (source_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        installed = _install(source_dir, tmp_path / "root")
+
+        assert installed.acp_server.read_bytes() == escaped
+
     def test_resolves_what_it_installed(self, source_dir, tmp_path):
         root = tmp_path / "root"
         installed = _install(source_dir, root)

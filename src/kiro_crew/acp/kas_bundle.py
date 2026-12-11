@@ -99,6 +99,7 @@ from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-export
     host_pin_version,
     pinned_version,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
@@ -664,6 +665,70 @@ def _locate_acp_server(bundle_dir: Path, package: str) -> Path:
     return server
 
 
+#: A character V8 cannot hold in a one-byte (Latin-1) string.
+_WIDE_CHAR_RE = re.compile(r"[^\x00-\xff]")
+
+#: sha256 of a shipped ``acp-server.js`` -> sha256 of the same file with every character
+#: above U+00FF written as ``\uXXXX``. A pair is added only after a full JavaScript parse
+#: (acorn) of both files shows every such character inside a regex literal and the two
+#: token streams equal, so the rewrite cannot change what the engine does.
+_ONE_BYTE_SOURCES: dict[str, str] = {
+    # KAS 0.66.157: 42 characters, all in 10 regex literals.
+    "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
+        "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
+    ),
+}
+
+#: ``node --check`` of the 18 M-character 0.66.157 source takes about 1 s.
+_NODE_CHECK_TIMEOUT_SECS = 120
+
+
+def _store_source_one_byte(server: Path, node_bin: Path) -> bool:
+    """Rewrite a known engine source so V8 can hold it one byte per character.
+
+    V8 keeps a script's source as one string, and one character above U+00FF makes
+    the whole of it two bytes per character: about 18 MB more per engine for
+    0.66.157's 18.4 M-character ``acp-server.js``. Only a file whose sha256 is in
+    :data:`_ONE_BYTE_SOURCES` is rewritten, only when the result has the paired
+    sha256 and passes ``node --check``, and only through a temp file and a rename.
+    Any other file, and any failure, leaves the file exactly as shipped and the
+    install goes on. Returns whether the file was rewritten.
+    """
+    try:
+        shipped = server.read_bytes()
+    except OSError as exc:
+        logger.warning("KAS engine %s left as shipped: %s", server, exc)
+        return False
+    want = _ONE_BYTE_SOURCES.get(hashlib.sha256(shipped).hexdigest())
+    if want is None:
+        return False
+    text = shipped.decode("utf-8")
+    rewritten = _WIDE_CHAR_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text).encode("utf-8")
+    if hashlib.sha256(rewritten).hexdigest() != want:
+        logger.warning("KAS engine %s left as shipped: the rewrite is not the known one", server)
+        return False
+    tmp: str | None = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".one-byte-", suffix=server.suffix, dir=server.parent)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(rewritten)
+        shutil.copymode(server, tmp)
+        subprocess.run(
+            [str(node_bin), "--check", tmp],
+            capture_output=True,
+            timeout=_NODE_CHECK_TIMEOUT_SECS,
+            check=True,
+        )
+        replace_with_retry(tmp, server)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        logger.warning("KAS engine %s left as shipped: %s", server, exc)
+        return False
+    return True
+
+
 def _locate_node(node_dir: Path) -> Path:
     want = "node.exe" if platform_compat.IS_WINDOWS else "node"
     found: list[Path] = []
@@ -862,6 +927,7 @@ def install_bundle(
         acp_server = _locate_acp_server(bundle_dir, manifest.package)
         node_bin = _locate_node(node_dir)
         _probe_node(node_bin, manifest.node_version)
+        _store_source_one_byte(acp_server, node_bin)
         _write_json(
             staging / KAS_BUNDLE_INSTALL_RECORD_NAME,
             {
