@@ -38,7 +38,7 @@ import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/z
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
 import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
 import { useClickFocus } from './memoryGraph/useClickFocus'
-import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
+import { boxHoldsDot, checkReply, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
@@ -221,9 +221,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
         if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) recount(); return }
         // The same rule as a fresh box: any placement of this build is the same box.
-        const same = !!r.layout && sameBuild(r.layout, layoutRef.current)
-        if (!takeSelection(gen, same && r.layout && r.count ? { ...kept, layout: r.layout, count: r.count } : null)) return
-        if (!same) { clearSelection(); liveFns.current.relayout(r.layout) }
+        const { rows: count, other } = checkReply(layoutRef.current, [r.layout], r.count)
+        if (!takeSelection(gen, count && r.layout ? { ...kept, layout: r.layout, count } : null)) return
+        if (count === null) { clearSelection(); liveFns.current.relayout(other) }
         // A failed recount keeps the kept box shown, with its notice.
       }, error => { if (countIsCurrent(gen)) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
@@ -795,10 +795,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A view of at most DETAIL_ROWS memories reads their titles, links and records
    *  (the picture holds none), then draws its tiles again with them. */
   const detailRead = useRef<{ running: boolean; again: boolean }>({ running: false, again: false })
-  /** A detail read answered at another build than the drawn one (the layout was
-   *  rebuilt under the picture): its ids and places are not the picture's, so the
-   *  picture is read again and nothing the answer brought is taken. */
-  const atOtherBuild = (layout: string | undefined) => layout !== undefined && !sameBuild(layout, layoutRef.current)
   const fetchDetails = useCallback(() => {
     const { picture } = picRef.current, details = picRef.current.liveDetails()
     if (!picture) return
@@ -810,10 +806,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     run.running = true
     const gen = fetchGen.current, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     // By disc: each disc's part of the view, in the build's frame.
-    readDrawnDetails(store, picture, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, stale, other }) => {
+    readDrawnDetails(store, picture, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, other }) => {
       // A reply of another build says nothing about this picture's dots: none is marked read.
-      if (stale) liveFns.current.relayout(other)
-      if (stale || gen !== fetchGen.current || picRef.current.picture !== picture) return
+      liveFns.current.relayout(other)
+      if (!rows || gen !== fetchGen.current || picRef.current.picture !== picture) return
       // The view's rows have been read: one that did not come back gets none, and is not asked again.
       const got = new Set(rows.map(r => r.id))
       // Names and links change; the points the canvas holds do not.
@@ -844,8 +840,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Read at its own place, in the build's frame, not where its disc is drawn.
     const e = 0.01, [x, y] = at, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     let again = false
-    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
-      if (atOtherBuild(layout)) { liveFns.current.relayout(layout); return }
+    readDetails(store, [x - e, y - e, x + e, y + e]).then(read => {
+      const { rows, other } = checkReply(layoutRef.current, read.layouts, read.rows)
+      if (!rows) { liveFns.current.relayout(other); return }
       const fresh = rows.find(r => r.id === node.id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.
@@ -1319,10 +1316,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
             // Under one build every other memory kept its place, so a count from a newer
             // placement (a memory written elsewhere since) is the same box: it is taken at
             // the layout the server counted under, which the hand-off names (`memory_edit` checks it).
-            const same = sameBuild(r.layout, drawnLayout)
-            if (!takeSelection(gen, same && r.count && r.layout ? { boxes, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
+            const { rows: count, other } = checkReply(drawnLayout, [r.layout], r.count)
+            if (!takeSelection(gen, count && r.layout ? { boxes, layout: r.layout, count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
             // Counted on another build: the box means other memories now; only Refresh brings that build.
-            if (!same) { clearSelection(); liveFns.current.relayout(r.layout) }
+            if (count === null) { clearSelection(); liveFns.current.relayout(other) }
           })
             .catch(error => {
               if (!takeSelection(gen, null)) return
@@ -1432,10 +1429,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // Asked before a forget: its matches and counts may still hold the memory; ask again.
       if (picRef.current.startedBeforeForget(stamp)) { setReloads(n => n + 1); return }
       // Another build: its places are not the picture's. The lights go and Refresh is due.
-      if (!sameBuild(r.layout, layoutRef.current)) { setLit(null); liveFns.current.relayout(r.layout); return }
+      const { rows: hits, other } = checkReply(layoutRef.current, [r.layout], r.matches)
+      if (!hits) { setLit(null); liveFns.current.relayout(other); return }
       // Only hits the picture holds light, each where the picture draws it.
       const p = picRef.current.picture
-      const matches = p ? picturedMatches(p, r.matches) : []
+      const matches = p ? picturedMatches(p, hits) : []
       setLit({ set: litFrom(matches), total: r.total, matches })
       // The camera fits what lit up, wherever in the store it is: for a new query
       // only. The same query read again over a swap updates the lights and leaves
@@ -1628,20 +1626,21 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!at) return
     const e = 0.01
     const stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(({ rows, layout }) => {
-      liveFns.current.relayout(layout)
+    readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(read => {
+      const { rows, other } = checkReply(layoutRef.current, read.layouts, read.rows)
+      liveFns.current.relayout(other)
       if (seq !== tapSeq.current) return
       // Read before a forget: asked again.
       if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
-      if (atOtherBuild(layout)) return
+      if (!rows) return
       const fresh = rows.find(r => r.id === node.id)
       // Only an answer for the layout that gave the place, lacking it, says it is gone;
       // a build under way or a layout that moved says nothing about it, and it stays.
       if (!fresh) {
-        if (layout !== undefined && layout === at.layout) gone(node.id)
+        if (checkReply(at.layout, read.layouts, rows).placed) gone(node.id)
         // A newer placement of this build moved the memory: the picture is read again, and
         // when that read ends this tap is tried once more at the memory's new place.
-        else if (layout !== undefined && !retried) { movedTap.current = { seq, id: node.id }; picRef.current.refresh() }
+        else if (!retried) { movedTap.current = { seq, id: node.id }; picRef.current.refresh() }
         return
       }
       // The record opens either way: it is the server's now. Only the picture it was read for keeps it.
@@ -1714,8 +1713,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const at = placeOf(picRef.current.picture, id)
     if (!at) return
     const e = 0.01, x = at.x, y = at.y, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
-      if (atOtherBuild(layout)) { liveFns.current.relayout(layout); return }
+    readDetails(store, [x - e, y - e, x + e, y + e]).then(read => {
+      const { rows, other } = checkReply(layoutRef.current, read.layouts, read.rows)
+      if (!rows) { liveFns.current.relayout(other); return }
       const fresh = rows.find(r => r.id === id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.

@@ -3551,9 +3551,12 @@ shows Refresh as the primary button (`GraphAge`'s `due`), since only Refresh
 brings that build's picture; a search reply from another build clears what is
 lit the same way, and so do a kept box counted again on another build after a
 swap, a names overview or a progress poll of another build, a zoomed view's
-titles, and the one-dot reads of a tap, a hover and an edit; a reply that names
-no layout, or one read across a rebuild (`changed`), names no build and marks
-nothing. Refresh stays due for the store (a
+titles, and the one-dot reads of a tap, a hover and an edit. Every one of those
+replies passes one check (`checkReply`): its rows are used only when every page
+of the read is of the drawn build, and a page that names another build marks
+Refresh due, the second page of a read across a rebuild included; a page that
+names no layout, or the server's `changed`, names no build and marks nothing.
+Refresh stays due for the store (a
 forget or a return to the tab keeps it) until a read lands. A box is sent as one box per disc it covers, in the build's
 frame and cut to that disc's square widened by 1/100 (the dots route rounds
 places to 1/100, so a rim dot drawn inside the box is inside its cut), so a swap to a newer placement of the same build counts a selected box
