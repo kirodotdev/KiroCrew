@@ -88,7 +88,8 @@ _BOOL_FIELDS = (
 #: ``Permissions`` fields that grant nothing: ``bad_browser_sites``,
 #: ``bad_kiro_operations``, ``bad_browser_recipes`` and ``bad_aws_cli`` only record that
 #: ``browserSites``, ``kiroOperations``, ``browserRecipes`` or ``awsCli`` did not parse,
-#: and the manifest's validation refuses that.
+#: and the manifest's validation refuses that. ``unknown_keys`` lists the keys the
+#: manifest named that Kiro Crew does not know, which grant nothing either.
 _NOT_PERMISSIONS = (
     "bad_browser_sites",
     "bad_kiro_operations",
@@ -96,6 +97,7 @@ _NOT_PERMISSIONS = (
     "bad_aws_cli",
     "bad_host_data",
     "bad_harness_requirements",
+    "unknown_keys",
 )
 #: ``permissions.memory`` from narrowest to widest.
 _MEMORY_RANK = {"": 0, "app-scoped": 1, "shared": 2}
