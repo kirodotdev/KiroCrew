@@ -15,6 +15,7 @@ import asyncio
 
 from aiohttp import web
 
+from kiro_crew.dashboard.boot_id import BOOT_BOUND_LOCAL_MINTS_KEY, current_boot_id
 from kiro_crew.dashboard.handlers.core_security import _sel
 from kiro_crew.dashboard.token_auth import (
     MAX_SESSION_TTL_SECS,
@@ -135,6 +136,9 @@ async def api_token_local(request: web.Request) -> web.Response:
     # origin in CSP frame-ancestors (see server._extra_frame_ancestors). Minted
     # only via this local-secret-gated endpoint; validated as a loopback port.
     extra: dict[str, str] = {}
+    if request.app.get(BOOT_BOUND_LOCAL_MINTS_KEY):
+        # The LTS sign-in app's tokens end when its process exits.
+        extra["boot"] = current_boot_id()
     epp = request.query.get("embed_parent_port", "")
     if epp.isdigit() and 1 <= int(epp) <= 65535:
         extra["embed_parent_port"] = str(int(epp))
