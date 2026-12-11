@@ -20541,6 +20541,8 @@
       "recap_no_report": "এখনও কোনো রিপোর্ট নেই",
       "recap_status": "অবস্থা",
       "recap_last_report": "শেষ রিপোর্ট",
+      "recap_last_task": "সর্বশেষ দেওয়া কাজ",
+      "recap_task_sent": "কাজ পাঠানো হয়েছে",
       "recap_pr": "পুল রিকোয়েস্ট",
       "recap_decision": "সিদ্ধান্ত",
       "recap_last_update": "হালনাগাদ",

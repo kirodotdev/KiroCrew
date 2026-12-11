@@ -11142,6 +11142,8 @@
     },
     "membersPage": {
       "drawer_delegated_working": "Delegated work running",
+      "recap_last_task": "Last task given",
+      "recap_task_sent": "Task sent",
       "profile_dynamic_capabilities": "Dynamic capabilities",
       "profile_dynamic_capabilities_switch": "Let {{name}} ask you for tools",
       "profile_dynamic_capabilities_hint": "{{name}} can ask you on a card in this chat for skills or tools its worker needs. Each one still needs your approval. Off: only you add them, in {{name}}'s advanced settings.",

@@ -20541,6 +20541,8 @@
       "recap_no_report": "Noch kein Bericht",
       "recap_status": "Status",
       "recap_last_report": "Letzter Bericht",
+      "recap_last_task": "Zuletzt erteilte Aufgabe",
+      "recap_task_sent": "Aufgabe gesendet",
       "recap_pr": "Pull-Request",
       "recap_decision": "Entscheidung",
       "recap_last_update": "Aktualisiert",

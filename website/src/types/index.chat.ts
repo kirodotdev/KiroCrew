@@ -1077,6 +1077,10 @@ export interface CrewWorkerRecap {
   open_approvals: number
   approvals: { tool: string; requested_at: string }[]
   open_questions: number
+  /** With no report: an excerpt of the latest message the Bot sent this session, else "". */
+  task: string
+  /** ISO time that message was sent, or "". */
+  task_at: string
   live: boolean
 }
 

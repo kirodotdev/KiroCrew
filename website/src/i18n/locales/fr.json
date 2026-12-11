@@ -21036,6 +21036,8 @@
       "recap_no_report": "Pas encore de rapport",
       "recap_status": "Statut",
       "recap_last_report": "Dernier rapport",
+      "recap_last_task": "Dernière tâche confiée",
+      "recap_task_sent": "Tâche envoyée",
       "recap_pr": "Pull request",
       "recap_decision": "Décision",
       "recap_last_update": "Mis à jour",

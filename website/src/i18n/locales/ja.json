@@ -20046,6 +20046,8 @@
       "recap_no_report": "まだ報告はありません",
       "recap_status": "状態",
       "recap_last_report": "最新の報告",
+      "recap_last_task": "最後に渡したタスク",
+      "recap_task_sent": "タスク送信",
       "recap_pr": "プルリクエスト",
       "recap_decision": "決定",
       "recap_last_update": "更新",

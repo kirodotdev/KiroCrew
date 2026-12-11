@@ -20046,6 +20046,8 @@
       "recap_no_report": "还没有报告",
       "recap_status": "状态",
       "recap_last_report": "最新报告",
+      "recap_last_task": "最近交办的任务",
+      "recap_task_sent": "任务发送时间",
       "recap_pr": "拉取请求",
       "recap_decision": "决定",
       "recap_last_update": "更新于",

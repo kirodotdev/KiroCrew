@@ -21531,6 +21531,8 @@
       "recap_no_report": "Отчёта пока нет",
       "recap_status": "Статус",
       "recap_last_report": "Последний отчёт",
+      "recap_last_task": "Последняя поставленная задача",
+      "recap_task_sent": "Задача отправлена",
       "recap_pr": "Запрос на слияние",
       "recap_decision": "Решение",
       "recap_last_update": "Обновлено",

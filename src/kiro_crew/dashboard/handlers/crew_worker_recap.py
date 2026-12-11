@@ -11,6 +11,7 @@ ledger and the session's own crew log already hold:
   decision, ``last_report_at``;
 - the session's ``timeline`` fold for its newest ``turn/completed`` when no report
   stamps a time;
+- when no report exists, ``task``: an excerpt of the newest message the Bot sent it;
 - its ``approvals`` fold for the pending requests, and its ``tools`` fold for the
   ``ask_question`` calls still open (a count: the log holds no question text).
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -30,6 +32,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers import crew_workers
+from kiro_crew.dashboard.slot_projection import summary_rows
+from kiro_crew.preview_text import strip_markdown_preview
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +47,13 @@ RECAP_ARTIFACT_KEY_MAX = 64
 RECAP_ARTIFACT_VALUE_MAX = 512
 #: The longest approval tool name the recap names.
 RECAP_TOOL_MAX = 200
+#: The task excerpt a session with no report shows: a few lines, each read before the
+#: cut, and the whole excerpt's length.
+RECAP_TASK_LINES = 4
+RECAP_TASK_MAX = 400
+#: The envelope ``session_messaging._SEND_PROVENANCE`` prepends to a message another
+#: session delivers (the server defangs a forged copy to ``[quoted: sent by``).
+_SENT_RE = re.compile(r"^\[sent by session (?P<sender>[\w.:\-]+) via session_\w+\]\n\n")
 #: The tool a question card is opened with, under any server prefix.
 ASK_QUESTION_TOOL = "ask_question"
 
@@ -242,6 +253,29 @@ def _is_ask_question(name: Any) -> bool:
     return tail == ASK_QUESTION_TOOL or tail.endswith("_" + ASK_QUESTION_TOOL)
 
 
+def _last_task(rows: Iterable[Any], senders: set[str]) -> tuple[str, str]:
+    """(excerpt, time) of the newest message a session in *senders* sent, else ``("", "")``.
+
+    The excerpt is the message after its envelope: its first few non-empty lines,
+    markdown stripped, then redacted, then cut, so a cut never splits a secret.
+    """
+    for row in reversed(list(rows)):
+        if not isinstance(row, Mapping) or row.get("role") != "user":
+            continue
+        content = row.get("content")
+        sent = _SENT_RE.match(content) if isinstance(content, str) else None
+        if sent is None or sent.group("sender") not in senders:
+            continue
+        lines = [strip_markdown_preview(x) for x in content[sent.end() :].splitlines()]
+        lines = [x.strip() for x in lines if x.strip("*_`#> \t")]
+        if not lines:
+            continue
+        task = _cut(_redacted({"t": "\n".join(lines[:RECAP_TASK_LINES])}).get("t"), RECAP_TASK_MAX)
+        ts = row.get("ts")
+        return task, ts if isinstance(ts, str) else ""
+    return "", ""
+
+
 def build_recap(
     state: Any, root: str, worker: str, row: Mapping[str, Any] | None, members: list[str]
 ) -> dict[str, Any]:
@@ -264,6 +298,13 @@ def build_recap(
         }
     )
     pr = getattr(item, "pr", None) if item is not None else None
+    task, task_at = "", ""
+    if not (getattr(item, "summary", "") or getattr(item, "status", "")):
+        # No report to show: the task the Bot last gave this session stands in for it.
+        rows = (
+            summary_rows(slot) if slot is not None else crew_workers._closed_rows(state, worker)
+        )
+        task, task_at = _last_task(rows or [], {root, *members})
     return {
         "key": worker,
         "root": root,
@@ -291,6 +332,8 @@ def build_recap(
             if isinstance(a, Mapping)
         ],
         "open_questions": folds["questions"],
+        "task": task,
+        "task_at": task_at,
         "live": row is not None,
     }
 

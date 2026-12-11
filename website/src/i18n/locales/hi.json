@@ -20541,6 +20541,8 @@
       "recap_no_report": "अभी कोई रिपोर्ट नहीं",
       "recap_status": "स्थिति",
       "recap_last_report": "पिछली रिपोर्ट",
+      "recap_last_task": "आखिरी सौंपा गया काम",
+      "recap_task_sent": "काम भेजा गया",
       "recap_pr": "पुल अनुरोध",
       "recap_decision": "निर्णय",
       "recap_last_update": "अपडेट",

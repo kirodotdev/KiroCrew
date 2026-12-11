@@ -264,9 +264,14 @@ export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitl
   ].filter(Boolean).join(' · ')
   const updated = recap.last_update ? Date.parse(recap.last_update) : 0
   const hasReport = !!(recap.summary || recap.status)
+  const taskAt = recap.task_at ? Date.parse(recap.task_at) : 0
   const lines: [string, ReactNode][] = []
   if (status) lines.push([t('pages.membersPage.recap_status'), status])
   if (recap.summary) lines.push([t('pages.membersPage.recap_last_report'), recap.summary])
+  if (!hasReport && recap.task) {
+    lines.push([t('pages.membersPage.recap_last_task'), recap.task])
+    if (taskAt > 0) lines.push([t('pages.membersPage.recap_task_sent'), timeAgo(taskAt)])
+  }
   if (recap.pr_url || recap.pr) {
     const label = recap.pr_url ? prLabel(recap.pr_url) : `#${recap.pr}`
     lines.push([t('pages.membersPage.recap_pr'), recap.pr_url
@@ -284,7 +289,7 @@ export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitl
   return (
     <div className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed" data-testid="mate-recap">
       {recap.title && recap.title !== rowTitle && <p className="m-0 mb-1 font-semibold" data-testid="mate-recap-title">{recap.title}</p>}
-      {!hasReport && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
+      {!hasReport && !recap.task && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
       {lines.length > 0 && (
         <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           {lines.map(([k, v]) => (

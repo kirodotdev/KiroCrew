@@ -20046,6 +20046,8 @@
       "recap_no_report": "아직 보고가 없습니다",
       "recap_status": "상태",
       "recap_last_report": "최근 보고",
+      "recap_last_task": "마지막으로 준 작업",
+      "recap_task_sent": "작업 전송",
       "recap_pr": "풀 리퀘스트",
       "recap_decision": "결정",
       "recap_last_update": "업데이트",

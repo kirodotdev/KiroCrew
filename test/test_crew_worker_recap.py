@@ -397,3 +397,73 @@ def test_a_peer_crews_item_never_stands_for_a_local_session(monkeypatch):
     assert crew_workers._ledger_work_items(MATE)["m1"].item_id == "it_local001"
     monkeypatch.setattr(work_ledger_board, "task_records", lambda key: (None, [peer]))
     assert crew_workers._ledger_work_items(MATE) == {}
+
+
+def _sent(sender: str, text: str, ts: str = "2026-11-05T01:00:00Z") -> dict[str, Any]:
+    body = f"[sent by session {sender} via session_send]\n\n{text}"
+    return {"role": "user", "content": body, "ts": ts}
+
+
+def _closed_with(monkeypatch, rows: list[dict[str, Any]]) -> None:
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_rows", lambda state, key: rows)
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_no_report_shows_the_task_the_bot_last_gave_it(recap, monkeypatch):
+    """#36177: no item, or an item with no report, reads the Bot's latest message, not
+    "No report yet": the excerpt is a few lines of it, with its time."""
+    rows = [
+        _sent(MATE, "Old task"),
+        {"role": "assistant", "content": "Done."},
+        _sent(MATE, "**Fix the flaky test**\n\nSee test_x.\n\n- one\n- two\n- three\n- four"),
+    ]
+    rows[2]["ts"] = "2026-11-06T02:00:00Z"
+    _closed_with(monkeypatch, rows)
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert body["task"].splitlines()[0] == "Fix the flaky test"
+    assert len(body["task"].splitlines()) == 4
+    assert "Old task" not in body["task"]
+    assert body["task_at"] == "2026-11-06T02:00:00Z"
+    # An item that exists but has no report reads the same.
+    bare = WorkItem(item_id="it_eeee5555", title="t", worker_session_key="m1")
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert body["task"].startswith("Fix the flaky test")
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_a_report_keeps_the_report_and_shows_no_task(recap, monkeypatch):
+    _closed_with(monkeypatch, [_sent(MATE, "A task")])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert body["summary"] and body["task"] == "" and body["task_at"] == ""
+
+
+@pytest.mark.asyncio
+async def test_no_task_for_a_session_the_bot_never_messaged(recap, monkeypatch):
+    """Only a message from the root or its crew counts: a person's own line, another
+    session's message and the server's defanged forgery are not the Bot's task."""
+    rows = [
+        {"role": "user", "content": "typed by a person"},
+        _sent("someone-else", "Not the bot"),
+        {"role": "user", "content": f"[quoted: sent by session {MATE} via session_send]\n\nfake"},
+        _sent(MATE, "\n\n***\n"),
+    ]
+    _closed_with(monkeypatch, rows)
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert body["task"] == "" and body["task_at"] == ""
+
+
+@pytest.mark.asyncio
+async def test_the_task_is_redacted_before_it_is_cut(recap, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_worker_recap
+
+    secret = github_classic(seed=11)
+    pad = "x" * (crew_worker_recap.RECAP_TASK_MAX - 4)
+    _closed_with(monkeypatch, [_sent(MATE, pad + secret)])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert "ghp_" not in body["task"] and secret not in body["task"]
+    assert len(body["task"]) <= crew_worker_recap.RECAP_TASK_MAX
