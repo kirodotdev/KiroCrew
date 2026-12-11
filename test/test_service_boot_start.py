@@ -83,6 +83,7 @@ def test_service_disable_and_enable_dispatch_and_audit(monkeypatch, sel_rec, act
     result = (1, False) if action == "disable" else 1
     monkeypatch.setattr(cli_server.service_controller, fn, lambda _on_stop=None: result)
     monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
+    monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda home: None)
     assert cli_server._service_cmd(argparse.Namespace(service_action=action)) == 1
     assert sel_rec.operations == [f"service_{action}"]
     assert sel_rec.calls[0]["outcome"] == "error"
