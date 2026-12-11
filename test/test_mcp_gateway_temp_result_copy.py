@@ -680,6 +680,9 @@ class TestPathFormsAndNotes:
         class Stub:
             temp_dir = Path("C:/srv/run/t/abcd1234")
 
+            def full(self, parts):
+                return False
+
             def copy(self, parts):
                 asked.append(parts)
                 return "/copied/a.md"
@@ -934,6 +937,143 @@ class TestOneCopyIsBounded:
         _floor_monkeypatch.setattr(copy._Copier, "_copy", noisy)
         line = _line(_text(f"see {temp_dir}/x.md_"))
         assert _run(line, temp_dir) == line
+
+    def test_a_file_is_read_a_chunk_at_a_time(self, home, temp_dir, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(copy, "_MAX_FILE_BYTES", 256 * 1024**2)
+        self._sparse(temp_dir / "big.bin", 3 * 1024**2 + 5)
+        reads: list[int] = []
+        real_fdopen = os.fdopen
+
+        class Recording:
+            def __init__(self, handle):
+                self.handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self.handle.__exit__(*exc)
+
+            def read(self, size):
+                reads.append(size)
+                return self.handle.read(size)
+
+        def fdopen(fd, mode="r", *args, **kwargs):
+            handle = real_fdopen(fd, mode, *args, **kwargs)
+            return Recording(handle) if mode == "rb" else handle
+
+        _floor_monkeypatch.setattr(copy.os, "fdopen", fdopen)
+        _run(_line(_text(f"saved to {temp_dir}/big.bin")), temp_dir)
+        (copied,) = _copies(home)
+        assert copied.stat().st_size == 3 * 1024**2 + 5
+        assert reads and max(reads) <= 1024**2
+
+    def test_a_folder_listing_holds_only_the_names_it_keeps(self):
+        import tracemalloc
+
+        def listing():
+            for index in range(100_000, 0, -1):
+                yield f"entry-{index:06d}-" + "x" * 40
+
+        tracemalloc.start()
+        try:
+            kept, more = copy._first_names(listing())
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert len(kept) == 500 and more == 99_500
+        assert kept == sorted(kept) and kept[0].startswith("entry-000001-")
+        # 100,000 names of ~53 characters held at once would take several MB.
+        assert peak < 1_000_000
+
+    def test_a_result_naming_more_paths_than_one_result_copies(
+        self, home, temp_dir, _floor_monkeypatch
+    ):
+        _floor_monkeypatch.setattr(copy, "_MAX_LOOKUPS", 3)
+        for name in ("a", "b", "c", "d", "e"):
+            (temp_dir / f"{name}.md").write_text(name, encoding="utf-8")
+        link = {"type": "resource_link", "uri": (temp_dir / "e.md").as_uri()}
+        text = " ".join(f"{temp_dir}/{name}.md" for name in ("a", "b", "c", "d"))
+        first, item, note = _content(_run(_line(_text(text), link), temp_dir))
+        copies = sorted(_copies(home), key=lambda p: p.read_text(encoding="utf-8"))
+        assert [p.read_text(encoding="utf-8") for p in copies] == ["a", "b", "c"]
+        assert first == _text(" ".join([*map(str, copies), f"{temp_dir}/d.md"]))
+        assert item == link
+        assert note == _text(
+            "[Kiro Crew: this result names more files than one result copies. 2 more paths "
+            "stay in the server's temp folder, which file tools cannot open. Ask for fewer "
+            "files at a time.]"
+        )
+
+    def test_one_result_looks_up_at_most_its_cap(self, home, temp_dir):
+        text = " ".join(f"{temp_dir}/n{index}.md." for index in range(1000))
+        copier = copy._Copier(temp_dir, "browser")
+        copy._rewrite_text(text, copy._pattern(temp_dir), copier)
+        assert len(copier.done) == copy._MAX_LOOKUPS
+        assert copier.skipped > 0
+
+    def test_a_refused_path_named_many_times_holds_one_note(self, home, temp_dir):
+        self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)
+        copier = copy._Copier(temp_dir, "browser")
+        copy._rewrite_text(f"{temp_dir}/big.bin " * 1000, copy._pattern(temp_dir), copier)
+        assert copier.notes == [_too_big_note("big.bin")]
+
+    def test_a_note_lists_at_most_twenty_names_each_cut_short(self, home, temp_dir):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        names = [f"{index:02d}-" + "y" * 150 for index in range(25)]
+        for name in names:
+            self._sparse(folder / name, copy._MAX_FILE_BYTES + 1)
+        _, note = _content(_run(_line(_text(f"saved to {folder}")), temp_dir))
+        shown = ", ".join(name[:99] + "…" for name in names[:20])
+        assert note["text"].startswith(f"[Kiro Crew: {shown} and 5 more stay in ")
+
+    @pytest.mark.parametrize(
+        "named",
+        ["/ab" * 5000, "/" + "a" * 5000, "/a%20" * 2000, "/a" * 3000],
+        ids=["many-parts", "one-long-name", "escaped", "parts-past-the-bound"],
+    )
+    def test_a_path_longer_than_any_that_opens_is_left_alone(self, home, temp_dir, named):
+        link = {"type": "resource_link", "uri": f"file://{temp_dir}{named}"}
+        copier = copy._Copier(temp_dir, "browser")
+        text = f"see {temp_dir}{named}"
+        assert copy._rewrite_text(text, copy._pattern(temp_dir), copier) == text
+        assert copy._rewrite_uri(link["uri"], copy._pattern(temp_dir), copier) == link["uri"]
+        assert copier.done == {} and copier.notes == []
+
+    def test_a_path_of_millions_of_parts_costs_no_memory_per_part(self, home, temp_dir):
+        import tracemalloc
+
+        text = f"see {temp_dir}" + "/ab" * 1_000_000
+        pattern = copy._pattern(temp_dir)
+        copier = copy._Copier(temp_dir, "browser")
+        tracemalloc.start()
+        try:
+            out = copy._rewrite_text(text, pattern, copier)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert out == text and copier.done == {}
+        # The text is 3 MB; state per part would take tens of MB.
+        assert peak < 2 * len(text) + 1_000_000
+
+    def test_a_path_of_the_longest_length_with_a_long_run_of_marks_copies(self, home, temp_dir):
+        name = "n" * 200
+        (temp_dir / name).write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"{temp_dir}/{name}" + "." * 10_000)), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out) == [_text(f"{copied}" + "." * 10_000)]
+
+    @pytest.mark.parametrize(
+        "text", ["/a.py:12:3", "/a.py", "/a:12", "/a.py:", "/a::12", ":12", "/a:x12", "/a:12:"]
+    )
+    def test_the_line_suffix_is_cut_as_the_old_pattern_cut_it(self, text):
+        import re
+
+        assert copy._without_line_suffix(text) == re.sub(r"(?::\d+)+$", "", text)
+
+    def test_a_long_line_suffix_is_cut_in_one_pass(self):
+        assert copy._without_line_suffix("/a.py" + ":1" * 200_000) == "/a.py"
 
     def test_a_refused_path_named_twice_gets_one_note(self, home, temp_dir):
         self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)

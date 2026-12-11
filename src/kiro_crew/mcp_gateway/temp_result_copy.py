@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import heapq
 import json
 import logging
 import os
@@ -44,7 +45,7 @@ import shutil
 import stat
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 from kiro_crew import platform_compat
@@ -63,8 +64,9 @@ _PATH_CHARS = r"[^\s\"'`<>|*?()\[\]{},;/\\]"
 #: Punctuation that may close a sentence or a quote right after a path ("saved to
 #: /x/y.md.", "已保存到 /x/y.md。", a closing curly quote, markdown ``_..._``).
 _TRAILING = ".:!?_。，、；：！？…）】」』》”’"
-#: A ``path:line`` or ``path:line:column`` suffix after a path.
-_LINE_SUFFIX = re.compile(r"(?::\d+)+$")
+#: The longest path inside the temp folder that is looked up (Linux ``PATH_MAX``).
+#: A longer one cannot be opened; it stays as it was, and nothing is built from it.
+_MAX_PATH_CHARS = 4096
 #: Marks a copy in ``mcp_spill/``: ``<server>-copy-<token>-<name>``.
 COPY_TAG = "-copy-"
 #: Kept in a copy's name: letters and digits of any script, ``.``, ``_`` and ``-``.
@@ -126,10 +128,27 @@ def _pattern(temp_dir: Path) -> re.Pattern[str]:
     spellings |= {_encoded(s) for s in spellings}
     alternatives = "|".join(re.escape(s) for s in sorted(spellings, key=len, reverse=True))
     # The root must START a path: a longer path that only contains it is left alone.
+    # The repeat of path parts is bounded: the regex engine keeps state for each
+    # repeat of a group, so an unbounded one costs memory per part. A match the
+    # bound cuts short goes on past it, and ``replace`` leaves it as it was.
     return re.compile(
-        rf"(?<![\w.~-])(?P<root>{alternatives})(?P<rest>(?:{_SEPARATORS}{_PATH_CHARS}+)+)",
+        rf"(?<![\w.~-])(?P<root>{alternatives})"
+        rf"(?P<rest>(?:{_SEPARATORS}{_PATH_CHARS}+){{1,{_MAX_PATH_CHARS // 2}}})"
+        rf"(?P<more>(?={_SEPARATORS}{_PATH_CHARS}))?",
         re.IGNORECASE if _WINDOWS else 0,
     )
+
+
+def _without_line_suffix(text: str) -> str:
+    """*text* without a ``:line`` or ``:line:column`` suffix, in one pass from the end."""
+    end = len(text)
+    while True:
+        start = end
+        while start > 0 and text[start - 1].isdecimal():
+            start -= 1
+        if start == end or start == 0 or text[start - 1] != ":":
+            return text[:end]
+        end = start - 1
 
 
 def _parts(rest: str) -> list[str]:
@@ -166,6 +185,43 @@ _MAX_FILE_BYTES = 256 * 1024**2
 #: The most entries of one named folder a copy reads, for the same two reasons.
 #: The first ones by name are copied; one line counts the rest.
 _MAX_FOLDER_ENTRIES = 500
+
+#: The most names one result looks up (each spelling of a path is one name), for
+#: the same reasons: a result can name a path many times or many paths. A path
+#: past it stays as it was; one line counts them.
+_MAX_LOOKUPS = 200
+
+#: A note lists at most this many names, each cut to ``_NOTE_NAME_CHARS``, so a
+#: note stays a line however many or long the names are.
+_NOTE_NAMES = 20
+_NOTE_NAME_CHARS = 100
+
+
+def _shown(name: str) -> str:
+    return name if len(name) <= _NOTE_NAME_CHARS else name[: _NOTE_NAME_CHARS - 1] + "…"
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(_shown(n) for n in names[:_NOTE_NAMES])
+    more = len(names) - _NOTE_NAMES
+    return shown if more <= 0 else f"{shown} and {more} more"
+
+
+def _first_names(entries: Iterable[str]) -> tuple[list[str], int]:
+    """The first ``_MAX_FOLDER_ENTRIES`` names in order, and how many more there are.
+
+    Reads the listing one entry at a time and holds only the names it keeps.
+    """
+    count = 0
+
+    def counted() -> Iterable[str]:
+        nonlocal count
+        for entry in entries:
+            count += 1
+            yield entry
+
+    kept = heapq.nsmallest(_MAX_FOLDER_ENTRIES, counted())
+    return kept, count - len(kept)
 
 
 class _Dest:
@@ -317,7 +373,7 @@ def _copy_regular(fd: int, dest: _Dest, name: str) -> None:
 def _too_big_note(names: list[str]) -> str:
     stays, it = ("stays", "it is") if len(names) == 1 else ("stay", "each is")
     return (
-        f"[Kiro Crew: {', '.join(names)} {stays} in the server's temp folder, which file "
+        f"[Kiro Crew: {_names(names)} {stays} in the server's temp folder, which file "
         f"tools cannot open: {it} larger than 256 MiB, the most one copy takes. To read "
         f"{'it' if len(names) == 1 else 'them'}, set TMPDIR, TMP and TEMP in this server's "
         "env to a folder outside the data home, then call the tool again.]"
@@ -332,6 +388,11 @@ class _Copier:
         self.prefix = spill._sanitize_server_name(server_name) + COPY_TAG
         self.done: dict[tuple[str, ...], tuple[Optional[str], list[str]]] = {}
         self.notes: list[str] = []
+        self.skipped = 0  # paths past ``_MAX_LOOKUPS``, left as they were
+
+    def full(self, parts: list[str]) -> bool:
+        """Whether *parts* is a new name and this result has looked up its most."""
+        return tuple(parts) not in self.done and len(self.done) >= _MAX_LOOKUPS
 
     def copy(self, parts: list[str]) -> Optional[str]:
         """The copy's path, or None. Its notes are added on every call, so a
@@ -344,7 +405,7 @@ class _Copier:
             self.done[key] = (copied, self.notes[mark:])
             del self.notes[mark:]
         copied, notes = self.done[key]
-        self.notes.extend(notes)
+        self.notes.extend(n for n in notes if n not in self.notes)
         return copied
 
     def exists(self, parts: list[str]) -> bool:
@@ -368,7 +429,7 @@ class _Copier:
             return None
         except _NoRoom:
             self.notes.append(
-                f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
+                f"[Kiro Crew: {_shown(parts[-1])} stays in the server's temp folder, which file tools "
                 "cannot open: a copy would leave less than 1 GiB of free disk. Free some "
                 "space, then call the tool again.]"
             )
@@ -379,7 +440,7 @@ class _Copier:
             return None
         except _NothingToCopy as exc:
             self.notes.append(
-                f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
+                f"[Kiro Crew: {_shown(parts[-1])} stays in the server's temp folder, which file tools "
                 f"cannot open: none of its {exc.args[0]} is a plain file, and only plain "
                 "files are copied. To read it, set TMPDIR, TMP and TEMP in this server's env "
                 "to a folder outside the data home, then call the tool again.]"
@@ -389,7 +450,7 @@ class _Copier:
             if exc.errno == errno.ENOENT and not self.exists(parts):
                 return None  # the named file is gone: nothing to copy, nothing to say
             self.notes.append(
-                f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
+                f"[Kiro Crew: {_shown(parts[-1])} stays in the server's temp folder, which file tools "
                 f"cannot open: the copy failed ({exc.strerror or exc}). Call the tool again.]"
             )
             return None
@@ -406,12 +467,13 @@ class _Copier:
             _copy_regular(fd, dest, name)
             return
         try:
-            names = sorted(entry.name for entry in os.scandir(fd))
+            with os.scandir(fd) as listing:
+                names, over_cap = _first_names(entry.name for entry in listing)
 
             def open_child(child: str) -> int:
                 return os.open(child, _READ_FLAGS, dir_fd=fd)
 
-            self._copy_folder(parts[-1], names, open_child, dest, name)
+            self._copy_folder(_shown(parts[-1]), names, over_cap, open_child, dest, name)
         finally:
             os.close(fd)
 
@@ -427,10 +489,18 @@ class _Copier:
                 raise _Refused("a subfolder")
             return os.open(path, _READ_FLAGS)
 
-        self._copy_folder(parts[-1], sorted(os.listdir(source)), open_child, dest, name)
+        with os.scandir(source) as listing:
+            names, over_cap = _first_names(entry.name for entry in listing)
+        self._copy_folder(_shown(parts[-1]), names, over_cap, open_child, dest, name)
 
     def _copy_folder(
-        self, label: str, names: list[str], open_child: Any, dest: _Dest, name: str
+        self,
+        label: str,
+        names: list[str],
+        over_cap: int,
+        open_child: Any,
+        dest: _Dest,
+        name: str,
     ) -> None:
         folder = dest.subfolder(name)
         left_out = 0
@@ -439,14 +509,13 @@ class _Copier:
         failed: list[str] = []
         first_error: Optional[OSError] = None
         copied = 0
-        over_cap = max(0, len(names) - _MAX_FOLDER_ENTRIES)
         cap_note = (
             f"[Kiro Crew: read only the first {_MAX_FOLDER_ENTRIES} entries of {label}, the "
             f"most one copy reads. {over_cap} more left out.]"
         )
         try:
             used: set[str] = set()
-            for index, child_name in enumerate(names[:_MAX_FOLDER_ENTRIES]):
+            for index, child_name in enumerate(names):
                 try:
                     child = open_child(child_name)
                 except (_Refused, ValueError):
@@ -497,7 +566,7 @@ class _Copier:
         if no_room:
             verb, pronoun = ("stays", "it") if len(no_room) == 1 else ("stay", "them")
             self.notes.append(
-                f"[Kiro Crew: {', '.join(no_room)} {verb} in the server's temp folder, "
+                f"[Kiro Crew: {_names(no_room)} {verb} in the server's temp folder, "
                 f"which file tools cannot open: copying {pronoun} would leave less than "
                 "1 GiB of free disk. Free some space, then call the tool again.]"
             )
@@ -506,7 +575,7 @@ class _Copier:
         if failed and first_error is not None:
             verb = "stays" if len(failed) == 1 else "stay"
             self.notes.append(
-                f"[Kiro Crew: {', '.join(failed)} {verb} in the server's temp folder, which "
+                f"[Kiro Crew: {_names(failed)} {verb} in the server's temp folder, which "
                 f"file tools cannot open: the copy failed ({first_error.strerror or first_error})."
                 " Call the tool again.]"
             )
@@ -540,12 +609,21 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
         # One closing mark at a time, so ``notes_.`` tries ``notes_`` before ``notes``.
         # shortcut: only the last three marks step one at a time, then all of them
         # go at once, so a run of marks costs a few tries, not one per mark.
+        # No candidate over ``_MAX_PATH_CHARS`` is built (``replace`` checked the
+        # stripped one fits).
         stripped = rest.rstrip(_TRAILING)
         last = max(len(rest) - 4, len(stripped))
-        shorter = [rest[:end] for end in range(len(rest) - 1, last, -1)] + [stripped]
+        ends = range(min(len(rest) - 1, _MAX_PATH_CHARS), last, -1)
+        whole = [rest, _without_line_suffix(rest)] if len(rest) <= _MAX_PATH_CHARS else []
         out: list[tuple[str, str, bool]] = []
         for candidate in dict.fromkeys(
-            (rest, *shorter, _LINE_SUFFIX.sub("", rest), _LINE_SUFFIX.sub("", stripped))
+            (
+                *whole[:1],
+                *(rest[:end] for end in ends),
+                stripped,
+                *whole[1:],
+                _without_line_suffix(stripped),
+            )
         ):
             # Windows drops a final dot or space from a name, so ``a.md.`` would
             # open ``a.md`` and keep the sentence's dot; the shorter try names it.
@@ -559,6 +637,10 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
 
     def replace(match: re.Match[str]) -> str:
         root, rest = match.group("root"), match.group("rest")
+        if match.group("more") is not None or (
+            len(rest) > _MAX_PATH_CHARS and len(rest.rstrip(_TRAILING)) > _MAX_PATH_CHARS
+        ):
+            return match.group(0)  # longer than any path that opens
         # When no spelling copies, the notes of the last one that said something
         # are kept, so a refused copy is never silent. A spelling that copies
         # drops the earlier ones and keeps only its own.
@@ -568,6 +650,9 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
                 parts = _parts(name)
             except _Refused:
                 continue
+            if copier.full(parts):
+                copier.skipped += 1
+                return match.group(0)
             mark = len(copier.notes)
             copied = copier.copy(parts)
             said = copier.notes[mark:]
@@ -619,10 +704,16 @@ def _rewrite_uri(uri: str, pattern: re.Pattern[str], copier: _Copier) -> str:
         rest = path[len(root) :]
         if not rest.startswith(("/", "\\") if _WINDOWS else ("/",)):
             continue
+        if len(rest) > _MAX_PATH_CHARS:
+            return uri  # longer than any path that opens
         try:
-            copied = copier.copy(_parts(rest))
+            parts = _parts(rest)
         except _Refused:
             return uri
+        if copier.full(parts):
+            copier.skipped += 1
+            return uri
+        copied = copier.copy(parts)
         return uri if copied is None else Path(copied).as_uri()
     return uri
 
@@ -662,6 +753,15 @@ def copy_named_temp_files(line: bytes, temp_dir: Path, server_name: str) -> byte
         pattern = _pattern(temp_dir)
         copier = _Copier(temp_dir, server_name)
         rewritten = [_rewrite_item(item, pattern, copier) for item in content]
+        if copier.skipped:
+            more = (
+                "1 more path stays" if copier.skipped == 1 else f"{copier.skipped} more paths stay"
+            )
+            copier.notes.append(
+                f"[Kiro Crew: this result names more files than one result copies. {more} in "
+                "the server's temp folder, which file tools cannot open. Ask for fewer files "
+                "at a time.]"
+            )
         if copier.notes:
             rewritten.append({"type": "text", "text": "\n".join(dict.fromkeys(copier.notes))})
         if rewritten == content:
