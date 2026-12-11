@@ -307,9 +307,9 @@ describe('ComputerUsePanel', () => {
     // working feature or implies the toggle is inert.
     //
     // What it says instead is the operator-visible divergence: Windows has no
-    // per-process input, so a keystroke takes their keyboard focus and a coordinate
-    // click moves their real cursor. Nothing else on this panel would tell them, and
-    // it is their own machine.
+    // per-process input, so a keystroke takes their keyboard focus and a click the
+    // agent names as a real-cursor click moves their real cursor. Nothing else on this
+    // panel would tell them, and it is their own machine.
     await renderPanel(snapshot({ supported: true, platform: 'windows' }))
     // findByText, not getByText: the badge shows the macOS-only FALLBACK until the
     // config query resolves, then flips. A synchronous read would latch the pre-load
@@ -330,6 +330,10 @@ describe('ComputerUsePanel', () => {
     await renderPanel(snapshot({ supported: true, enabled: true, platform: 'windows' }))
     await openMore()
     expect(await screen.findByText(/keystrokes take your keyboard focus/i)).toBeInTheDocument()
+    // A coordinate click presses the control under the point or is refused, and only a
+    // click the agent names as a real-cursor click moves the cursor.
+    expect(screen.getByText(/presses the control under the point or is refused/i)).toBeInTheDocument()
+    expect(screen.getByText(/real cursor moves only when the agent asks/i)).toBeInTheDocument()
   })
 
   it('does NOT show the Windows takeover sentence on macOS', async () => {

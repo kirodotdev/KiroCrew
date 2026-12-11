@@ -1429,6 +1429,10 @@ class ClickRequest:
     button: str = DEFAULT_MOUSE_BUTTON
     count: int = DEFAULT_CLICK_COUNT
     requested_method: str = ""
+    #: The screen point of a coordinate ``auto`` click the dispatcher resolved to the
+    #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
+    #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
+    resolved_from: "tuple[float, float] | None" = None
 
     @property
     def moves_pointer(self) -> bool:

@@ -16549,7 +16549,7 @@
         "screenshot_width": "スクリーンショット幅",
         "show_cursor_motion": "カーソル移動を表示",
         "takes_focus_and_cursor": "フォーカス + カーソル",
-        "on_windows_keystrokes_take_your_keyboard_focus": "Windows では、キー入力がキーボードのフォーカスを取り、座標でのクリックが実際のカーソルを動かします。",
+        "on_windows_keystrokes_take_your_keyboard_focus": "Windows では、内蔵ドライバーのキー入力がキーボードのフォーカスを取ります。座標でのクリックはその位置にあるコントロールを押すか、拒否されます。実際のカーソルが動くのは、エージェントが実際のカーソルでのクリックやドラッグを明示的に指定したときだけです。",
         "the_app_lists_in_computer_use_json_could_not_be": "computer_use.json のアプリ一覧を読み取れなかったため、ここでは空で表示されています。ファイルが有効な JSON になるまで、エージェントはそれに依存する操作をすべて拒否します。",
         "your_chat_sessions_were_restarted_so_this_takes": "すぐに反映されるよう、チャットセッションを再起動しました。メッセージはそのまま残っています。",
         "your_chat_sessions_were_restarted": "チャットセッションを再起動しました。メッセージはそのまま残っています。",

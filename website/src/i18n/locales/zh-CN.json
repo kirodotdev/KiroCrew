@@ -16549,7 +16549,7 @@
         "screenshot_width": "截图宽度",
         "show_cursor_motion": "显示光标移动",
         "takes_focus_and_cursor": "焦点 + 光标",
-        "on_windows_keystrokes_take_your_keyboard_focus": "在 Windows 上，按键会占用你的键盘焦点，按坐标点击会移动你的真实光标。",
+        "on_windows_keystrokes_take_your_keyboard_focus": "在 Windows 上，内置驱动程序的按键会占用你的键盘焦点。按坐标点击会按下该点下方的控件，否则会被拒绝。只有当代理明确要求用真实光标点击或拖动时，你的真实光标才会移动。",
         "the_app_lists_in_computer_use_json_could_not_be": "无法读取 computer_use.json 中的应用列表，因此这里显示为空。在文件成为有效 JSON 之前，智能体会拒绝所有依赖这些列表的操作。",
         "your_chat_sessions_were_restarted_so_this_takes": "已重启你的聊天会话，让此设置立即生效。你的消息都还在。",
         "your_chat_sessions_were_restarted": "你的聊天会话已重启。你的消息仍然保留。",

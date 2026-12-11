@@ -17441,7 +17441,7 @@
         "screenshot_width": "Largeur de la capture",
         "show_cursor_motion": "Afficher le mouvement du curseur",
         "takes_focus_and_cursor": "Focus + curseur",
-        "on_windows_keystrokes_take_your_keyboard_focus": "Sous Windows, les frappes prennent le focus de ton clavier et les clics par coordonnées déplacent ton vrai curseur.",
+        "on_windows_keystrokes_take_your_keyboard_focus": "Sous Windows, les frappes du pilote intégré prennent le focus de ton clavier. Un clic par coordonnées active le contrôle situé sous le point ou est refusé. Ton vrai curseur ne bouge que lorsque l’agent demande explicitement un clic ou un glisser avec le vrai curseur.",
         "the_app_lists_in_computer_use_json_could_not_be": "Les listes d’apps de computer_use.json n’ont pas pu être lues, elles apparaissent donc vides ici. L’agent refuse toute action qui en dépend tant que le fichier n’est pas un JSON valide.",
         "your_chat_sessions_were_restarted_so_this_takes": "Tes sessions de chat ont été redémarrées pour que cela s’applique tout de suite. Tes messages sont toujours là.",
         "your_chat_sessions_were_restarted": "Tes sessions de chat ont été redémarrées. Tes messages sont toujours là.",

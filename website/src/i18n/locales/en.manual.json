@@ -9059,7 +9059,7 @@
         "macos_only": "macOS only",
         "not_detected_does_not_always_mean_unavailable_ma": "On macOS, Not detected can still mean granted. macOS can give the grant to the app that started {{productName}}.",
         "takes_focus_and_cursor": "Focus + cursor",
-        "on_windows_keystrokes_take_your_keyboard_focus": "On Windows, keystrokes take your keyboard focus and coordinate clicks move your real cursor.",
+        "on_windows_keystrokes_take_your_keyboard_focus": "On Windows, the built-in driver's keystrokes take your keyboard focus. A coordinate click presses the control under the point or is refused. Your real cursor moves only when the agent asks for a real-cursor click or drag by name.",
         "the_app_lists_in_computer_use_json_could_not_be": "The app lists in computer_use.json could not be read, so they show empty here. The agent refuses every action that needs them until the file is valid JSON.",
         "your_chat_sessions_were_restarted_so_this_takes": "Your chat sessions were restarted so this takes effect now. Your messages are still there.",
         "your_chat_sessions_were_restarted": "Your chat sessions were restarted. Your messages are still there.",

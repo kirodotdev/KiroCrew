@@ -398,6 +398,22 @@ def build_status(
                 problem=PROBLEM_NO_NATIVE_DRIVER,
             )
         doc["driver"]["installed"] = True
+        if platform == PLATFORM_WINDOWS:
+            # The session's capabilities and limitation describe the upstream driver,
+            # which delivers input in the background. ``doc["capabilities"]`` is a
+            # copy, so this write leaves the session's own mapping alone. The
+            # built-in Windows driver has no per-process input: a
+            # key press goes to the operator's keyboard focus, taken first for an
+            # addressed element (``WindowsBackend._focus``). So it never claims
+            # background input, and the upstream driver's background-click line is
+            # not its limit. The localized capability row carries the fact; no
+            # English line is added here.
+            doc["capabilities"]["background_input"] = False
+            doc["limitations"] = [
+                item
+                for item in doc["limitations"]
+                if item != session_mod.LIMIT_WINDOWS_BACKGROUND_SURFACES
+            ]
         if locked:
             return finish(DISABLED, "Computer use is turned off by your organization's policy.")
         if not session.supported:
