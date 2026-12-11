@@ -747,11 +747,10 @@ def test_the_stash_bound_counts_a_policy_too() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stashed_mcp_app_is_capped_by_the_policy_its_inline_frame_inherits() -> None:
-    # An inline MCP App frame inherits the dashboard document's own CSP, and the
-    # stricter policy wins per directive. The stashed app carries that policy
-    # as a second one, so a declared origin the dashboard does not admit stays
-    # blocked when stashed, exactly as it was inline.
+async def test_a_stashed_mcp_app_is_capped_by_the_policy_its_inline_frame_inherited() -> None:
+    # A stashed app carries a second policy, the cap an inline frame inherited from
+    # the dashboard, and the stricter policy wins per directive, so a declared origin
+    # the cap does not admit stays blocked.
     resp = await sd.api_stash_sandbox_doc(
         _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": ["https://api.example.com"]}})
     )
@@ -761,6 +760,7 @@ async def test_a_stashed_mcp_app_is_capped_by_the_policy_its_inline_frame_inheri
     assert "connect-src https://api.example.com;" in first
     assert "connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://esm.sh" in second
     assert "script-src 'self'" in second and "frame-ancestors" not in second
+    assert second == sd._MCP_APP_CAP_POLICY
 
 
 @pytest.mark.asyncio

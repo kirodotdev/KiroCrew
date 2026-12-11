@@ -195,20 +195,28 @@ def _app_sources(value: object) -> tuple[str, ...] | None:
     return tuple(dict.fromkeys(value))
 
 
-def _inherited_dashboard_policy() -> str:
-    """The dashboard document's own CSP, which an inline (srcdoc) MCP App frame
-    inherits, without its ``frame-ancestors`` (the first policy names those) and
-    with no extra loopback sources."""
-    # Imported here: `server` imports this handler to register its routes.
-    from kiro_crew.dashboard.server import _BASE_CSP
-
-    base = _BASE_CSP.format(connect_src_extra="", frame_src_extra="", frame_ancestors="'none'")
-    kept = [
-        d.strip()
-        for d in base.split(";")
-        if d.strip() and not d.strip().startswith("frame-ancestors")
-    ]
-    return "; ".join(kept)
+#: The second policy a served MCP App carries, the cap on what its own frame grants:
+#: the dashboard's CSP as an inline MCP App frame inherited it, without
+#: ``frame-ancestors`` (the first policy names those) and with no loopback sources.
+#: A copy, not a reading of ``server._BASE_CSP``: the dashboard's ``script-src`` no
+#: longer allows inline script or any script host, and an app needs both for its
+#: bridge guard, its own inline modules and the runtime it imports from esm.sh. The
+#: app document is an opaque ``sandbox`` origin, so what it may run reaches no
+#: dashboard document.
+_MCP_APP_CAP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.tailwindcss.com "
+    "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://esm.sh; "
+    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net "
+    "https://esm.sh; "
+    "img-src 'self' data: blob: https:; "
+    "font-src 'self' data: https://esm.sh; "
+    "connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://esm.sh; "
+    "media-src 'self' blob:; "
+    "worker-src 'self' blob:; "
+    "frame-src 'self' blob: https://*.cloudfront.net; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'"
+)
 
 
 def _mcp_app_policy(value: object) -> McpAppPolicy | None:
@@ -379,12 +387,11 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
         f"object-src 'none'; base-uri {base_sources}; form-action 'none'; "
         f"frame-ancestors {frame_ancestors_value(_extra_frame_ancestors(request, request.app))}"
     )
-    # An inline MCP App frame also inherits the dashboard document's own
-    # policy, and the stricter of the two wins per directive. The stashed app
-    # carries that policy as a second one, so it reaches no further than the
-    # same app inline: its declared origins are capped exactly as they are there.
+    # Two policies are enforced together and the stricter wins per directive, so an
+    # MCP App's declared origins are capped by _MCP_APP_CAP_POLICY, as they were
+    # when the app ran inline under the dashboard's own policy.
     if app:
-        policy += ", " + _inherited_dashboard_policy()
+        policy += ", " + _MCP_APP_CAP_POLICY
     resp.headers["Content-Security-Policy"] = policy
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cache-Control"] = "no-store"

@@ -39,6 +39,11 @@ const VECTORS: Array<{ name: string; html: string }> = [
   { name: 'mXSS noscript/title breakout', html: '<noscript><p title="</noscript><img src=x onerror=window.__xss=1>">' },
 ]
 
+// The dashboard's script-src allows no inline script it has not named by hash, so
+// the injected copy of DOMPurify is allowed by turning the page policy off here.
+// This spec tests the sanitizer, not the policy (strict-script-policy.spec.ts does).
+test.use({ bypassCSP: true })
+
 test.describe('DOMPurify sanitize() — real-browser XSS neutralization', () => {
   test('neutralizes classic + mutation XSS vectors in Chromium', async ({ page }) => {
     // Navigate to the app so we run inside the real dashboard document/origin.

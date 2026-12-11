@@ -442,12 +442,21 @@ async function loadInline() {
   // constant, so the gateway can publish its hash (`INLINE_MODULE_SUFFIX`).
   const done = '__kirocrewModuleDone';
   return new Promise((resolve, reject) => {
-    const cleanup = () => { accepting = false; window.removeEventListener('error', onError); try { delete globalThis[done]; } catch (_) {} };
+    const s = document.createElement('script');
+    const cleanup = () => { accepting = false; window.removeEventListener('error', onError); window.removeEventListener('securitypolicyviolation', onBlocked); try { delete globalThis[done]; } catch (_) {} };
     const onError = (e) => { cleanup(); reject(e.error || new Error(String(e.message || 'module error'))); };
+    // The page's policy names this module's hash only from the page load after the
+    // app last changed; a page loaded before that blocks it, and a reload fixes it.
+    // Blocked, the module never runs, so without this the load would wait forever.
+    const onBlocked = (e) => {
+      if (e.target !== s || e.disposition !== 'enforce') return;
+      cleanup();
+      reject(new Error('module blocked by the page policy; reload the page'));
+    };
     globalThis[done] = () => { cleanup(); resolve(registered); };
     window.addEventListener('error', onError);
+    window.addEventListener('securitypolicyviolation', onBlocked);
     accepting = true;
-    const s = document.createElement('script');
     s.type = 'module';
     s.nonce = CFG.nonce;
     s.textContent = code + '\n;globalThis.__kirocrewModuleDone();\n';

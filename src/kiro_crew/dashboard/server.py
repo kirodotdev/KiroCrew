@@ -584,13 +584,13 @@ _tailnet_awake_cache: tuple[float, bool] = (0.0, False)
 # instances-mode ``frame-src`` extension.
 _BASE_CSP = (
     "default-src 'self'; "
-    # https://esm.sh: MCP App (SEP-1865) srcdoc iframes INHERIT this header
-    # CSP (a srcdoc document has no HTTP response of its own), and the real
-    # excalidraw/pdf MCP apps load their ESM runtime (React, @excalidraw/…)
-    # from esm.sh via importmap. Without these allowances the app's module
-    # imports are blocked no matter what the per-app srcdoc <meta> CSP says
-    # (when two policies apply, the most restrictive wins per directive).
-    # Same pattern as the widget CDN allowances (tailwind/jsdelivr/cdnjs).
+    # No 'unsafe-inline' and no script host: an inline script runs only when
+    # {script_src_extra} names its hash. That is the inline scripts of the page
+    # served (inline_script_hashes.py: the shell's and an app window's) and the
+    # scripts an app frame's srcdoc fallback runs (apps/frame_script_hashes.py).
+    # A document the shell builds in the browser (a srcdoc frame, a blob: page)
+    # inherits this policy, so a model-written or MCP App document is served
+    # from /sandbox-doc/ under its own header instead.
     # 'wasm-unsafe-eval': the Pierre highlight workers tokenize with the
     # shiki-wasm engine (website/src/pierre/config.ts, PIERRE_REGEX_ENGINE —
     # chosen there because the JS engine has no backtracking ceiling and a
@@ -601,9 +601,9 @@ _BASE_CSP = (
     # spawned it. Without it the tokenizer worker's WASM instantiation is
     # refused and every diff surface dies on first highlight. It permits ONLY
     # WebAssembly compilation, never JS eval ('unsafe-eval' stays out).
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' "
-    "https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com "
-    "https://esm.sh; "
+    "script-src 'self' 'wasm-unsafe-eval'{script_src_extra}; "
+    # style-src, font-src and connect-src still name some of these hosts; under
+    # this script-src no document runs script from any of them.
     # The UI's two brand faces (Space Grotesk, JetBrains Mono) are served from
     # this origin (website/src/assets/fonts/, hashed into /assets/ by Vite), so
     # style-src and font-src name no third-party font host; 'self' covers them.

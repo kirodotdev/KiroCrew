@@ -85,8 +85,8 @@ async def test_signin_recovery_preserves_destination_path() -> None:
 
 @pytest.mark.asyncio
 async def test_signin_page_policy_allows_only_its_own_script(monkeypatch) -> None:
-    # The sign-in page carries its own policy instead of the shell's, which still
-    # allows inline script: the one script it serves, by hash, and nothing else.
+    # The sign-in page carries its own policy instead of the shell's: the one script
+    # it serves, by hash, and nothing else.
     from kiro_crew.dashboard import server
 
     parent = "http://127.0.0.1:5999"
