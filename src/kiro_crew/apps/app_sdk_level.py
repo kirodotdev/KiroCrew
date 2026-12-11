@@ -557,6 +557,16 @@ Level 80 adds the page's ``useGuideTarget``: a page marks a control its manifest
 declares in ``contributes.guideTargets``, and an ``app.show`` guide opens the app's
 page and points at it. It adds no backend SDK name
 and no permission.
+
+Level 81 adds one backend SDK name, not gated: ``nested_repo_driver_reason(repo, *,
+mode, git)``, the gateway's own probe for a driver the config of a nested repository
+under ``repo`` names (a gitlink with its own ``.git``, whose config a child git that
+``add``, ``status`` or ``diff`` starts there reads). Every probe git runs inside the
+sandbox at ``mode`` through the chokepoint the hook names use, and ``git`` is checked as
+level 70 checks it. It answers ``""`` only when every probe finished and found no driver,
+and a refusal otherwise; it raises ``SandboxUnavailableError`` with no git started where
+the chokepoint would. It adds no reach: it runs only read-only git subcommands an app
+could already run through ``run_sandboxed``, and its answer only refuses.
 """
 
-APP_SDK_LEVEL = 80
+APP_SDK_LEVEL = 81
