@@ -657,9 +657,13 @@ def test_a_caller_runtime_dir_gone_before_the_mask_refuses_in_the_launcher(
     )
     ids = {path: [dev, ino] for path, dev, ino in seen["extra_hidden_dir_ids"]}
 
-    chosen.rmdir()
     if change == "replaced":
+        # Moved aside, not removed, so the new directory cannot reuse the old inode.
+        chosen.rename(tmp_path / "alt-runtime-old")
         chosen.mkdir(mode=0o700)
+        assert os.lstat(chosen).st_ino != ids[str(chosen)][1]
+    else:
+        chosen.rmdir()
     (tmp_path / "stage").mkdir()
     run = launch(
         tmp_path / "stage",
