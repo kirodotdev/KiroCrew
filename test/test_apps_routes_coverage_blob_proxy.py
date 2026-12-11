@@ -54,6 +54,7 @@ def _pin_transfer_git(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(checkout_mod, "_trusted_git", lambda: "/usr/bin/git")
     monkeypatch.setattr(routes_mod, "_trusted_git", lambda: "/usr/bin/git", raising=False)
 
+
 # No-bundled-entry blob clone-URL resolution (inline URL-form check)
 
 
