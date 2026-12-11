@@ -187,6 +187,7 @@ async def stream_and_collect(
     unattended: bool = False,
     model_fallback: bool = False,
     fallback_models: Sequence[str] = (),
+    probe_restore: bool = True,
     allow_image: bool = True,
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
@@ -298,6 +299,12 @@ async def stream_and_collect(
             Every swap is logged at warning and published on the provider via
             :data:`TURN_FALLBACK_ATTR`; the swap is sticky for the session and
             a later call on the same provider probes one primary restore.
+        probe_restore: ``False`` skips that start-of-call restore probe. For a
+            call that continues the SAME turn on a session the caller has just
+            moved off a throttled primary (cron's post-token continue): probing
+            the primary there would send the continuation straight back to the
+            model that failed moments ago. ``True`` (the default) keeps the
+            probe for every call that starts a turn.
         allow_image: ``False`` sends every attempt text-only (see
             ``LLMProvider.stream``), for a prompt that is text ABOUT a session.
         undelivered_watch_key: The session key the caller authenticated for this
@@ -362,7 +369,7 @@ async def stream_and_collect(
     # provider fell back, try ONCE to move back to the primary before this
     # turn streams. Quiet on success (log only); a still-throttled primary
     # keeps the fallback for this turn.
-    if getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
+    if probe_restore and getattr(provider, TURN_FALLBACK_ATTR, None) is not None:
         await probe_fallback_restore(provider, surface="stream_and_collect")
     # Accumulates across attempts, so it lives OUTSIDE the retry loop: a turn that
     # was billed and then retried must report the sum, not the last attempt.
