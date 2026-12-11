@@ -341,6 +341,33 @@ describe('a clicked memory keeps its connected memories bright and dims the rest
     expect(own[0]?.alpha).toBe(CLICKED_LINK.alpha)
   })
 
+  it('changes no line while the pointer is on another memory, and keeps the dots as they were', async () => {
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    const lines = Array.from(g.linkColors), dots = Array.from(g.colors)
+    act(() => { (g.config.onPointMouseOver as (i: number) => void)(indexOf('cc')) })
+    expect(Array.from(g.linkColors)).toEqual(lines)
+    expect(Array.from(g.colors)).toEqual(dots)
+    expect(linesOf(g).find(l => l.key === pair('aa', 'dd'))?.alpha).toBe(CLICKED_LINK.alpha)
+    act(() => { (g.config.onPointMouseOut as () => void)() })
+    expect(Array.from(g.linkColors)).toEqual(lines)
+  })
+
+  it('changes no line while the keyboard focus is on another memory', async () => {
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    const lines = Array.from(g.linkColors)
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    // The walk starts on the nearest mark; step on until it rests on a memory other than the clicked one.
+    for (let i = 0; i < NODES.length && [undefined, indexOf('aa')].includes(g.config.focusedPointIndex as number | undefined); i++) fireEvent.keyDown(canvas, { key: 'ArrowRight' })
+    await waitFor(() => expect([undefined, indexOf('aa')]).not.toContain(g.config.focusedPointIndex))
+    expect(Array.from(g.linkColors)).toEqual(lines)
+  })
+
   it.each([
     ['the edit box is open', async () => { fireEvent.click(within(screen.getByTestId('memory-record-detail')).getByRole('button', { name: 'Edit' })); await screen.findByRole('dialog') }],
     ['the select switch is on', async () => { fireEvent.click(screen.getByRole('button', { name: 'Select an area' })) }],
@@ -422,6 +449,23 @@ describe('Select all on a clicked memory\'s card', () => {
     expect(screen.queryByTestId('memory-graph-selection-dim')).toBeNull()
     // The opened memory is in the pick with every memory it reaches: its lines stay lit.
     expect(linesOf(g).find(l => l.key === pair('aa', 'dd'))?.width).toBe(CLICKED_LINK.width)
+  })
+
+  it('changes no line while the pointer is on a memory outside it, the card closed', async () => {
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await pressSelectAll()
+    await screen.findByText(/4 selected/)
+    fireEvent.click(within(screen.getByTestId('memory-record-detail')).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    // Zoomed in, so the view draws memories' own lines and not only the topics'.
+    for (let i = 0; i < 3; i++) { const k = g.view.k; fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: '+' }); await waitFor(() => expect(g.view.k).toBeGreaterThan(k)) }
+    await waitFor(() => expect(linesOf(g).some(l => l.key === pair('aa', 'bb'))).toBe(true))
+    const lines = Array.from(g.linkColors)
+    act(() => { (g.config.onPointMouseOver as (i: number) => void)(indexOf('cc')) })
+    expect(Array.from(g.linkColors)).toEqual(lines)
   })
 
   it('stays when the card closes or another memory opens, and clears as a box does', async () => {

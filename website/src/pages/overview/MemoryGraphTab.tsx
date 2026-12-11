@@ -523,8 +523,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const linksRef = useRef<DrawnLink[]>([])
   const allLinksRef = useRef<DrawnLink[]>([])
   /** The drawn links' colours: their cluster's colour, faint with the whole store
-   *  in view and stronger zoomed in; a hovered or focused memory's own links lit
-   *  and the rest dimmed. A zoom frame (`zoomFrame`) sends them with no
+   *  in view and stronger zoomed in; with no selection, a hovered or focused
+   *  memory's own links lit and the rest dimmed. A zoom frame (`zoomFrame`) sends them with no
    *  `render()`, which would run cosmos.gl's whole data update on every frame
    *  and cut short a running motion; every other caller renders after. */
   const paintLinks = useCallback((zoomFrame = false) => {
@@ -537,8 +537,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const pointed = hoveredRef.current ?? (focusIndex >= 0 ? focusIndex : null)
     // A clicked memory's own links stand out and the rest dim with their memories (clickFocus).
     const click = clickRef.current, clickAt = click ? shown.items.findIndex(x => x.id === click.id) : -1
-    // A pointer or the keyboard on the clicked memory itself shows the click's look, not the hover's.
-    const at = pointed === clickAt ? null : pointed
+    // While a memory is clicked or a Select all stands, a pointer or the keyboard on any
+    // memory changes no line: the person is reading that selection's connections.
+    const at = clickAt >= 0 || click?.pick ? null : pointed
     const { from, to, t } = fadeRef.current, e = easeOut(t)
     const rgba = new Float32Array(links.length * 4)
     links.forEach((l, i) => {
