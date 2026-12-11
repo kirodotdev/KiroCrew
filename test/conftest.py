@@ -568,6 +568,7 @@ from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytes
     _reset_unsaved_relay_instance_ids,
 )
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_pending_close_scans,
     _forget_remote_crew_versions,
 )
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
