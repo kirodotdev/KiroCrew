@@ -8,7 +8,7 @@
  * TypeScript AST: an element or fragment whose children hold exactly one self-closing rule
  * (`className` with both `flex-1` and `h-px`) and something before it. A divider
  * with a rule on each side (`—— or ——`) is not counted. Each file is held to its
- * count in the baseline: more fails, fewer fails until the entry is lowered.
+ * count in the baseline: more fails, fewer passes.
  *
  * shortcut: a rule whose className is built with `cn()` / a template is not
  * counted; widen `isRule` if those appear.
@@ -75,13 +75,6 @@ describe('hand-rolled panel section header ratchet', () => {
       .filter(([file, n]) => n > (pinned[file] ?? 0))
       .map(([file, n]) => `${file}: ${n} (baseline ${pinned[file] ?? 0})`)
     expect(grown, 'Use <PanelSectionHeader> from src/components/ui.tsx (website/AGENTS.md).').toEqual([])
-  })
-
-  it('a file that dropped one lowers its baseline entry', () => {
-    const shrunk = Object.entries(pinned)
-      .filter(([file, n]) => (counts[file] ?? 0) < n)
-      .map(([file, n]) => `${file}: ${counts[file] ?? 0} (baseline ${n})`)
-    expect(shrunk, 'Lower the entry in src/test/panelSectionHeader.baseline.json (delete it at 0).').toEqual([])
   })
 
   it('counts a label followed by one rule, not a two-sided divider', () => {

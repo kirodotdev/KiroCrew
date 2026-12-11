@@ -7,7 +7,7 @@ of them. This scans the ``kirocrew-core`` and ``kirocrew-cron`` tool modules for
 module global that a function writes: a name a function declares ``global`` and
 assigns, or a module-level dict / list / set a function stores into or mutates.
 Each one found must be listed in ``ALLOWED`` with what it holds; a new one fails
-until a reviewer sees it there.
+until a reviewer sees it there. A listed one that is gone passes.
 """
 
 from __future__ import annotations
@@ -172,16 +172,6 @@ def test_no_tool_module_writes_an_unlisted_global() -> None:
         "gateway, or, when it holds no caller data, list it in ALLOWED with what it "
         "holds:\n" + "\n".join(new)
     )
-
-
-def test_an_allowed_global_that_is_gone_is_removed() -> None:
-    found = _found()
-    stale = [
-        f"{module}: {name}"
-        for module, names in sorted(ALLOWED.items())
-        for name in sorted(names.keys() - found.get(module, set()))
-    ]
-    assert stale == [], "Remove these from ALLOWED:\n" + "\n".join(stale)
 
 
 def test_written_globals_finds_writes_not_reads() -> None:

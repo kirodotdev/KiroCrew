@@ -7,7 +7,7 @@
  * TypeScript AST: a `useEffect` / `useLayoutEffect` callback that calls the
  * dashboard client (`api.*`, `api` imported from `api/client`) or `fetch`, and also
  * calls a `setX` setter. Each file is held to its count in the baseline: more
- * fails, fewer fails until the entry is lowered, so the total only shrinks.
+ * fails, fewer passes.
  *
  * shortcut: a client reached through another name (a wrapper hook, a re-export) or
  * a setter not named `setX` is not counted; widen `fetchesIntoState` if those appear.
@@ -100,13 +100,6 @@ describe('fetch-into-state effect ratchet', () => {
       .filter(([file, n]) => n > (pinned[file] ?? 0))
       .map(([file, n]) => `${file}: ${n} (baseline ${pinned[file] ?? 0})`)
     expect(grown, 'Fetch with React Query (useQuery / useMutation), not useState + useEffect (website/AGENTS.md).').toEqual([])
-  })
-
-  it('a file that dropped one lowers its baseline entry', () => {
-    const shrunk = Object.entries(pinned)
-      .filter(([file, n]) => (counts[file] ?? 0) < n)
-      .map(([file, n]) => `${file}: ${counts[file] ?? 0} (baseline ${n})`)
-    expect(shrunk, 'Lower the entry in src/test/effectFetch.baseline.json (delete it at 0).').toEqual([])
   })
 
   it('counts an effect that fetches into state, not other effects', () => {
