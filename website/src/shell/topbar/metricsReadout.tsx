@@ -461,13 +461,14 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
           </>
         )
       })()}
-      {/* `minor`: muted, read politely, and with nothing to press, so the
-          hover card stays a tooltip. */}
+      {/* `minor`: the surface is the top bar, and the metrics readout is one
+          detail of it; only a detail is missing and nothing the user does
+          depends on it. Owner decision, 2026-12-10. */}
       {metricsCardOpen && sysMetricsError && (
         <ErrorNotice
           variant="inline"
           impact="minor"
-          noHandoffReason="The read fails only when the gateway is unreachable, which an agent cannot reach either, or once, which the next 30-second poll recovers."
+          noHandoffReason="The read goes to the gateway every agent runs through; when it is unreachable, an agent opened from here fails the same way. A single failed read clears on the next 30-second poll."
           message={i18nT('app.metrics_card_fetch_failed')}
           testId="metrics-card-fetch-failed"
         />
