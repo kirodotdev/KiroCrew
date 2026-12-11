@@ -107,7 +107,13 @@ async def test_the_route_lists_the_bank_without_dismissed_tips(tmp_path: Path) -
     ids = [t["id"] for t in body["tips"]]
     assert first not in ids
     assert ids == [i for i in _bank_ids() if i != first]
-    assert set(body["tips"][0]) == {"id", "body", "requires"}
+    assert set(body["tips"][0]) <= {"id", "body", "requires", "shortcut"}
+    # The shortcut a tip names reaches the dashboard, which draws its chord.
+    shipped = {t["id"]: t.get("shortcut") for t in load_exploratory_tips()}
+    assert {t["id"]: t.get("shortcut") for t in body["tips"]} == {
+        i: s for i, s in shipped.items() if i != first
+    }
+    assert any(shipped.values())
 
 
 @pytest.mark.asyncio

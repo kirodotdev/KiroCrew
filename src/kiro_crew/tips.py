@@ -1510,7 +1510,7 @@ async def api_tips_exploratory(request: web.Request) -> web.Response:
         if st.opted_out or st.load_failed:
             return web.json_response({"tips": []})
         tips = [
-            {"id": t["id"], "body": t["body"], "requires": t["requires"]}
+            {k: t[k] for k in ("id", "body", "requires", "shortcut") if k in t}
             for t in cache.exploratory
             if _scoped(st, str(t["id"])) not in st.dismissed
         ]
