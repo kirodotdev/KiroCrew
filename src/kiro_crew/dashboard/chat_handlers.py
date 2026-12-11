@@ -493,6 +493,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    MIRROR_REPLY_ONLY_META_KEY,
     SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
@@ -920,6 +921,8 @@ RESERVED_ROW_META_KEYS = frozenset(
         TURN_ACTOR_META_KEY,
         # Server-only sound provenance: a client must not mark its own send quiet.
         SOUND_AUTOMATION_META_KEY,
+        # Nor mark it as one that may go unanswered: its turn could then end quietly.
+        MIRROR_REPLY_ONLY_META_KEY,
         "slack_sender",
         SENDER_META_KEY,
         "slack_request",

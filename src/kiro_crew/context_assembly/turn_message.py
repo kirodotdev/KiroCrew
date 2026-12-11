@@ -144,6 +144,7 @@ def build_message(
     quick_prompts: bool = True,
     shared_crew: bool = False,
     conductor_thread: bool = False,
+    judge_reply: bool = False,
     sender_tags: bool = False,
     sender_tags_from: int | None = None,
     auto_approves: bool = False,
@@ -173,6 +174,10 @@ def build_message(
 
     Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
     guidance then carries that surface's patrol-reply rule.
+
+    Set *judge_reply* on a turn that runs a Slack thread reply which names the bot
+    nowhere and may go unanswered: the message then tells the agent, before the
+    request, to judge who it is for before it answers (``sender_label.JUDGE_NOTE``).
 
     Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
     answers this turn's tool approvals, read from the helpers the tool gate
@@ -1401,6 +1406,12 @@ def build_message(
         )
         if _approval_note:
             parts.append(_approval_note)
+        if judge_reply:
+            # About this one message, so it sits by the request, outside the rules
+            # block the engine is sent once per conversation.
+            from kiro_crew.slack.sender_label import JUDGE_NOTE
+
+            parts.append(JUDGE_NOTE)
         if _guidance_precedes_request and _interactive_guidance:
             parts.append(ctx._REPLY_FORMAT_RULES_MARKER + "\n")
             parts.extend(_interactive_guidance)

@@ -1257,6 +1257,7 @@ async def _route_linked_thread(
     # text is sure to be appended: a held message carried nothing.
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
         note_channel_sender,
+        others_wrote,
     )
 
     note_channel_sender(_linked_slot, user_id)
@@ -1279,12 +1280,30 @@ async def _route_linked_thread(
         owner=is_owner(user_id),
     )
     user_meta = {**(user_meta or {}), SENDER_META_KEY: _sender}
+    # A typed reply that names the bot nowhere, in a Conductor thread someone besides
+    # the owner has written in, may be people talking to each other. Its turn tells the
+    # agent to judge that first, mirrors only a reply (no placeholder, no step list) and
+    # may end quietly with nothing posted. A thread only the owner writes in is a
+    # conversation with the agent, so it keeps its steer and its step list.
+    from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
+
+    _reply_optional = (
+        _inbound is not None
+        and _inbound.unaddressed
+        and _inbound.sender_id == user_id
+        and turn_context is None
+        and interpret_commands
+        and conductor_thread_of(_linked_slot) is not None
+        and others_wrote(_linked_slot)
+    )
     # A steer carries no line of its own. It joins the running turn only when that
     # turn's own message is this sender's or names nobody; into another person's
     # turn it does not steer: it queues and runs as its own turn, under its own line.
+    # Nor does a reply that may go unanswered: steered, it would owe the turn a reply.
     if (
         turn_context is None
         and interpret_commands
+        and not _reply_optional
         and not crew_pause.holds_slot(_linked_slot)
         and label_of(getattr(_linked_slot, "_turn_row", None)) in ("", _sender)
     ):
@@ -1397,6 +1416,8 @@ async def _route_linked_thread(
     if _starts:
         from kiro_crew.dashboard.chat import _run_chat
 
+        # Passed only when set, so every other message starts the turn it always did.
+        _reply_only: dict[str, Any] = {"_mirror_reply_only": True} if _reply_optional else {}
         _chat_task = asyncio.create_task(
             _run_chat(
                 _dashboard_state,  # type: ignore[arg-type]
@@ -1415,6 +1436,7 @@ async def _route_linked_thread(
                     None if had_voice_input is None else (session_key, user_id, had_voice_input)
                 ),
                 _current_message=_linked_row,
+                **_reply_only,
             )
         )
         _linked_slot.task = _chat_task
@@ -1444,6 +1466,7 @@ async def _route_linked_thread(
         from kiro_crew.dashboard.chat_delivery import (
             COMMANDS_OFF_META_KEY,
             EXPANSIONS_OFF_META_KEY,
+            MIRROR_REPLY_ONLY_META_KEY,
         )
         from kiro_crew.dashboard.session_control import containment_meta
 
@@ -1462,6 +1485,8 @@ async def _route_linked_thread(
                     if interpret_commands
                     else {COMMANDS_OFF_META_KEY: True, EXPANSIONS_OFF_META_KEY: True}
                 ),
+                # The drain reads it per entry: only a batch of such replies stays optional.
+                **({MIRROR_REPLY_ONLY_META_KEY: True} if _reply_optional else {}),
             },
             directive_user_origin=True,
             directive_channel_origin=True,

@@ -1166,6 +1166,7 @@ class SlotQueueRepository:
             # (`isNonInteractiveQueued`).
             from kiro_crew.dashboard.chat_delivery import (
                 EXPANSIONS_OFF_META_KEY,
+                MIRROR_REPLY_ONLY_META_KEY,
                 SOUND_AUTOMATION_META_KEY,
             )
             from kiro_crew.dashboard.chat_utils import MCP_APP_MESSAGE_KIND
@@ -1229,6 +1230,8 @@ class SlotQueueRepository:
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
                 item["meta"].pop(SENDER_META_KEY, None)
+                # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
+                item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.
                 item["meta"].pop(PROMPT_ON_CHANNEL_META_KEY, None)
                 # Nor did any prompt hook see them: the edited entry is a new prompt.

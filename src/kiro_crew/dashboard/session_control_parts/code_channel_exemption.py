@@ -261,6 +261,12 @@ def _recorded_senders(slot: Any) -> tuple[frozenset[str], bool]:
     return frozenset(entry[1]), entry[2]
 
 
+def others_wrote(slot: Any) -> bool:
+    """Whether Slack text from anyone but the owner, or from an unnamed author, reached *slot*."""
+    authors, unnamed = _recorded_senders(slot)
+    return unnamed or any(not _is_owner(author) for author in authors)
+
+
 def forget_senders() -> None:
     """Drop every record (tests)."""
     with _senders_lock:
