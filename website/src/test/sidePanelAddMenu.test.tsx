@@ -50,7 +50,9 @@ vi.mock('../utils/fileReadQuery', async (importOriginal) => ({
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
 import SidePanel, { newMenuSections, NEW_MENU_LABEL_KEY } from '../pages/chat/SidePanel'
-import { usePanelTabs, __resetPanelTabs } from '../hooks/usePanelTabs'
+import { usePanelTabs, __resetPanelTabs, type TabKind } from '../hooks/usePanelTabs'
+import { iconForKind } from '../pages/chat/SidePanelTabIcons'
+import type { ReactElement, ReactNode } from 'react'
 import { LONG_PRESS_MS } from '../hooks/useLongPressReorder'
 import { api } from '../api/client'
 import { sseWorkflowEvent } from '../store/chatSlice'
@@ -281,6 +283,18 @@ describe('newMenuSections', () => {
     const catalogued = Object.keys(NEW_MENU_LABEL_KEY).filter(k => !pinned.includes(k))
     expect([...flat].sort()).toEqual([...catalogued].sort())
     expect(new Set(flat).size).toBe(flat.length)
+  })
+
+  it("draws each row with the glyph its tab wears on the strip", () => {
+    // The menu keeps its own icon list, so a tab re-glyphed in one place and not
+    // the other shows two icons for one view (the Board tab's bolt, for one).
+    const rows = newMenuSections({ terminalEnabled: true, summaryEnabled: true, hasWorkflowRuns: true, crewMode: true, searchAvailable: true })
+      .flatMap(g => g.items)
+      .filter(i => i.kind !== 'search')
+    const glyph = (n: ReactNode) => (n as ReactElement).type
+    const mismatched = rows.filter(i => glyph(i.icon) !== glyph(iconForKind(i.kind as TabKind, [])))
+    expect(mismatched.map(i => i.kind)).toEqual([])
+    expect(rows.map(i => i.kind)).toContain('workers')
   })
 
   it('withholds Pinned memory through hiddenViews alone', () => {
