@@ -98,6 +98,15 @@ SOURCE_CHANNELS_KEY = "_directive_source_channels"
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
+#: How many put-back entries share one row: it is theirs only when they drain together.
+SHARED_ROW_KEY = "_signout_shared_row"
+#: The durable spelling of a put-back entry's group and the ``meta.mid`` of the row
+#: it went back under, kept only for an entry with that row to itself: a restored
+#: card is sent on its own, so a merged group's cards could never reuse their row.
+#: It only names a row the transcript already holds, so a restored entry reuses that
+#: row instead of writing its words twice; it grants nothing, and the restored entry
+#: still waits for a person.
+DURABLE_PUT_BACK_KEY = "put_back"
 
 #: The durable spelling of :data:`SOURCE_CHANNELS_KEY` on a persisted entry.
 DURABLE_SOURCE_CHANNELS_KEY = "source_channels"
@@ -300,6 +309,9 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         channels = source_channels_of(item)
         if channels:
             entry[DURABLE_SOURCE_CHANNELS_KEY] = list(channels)
+        put_back = _durable_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         cost = len(json.dumps(entry))
         if cost > budget:
             continue
@@ -433,6 +445,32 @@ def _restored_source_channels(item: dict[str, Any]) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def _durable_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """The :data:`DURABLE_PUT_BACK_KEY` value of a put-back entry with a row to itself."""
+    if isinstance(pending := item.get(DURABLE_PUT_BACK_KEY), dict):
+        # Restored and not yet put back under its row: the window has not loaded.
+        return dict(pending)
+    row = item.get("_responsive_row")
+    mid = (row.get("meta") or {}).get("mid") if isinstance(row, dict) else None
+    group = item.get(PUT_BACK_KEY)
+    if item.get(SHARED_ROW_KEY, 1) != 1:
+        return None
+    if not (isinstance(group, str) and group and isinstance(mid, str) and mid):
+        return None
+    return {"group": group, "row": mid}
+
+
+def _restored_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """A persisted entry's :data:`DURABLE_PUT_BACK_KEY` value, when well formed."""
+    raw = item.get(DURABLE_PUT_BACK_KEY)
+    if not isinstance(raw, dict):
+        return None
+    group, row = raw.get("group"), raw.get("row")
+    if not all(isinstance(v, str) and 0 < len(v) <= 64 for v in (group, row)):
+        return None
+    return {"group": group, "row": row}
+
+
 def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     """Validate a persisted ``queued_prompts`` value back into queue entries.
 
@@ -541,6 +579,10 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         restriction = _restored_source_channels(item)
         if restriction:
             entry[SOURCE_CHANNELS_KEY] = restriction
+        # Put back under its row once the window loads (:func:`relink_restored_put_backs`).
+        put_back = _restored_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         meta = item.get("meta")
         if isinstance(meta, dict):
             # The admission-time containment snapshot is stripped for the same
@@ -635,6 +677,29 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             len(entries),
         )
     return entries
+
+
+def relink_restored_put_backs(slot: Any) -> None:
+    """Put each restored put-back entry back under the row it persisted, once the
+    window is loaded. An entry whose row the window does not hold stays a plain
+    restored card."""
+    pending = [item for item in slot._queue if DURABLE_PUT_BACK_KEY in item]
+    if not pending:
+        return
+    # circular import: responsive_chat imports this module.
+    from kiro_crew.dashboard.responsive_chat import remember_row
+
+    rows = {
+        (row.get("meta") or {}).get("mid"): row
+        for row in slot.messages
+        if isinstance(row, dict) and row.get("role") == "user"
+    }
+    for item in pending:
+        link = item.pop(DURABLE_PUT_BACK_KEY)
+        row = rows.get(link["row"])
+        if row is not None:
+            item[PUT_BACK_KEY] = link["group"]
+            remember_row(slot, item, row)
 
 
 async def drain_restored_parked_sends(state: Any) -> None:

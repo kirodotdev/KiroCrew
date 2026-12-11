@@ -54,6 +54,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_utils import (
     effective_session_key,
     slot_history_key,
@@ -62,10 +63,6 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
-)
-from kiro_crew.dashboard.slot_queue_repository import (
-    queue_persist_signature,
-    sanitize_restored_queue,
 )
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
@@ -847,7 +844,7 @@ def _read_queued_prompts(r: _Read) -> None:
     # was running and never dispatched. Nothing drains an idle slot on boot, so
     # they wait for the user to send, edit or delete them.
     slot = r.slot
-    queue = sanitize_restored_queue(r.meta.get("queued_prompts"))
+    queue = sqr.sanitize_restored_queue(r.meta.get("queued_prompts"))
     if queue:
         slot._queue[:] = queue
         # ``Resume`` carries no ``name`` (it publishes under the slot's own key);
@@ -856,7 +853,7 @@ def _read_queued_prompts(r: _Read) -> None:
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
     # Stamped whatever was restored, so the first flush re-persists only a queue
     # that actually changed.
-    slot._queue_persisted_sig = queue_persist_signature(slot.durable_queue_entries())
+    slot._queue_persisted_sig = sqr.queue_persist_signature(slot.durable_queue_entries())
 
 
 def _read_memory_mode(r: _Read) -> None:
@@ -1909,10 +1906,11 @@ class AppliedMeta:
 
         Call once the window is appended and ``_disk_window_len`` set. Drops the
         restored held notes whose delivered row *persisted* already holds (and
-        records their ids, so the next full save retires them row-lessly),
-        reconciles the local-turn marker against *persisted* -- every on-disk
-        row, not just the window -- and then re-bases the title refresh mark,
-        in that order. Returns whether a local-turn marker was present.
+        records their ids, so the next full save retires them row-lessly), puts
+        each restored put-back entry back under its row in the window, reconciles
+        the local-turn marker against *persisted* -- every on-disk row, not just the
+        window -- and then re-bases the title refresh mark, in that order. Returns
+        whether a local-turn marker was present.
         """
         slot = self.slot
         if self.restored_notes and persisted is not None:
@@ -1927,6 +1925,7 @@ class AppliedMeta:
             restore_deferred_note_hold(
                 slot, slot._deferred_notes, persisted, transcript_key, state=self.state
             )
+        sqr.relink_restored_put_backs(slot)
         from kiro_crew.dashboard import chat_persistence as cp  # circular import
 
         if self.purpose.purpose != RESTORE:

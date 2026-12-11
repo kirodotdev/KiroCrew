@@ -29,13 +29,15 @@ from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY, RESTORED_QUEUE_KEY
+from kiro_crew.dashboard.slot_queue_repository import (
+    PUT_BACK_KEY,
+    RESTORED_QUEUE_KEY,
+    SHARED_ROW_KEY,
+)
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.session_lifecycle import compaction_in_flight
 
 logger = logging.getLogger(__name__)
-#: How many put-back entries share one row: it is theirs only when they drain together.
-SHARED_ROW_KEY = "_signout_shared_row"
 
 # A responsiveness attempt is bounded separately from the running task's budget.
 # Failure leaves that task and the accepted queue entry in place.
