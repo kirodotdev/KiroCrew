@@ -21,12 +21,12 @@ import { fmtNumber } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import {
-  applyDetails, barValue, catchingUp, namesFor, namesOtherBuild, pictureOverview, readPicture, withoutDots,
+  applyDetails, barValue, catchingUp, checkReply, namesFor, pictureOverview, readPicture, withoutDots,
   type Picture, type ReadProgress,
 } from './graphPicture'
 import { graphBuildSteps } from './graphBuildSteps'
 import type { GraphLoadSteps } from './GraphLoading'
-import { layoutBuild, sameBuild } from './nodeCache'
+import { layoutBuild } from './nodeCache'
 import { dropPicture, loadPicture, savePicture } from './pictureStore'
 
 /** What is drawn for a store. Never changed in place: `commit` sets a new one.
@@ -181,8 +181,9 @@ function noteCatchUp(key: string, o: Parameters<typeof catchingUp>[0]): void {
   // and its bounds after it drew that batch's placement without the dot it added,
   // so a final overview of the same placement at a later revision is read once more.
   const e = pictures.get(key)
-  const moved = !!e && o?.status === 'ready' && (o.layout !== e.picture.layout || (typeof o.revision === 'string' && o.revision !== e.picture.revision))
-  if (ended && moved && sameBuild(o.layout, e!.picture.layout)) followFinal(key)
+  const reply = e && o?.status === 'ready' ? checkReply(e.picture.layout, [o.layout], o) : null
+  const moved = !!reply && (!reply.placed || (typeof o?.revision === 'string' && o.revision !== e!.picture.revision))
+  if (ended && moved && reply?.rows) followFinal(key)
   if (o?.status === 'ready' && o.catchup?.failed && pictures.has(key)) { retryCatchUp(key); return }
   const r = catchUpRetries.get(key)
   if (r?.timer) clearTimeout(r.timer)
@@ -232,7 +233,7 @@ const due = new Set<string>()
  *  drawn picture's, Refresh is due. The one way every reply marks it. */
 function noteLayout(key: string, layout: string | undefined): void {
   const e = pictures.get(key)
-  if (e && !due.has(key) && namesOtherBuild(e.picture, layout)) { due.add(key); notify() }
+  if (e && !due.has(key) && checkReply(e.picture.layout, [layout], null).other !== undefined) { due.add(key); notify() }
 }
 /** Keys whose topic names are being asked for: one overview at a time. */
 const naming = new Set<string>()

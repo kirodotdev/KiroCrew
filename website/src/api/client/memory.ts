@@ -104,6 +104,9 @@ export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'sav
 /** One dot of a dots page (`fields=dots`): what drawing it needs, no memory text. */
 export type GraphDotRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number }
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
+/** Characters a graph node's `label` is cut to by the server (`memory_graph_files.LABEL_CHARS`):
+ *  a label this long was cut there. */
+export const GRAPH_LABEL_CHARS = 80
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */
   links?: [string, number][] }
