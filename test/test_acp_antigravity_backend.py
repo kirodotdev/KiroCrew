@@ -1,5 +1,6 @@
 """Contract tests for Google Antigravity's standalone ACP harness."""
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from __future__ import annotations
 
 import json
@@ -1798,7 +1799,7 @@ async def test_antigravity_reports_turn_usage_from_live_turn_frames() -> None:
 
     client = _mcp_client()
     client._prompt_loop = _fake_loop  # type: ignore[assignment]
-    events = [event async for event in client._dispatch_events(req_id=3, timeout=5.0)]
+    events = [event async for event in client._dispatch_events(req_id=3, timeout=FALLBACK_TIMEOUT_SECS)]
     complete = next(e for e in events if e.kind == EVENT_COMPLETE)
     assert isinstance(complete.usage, TurnUsage)
     assert complete.usage.input_tokens == 32536
