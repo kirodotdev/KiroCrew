@@ -574,6 +574,27 @@ def test_a_git_only_on_path_still_runs_and_none_refuses(monkeypatch):
     assert _trusted_git() == ""
 
 
+@pytest.mark.asyncio
+async def test_the_owner_config_read_never_runs_a_git_found_on_path(monkeypatch):
+    from kiro_crew.apps.registry_pipeline import checkout
+
+    seen: list[str] = []
+    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: None)
+    monkeypatch.setattr(checkout.shutil, "which", lambda name: "/home/u/.local/bin/git")
+    monkeypatch.setattr(
+        checkout, "_read_owner_transfer_config", lambda git_bin, env: seen.append(git_bin) or []
+    )
+
+    async def _step(env, url, *, forward_applied):
+        return env
+
+    monkeypatch.setattr(checkout, "_git_network_step_env", _step)
+    await checkout._transfer_env(
+        {}, "https://h/o/r.git", "https://h/o/r.git", owner_designated=True, forward_applied=[]
+    )
+    assert seen == [""]
+
+
 def _ls_remote(config_argv, url, cwd):
     return subprocess.run(
         [_GIT, *config_argv, "ls-remote", url],

@@ -572,7 +572,10 @@ async def _transfer_env(
         # below (an embedded-credential rewrite and its ``credential.helper=""``
         # reset) come after it and win: an owner helper is never re-enabled for a
         # transfer whose credential the gateway supplies.
-        git_bin = await asyncio.to_thread(_trusted_git)
+        # This read runs OUTSIDE the sandbox, so it never runs a git found through
+        # ``PATH`` (an agent-writable directory may be listed there): only the git
+        # from the fixed system folders, else no owner subset (``[]``).
+        git_bin = await asyncio.to_thread(lambda: platform_compat.trusted_git_bin() or "")
         pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env)
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
