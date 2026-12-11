@@ -15,7 +15,9 @@ export type Connected = { id: string; sim: number }
 
 /** What the canvas paints for a clicked memory: its id, the memories that keep
  *  their colour (it and those it links to), and whether the rest dims. */
-export type ClickFocus = { id: string; connected: readonly Connected[]; kept: ReadonlySet<string>; dim: boolean }
+export type ClickFocus = { id: string; connected: readonly Connected[]; kept: ReadonlySet<string>; dim: boolean
+  /** The kept set is a standing Select all, which holds whether or not its memory is open or drawn. */
+  pick?: boolean }
 
 /** The clicked memory's links, strongest first (ties by id, so the order never moves). */
 export function connectedOf(row: Pick<GraphNodeRow, 'id' | 'links'> | undefined): Connected[] {
