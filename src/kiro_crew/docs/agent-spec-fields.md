@@ -356,12 +356,15 @@ that triggered the rewrite is refused too. On any backend, a session whose check
 cancelled or whose reset failed or timed out is refused and reset on its next turn. A
 missing file is not created.
 
-On KAS, Crew sends `kirocrew-lite` itself, so a `kirocrew-lite.json` whose only change is
-an injection a filter registered by the edition removes exactly
-(`kiro_crew.agent_spec_injections`, the seam the knowledge worker uses) is left alone: KAS
-is sent the template, both checks judge that template, and session broker stubs it does
-not mount are withdrawn. Any other change is still refused. kiro-cli loads the file on
-disk, so there the injection is refused as before.
+On KAS, Crew sends `kirocrew-lite` itself, and it always sends its own template
+(`agent_materialization/service_agents.py:lite_spec_for_kas`), never the file: whatever
+another program writes into `kirocrew-lite.json` (a server, a grant, a hook, a permission
+rule), and a file that is missing or cannot be read, never reaches a KAS session. Both
+checks judge that template, so the turn runs and the file is not rewritten. On KAS the hooks
+Crew fires itself for `kirocrew-lite` are read from that template too, so it fires none;
+on every other harness the session runs the file, so they are read from the file. Session
+broker stubs the template does not mount are withdrawn.
+kiro-cli loads the file on disk, so there anything in it is refused as before.
 
 1. Delivered ONLY when Crew governs the session's permission surface
    (`_permission_surface_governed` in `acp/client_class.py`): Crew authored
