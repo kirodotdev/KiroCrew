@@ -35,7 +35,7 @@ export function RowText({ label, sub, labelId, subId, wrap = false }: { label: s
 /** A door: a whole-row button that leads somewhere (a pushed page, another
  *  surface). `value` is the row's current reading, muted, before the chevron —
  *  the iOS Settings shape, so a reader sees what is set without opening it. */
-export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, value, onClick, testId, disabled, 'data-ui-location': uiLocationId, 'aria-label': ariaLabel }: {
+export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, value, onClick, testId, disabled, wrap = false, 'data-ui-location': uiLocationId, 'aria-label': ariaLabel }: {
   icon: ReactNode
   tone?: keyof typeof TONE
   label: string
@@ -45,6 +45,9 @@ export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, 
   onClick: () => void
   testId: string
   disabled?: boolean
+  /** The label, its line and the value wrap instead of ending in an ellipsis:
+   *  for a narrow host (the bot's editor on a phone). */
+  wrap?: boolean
   /** A registered find_ui location (`{...uiLocation(id)}` spread on the row). */
   'data-ui-location'?: UiLocationId
   /** Set when the accessible name must be the label alone (a find_ui location
@@ -67,8 +70,8 @@ export const Row = forwardRef(function Row({ icon, tone = 'accent', label, sub, 
       {...forwardUiLocation(uiLocationId, forwardedRef)}
     >
       <RowIcon icon={icon} tone={tone} />
-      <RowText label={label} sub={sub} subId={subId} />
-      {value && <span className="text-[12.5px] text-muted shrink-0 max-w-[45%] truncate" id={valueId} data-testid={`${testId}-value`}>{value}</span>}
+      <RowText label={label} sub={sub} subId={subId} wrap={wrap} />
+      {value && <span className={cn('text-[12.5px] text-muted shrink-0 max-w-[45%]', wrap ? 'break-words text-right' : 'truncate')} id={valueId} data-testid={`${testId}-value`}>{value}</span>}
       <ChevronRight size={15} className="text-muted shrink-0" aria-hidden="true" />
     </button>
   )

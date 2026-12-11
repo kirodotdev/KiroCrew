@@ -766,6 +766,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   const rowProps = (p: Picker) => ({
     icon: p.icon, tone: p.tone, label: p.label, sub: p.sub, value: p.valueLabel,
     onClick: () => openPage(p.key), testId: `crew-profile-setting-${p.key}`,
+    // In place (the bot's editor) the pane can be narrower than the card.
+    wrap: !push,
   })
   const row = (p: Picker) => (p.key === 'approval_mode'
     // The crewmate's approval mode is its own ceiling: no guide points at it,
